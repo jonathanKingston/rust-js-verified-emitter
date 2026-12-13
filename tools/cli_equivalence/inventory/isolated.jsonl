@@ -1,0 +1,48 @@
+{"name":"numbers_0","rust":"\npub fn mixed(x:i32,y:u32,z:f64)->u32 { if z<0.0 { x as u32 }else{ y.wrapping_add(x as u32) } }\n","cases":[["mixed.bare"],["mixed.owned"]]}
+{"name":"numbers_1","rust":"\npub fn max(x:f64,y:f64)->f64{if x>y{x}else{y}}\n","cases":[["max.bare"],["max.owned"]]}
+{"name":"numbers_2","rust":"\npub fn truncate(z:f64)->i32{ z as i32 }\n","cases":[["truncate.bare"],["truncate.owned"]]}
+{"name":"numbers_3","rust":"\npub fn masked(x:u32)->u32{ ((x as u8)^42u8) as u32 }\n","cases":[["masked.bare"],["masked.owned"]]}
+{"name":"numbers_4","rust":"\npub fn ceil_ratio(x:u32,y:u32)->u32{ x / y + (x%y!=0) as u32 }\n","cases":[["ceil_ratio.bare"],["ceil_ratio.owned"]]}
+{"name":"numbers_5","rust":"\npub fn shifted(x:u32,y:u32)->u32{(x<<y) | (x>>y)}\n","cases":[["shifted.bare"],["shifted.owned"]]}
+{"name":"numbers_6","rust":"\npub fn from_pair(p:(u32,bool))->u32{ if p.1 {p.0}else{0} }\n","cases":[["from_pair.bare"],["from_pair.owned"]]}
+{"name":"numbers_7","rust":"\npub fn to_pair(x:u32,y:bool)->(u32,bool){(x,y)}\n","cases":[["to_pair.bare"],["to_pair.owned"]]}
+{"name":"numbers_8","rust":"\npub fn opt_plus(x:u32)->Option<u32>{x.checked_add(3)}\n","cases":[["opt_plus.bare"],["opt_plus.owned"]]}
+{"name":"numbers_9","rust":"\npub fn sneg(x:i32)->i32{-x}\n","cases":[["sneg.bare"],["sneg.owned"]]}
+{"name":"numbers_10","rust":"\npub fn mod_signed(x:i32,y:i32)->i32{x%y}\n","cases":[["mod_signed.bare"],["mod_signed.owned"]]}
+{"name":"numbers_11","rust":"\npub fn checked_signed(x:i32)->Option<i32>{x.checked_mul(-7)}\n","cases":[["checked_signed.bare"],["checked_signed.owned"]]}
+{"name":"records_0","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn a(v:Pixel)->u32{v.x}\n","cases":[["a.bare"],["a.owned"]]}
+{"name":"records_1","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn sum(v:Pixel)->u32{v.x+v.y}\n","cases":[["sum.bare"],["sum.owned"]]}
+{"name":"records_2","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn conditional(v:Pixel,k:bool)->u32{if k{v.x}else{v.y}}\n","cases":[["conditional.bare"],["conditional.owned"]]}
+{"name":"records_3","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn borrowed(v:&Pixel)->u32{v.x}\n","cases":[["borrowed.bare"],["borrowed.owned"]]}
+{"name":"records_4","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn change(v:&mut Pixel,k:u32){v.x=k}\n","cases":[["change.bare"],["change.owned"]]}
+{"name":"records_5","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn swap(v:&mut Pixel){let t=v.x;v.x=v.y;v.y=t}\n","cases":[["swap.bare"],["swap.owned"]]}
+{"name":"records_6","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn create(x:u32,y:u32)->Pixel{Pixel{x,y}}\n","cases":[["create.bare"],["create.owned"]]}
+{"name":"records_7","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn nested(v:Boxed)->u32{v.a.x+v.b.x}\n","cases":[["nested.bare"],["nested.owned"]]}
+{"name":"records_8","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn fresh(v:Pixel)->Pixel{Pixel{x:v.y,y:v.x}}\n","cases":[["fresh.bare"],["fresh.owned"]]}
+{"name":"records_9","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn identity(v:Pixel)->Pixel{v}\n","cases":[["identity.bare"],["identity.owned"]]}
+{"name":"records_10","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn owned(mut v:Pixel,k:u32)->u32{v.x=k;v.x}\n","cases":[["owned.bare"],["owned.owned"]]}
+{"name":"records_11","rust":"pub struct Pixel { pub x:u32, pub y:u32 }\npub struct Boxed {pub a:Pixel,pub b:Pixel}\npub fn add_one(v:&mut Pixel)->u32{v.x+=1;v.x}\n","cases":[["add_one.bare"],["add_one.owned"]]}
+{"name":"sums_0","rust":"pub enum Pick{One(u32),Two{left:u32,right:u32},Neither}\npub fn classify(p:Pick)->u32{ match p {Pick::One(n)=>n,Pick::Two{left,right}=>left+right,Pick::Neither=>0} }\n","cases":[["classify.bare"],["classify.owned"]]}
+{"name":"sums_1","rust":"pub enum Pick{One(u32),Two{left:u32,right:u32},Neither}\npub fn either(x:u32,b:bool)->Pick{ if b{Pick::One(x)}else{Pick::Neither} }\n","cases":[["either.bare"],["either.owned"]]}
+{"name":"sums_2","rust":"pub enum Pick{One(u32),Two{left:u32,right:u32},Neither}\npub fn pair(x:u32,b:bool)->Result<u32,bool>{if b{Ok(x)}else{Err(b)}}\n","cases":[["pair.bare"],["pair.owned"]]}
+{"name":"sums_3","rust":"pub enum Pick{One(u32),Two{left:u32,right:u32},Neither}\npub fn result(x:Result<u32,bool>)->u32{match x{Ok(n)=>n,Err(_)=>3}}\n","cases":[["result.bare"],["result.owned"]]}
+{"name":"sums_4","rust":"pub enum Pick{One(u32),Two{left:u32,right:u32},Neither}\npub fn optional(x:Option<u32>)->u32{match x{Some(n)=>n,None=>0}}\n","cases":[["optional.bare"],["optional.owned"]]}
+{"name":"sums_5","rust":"pub enum Pick{One(u32),Two{left:u32,right:u32},Neither}\npub fn double(x:Option<u32>)->Option<u32>{match x {Some(y)=>Some(y+y),None=>None}}\n","cases":[["double.bare"],["double.owned"]]}
+{"name":"arrays_0","rust":"\npub fn byte_at(v:&[u8],i:u32)->u32{v[i as usize] as u32}\n","cases":[["byte_at.bare"],["byte_at.owned"]]}
+{"name":"arrays_1","rust":"\npub fn len(v:&[u8])->u32{v.len() as u32}\n","cases":[["len.bare"],["len.owned"]]}
+{"name":"arrays_2","rust":"\npub fn shuffle(i:u32)->u32{let mut a=[5u32,2,8,0];a[1]=i;a[1]}\n","cases":[["shuffle.bare"],["shuffle.owned"]]}
+{"name":"arrays_3","rust":"\npub fn fixed(i:u32)->u32{[1u32,2,3,4][i as usize]}\n","cases":[["fixed.bare"],["fixed.owned"]]}
+{"name":"arrays_4","rust":"\npub fn sum_all(v:&[u8])->u32{let mut s=0u32;let mut i=0;while i<v.len(){s+=v[i] as u32; i+=1;}s}\n","cases":[["sum_all.bare"],["sum_all.owned"]]}
+{"name":"arrays_5","rust":"\npub fn bucket(n:u32)->Vec<u32>{let mut a=Vec::new();a.push(n);a}\n","cases":[["bucket.bare"],["bucket.owned"]]}
+{"name":"arrays_6","rust":"\npub fn first(v:Vec<u32>)->u32{v[0]}\n","cases":[["first.bare"],["first.owned"]]}
+{"name":"arrays_7","rust":"\npub fn push(mut v:Vec<u32>,x:u32)->Vec<u32>{v.push(x);v}\n","cases":[["push.bare"],["push.owned"]]}
+{"name":"arrays_8","rust":"\npub fn push_ref(v:&mut Vec<u32>,x:u32){v.push(x)}\n","cases":[["push_ref.bare"],["push_ref.owned"]]}
+{"name":"strings_0","rust":"\npub fn empty(x:&str)->bool{x.is_empty()}\n","cases":[["empty.bare"],["empty.owned"]]}
+{"name":"strings_1","rust":"\npub fn len(x:&str)->u32{x.len() as u32}\n","cases":[["len.bare"],["len.owned"]]}
+{"name":"strings_2","rust":"\npub fn str_eq(x:&str,y:&str)->bool{x==y}\n","cases":[["str_eq.bare"],["str_eq.owned"]]}
+{"name":"strings_3","rust":"\npub fn heading(x:&str)->String{x.to_owned()}\n","cases":[["heading.bare"],["heading.owned"]]}
+{"name":"strings_4","rust":"\npub fn own(x:String)->String{x}\n","cases":[["own.bare"],["own.owned"]]}
+{"name":"strings_5","rust":"\npub fn push(mut x:String)->String{x.push_str(\"z\");x}\n","cases":[["push.bare"],["push.owned"]]}
+{"name":"strings_6","rust":"\npub fn size(x:String)->u32{x.len() as u32}\n","cases":[["size.bare"],["size.owned"]]}
+{"name":"strings_7","rust":"\npub fn copy(x:&str)->String{String::from(x)}\n","cases":[["copy.bare"],["copy.owned"]]}
+{"name":"strings_8","rust":"\npub fn append(x:&str)->String{let mut y=String::from(\"z\");y.push_str(x);y}\n","cases":[["append.bare"],["append.owned"]]}

@@ -221,27 +221,10 @@ pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -
     Ok(())
 }
 
-/// Only a hint for selecting the validator. No capability originates here.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum RecordInput {
-    Product,
-    External,
-}
-
+pub(super) use llbc_emit_js::compilation::RecordInput;
 pub(super) fn record_input(source: &llbc::Source, bindings: &Bindings) -> Option<RecordInput> {
-    let t = &source.translated;
-    let local_record = |ty: &llbc::Type| {
-        let llbc::Type::Adt(a) = ty else { return false };
-        a.builtin.is_none()
-            && t.type_decls
-                .get(a.id)
-                .and_then(Option::as_ref)
-                .is_some_and(|d| {
-                    d.def_id == a.id && d.item_meta.is_local && d.kind["Struct"].is_array()
-                })
-    };
     let mut hint = None;
-    for d in t.fun_decls.iter().flatten() {
+    for d in source.translated.fun_decls.iter().flatten() {
         if d.src != "Normal"
             || !d.item_meta.is_local
             || !d.item_meta.attr_info.public
@@ -255,47 +238,10 @@ pub(super) fn record_input(source: &llbc::Source, bindings: &Bindings) -> Option
         {
             continue;
         }
-        let Ok(sig) = serde_json::from_value::<llbc::Signature>(d.signature.clone()) else {
-            continue;
-        };
-        let Some(first) = sig.inputs.first() else {
-            continue;
-        };
-        // Borrowed scalar projections need only the product checker.
-        // Mutable receivers, collection views and generated release
-        // operations must instead pass the external ABI's witnesses.
-        if let llbc::Type::Ref(_, inner, mode) = first.get()
-            && local_record(inner.get())
-        {
-            if matches!(mode, llbc::Mutability::Shared)
-                && sig.inputs.len() == 1
-                && matches!(sig.output.get(), llbc::Type::Scalar(_))
-            {
-                hint = Some(RecordInput::Product);
-                continue;
-            }
-            return Some(RecordInput::External);
-        }
-        if local_record(first.get())
-            && d.body["Structured"]["locals"]["locals"][1]["mutable"] == true
-            && matches!(sig.inputs.as_slice(), [_] | [_, _])
-        {
-            return Some(RecordInput::External);
-        }
-        if sig.inputs.len() == 1
-            && local_record(first.get())
-            && d.body["Structured"]["body"]["statements"]
-                .as_array()
-                .is_some_and(|steps| {
-                    steps
-                        .iter()
-                        .any(|s| s["kind"]["Drop"]["place"]["kind"]["Local"] == 1)
-                })
-        {
-            return Some(RecordInput::External);
-        }
-        if sig.inputs.iter().any(|arg| local_record(arg.get())) {
-            hint = Some(RecordInput::Product);
+        match llbc_emit_js::compilation::record_root(source, d) {
+            Some(RecordInput::External) => return Some(RecordInput::External),
+            Some(RecordInput::Product) => hint = Some(RecordInput::Product),
+            None => {}
         }
     }
     hint

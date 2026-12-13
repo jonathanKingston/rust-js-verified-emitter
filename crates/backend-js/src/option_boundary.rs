@@ -41,7 +41,10 @@ pub(super) fn text_input(
 pub(super) fn scalar(payload: OptionPayload) -> bool {
     matches!(
         payload,
-        OptionPayload::Bool | OptionPayload::I32 | OptionPayload::UInt(UInt::U32)
+        OptionPayload::Bool
+            | OptionPayload::I32
+            | OptionPayload::F64
+            | OptionPayload::UInt(UInt::U32)
     )
 }
 
@@ -50,7 +53,12 @@ fn admits_live_input(f: &ValidatedFunction) -> bool {
     // A returned wrapper must come from a local constructor at that exit.
     // Core checks its scalar payload, block-local uses and unique SSA ids.
     // No copy of a wrapper, store, aggregate or call can export an input.
-    let plain = |ty| matches!(ty, Type::Bool | Type::I32 | Type::UInt(UInt::U32));
+    let plain = |ty| {
+        matches!(
+            ty,
+            Type::Bool | Type::I32 | Type::F64 | Type::UInt(UInt::U32)
+        )
+    };
     let ir = f.ir();
     let fresh = matches!(ir.result, Type::Option(p) if scalar(p));
     (plain(ir.result) || fresh)
@@ -117,6 +125,8 @@ pub(super) fn live_checks(
             let read = || Expr::local(&value);
             let predicate = match payload {
                 OptionPayload::Bool => Expr::typeof_is(read(), Typeof::Boolean),
+                // All binary64 values, including both zeros, infinities and NaN.
+                OptionPayload::F64 => Expr::typeof_is(read(), Typeof::Number),
                 OptionPayload::UInt(UInt::U32) | OptionPayload::I32 => {
                     let signed = payload == OptionPayload::I32;
                     let (min, max) = if signed {
@@ -161,7 +171,7 @@ pub(super) fn validate_live(
         .find(|(p, _)| *p == payload)
         .ok_or(LoweringError::UnsupportedSignature)?;
     let reads = match payload {
-        OptionPayload::Bool => 1,
+        OptionPayload::Bool | OptionPayload::F64 => 1,
         OptionPayload::UInt(UInt::U32) => 3,
         OptionPayload::I32 => 4,
         _ => return Err(LoweringError::UnsupportedSignature),

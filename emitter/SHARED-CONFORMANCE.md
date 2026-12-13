@@ -15,8 +15,11 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The current selections yield 114 of 148 individual interfaces and 13 of 18
-whole modules. These counts measure emission and declaration compatibility.
+The ordinary `llbc-emit-js --shared` selection yields 114 of 148 individual
+interfaces and 13 of 18 whole modules. Across separately authorized profiles
+the same fixtures reach 148 of 148 and 18 of 18. The [reviewed three-argument
+package and fixed language cohorts](../tools/cli_equivalence/inventory/README.md)
+use separate invocations and authority. These counts measure emission and declaration compatibility.
 The standalone live Todo checks use separate external authority and stay out
 of the ordinary root count.
 

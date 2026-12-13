@@ -1,7 +1,7 @@
 //! Each checked public invocation binds just its own JS array. The Core
 //! kernel controls bounds, argument passing and ordering of host effects.
 use super::*;
-use core_ir::word_vectors::{Action, Effect, Element, Entry};
+use core_ir::word_vectors::{Action, Effect, Element, Entry, Init, Row, RowOp};
 use js_tooling::{ArrayLength, SchemaType};
 
 fn schema(element: Element) -> SchemaType {
@@ -11,10 +11,59 @@ fn schema(element: Element) -> SchemaType {
     }
 }
 
+fn record_guard(
+    m: &mut ModuleBuilder,
+    decls: &mut Vec<Stmt>,
+    lengths: &ArrayLength,
+    row: &Row,
+) -> Result<SchemaType, LoweringError> {
+    let (word, check) = SchemaType::live_u32(m)?;
+    decls.push(check);
+    let fields = row
+        .fields
+        .iter()
+        .map(|(name, ty)| {
+            let field = match ty {
+                Element::U32 => word.clone(),
+                Element::Bool => SchemaType::Bool,
+            };
+            (m.admit_schema_field(name.clone()), field)
+        })
+        .collect();
+    let item = SchemaType::Record(js_tooling::RecordSchema::new(fields)?);
+    let (list, guard) = SchemaType::vector_with_length(m, &item, lengths)?;
+    decls.push(guard);
+    Ok(list)
+}
+
+fn argument(root: &Entry, arg: &Symbol) -> Result<Expr, LoweringError> {
+    let Some(row) = root.row() else {
+        return Ok(Expr::local(arg));
+    };
+    let RowOp::Append(init) = &row.operation else {
+        return Err(LoweringError::UnsupportedSignature);
+    };
+    let fields = row
+        .fields
+        .iter()
+        .zip(init)
+        .map(|((name, _), source)| {
+            let value = match source {
+                Init::Argument => Expr::local(arg),
+                Init::Bool(v) => Expr::boolean(*v),
+                Init::U32(v) => Expr::number(u64::from(*v))?,
+            };
+            Ok((name.clone(), value))
+        })
+        .collect::<Result<Vec<_>, BuildError>>()?;
+    Ok(Expr::object(fields)?)
+}
+
 fn observation(
     m: &mut ModuleBuilder,
     receiver: &Symbol,
     lengths: &ArrayLength,
+    selected: Option<&Symbol>,
     kind: Effect,
     root: &Entry,
     name: &Symbol,
@@ -24,7 +73,16 @@ fn observation(
     let mut body = vec![];
     match kind {
         Effect::Length => body.push(Stmt::return_(lengths.read(receiver))),
+        Effect::SelectLength => {
+            let slot = selected.ok_or(LoweringError::UnsupportedSignature)?;
+            let index = m.numeric_index("outer")?;
+            body.push(Stmt::checked_index(&index, Expr::local(&arg), u32::MAX));
+            body.push(Stmt::assign(slot, Expr::indexed_read(receiver, &index)));
+            body.push(Stmt::return_(lengths.read(slot)));
+            params.push(arg);
+        }
         Effect::Read | Effect::Remove => {
+            let receiver = selected.unwrap_or(receiver);
             // Core has compared the widened index to the full live length.
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
@@ -39,6 +97,16 @@ fn observation(
             } else {
                 Expr::indexed_read(receiver, &index)
             };
+            let observed = if let Some(row) = root.row() {
+                let RowOp::Field(i) = row.operation else {
+                    return Err(LoweringError::UnsupportedSignature);
+                };
+                let captured = m.symbol("row")?;
+                body.push(Stmt::constant(&captured, observed));
+                Expr::schema_field_read(&captured, &m.admit_schema_field(row.fields[i].0.clone()))
+            } else {
+                observed
+            };
             body.push(Stmt::constant(&item, observed));
             body.push(Stmt::check_rust_value(
                 schema(root.element()).predicate(&item),
@@ -49,7 +117,7 @@ fn observation(
         Effect::Push => {
             body.push(Stmt::expression(Expr::array_push_one(
                 receiver,
-                Expr::local(&arg),
+                argument(root, &arg)?,
             )));
             body.push(Stmt::return_(Expr::unit()));
             params.push(arg);
@@ -59,12 +127,15 @@ fn observation(
 }
 
 pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
+    section(ModuleBuilder::new(), roots)?.finish()
+}
+
+pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, LoweringError> {
     let profile = roots
         .first()
         .ok_or(LoweringError::UnsupportedSignature)?
         .core()
         .profile();
-    let mut m = ModuleBuilder::new();
     let (lengths, length_guard) = match profile {
         core_ir::PointerWidth::Bits32 => ArrayLength::checked32(&mut m)?,
         core_ir::PointerWidth::Bits64 => ArrayLength::checked(&mut m)?,
@@ -72,7 +143,9 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
     let mut lists = BTreeMap::new();
     let mut decls = vec![length_guard];
     for root in roots {
-        if let std::collections::btree_map::Entry::Vacant(slot) = lists.entry(root.element()) {
+        if root.row().is_none()
+            && let std::collections::btree_map::Entry::Vacant(slot) = lists.entry(root.element())
+        {
             let (list, guard) =
                 SchemaType::vector_with_length(&mut m, &schema(root.element()), &lengths)?;
             slot.insert(list);
@@ -86,7 +159,16 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         if unit.profile() != profile
             || matches!(
                 root.action(),
-                Action::Read(u32::MAX) | Action::Remove(u32::MAX)
+                Action::Read(u32::MAX)
+                    | Action::Remove(u32::MAX)
+                    | Action::Nested {
+                        outer: u32::MAX,
+                        ..
+                    }
+                    | Action::Nested {
+                        inner: u32::MAX,
+                        ..
+                    }
             )
         {
             return Err(LoweringError::UnsupportedSignature);
@@ -95,9 +177,18 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         let receiver = m.symbol("receiver")?;
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
-        let mut body = vec![Stmt::check_rust_value(
-            lists[&root.element()].predicate(&receiver),
-        )];
+        let nested = matches!(root.action(), Action::Nested { .. });
+        let valid = if nested {
+            let (outer, guard) =
+                SchemaType::vector_with_length(&mut m, &lists[&root.element()], &lengths)?;
+            decls.push(guard);
+            outer.predicate(&receiver)
+        } else if let Some(row) = root.row() {
+            record_guard(&mut m, &mut decls, &lengths, row)?.predicate(&receiver)
+        } else {
+            lists[&root.element()].predicate(&receiver)
+        };
+        let mut body = vec![Stmt::check_rust_value(valid)];
         if matches!(
             root.action(),
             Action::PushOwned | Action::PushBorrowed | Action::ReadArgument
@@ -113,6 +204,15 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
             args.push(Expr::local(&value));
             params.push(value);
         }
+        // Keep the capture local to this invocation, including during
+        // reentrant calls from getters at either level.
+        let selected = if nested {
+            let slot = m.symbol("selected")?;
+            body.push(Stmt::mutable(&slot, Expr::unit()));
+            Some(slot)
+        } else {
+            None
+        };
         let mut targets = host_imports::Targets {
             entries: BTreeMap::new(),
             wire: false,
@@ -121,7 +221,15 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         };
         for (i, &effect) in root.effects().iter().enumerate() {
             let op = m.symbol("observe")?;
-            body.push(observation(&mut m, &receiver, &lengths, effect, root, &op)?);
+            body.push(observation(
+                &mut m,
+                &receiver,
+                &lengths,
+                selected.as_ref(),
+                effect,
+                root,
+                &op,
+            )?);
             targets
                 .entries
                 .insert(i, host_imports::Target::WordVector(op, effect));
@@ -137,5 +245,9 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         decls.push(Stmt::function(&entry, params, body));
         exports.push((unit.exports()[0].name.clone(), entry));
     }
-    Ok(m.finish(vec![Stmt::function_group(decls)], exports)?)
+    Ok(Section {
+        builder: m,
+        body: vec![Stmt::function_group(decls)],
+        exports,
+    })
 }

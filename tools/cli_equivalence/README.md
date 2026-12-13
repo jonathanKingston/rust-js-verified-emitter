@@ -327,14 +327,23 @@ metadata, heap behavior and target generation remain separate obligations.
 ## Scalar Option arguments and results
 
 For an unhosted program with `owned_collections` and a public
-`Option<u32>`, `Option<i32>` or `Option<bool>`, the package uses the
+`Option<u32>`, `Option<i32>`, `Option<bool>` or `Option<f64>`, the package uses the
 checked Option boundary. Each public wrapper is `null` or an object with
 an own `value` property. On typed inputs the boundary preserves the reference
-validation reads (three for a u32, four for an i32, one for a bool).
+validation reads (three for a u32, four for an i32, one for a bool or f64).
 An ignored payload adds no reads. Each binding observes the live object
 again, after the preceding argument checks and operations. A second match
 or two aliases can therefore see a new value. Each successful owned Some
 result uses a fresh wrapper.
+
+The [floating-point comparison](scalar_options/float.mjs) treats both zeros,
+subnormal numbers, infinities and NaNs as present numeric values. Absence
+uses null. Core retains the original binary64 bits. JavaScript tests check
+the sign of zero and NaN classification without requiring bitwise NaN
+payload preservation. The checked Option path validates the primitive
+Copy implementation and trait arguments on both the float payload
+projection and later float copies. A getter returning text after
+successful validation is rejected even if the reference returns that text.
 
 Functions with live Option arguments can use scalar operations and return
 a freshly constructed scalar Option. Each returning block must define its
@@ -470,7 +479,10 @@ their existing authority rules.
 The three-argument standalone entry accepts named records containing u32,
 bool and other admitted products under `owned_collections`. A single
 shared record reference may supply a scalar result when its declaration
-and body have the matching late-bound region. Mutable operations and
+and body have the matching late-bound region. It can be followed by
+u32 and bool parameters. All public argument guards run in source order
+before a private field read. A failing scalar guard retains the effects
+of checking the record and prevents the body from reading it again. Mutable operations and
 allocation-only release remain under separate source checks.
 
 The guard checks own fields in source order. It permits unrelated keys
@@ -523,11 +535,15 @@ does not establish correct lowering, allocation behavior or JavaScript output.
 ## Live scalar field updates
 
 The unhosted standalone command accepts straight-line writes to a nominal
-record of u32 fields with at most one additional u32 parameter. It checks
-the receiver, Copy witnesses, local lifetimes, field types, order and
-checked addition. Returning a word requires a fresh field load after a
-write. The guarded load belongs to exactly one instruction in a public
-update. It cannot recast a value from the opaque observation interface.
+record with u32 and bool fields and at most one additional u32 or bool
+parameter. It checks the receiver, Copy witnesses, local lifetimes, field
+types and order. Supported expressions include boolean negation, checked
+addition and the inherent u32 wrapping_add method. The method must satisfy
+the shared integer method witness and its cleanup must discard only the
+remaining input slots in reverse order before resuming unwind. Returning
+a scalar requires a fresh field load after a write. The guarded load belongs
+to exactly one instruction in a public update. It cannot recast a value
+from the opaque observation interface.
 
 The reference mutates the caller's object even for a record taken by value.
 This is a JavaScript compatibility decision. The [comparison](word_fields.mjs)
@@ -537,6 +553,33 @@ overflow are observable. An invalid late u32 observation receives a stricter
 refusal. The LiveWordFields Lean model assumes the source schedule and
 checks the order of state and errors. It does not certify the LLBC loader
 or generated JavaScript.
+
+The [mixed-field replay](scalar_fields.mjs) compares both packaged
+commands with the same legacy and [native](scalar_fields.rs) inputs. A
+setter may commit a different boolean, or commit and then throw. Both
+effects are observable. A getter that changes from a valid boolean to a
+number after the entry guard receives a stricter TypeError in the shared
+package. The [state model](../../proof/LiveScalarFields.lean) covers
+negation, wrapping at the upper bound and abrupt completion. The replay
+checks that stale reads and incorrect arithmetic fail in the intended
+theorems. Source witness validation and Oxc output are tested separately.
+
+### Copying one field from a shared record
+
+A second record parameter is permitted for a single scalar copy from
+a shared reference into a mutable reference of the same nominal type.
+The source checker requires distinct late-bound regions, exact body
+scopes and a matching Copy witness. The Core validator permits one
+checked load from the second argument, one store of that result to the
+first and a unit return. Both arguments have the same public guard.
+
+The [comparison](scalar_fields.mjs) runs alias cases only at the JavaScript
+boundary. It checks both argument guards even for the same object, a fresh
+source getter and the target setter, including exceptions before and
+after the write. A malformed late getter stops before the write in the
+shared implementation. The original emitter can copy the invalid value.
+The Lean model quantifies over independent identities and includes their
+equal case. It assumes both entry checks have succeeded.
 
 ## Remaining decisions for integration
 
@@ -691,3 +734,86 @@ classifier. The proof stays in a private evidence directory. The
 current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
+
+### Unit results and trailing scalar arguments
+
+The [live Result boundary](../../crates/core-ir/src/result_inputs.rs)
+accepts a receiver followed by Boolean or u32 arguments. The checked
+match must forward the original arguments on both edges in order.
+[Oxc](../../crates/backend-js/src/payloads/result_inputs.rs) checks
+the receiver and then the other arguments before rechecking the tag.
+An ignored unit pattern has no body read.
+
+A selected unit arm has one own property whose value is `undefined`.
+The diagnostic JSON observer uses `null` under that same key because
+JSON has no undefined value. The plain output ABI can encode a unit
+error. The owned scalar policy admits a unit success and rejects a
+unit error. The [two-width comparison](unit_results.mjs) extracts these
+policies separately. The reference can reject a module because of
+an unselected sibling, so agreement for selected roots does not establish
+agreement on every mixed module.
+
+The [Lean model](../../proof/LiveResultInputs.lean) checks slot presence,
+guard order and argument forwarding. A changed success slot must break
+the presence theorem. Interpreter and JavaScript controls separately
+check same-typed argument swaps, field observations, exceptions, native
+results and declarations.
+
+### Optional records in the standalone and reviewed commands
+
+An explicit unhosted `owned_collections` request can expose a flat nominal
+record with u32 and bool fields as `null | { value: Record }`. LLBC checks
+the original Option and source identities and the primitive Copy evidence.
+The [Core checker](../../crates/core-ir/src/record_options.rs) admits two
+schedules. A consuming match returns one projected field or a constant.
+A constructor takes only scalar inputs and builds private records before
+the wrapper allocates a new public object. The default module boundary
+continues to refuse optional records.
+
+The [comparison](record_options/check.mjs) checks the full validation
+order including own-property probes. A getter can change the row before
+the final binding. Only the requested field is read from that binding.
+A late value of the wrong type is rejected even if the reference returns
+it. The [Lean model](../../proof/OptionalRecordBoundary.lean) covers the
+state after validation, projection failures, a typed final check and
+freshness of the two allocations. The exact LLBC extraction, schema
+predicate and emitted Oxc bytes remain outside this model.
+
+### Vector rows in the standalone and reviewed commands
+
+For flat, public, destructor-free records of u32 and bool fields the
+[vector boundary](../../crates/core-ir/src/word_vectors.rs) admits two
+additional operations. An owned vector may be indexed by a literal
+followed by one field projection. A borrowed mutable vector can append
+a new record initialized from one scalar argument and typed literals.
+These require the explicit unhosted owned collection policy. LLBC
+checks the exact receiver, nominal layout, Copy, Index or push evidence,
+live ranges and cleanup paths. The checked scalar kernel orders the
+full-width bounds check and the scoped host operations. The JavaScript
+host reads the selected row once or passes a new object to the caller's
+push method. A late malformed field can be rejected more strictly than
+in the reference.
+
+The [comparison](record_vectors/check.mjs) checks proxy histories,
+including failure after an append takes effect. The [Lean model](../../proof/LiveRecordVectors.lean)
+covers read order, failure state and construction from typed fields.
+The LLBC matcher, Oxc printing and JavaScript host bridge are tested
+separately and remain outside the model.
+
+### Nested vector indexing
+
+For a two-level owned vector of u32 or bool, the standalone and reviewed
+commands accept two consecutive literal indices under the same opt-in
+collection policy. Charon must supply both standard Index witnesses,
+the exact shared reborrow, a primitive Copy, and matching outer cleanup
+on success and both unwind paths. The scalar Core kernel reads the
+outer length after validation. Only a successful bounds check authorizes
+capturing one inner receiver and reading its length. The second check
+then guards the scalar read on that same receiver. The capture is local
+to each invocation, so a getter can call back into the same function.
+
+The [model](../../proof/NestedVectorRead.lean) relates this effect order
+to two checked indices. The [comparison](nested_vectors/check.mjs) covers
+shrinking lengths, reentry, throwing getters, malformed witnesses and
+the stricter check on untyped late elements. General nested vector
+storage, mutation and dynamic indices are outside this rule.

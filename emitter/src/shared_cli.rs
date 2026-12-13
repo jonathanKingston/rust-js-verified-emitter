@@ -314,6 +314,9 @@ fn compile(
             .ok_or("explicit external host authority required")?;
         profiles::external_policy(bindings, &policy, hosted)?;
         let manifest = manifest(&source, bindings, public, route, evidence)?;
+        if standalone && let Some(pair) = compilation::emit_mixed(input, manifest.as_bytes())? {
+            return Ok(pair);
+        }
         let (unit, targets) = if standalone {
             compilation::compile_standalone_external(input, manifest.as_bytes())?
         } else {
@@ -324,6 +327,13 @@ fn compile(
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, route, evidence)?;
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
+        && let Some(pair) = compilation::emit_mixed(input, manifest.as_bytes())?
+    {
+        return Ok(pair);
+    }
     if record_input == Some(profiles::RecordInput::Product) {
         let live = compilation::payloads::compile_live_products(input, manifest.as_bytes())?;
         return Ok((live.emit()?, live.declarations()?));
@@ -368,6 +378,9 @@ fn compile(
             return Err("live payloads require an unhosted module".into());
         }
         let live = compilation::payloads::compile_live(input, manifest.as_bytes())?;
+        if bindings.owned_collections {
+            live.check_owned_results()?;
+        }
         return Ok((live.emit()?, live.declarations()?));
     }
     if route == Route::Owned {
@@ -380,6 +393,9 @@ fn compile(
             return unit_output::emit_indexed(&unit, false).map_err(|e| e.to_string());
         }
         let owned = compilation::payloads::compile(input, manifest.as_bytes())?;
+        if bindings.owned_collections {
+            owned.check_owned_results()?;
+        }
         return Ok((owned.emit()?, owned.declarations()?));
     }
     let (unit, mappings) = if hosted {
@@ -416,6 +432,25 @@ fn compile(
     if bindings.checked_add_only {
         profiles::add_only(&unit)?;
     }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
+        && unit.exports().iter().any(|e| {
+            let ir = unit.functions()[e.function.0].ir();
+            ir.parameters
+                .iter()
+                .chain([&ir.result])
+                .any(|t| matches!(t, Type::OptionalRecord(_)))
+        })
+    {
+        compilation::record_options::check(&source, manifest.as_bytes())?;
+        let checked = core_ir::record_options::Checked::new(&unit)?;
+        let module = backend_js::record_options::lower(&checked).map_err(|e| e.to_string())?;
+        return Ok((
+            module.source().to_owned(),
+            llbc_emit_js::declarations::record_options(&checked)?,
+        ));
+    }
     // Keep the opt-in surface inside the existing declaration intersection.
     let live_options =
         route == Route::Extended && unit.boundary() == core_ir::Boundary::CheckedRustOptions;
@@ -429,6 +464,7 @@ fn compile(
                         core_ir::OptionPayload::UInt(UInt::U32)
                             | core_ir::OptionPayload::Bool
                             | core_ir::OptionPayload::I32
+                            | core_ir::OptionPayload::F64
                     )
                 ))
     };

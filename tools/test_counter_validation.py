@@ -144,6 +144,25 @@ KERNEL_REJECTION = re.compile(
     r"|\(kernel\) application type mismatch.*?decide \(Computes program", re.S)
 
 
+def run_mutations(build, mutations, check):
+    # The Core counter batch repeatedly stopped with exit 143 while three
+    # independent Lean processes could evaluate certificates at once. Avoid
+    # overlapping those checks. Keep all driver, kernel and timeout settings.
+    workers = 1 if build in ("core", "shared-llbc", "scanner") else 3
+
+    def run(item):
+        label, files = item
+        if build == "core":
+            print(f"core mutation {label}: start", flush=True)
+        outcome = check(label, files)
+        if build == "core":
+            print(f"core mutation {label}: rejected by {outcome}", flush=True)
+        return outcome
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return dict(zip(mutations, pool.map(run, mutations.items()), strict=True))
+
+
 def main():
     build, dist, driver = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     config = BUILDS[build]
@@ -181,6 +200,8 @@ def main():
         if label == "stale-bytes":
             # A trailing newline leaves parsing and both computed trees unchanged.
             (root / "dist" / entry).write_text(files[entry] + "\n")
+        if build == "core":
+            print(f"core mutation {label}: checking certificate", flush=True)
         result = subprocess.run(["lean", *flags, "-DwarningAsError=true", f"--root={certificate.parent}", certificate],
                                 capture_output=True, text=True, timeout=600)
         if label == "stale-bytes":
@@ -197,11 +218,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        # Larger modules cause higher peak memory during kernel evaluation, and
-        # each scanner check loads the Aeneas model and Mathlib.
-        serial = build in ("shared-llbc", "scanner")
-        with ThreadPoolExecutor(max_workers=1 if serial else 3) as pool:
-            outcomes = dict(zip(mutations, pool.map(lambda item: check(folder, *item), mutations.items())))
+        outcomes = run_mutations(build, mutations, lambda label, files: check(folder, label, files))
     if build == "shared-llbc":
         parser_cases = {"hole", "effectful-void", "reserved-key", "trailing", "duplicate"}
         for label, how in outcomes.items():

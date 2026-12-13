@@ -26,8 +26,13 @@ extract() {
 extract values host
 extract values wasm32 --target=wasm32-unknown-unknown
 extract escape escape
+mkdir "$out/float"
+extract float float/float-host
+extract float float/float-wasm32 --target=wasm32-unknown-unknown
+rustc --edition=2024 -C overflow-checks=on --cfg native_oracle "$here/float.rs" -o "$out/float/float-native"
 rustc --edition=2024 -C overflow-checks=on "$here/native.rs" -o "$out/native"
 cp "$work/inputs/scalar.mjs" "$out/scalar.mjs"
 cargo build --offline --locked -j 1 --target-dir "$target" --manifest-path emitter/Cargo.toml --bin scalar-unit-check
 node "$here/proof_controls.mjs" "$out"
 node "$here/check.mjs" "$work" "$build" "$target/debug/scalar-unit-check" "$out"
+node "$here/float.mjs" "$work" "$build" "$target/debug/scalar-unit-check" "$out/float"

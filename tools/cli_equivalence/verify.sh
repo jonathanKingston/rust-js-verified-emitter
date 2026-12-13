@@ -20,6 +20,7 @@ node tools/cli_equivalence/check.mjs "$work" "$work/build" "$work/build/package"
 bash tools/cli_equivalence/callbacks/run.sh "$bundle" "$target" "$work/callbacks" "$work" "$work/build"
 node tools/cli_equivalence/callbacks/join.mjs "$work/equivalence" "$work/callbacks/audit"
 bash tools/cli_equivalence/scalar_options/run.sh "$bundle" "$target" "$work" "$work/build" "$work/scalar-options"
+bash tools/cli_equivalence/aggregate.sh record_options "$bundle" "$work" "$work/build" "$work/record-options"
 bash tools/cli_equivalence/owned_outputs/run.sh "$bundle" "$work" "$work/build" "$work/owned-outputs"
 node tools/cli_equivalence/plain_values.mjs "$bundle" "$work" "$work/build" "$work/plain-values"
 bash tools/cli_equivalence/indexed/run.sh "$bundle" "$work" "$work/build" "$work/indexed"
@@ -30,6 +31,11 @@ node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" 
 node tools/cli_equivalence/standalone.mjs "$work" "$work/build" "$work/equivalence" "$work/plain-values" \
     "$work/owned-outputs" "$work/indexed" "$work/scalar-dispatch" "$work/consumed-records" "$work/standalone"
 node tools/cli_equivalence/reviewed.mjs "$work" "$work/build" "$work/equivalence" "$work/standalone" "$work/reviewed"
+node tools/cli_equivalence/inventory/check.mjs "$bundle" "$work" "$work/build" "$work/equivalence" "$work/reviewed" "$work/inventory"
+node tools/cli_equivalence/module_link/combinations.mjs "$work/inventory" "$work/inputs/scalar.mjs" "$work/build/package/llbc-emit-js-reviewed"
+node tools/cli_equivalence/inventory/scenarios.mjs "$work/inventory" "$work/inputs/scalar.mjs"
+node tools/cli_equivalence/inventory/runtime.mjs "$work/inventory" "$work/inputs/scalar.mjs"
+bash tools/cli_equivalence/aggregate.sh module_link "$bundle" "$work" "$work/build" "$work/module-link"
 node tools/cli_equivalence/live_products.mjs "$bundle" "$work" "$work/build" "$work/live-products"
 product_case=compilation::payloads::live::product_observations_bind_each_receiver_and_field
 for width in host wasm32; do
@@ -45,6 +51,30 @@ for width in host wasm32; do
         --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
         | tee "$work/result-inputs/$width-core.log"
     grep -Fx "test $result_case ... ok" "$work/result-inputs/$width-core.log"
+done
+node tools/cli_equivalence/unit_results.mjs "$bundle" "$work" "$work/build" "$work/unit-results"
+result_case=compilation::payloads::result_inputs::tests::unit_arms_and_scalar_edges
+for width in host wasm32; do
+    LLBC_UNIT_RESULTS="$work/unit-results/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
+        | tee "$work/unit-results/$width-core.log"
+    grep -Fx "test $result_case ... ok" "$work/unit-results/$width-core.log"
+done
+bash tools/cli_equivalence/aggregate.sh nested_vectors "$bundle" "$work" "$work/build" "$work/nested-vectors"
+vector_case=compilation::word_vectors::tests::nested_receiver
+for width in host wasm32; do
+    LLBC_NESTED_VECTORS="$work/nested-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/nested-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/nested-vectors/$width-core.log"
+done
+bash tools/cli_equivalence/aggregate.sh record_vectors "$bundle" "$work" "$work/build" "$work/record-vectors"
+vector_case=compilation::word_vectors::tests::checked_row_effects
+for width in host wasm32; do
+    LLBC_RECORD_VECTORS="$work/record-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/record-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/record-vectors/$width-core.log"
 done
 node tools/cli_equivalence/word_vectors.mjs "$bundle" "$work" "$work/build" "$work/word-vectors"
 vector_case=compilation::word_vectors::tests::live_vector_operations
@@ -79,6 +109,7 @@ for width in host wasm32; do
     grep -Fx "test $vector_case ... ok" "$work/word-removal/$width-core.log"
 done
 node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
+node tools/cli_equivalence/scalar_fields.mjs "$bundle" "$work" "$work/build" "$work/scalar-fields"
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
 for width in host wasm32; do

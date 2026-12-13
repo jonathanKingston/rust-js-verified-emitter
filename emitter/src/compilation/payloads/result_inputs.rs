@@ -3,7 +3,7 @@
 use super::*;
 use c::{ResultArm, result_inputs::Entry};
 
-pub struct Inputs(Vec<Entry>);
+pub struct Inputs(pub(in crate::compilation) Vec<Entry>);
 
 pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
     let manifest = checked_manifest(spec)?;
@@ -57,7 +57,12 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         if !backend_js::is_binding_name(&e.name) || !names.insert(e.name.clone()) {
             return Err("invalid Result input export".into());
         }
-        entries.push(Entry::new(e.name, f.clone(), profile)?);
+        let entry = Entry::new(e.name, f.clone(), profile)?;
+        // This receiver is only used by the owned-collection policy.
+        if entry.layout().payload(ResultArm::Err) == Type::Unit {
+            return Err("owned scalar Result does not admit a unit error".into());
+        }
+        entries.push(entry);
     }
     if entries.is_empty() {
         return Err("missing Result input export".into());
@@ -67,26 +72,38 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
 
 impl Inputs {
     pub fn emit(&self) -> Result<(String, String)> {
+        let module =
+            backend_js::payloads::result_inputs::lower(&self.0).map_err(|e| e.to_string())?;
+        Ok((module.source().to_owned(), self.declarations()?))
+    }
+
+    pub(in crate::compilation) fn declarations(&self) -> Result<String> {
         fn text(ty: Type) -> Result<&'static str> {
             match ty {
                 WORD => Ok("number"),
                 Type::Bool => Ok("boolean"),
+                Type::Unit => Ok("undefined"),
                 _ => Err("invalid scalar Result declaration".into()),
             }
         }
-        let module =
-            backend_js::payloads::result_inputs::lower(&self.0).map_err(|e| e.to_string())?;
         let mut declarations = String::new();
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
             let ok = text(entry.layout().payload(ResultArm::Ok))?;
             let err = text(entry.layout().payload(ResultArm::Err))?;
             let result = text(entry.owned().ir().result)?;
-            declarations.push_str(&format!(
-                "export function {name}(v: {{ ok: {ok} }} | {{ err: {err} }}): {result};\n"
-            ));
+            let mut args = format!("v: {{ ok: {ok} }} | {{ err: {err} }}");
+            for (i, ty) in entry.core().functions()[0]
+                .ir()
+                .parameters
+                .iter()
+                .enumerate()
+            {
+                args.push_str(&format!(", p{i}: {}", text(*ty)?));
+            }
+            declarations.push_str(&format!("export function {name}({args}): {result};\n"));
         }
-        Ok((module.source().to_owned(), declarations))
+        Ok(declarations)
     }
 }
 
@@ -203,6 +220,129 @@ mod tests {
             };
             std::mem::swap(ok, err);
             assert!(Entry::new("changed".into(), forged, core.profile()).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the extracted unit and scalar Result fixtures"]
+    fn unit_arms_and_scalar_edges() {
+        let source = std::fs::read(std::env::var_os("LLBC_UNIT_RESULTS").unwrap()).unwrap();
+        let manifest = |names: &[&str]| {
+            let exports = names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| json!({"name":n,"function":i}))
+                .collect::<Vec<_>>();
+            serde_json::to_vec(
+                &json!({"roots":names,"exports":exports,"boundary":"checked_rust_scalars"}),
+            )
+            .unwrap()
+        };
+        let roots = manifest(&["check", "recover", "flag", "select"]);
+        let live = compile(&source, &roots).unwrap().unwrap();
+        assert_eq!(live.emit().unwrap(), live.emit().unwrap());
+        let cases = [
+            (vec![], Value::Unit, word(8), word(1), word(8)),
+            (
+                vec![Value::Bool(false)],
+                Value::Unit,
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(true),
+            ),
+            (
+                vec![word(6)],
+                word(7),
+                Value::Bool(false),
+                word(13),
+                word(6),
+            ),
+            (
+                vec![word(2), word(5)],
+                Value::Unit,
+                Value::Bool(true),
+                word(2),
+                word(5),
+            ),
+        ];
+        for (entry, (args, yes, no, left, right)) in live.0.iter().zip(cases) {
+            let core = entry.core();
+            for (arm, payload, expected) in
+                [(ResultArm::Ok, yes, left), (ResultArm::Err, no, right)]
+            {
+                let mut params = vec![Value::Result {
+                    layout: entry.layout(),
+                    arm,
+                    payload: payload.clone().into(),
+                }];
+                params.extend(args.clone());
+                assert_eq!(entry.owned().execute(&params), Ok(expected.clone()));
+                let mut script = Script {
+                    ok: arm == ResultArm::Ok,
+                    payload,
+                    reads: vec![],
+                    stop: None,
+                };
+                assert_eq!(
+                    core.execute_with_host(
+                        FunctionId(0),
+                        &args,
+                        128,
+                        &mut core.record_storage(),
+                        &mut script
+                    ),
+                    Ok(expected)
+                );
+                if entry.layout().payload(arm) == Type::Unit {
+                    assert_eq!(script.reads, ["live_result_is_ok"]);
+                }
+            }
+        }
+        // A permutation is well typed here, but not the original forwarding.
+        for success in [true, false] {
+            let mut swapped = live.0[3].owned().ir().clone();
+            let c::Terminator::MatchResult { ok, err, .. } = &mut swapped.blocks[0].terminator
+            else {
+                panic!()
+            };
+            let edge = if success { ok } else { err };
+            edge.arguments.swap(1, 2);
+            let profile = live.0[3].core().profile();
+            swapped.clone().validate(profile).unwrap();
+            assert!(Entry::new("swapped".into(), swapped, profile).is_err());
+        }
+        let output =
+            super::super::compile(&source, &manifest(&["make", "invert", "mark"])).unwrap();
+        for b in [true, false] {
+            let args = [json!(b)];
+            for (name, expected) in [
+                (
+                    "make",
+                    if b {
+                        json!({"ok":null})
+                    } else {
+                        json!({"err":3})
+                    },
+                ),
+                (
+                    "invert",
+                    if b {
+                        json!({"err":null})
+                    } else {
+                        json!({"ok":false})
+                    },
+                ),
+                (
+                    "mark",
+                    if b {
+                        json!({"ok":null})
+                    } else {
+                        json!({"err":null})
+                    },
+                ),
+            ] {
+                assert_eq!(output.observe(name, &args).unwrap(), Some(expected));
+            }
         }
     }
 }

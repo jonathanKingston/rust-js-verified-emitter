@@ -7,8 +7,13 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 
 pub mod aeneas_live;
+mod mixed;
+pub use mixed::emit_mixed;
 pub mod named_callbacks;
 pub mod payloads;
+mod record_input;
+pub use record_input::{RecordInput, record_root};
+pub mod record_options;
 mod returned_text;
 mod string_arguments;
 pub mod word_vectors;
@@ -90,6 +95,7 @@ pub fn scalar_option_signature(source: &llbc::Source, decl: &llbc::Declaration) 
         };
         match payload.get() {
             Type::Scalar(Scalar::Bool) => true,
+            Type::Scalar(Scalar::Float(w)) => w == "F64",
             Type::Scalar(Scalar::Integer(IntegerType::Signed(w))) => w == "I32",
             other => other.unsigned("U32"),
         }

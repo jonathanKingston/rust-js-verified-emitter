@@ -95,6 +95,7 @@ pub enum Binary {
 #[derive(Debug, Clone, Copy)]
 pub enum Typeof {
     Boolean,
+    Number,
     Object,
     BigInt,
     String,
@@ -104,6 +105,7 @@ impl Typeof {
     fn spelling(self) -> &'static str {
         match self {
             Self::Boolean => "boolean",
+            Self::Number => "number",
             Self::Object => "object",
             Self::BigInt => "bigint",
             Self::String => "string",

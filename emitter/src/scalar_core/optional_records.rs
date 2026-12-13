@@ -38,6 +38,9 @@ impl RecordContext<'_> {
             return Ok(None);
         }
         let ty = self.ty(payload.get())?;
+        if ty == c::Type::F64 && !self.checked_options {
+            return Err("unsupported Option payload type".into());
+        }
         c::OptionPayload::of(ty)
             .filter(|payload| *payload != c::OptionPayload::Str)
             .map(Some)
@@ -51,6 +54,7 @@ impl RecordContext<'_> {
             Some(
                 c::OptionPayload::Unit
                     | c::OptionPayload::I32
+                    | c::OptionPayload::F64
                     | c::OptionPayload::Bool
                     | c::OptionPayload::UInt(_)
                     | c::OptionPayload::Enum(_)
@@ -309,7 +313,10 @@ impl Lower<'_> {
                 option_type,
                 c::Type::Option(c::OptionPayload::I32 | c::OptionPayload::UInt(c::UInt::U32))
             ) || self.records.checked_options
-                && option_type == c::Type::Option(c::OptionPayload::Bool))
+                && matches!(
+                    option_type,
+                    c::Type::Option(c::OptionPayload::Bool | c::OptionPayload::F64)
+                ))
             && [false, true].into_iter().any(|truth| {
                 observer::boolean_return(&switch.branches[some].statements, truth)
                     .is_some_and(|ends| ends == [option_local])

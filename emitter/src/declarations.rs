@@ -2,6 +2,22 @@
 use core_ir::{Boundary, CompilationUnit, ExternalType, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
+    declarations(unit, false, "$Record")
+}
+
+pub fn record_options(checked: &core_ir::record_options::Checked<'_>) -> Result<String, String> {
+    declarations(checked.unit(), true, "$Record")
+}
+
+pub(crate) fn external_section(unit: &CompilationUnit) -> Result<String, String> {
+    declarations(unit, false, "$External")
+}
+
+fn declarations(
+    unit: &CompilationUnit,
+    record_options: bool,
+    prefix: &str,
+) -> Result<String, String> {
     for export in unit.exports() {
         backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
     }
@@ -11,7 +27,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
         .iter()
         .enumerate()
         .map(|(id, _)| {
-            let mut name = format!("$Record{id}");
+            let mut name = format!("{prefix}{id}");
             while used.contains(&name) {
                 name.push('$');
             }
@@ -19,7 +35,13 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             name
         })
         .collect();
-    let ty = |ty| type_text(ty, &aliases, unit);
+    let ty = |ty| match ty {
+        Type::OptionalRecord(record) if record_options => Ok(format!(
+            "null | {{ value: {} }}",
+            type_text(Type::Record(record), &aliases, unit)?
+        )),
+        _ => type_text(ty, &aliases, unit),
+    };
     let mut output = String::new();
     for (index, layout) in unit.records().iter().enumerate() {
         let fields = layout
@@ -49,6 +71,9 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
                 }
+                if record_options && matches!(t, Type::OptionalRecord(_)) {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
+                }
                 if unit.boundary() == Boundary::CheckedRustOptions
                     && matches!(
                         *t,
@@ -56,6 +81,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                             core_ir::OptionPayload::String
                                 | core_ir::OptionPayload::Bool
                                 | core_ir::OptionPayload::I32
+                                | core_ir::OptionPayload::F64
                                 | core_ir::OptionPayload::UInt(UInt::U32)
                         )
                     )

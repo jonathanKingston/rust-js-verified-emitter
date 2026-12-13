@@ -46,6 +46,14 @@ pub fn pass_group(v: Bounds) -> Bounds {
     v
 }
 
+pub fn offset(v: &Pixel, k: u32) -> u32 {
+    v.x + k
+}
+
+pub fn axis(v: &Pixel, horizontal: bool) -> u32 {
+    if horizontal { v.x } else { v.y }
+}
+
 #[cfg(native_oracle)]
 fn main() {
     fn pixel(x: u32, y: u32) -> Pixel {
@@ -62,7 +70,10 @@ fn main() {
             assert_eq!((group.a.x, group.a.y, group.b.x, group.b.y), (x, y, y, x));
             let out = fresh(pixel(x, y));
             assert_eq!(borrowed(&pixel(x, y)), first(pixel(x, y)));
+            assert_eq!(axis(&pixel(x, y), true), x);
+            assert_eq!(axis(&pixel(x, y), false), y);
             let add = if x.checked_add(y).is_some() {
+                assert_eq!(offset(&pixel(x, 0), y), x + y);
                 let total = sum(pixel(x, y));
                 assert_eq!(across(pixel(x, 0), pixel(0, y)), total);
                 assert_eq!(

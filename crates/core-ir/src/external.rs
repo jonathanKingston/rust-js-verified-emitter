@@ -118,6 +118,18 @@ pub enum ExternalEffect {
         record: RecordId,
         field: usize,
     },
+    /// The corresponding checked boolean observation, with the same
+    /// single-use and live writable receiver requirements as LoadWord.
+    LoadBool {
+        record: RecordId,
+        field: usize,
+    },
+    /// Observe the second, readonly record in a checked scalar field copy.
+    /// The result is checked where it is read, after both argument guards.
+    LoadCopySource {
+        record: RecordId,
+        field: usize,
+    },
     ReadU32Field {
         record: RecordId,
         field: usize,
@@ -384,7 +396,10 @@ impl ExternalAbi {
             return false;
         };
         if !matches!(&b.terminator, crate::Terminator::Return(v) if *v==last.result)
-            || !matches!(f.parameters.as_slice(), [_] | [_, Type::UInt(UInt::U32)])
+            || !matches!(
+                f.parameters.as_slice(),
+                [_] | [_, Type::UInt(UInt::U32) | Type::Bool]
+            )
         {
             return false;
         }
@@ -395,8 +410,10 @@ impl ExternalAbi {
                     capability,
                     arguments,
                 } => match self.effect(*capability) {
-                    Some(ExternalEffect::LoadWord { record: r, .. })
-                        if r == record && arguments.as_slice() == [receiver] => {}
+                    Some(
+                        ExternalEffect::LoadWord { record: r, .. }
+                        | ExternalEffect::LoadBool { record: r, .. },
+                    ) if r == record && arguments.as_slice() == [receiver] => {}
                     Some(ExternalEffect::WriteDataField { record: r, .. })
                         if r == record && matches!(arguments.as_slice(),[a,_] if *a==receiver) =>
                     {
@@ -404,10 +421,11 @@ impl ExternalAbi {
                     }
                     _ => return false,
                 },
-                Operation::Literal(crate::Value::UInt { ty: UInt::U32, .. })
+                Operation::Not(_)
+                | Operation::Literal(crate::Value::UInt { ty: UInt::U32, .. })
                 | Operation::Binary {
                     ty: UInt::U32,
-                    overflow: crate::Overflow::Checked,
+                    overflow: crate::Overflow::Checked | crate::Overflow::Wrapping,
                     op: crate::Arithmetic::Add,
                     ..
                 } => {}
@@ -418,15 +436,53 @@ impl ExternalAbi {
         wrote
             && match last.operation {
                 Operation::Literal(crate::Value::Unit) => f.result == Type::Unit,
-                Operation::HostCall { capability, .. } => {
-                    f.result == word
-                        && matches!(
-                            self.effect(capability),
-                            Some(ExternalEffect::LoadWord { .. })
-                        )
-                }
+                Operation::HostCall { capability, .. } => match self.effect(capability) {
+                    Some(ExternalEffect::LoadWord { .. }) => f.result == word,
+                    Some(ExternalEffect::LoadBool { .. }) => f.result == Type::Bool,
+                    _ => false,
+                },
                 _ => false,
             }
+    }
+
+    // Both JS arguments use the same nominal guard. They may name the
+    // same object. Read only from the second, then write only to the first.
+    fn field_copy(&self, f: &Function) -> bool {
+        let [b] = f.blocks.as_slice() else {
+            return false;
+        };
+        let [
+            (
+                dest,
+                Type::External(ExternalType::Record {
+                    record,
+                    access: RecordAccess::ReadWrite,
+                }),
+            ),
+            (
+                source,
+                Type::External(ExternalType::Record {
+                    record: other,
+                    access: RecordAccess::ReadOnly,
+                }),
+            ),
+        ] = b.parameters.as_slice()
+        else {
+            return false;
+        };
+        let [load, store, unit] = b.instructions.as_slice() else {
+            return false;
+        };
+        record == other
+            && f.result == Type::Unit
+            && matches!(&load.operation,Operation::HostCall{capability,arguments}
+                if arguments.as_slice()==[*source]
+                && matches!(self.effect(*capability),Some(ExternalEffect::LoadCopySource{record:r,..}) if r==*record))
+            && matches!(&store.operation,Operation::HostCall{capability,arguments}
+                if arguments.as_slice()==[*dest,load.result]
+                && matches!(self.effect(*capability),Some(ExternalEffect::WriteDataField{record:r,..}) if r==*record))
+            && matches!(unit.operation, Operation::Literal(crate::Value::Unit))
+            && matches!(b.terminator,crate::Terminator::Return(v) if v==unit.result)
     }
 
     pub fn effect(&self, id: HostCapabilityId) -> Option<ExternalEffect> {
@@ -537,9 +593,13 @@ impl ExternalAbi {
                 (RecordAccess::ReadWrite, Type::UInt(UInt::U32)) => self.word_update(function),
                 (RecordAccess::ReadWrite, Type::Unit) => {
                     scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
+                        || (scalars == [Type::Bool] && self.word_update(function))
+                        || (matches!(scalars,[Type::External(ExternalType::Record{record:r,access:RecordAccess::ReadOnly})] if r==record)
+                            && self.field_copy(function))
                 }
                 (RecordAccess::ReadWrite, Type::Bool) if scalars == [Type::UInt(UInt::U32)] => {
                     forwards_indexed_update(function, functions, exports)
+                        || self.word_update(function)
                 }
                 (RecordAccess::ReadWrite, Type::Bool) => matches!(
                     scalars,
@@ -811,8 +871,29 @@ impl ExternalAbi {
                 ExternalEffect::LoadWord {
                     record: parent,
                     field,
+                }
+                | ExternalEffect::LoadBool {
+                    record: parent,
+                    field,
+                }
+                | ExternalEffect::LoadCopySource {
+                    record: parent,
+                    field,
                 } => {
-                    if field_type(parent, field) != Some(Type::UInt(UInt::U32)) {
+                    let from_shared = matches!(entry.effect, ExternalEffect::LoadCopySource { .. });
+                    let expected = if from_shared {
+                        let Some(scalar @ (Type::UInt(UInt::U32) | Type::Bool)) =
+                            field_type(parent, field)
+                        else {
+                            return Err(wrong);
+                        };
+                        scalar
+                    } else if matches!(entry.effect, ExternalEffect::LoadBool { .. }) {
+                        Type::Bool
+                    } else {
+                        Type::UInt(UInt::U32)
+                    };
+                    if field_type(parent, field) != Some(expected) {
                         return Err(wrong);
                     }
                     let mut found = false;
@@ -820,7 +901,12 @@ impl ExternalAbi {
                         for step in f.blocks.iter().flat_map(|b| &b.instructions) {
                             if matches!(step.operation, Operation::HostCall{capability,..} if capability==entry.id)
                             {
-                                if found || !roots.contains(&index) || !self.word_update(f) {
+                                let valid = if from_shared {
+                                    self.field_copy(f)
+                                } else {
+                                    self.word_update(f)
+                                };
+                                if found || !roots.contains(&index) || !valid {
                                     return Err(wrong);
                                 }
                                 found = true;
@@ -830,7 +916,13 @@ impl ExternalAbi {
                     if !found {
                         return Err(wrong);
                     }
-                    (vec![record(parent, writable)], Type::UInt(UInt::U32))
+                    (
+                        vec![record(
+                            parent,
+                            if from_shared { readonly } else { writable },
+                        )],
+                        expected,
+                    )
                 }
                 ExternalEffect::ReadU32Field {
                     record: parent,

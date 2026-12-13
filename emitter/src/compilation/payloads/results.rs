@@ -46,14 +46,22 @@ impl Context<'_> {
     pub(super) fn result_type(&mut self, a: &l::Adt, depth: usize) -> Result<ResultType> {
         let decl = self.result.ok_or("missing standard Result")?;
         let [ok, err] = l::result_schema::payloads(decl, a)?.ok_or("invalid standard Result")?;
-        let mut side = |t: &l::Type| -> Result<c::ResultPayload> {
+        let mut side = |index: usize, t: &l::Type| -> Result<c::ResultPayload> {
             let mut ty = self.value(t, depth + 1)?;
+            if ty == Type::Unit
+                && !scalar_core::vectors::external_remove::canonical_unit(
+                    self.source,
+                    &a.generics["types"][index],
+                )
+            {
+                return Err("expected canonical unit Result payload".into());
+            }
             if let Type::Result(layout) = ty {
                 ty = Type::Record(self.packed(layout)?.1);
             }
             Ok(c::ResultPayload::Value(slot(ty)?))
         };
-        Ok(ResultType::new(side(ok.get())?, side(err.get())?))
+        Ok(ResultType::new(side(0, ok.get())?, side(1, err.get())?))
     }
 }
 

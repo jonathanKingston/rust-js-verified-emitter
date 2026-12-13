@@ -172,6 +172,25 @@ theorem transfer_alias (check : Step σ ε Unit) (original : α) (next : α → 
   cases h : check s with
   | mk result t => cases result <;> simp [transfer, bindStep, h]
 
+-- The public wrapper guards the receiver first and then each scalar.
+-- The private body cannot run if any later scalar guard fails.
+def guardedReceiver (receiver scalars : Step σ ε Unit) (body : Step σ ε α) :=
+  bindStep receiver fun _ => bindStep scalars fun _ => body
+
+theorem receiver_before_scalar (receiver scalars : Step σ ε Unit)
+    (body : Step σ ε α) (s t u : σ) (e : ε)
+    (checked : receiver s = (.ok (), t)) (bad : scalars t = (.error e, u)) :
+    guardedReceiver receiver scalars body s = (.error e, u) := by
+  simp [guardedReceiver, bindStep, *]
+
+theorem fresh_after_scalars (receiver scalars : Step σ ε Unit)
+    (body : Step σ ε α) (s t u : σ)
+    (checked : receiver s = (.ok (), t)) (passed : scalars t = (.ok (), u)) :
+    guardedReceiver receiver scalars body s = body u := by
+  simp [guardedReceiver, bindStep, *]
+
+#print axioms receiver_before_scalar
+#print axioms fresh_after_scalars
 #print axioms transfer_after_check
 #print axioms transfer_stops
 #print axioms transfer_alias

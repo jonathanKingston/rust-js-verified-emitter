@@ -21,6 +21,7 @@ enum PayloadKind {
     OptionalString,
     Unit,
     I32,
+    F64,
     Bool,
     UInt(UInt),
     Str,
@@ -56,6 +57,7 @@ impl ResultType {
             let (kind, nominal) = match payload {
                 OptionPayload::Unit => (PayloadKind::Unit, 0),
                 OptionPayload::I32 => (PayloadKind::I32, 0),
+                OptionPayload::F64 => (PayloadKind::F64, 0),
                 OptionPayload::Bool => (PayloadKind::Bool, 0),
                 OptionPayload::UInt(width) => (PayloadKind::UInt(width), 0),
                 OptionPayload::Str => (PayloadKind::Str, 0),
@@ -81,6 +83,7 @@ impl ResultType {
         let payload = match self.kinds[side] {
             PayloadKind::Unit => OptionPayload::Unit,
             PayloadKind::I32 => OptionPayload::I32,
+            PayloadKind::F64 => OptionPayload::F64,
             PayloadKind::Bool => OptionPayload::Bool,
             PayloadKind::UInt(width) => OptionPayload::UInt(width),
             PayloadKind::Str => OptionPayload::Str,

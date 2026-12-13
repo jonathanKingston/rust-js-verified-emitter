@@ -145,6 +145,8 @@ jobs:
             target/retirement-*/cli/build/package/package.json
             target/retirement-*/cli/equivalence/report.json
             target/retirement-*/cli/scalar-options/report.json
+            target/retirement-*/cli/scalar-options/float/float-report.json
+            target/retirement-*/cli/record-options/report.json
             target/retirement-*/cli/owned-outputs/report.json
             target/retirement-*/cli/package-proof/report.json
             target/retirement-*/cli/plain-values/report.json
@@ -157,11 +159,15 @@ jobs:
             target/retirement-*/cli/reviewed/report.json
             target/retirement-*/cli/live-products/report.json
             target/retirement-*/cli/result-inputs/report.json
+            target/retirement-*/cli/unit-results/report.json
             target/retirement-*/cli/word-vectors/report.json
+            target/retirement-*/cli/record-vectors/report.json
+            target/retirement-*/cli/nested-vectors/report.json
             target/retirement-*/cli/vector-index/report.json
             target/retirement-*/cli/bool-vectors/report.json
             target/retirement-*/cli/word-removal/report.json
             target/retirement-*/cli/word-fields/report.json
+            target/retirement-*/cli/scalar-fields/report.json
             target/retirement-*/cli/text-arguments/report.json
             target/retirement-*/cli/returned-views/report.json
             target/retirement-*/historical-scanner/proof/generated/ScannerArtifact.lean

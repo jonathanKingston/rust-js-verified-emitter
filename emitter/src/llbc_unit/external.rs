@@ -247,9 +247,10 @@ pub(super) fn signature(
     function: c::FunctionId,
     records: &RecordContext<'_>,
 ) -> Result<CallSignature> {
-    let root = external_core::drain_root_type(root_record(witness, records)?);
+    let record = root_record(witness, records)?;
+    let root = external_core::drain_root_type(record);
     let (parameters, result) = match witness {
-        WritableRoot::Words(plan) => (plan.parameters(root), plan.result),
+        WritableRoot::Words(plan) => (plan.parameters(record), plan.result),
         WritableRoot::Writes(_) => (vec![root, U32, U32], c::Type::Unit),
         WritableRoot::Update(w) => (w.parameters(root), c::Type::Bool),
         WritableRoot::RemoveIf(_) => (vec![root], c::Type::Bool),

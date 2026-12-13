@@ -3,6 +3,22 @@
 use super::*;
 
 impl Unit {
+    /// The production owned-collection ABI special-cases a unit success.
+    /// Its scalar error side must remain an admitted owned value. The
+    /// separate plain Result output ABI can also encode a unit error.
+    pub fn check_owned_results(&self) -> Result<()> {
+        for (id, kind) in &self.sums {
+            if *kind == Sum::Result
+                && self.core.records()[id.0].fields.iter().any(|field| {
+                    field.name == "err" && field.ty == Type::Option(c::OptionPayload::Unit)
+                })
+            {
+                return Err("owned scalar Result does not admit a unit error".into());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn check_boundary(&self, products: bool) -> Result<()> {
         for e in self.core.exports() {
             let ir = self.core.functions()[e.function.0].ir();
@@ -25,26 +41,30 @@ impl Unit {
         Ok(module.source().to_owned())
     }
 
-    fn fields(&self, id: c::RecordId, tag: Option<&str>) -> Result<String> {
+    fn fields(&self, id: c::RecordId, tag: Option<&str>, prefix: &str) -> Result<String> {
         let mut parts = vec![];
         if let Some(name) = tag {
             parts.push(format!("$tag: \"{name}\""));
         }
         for f in &self.core.records()[id.0].fields {
-            parts.push(format!("{}: {}", f.name, self.text(f.ty)?));
+            parts.push(format!("{}: {}", f.name, self.text(f.ty, prefix)?));
         }
         Ok(format!("{{ {} }}", parts.join("; ")))
     }
-    fn text(&self, ty: Type) -> Result<String> {
+    fn text(&self, ty: Type, prefix: &str) -> Result<String> {
         match ty {
             WORD => Ok("number".into()),
             Type::Bool => Ok("boolean".into()),
-            Type::Record(id) => Ok(format!("$Payload{}", id.0)),
+            Type::Record(id) => Ok(format!("{prefix}{}", id.0)),
             _ => Err("unsupported payload declaration".into()),
         }
     }
 
     pub fn declarations(&self) -> Result<String> {
+        self.named_declarations("$Payload")
+    }
+
+    pub(super) fn named_declarations(&self, prefix: &str) -> Result<String> {
         let mut out = String::new();
         for (i, r) in self.core.records().iter().enumerate() {
             let id = c::RecordId(i);
@@ -56,7 +76,12 @@ impl Unit {
                         let Type::Option(payload) = f.ty else {
                             return Err("invalid Result slot".into());
                         };
-                        Ok(format!("{{ {}: {} }}", f.name, self.text(payload.ty())?))
+                        let field = if payload == c::OptionPayload::Unit {
+                            "undefined".to_owned()
+                        } else {
+                            self.text(payload.ty(), prefix)?
+                        };
+                        Ok(format!("{{ {}: {} }}", f.name, field))
                     })
                     .collect::<Result<Vec<_>>>()?
                     .join(" | "),
@@ -67,16 +92,16 @@ impl Unit {
                         let Type::Option(c::OptionPayload::Record(inner)) = f.ty else {
                             return Err("invalid payload slot".into());
                         };
-                        self.fields(inner, Some(&f.name))
+                        self.fields(inner, Some(&f.name), prefix)
                     })
                     .collect::<Result<Vec<_>>>()?
                     .join(" | "),
-                None => self.fields(id, None)?,
+                None => self.fields(id, None, prefix)?,
             };
-            out.push_str(&format!("type $Payload{i} = {text};\n"));
+            out.push_str(&format!("type {prefix}{i} = {text};\n"));
         }
         for e in self.core.exports() {
-            if !backend_js::is_binding_name(&e.name) || e.name.starts_with("$Payload") {
+            if !backend_js::is_binding_name(&e.name) || e.name.starts_with(prefix) {
                 return Err("unsupported payload export binding".into());
             }
             let ir = self.core.functions()[e.function.0].ir();
@@ -84,13 +109,13 @@ impl Unit {
                 .parameters
                 .iter()
                 .enumerate()
-                .map(|(i, t)| Ok(format!("p{i}: {}", self.text(*t)?)))
+                .map(|(i, t)| Ok(format!("p{i}: {}", self.text(*t, prefix)?)))
                 .collect::<Result<Vec<_>>>()?;
             out.push_str(&format!(
                 "export function {}({}): {};\n",
                 e.name,
                 args.join(", "),
-                self.text(ir.result)?
+                self.text(ir.result, prefix)?
             ));
         }
         Ok(out)
@@ -161,7 +186,13 @@ impl Unit {
                     if selected.next().is_some() {
                         return Err("multiple payload slots".into());
                     }
-                    let mut data = self.encode(v)?;
+                    // Diagnostic JSON has no undefined. The selected key
+                    // distinguishes a unit arm from the absent slot.
+                    let mut data = if *sum == Sum::Result && matches!(v.as_ref(), c::Value::Unit) {
+                        Value::Null
+                    } else {
+                        self.encode(v)?
+                    };
                     match sum {
                         Sum::Tagged => data["$tag"] = json!(f.name),
                         Sum::Result => data = json!({(f.name.clone()):data}),

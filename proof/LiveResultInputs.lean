@@ -55,4 +55,43 @@ theorem stable (input : Except ε α) (ok : α → β) (err : ε → β)
 #print axioms tag_exception
 #print axioms payload_exception
 #print axioms stable
+-- Distinguish a selected unit payload from the absence of an arm.
+def slots (input : Except ε α) : Option α × Option ε :=
+  match input with
+  | .ok x => (some x, none)
+  | .error e => (none, some e)
+
+theorem unit_success : slots (Except.ok () : Except Unit Unit) = (some (), none) := by rfl
+theorem unit_failure : slots (Except.error () : Except Unit Unit) = (none, some ()) := by rfl
+
+-- Observable guards run before dispatch and both edges retain the same
+-- ordered argument tuple. No purity assumption is needed on a guard.
+def checked (receiver : Step σ ε Unit) (args : Step σ ε γ)
+    (tag : Step σ ε Bool) (yes no : γ → Step σ ε α) : Step σ ε α :=
+  bindStep receiver fun _ => bindStep args fun a => choose tag (yes a) (no a)
+
+theorem receiver_first (receiver : Step σ ε Unit) (args : Step σ ε γ)
+    (tag : Step σ ε Bool) (yes no : γ → Step σ ε α) (e : ε) (s t : σ)
+    (stop : receiver s = (.error e, t)) :
+    checked receiver args tag yes no s = (.error e, t) := by
+  simp [checked, bindStep, stop]
+
+theorem args_before_tag (receiver : Step σ ε Unit) (args : Step σ ε γ)
+    (tag : Step σ ε Bool) (yes no : γ → Step σ ε α) (e : ε) (s t u : σ)
+    (guard : receiver s = (.ok (), t)) (stop : args t = (.error e, u)) :
+    checked receiver args tag yes no s = (.error e, u) := by
+  simp [checked, bindStep, guard, stop]
+
+theorem retained_arguments (receiver : Step σ ε Unit) (args : Step σ ε γ)
+    (tag : Step σ ε Bool) (yes no : γ → Step σ ε α) (v : γ) (s t u : σ)
+    (guard : receiver s = (.ok (), t)) (valid : args t = (.ok v, u)) :
+    checked receiver args tag yes no s = choose tag (yes v) (no v) u := by
+  simp [checked, bindStep, guard, valid]
+
+#print axioms unit_success
+#print axioms unit_failure
+#print axioms receiver_first
+#print axioms args_before_tag
+#print axioms retained_arguments
+
 end LiveResultInputs

@@ -1,0 +1,55 @@
+{"name":"words_count","rust":"pub fn count(v:Vec<u32>)->u32 { v.len() as u32 }\n","cases":[["owned"],["bare"]]}
+{"name":"words_nref","rust":"pub fn nref(v:&Vec<u32>)->u32 { v.len() as u32 }\n","cases":[["owned"],["bare"]]}
+{"name":"words_size","rust":"pub fn size(v:&mut Vec<u32>)->u32 { v.len() as u32 }\n","cases":[["owned"],["bare"]]}
+{"name":"words_lookup","rust":"pub fn lookup(v:Vec<u32>,i:u32)->u32{ v[i as usize] }\n","cases":[["owned"],["bare"]]}
+{"name":"words_at","rust":"pub fn at(v:&Vec<u32>,i:u32)->u32{ v[i as usize] }\n","cases":[["owned"],["bare"]]}
+{"name":"words_shared","rust":"pub fn shared(v:&Vec<u32>)->u32 { v[0] }\n","cases":[["owned"],["bare"]]}
+{"name":"words_drop_item","rust":"pub fn drop_item(v:&mut Vec<u32>)->u32 { v.remove(0) }\n","cases":[["owned"],["bare"]]}
+{"name":"words_update","rust":"pub fn update(v:&mut Vec<u32>,i:u32,x:u32){ v[i as usize]=x }\n","cases":[["owned"],["bare"]]}
+{"name":"words_update_first","rust":"pub fn update_first(v:&mut Vec<u32>,x:u32){v[0]=x}\n","cases":[["owned"],["bare"]]}
+{"name":"words_reset","rust":"pub fn reset(v:&mut Vec<u32>){v.clear()}\n","cases":[["owned"],["bare"]]}
+{"name":"words_transfer","rust":"pub fn transfer(v:Vec<u32>)->Vec<u32> { v }\n","cases":[["owned"],["bare"]]}
+{"name":"words_put","rust":"pub fn put(v:&mut Vec<bool>,n:bool){ v.push(n) }\n","cases":[["owned"],["bare"]]}
+{"name":"words_bit","rust":"pub fn bit(v:Vec<bool>)->bool { v[0] }\n","cases":[["owned"],["bare"]]}
+{"name":"words_string","rust":"pub fn string(v:Vec<String>)->u32 { v.len() as u32 }\n","cases":[["owned"],["bare"]]}
+{"name":"words_nested","rust":"pub fn nested(v:Vec<Vec<u32>>)->u32 { v[0][0] }\n","cases":[["owned"],["bare"]]}
+{"name":"words_take","rust":"pub fn take(mut v:Vec<u32>)->u32 { v.remove(0) }\n","cases":[["owned"],["bare"]]}
+{"name":"words_source","rust":"pub fn source(x:u32,y:u32)->Vec<u32> {let mut a=Vec::new();a.push(x);a.push(y);a}\n","cases":[["owned"],["bare"]]}
+{"name":"words_count_up","rust":"pub fn count_up(v:&mut Vec<u32>,x:u32)->u32 { v.push(x); v.len() as u32 }\n","cases":[["owned"],["bare"]]}
+{"name":"text_pass","rust":"pub fn pass(x:&str)->&str{x}\n","cases":[["owned"],["bare"]]}
+{"name":"text_keep","rust":"pub fn keep(x:String)->String{x}\n","cases":[["owned"],["bare"]]}
+{"name":"text_len","rust":"pub fn len(x:String)->u32{x.len() as u32}\n","cases":[["owned"],["bare"]]}
+{"name":"text_copy","rust":"pub fn copy(x:&str)->String{x.to_string()}\n","cases":[["owned"],["bare"]]}
+{"name":"text_is_empty","rust":"pub fn is_empty(x:&str)->bool{x.is_empty()}\n","cases":[["owned"],["bare"]]}
+{"name":"text_change","rust":"pub fn change(x:&str)->String{x.replace(\"old\",\"new\")}\n","cases":[["owned"],["bare"]]}
+{"name":"text_compare","rust":"pub fn compare(x:String,y:&str)->bool{x.as_str()==y}\n","cases":[["owned"],["bare"]]}
+{"name":"text_joined","rust":"pub fn joined(x:&str,y:&str)->String{let mut s=String::new();s.push_str(x);s.push_str(y);s}\n","cases":[["owned"],["bare"]]}
+{"name":"text_norm","rust":"pub fn norm(x:&str)->&str{x.trim()}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_one","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn one(x:Sample,y:Sample)->u32{x.tag+y.tag}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_flip","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn flip(x:&mut Sample){x.active=!x.active}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_by_ref","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn by_ref(x:&Sample,k:u32)->u32{x.tag+k}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_toggle","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn toggle(x:&mut Sample,b:bool)->bool{x.active=b;x.active}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_addr","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn addr(x:&mut Sample,y:&Sample){x.tag=y.tag}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_inc","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn inc(x:&mut Sample){x.tag=x.tag.wrapping_add(1)}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_opt","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn opt(x:Option<Sample>)->u32{match x{Some(a)=>a.tag,None=>3}}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_build","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn build(x:u32,b:bool)->Option<Sample>{if b{Some(Sample{tag:x,active:b})}else{None}}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_tags","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn tags(x:Vec<Sample>)->u32{x[0].tag}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_add","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn add(x:&mut Vec<Sample>,n:u32){x.push(Sample{tag:n,active:false})}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_flag","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn flag(x:Result<u32,bool>,k:u32)->u32{ match x {Ok(n)=>n+k,Err(_)=>k} }\n","cases":[["owned"],["bare"]]}
+{"name":"complex_check","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn check(x:Result<(),u32>)->u32 { match x {Ok(())=>1,Err(n)=>n} }\n","cases":[["owned"],["bare"]]}
+{"name":"complex_either","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn either(x:Option<bool>,y:Option<bool>)->bool{match x{Some(b)=>b,None=>match y{Some(b)=>b,None=>false}}}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_bounce","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn bounce(x:Option<u32>)->Option<u32>{x}\n","cases":[["owned"],["bare"]]}
+{"name":"complex_nest","rust":"pub struct Sample { pub tag:u32, pub active:bool }\npub fn nest(x:Option<Option<u32>>)->u32 {match x {Some(Some(n))=>n,_=>1}}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_oi","rust":"pub fn oi(n:Option<i32>)->i32{match n{Some(x)=>x,None=>-4}}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_of","rust":"pub fn of(n:Option<f64>)->f64{match n{Some(x)=>x,None=>0.5}}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_x","rust":"pub fn x(n:i32)->Option<i32>{n.checked_mul(-7)}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_rem","rust":"pub fn rem(x:f64,y:f64)->f64{x%y}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_abs","rust":"pub fn abs(x:i32)->i32{x.abs()}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_neg","rust":"pub fn neg(x:i32)->i32{x.wrapping_neg()}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_shift","rust":"pub fn shift(x:i32,y:u32)->i32{x<<y}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_uns","rust":"pub fn uns(x:u32,y:u32)->u32{x.wrapping_shr(y)}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_sh","rust":"pub fn sh(x:u32,y:u32)->Option<u32>{x.checked_shl(y)}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_div","rust":"pub fn div(x:i32,y:i32)->Option<i32>{x.checked_div(y)}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_pair","rust":"pub fn pair(x:u32)->(u32,bool){(x,x>1)}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_read","rust":"pub fn read(x:(u32,bool))->u32{x.0}\n","cases":[["owned"],["bare"]]}
+{"name":"signed_fun","rust":"pub fn fun(x:bool)->Result<(),u32>{if x{Ok(())}else{Err(3)}}\n","cases":[["owned"],["bare"]]}
