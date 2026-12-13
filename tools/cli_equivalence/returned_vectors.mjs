@@ -1,6 +1,7 @@
 // Positive programs outside the historical command inventory. All calls use
 // the real unhosted package with only the ordinary collection setting.
 import assert from 'node:assert/strict';
+import {observe} from './push_observer.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -29,7 +30,7 @@ function extract(name,...args) {
 }
 const names = ['words','rows','ordered','pairs','one_flag','flags'];
 const contracts = new Contracts(dir);
-const report = {oracle:hash(old),candidate:hash(fresh),pairs:{},refused:[]};
+const report = {oracle:hash(old),candidate:hash(fresh),pairs:{},mixed:{},refused:[]};
 function exercise(api) {
   for (const [a,b,words,rows,ordered,pairs] of oracle) {
     if (api.words) assert.deepEqual(api.words(a),words);
@@ -109,6 +110,36 @@ for (const width of ['host','wasm32']) {
     }
     report.pairs[id]={digest,legacy,shared};
   }
+  const rowSource = 'tools/fixtures/aeneas-vector-append.rs';
+  const rowInput = file(width+'-mixed-row.llbc');
+  success(run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default',
+    '--no-dedup-serialized-ast','--dest-file='+rowInput,'--','--crate-type=lib','--out-dir='+dir,
+    ...options,...(width==='host'?[]:['--target=wasm32-unknown-unknown']),rowSource]),width+' mixed row');
+  const selected = ['append_record'];
+  const config = save(file(width+'-mixed.json'),{owned_collections:true,export_only:selected});
+  const path = side => file(width+'-mixed-'+side+'.mjs');
+  for (const [key,compiler] of [['original',old],['shared',fresh],['repeat',fresh]]) {
+    emit(compiler,[rowInput,path(key),config],path(key));
+  }
+  matchPair(path('shared'),path('repeat'));
+  contracts.compare(await contracts.surface(path('original'),selected),await contracts.surface(path('shared'),selected),
+    {append_record:'append_record'});
+  const before = (await moduleAt(path('original'))).append_record;
+  const after = (await moduleAt(path('shared'))).append_record;
+  for(const [x,active] of [[0,false],[-0,true],[0xffffffff,true]]) {
+    const a=before(x,active),b=after(x,active);
+    assert.deepEqual(a,b);
+    b[0].active=!active;
+    assert.deepEqual(after(x,active),a);
+    for(const mode of ['normal','skip','replace','reenter'])
+      assert.deepEqual(observe(after,[x,active],a,mode),observe(before,[x,active],a,mode));
+    for(const i of [0,1])assert.deepEqual(observe(after,[x,active],a,'replace',i),observe(before,[x,active],a,'replace',i));
+  }
+  for(const fn of [before,after]) {
+    assert.throws(()=>fn(-1,true),RangeError);
+    assert.throws(()=>fn(1,0),TypeError);
+  }
+  report.mixed[width]={input:hash(rowInput),legacy:artifacts(path('original')),shared:artifacts(path('shared'))};
   const bad='expected a private fresh Vec with ordered scalar appends';
   const cleanup='fresh Vec needs its own exact release and resume';
   reject(width+'-no-collections',input,save(file(width+'-bare.json'),{export_only:['pairs']}),

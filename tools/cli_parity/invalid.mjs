@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -18,8 +18,19 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
   ]) direct(id,host,roots.host,{flags,reason:unitUsage});
   const owned = path('direct/owned-wrong-frontend.mjs');
   invoke('direct/owned-wrong-frontend',unit,['aeneas',host,policy,owned,'--owned-payloads'],[owned],unitUsage);
+  direct('text-values-llbc',host,roots.host,{flags:['--text-values'],reason:unitUsage});
+  direct('fresh-wrong-frontend',host,roots.host,{flags:['--fresh-vectors'],reason:unitUsage});
   direct('live-wrong-frontend',host,roots.host,{flags:['--live-products'],reason:unitUsage});
   for (const [id,flags] of [
+    ['text-values-host',['--text-values','--host-bindings',policy]],
+    ['host-text-values',['--host-bindings',policy,'--text-values']],
+    ['text-values-fresh',['--text-values','--fresh-vectors']],
+    ['text-values-live',['--live-products','--text-values']],
+    ['text-values-twice',['--text-values','--text-values']],
+    ['fresh-host',['--fresh-vectors','--host-bindings',policy]],
+    ['host-fresh',['--host-bindings',policy,'--fresh-vectors']],
+    ['fresh-live',['--fresh-vectors','--live-products']],
+    ['repeated-fresh',['--fresh-vectors','--fresh-vectors']],
     ['live-host',['--live-products','--host-bindings',policy]],
     ['host-live',['--host-bindings',policy,'--live-products']],
     ['live-owned',['--live-products','--owned-payloads']],

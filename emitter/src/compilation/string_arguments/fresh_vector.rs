@@ -449,7 +449,7 @@ pub(super) fn lower(
     Ok(producer(vec![ty; arity], &operands))
 }
 
-fn producer(parameters: Vec<Type>, operands: &[usize]) -> Function {
+pub(in crate::compilation) fn producer(parameters: Vec<Type>, operands: &[usize]) -> Function {
     let v = ValueId;
     let n = parameters.len();
     let mut receiver = v(n);
