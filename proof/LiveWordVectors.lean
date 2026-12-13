@@ -33,21 +33,21 @@ theorem length_throw (length : Step σ ε Nat) (read : Nat → Step σ ε α)
   simp [readAt, bindStep, stop]
 
 -- The public result is the receiver or Unit. Neither observes the push result.
-def push (invoke : α → Nat → Step σ ε Unit) (receiver : α) (value : Nat)
+def push (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
     (result : β) : Step σ ε β :=
   bindStep (invoke receiver value) fun _ t => (.ok result, t)
 
-theorem owned (invoke : α → Nat → Step σ ε Unit) (receiver : α) (value : Nat)
+theorem owned (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
     (s t : σ) (done : invoke receiver value s = (.ok (), t)) :
     push invoke receiver value receiver s = (.ok receiver, t) := by
   simp [push, bindStep, done]
 
-theorem borrowed (invoke : α → Nat → Step σ ε Unit) (receiver : α) (value : Nat)
+theorem borrowed (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
     (s t : σ) (done : invoke receiver value s = (.ok (), t)) :
     push invoke receiver value () s = (.ok (), t) := by
   simp [push, bindStep, done]
 
-theorem committed_throw (invoke : α → Nat → Step σ ε Unit) (receiver : α) (value : Nat)
+theorem committed_throw (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
     (result : β) (s t : σ) (token : ε) (stop : invoke receiver value s = (.error token, t)) :
     push invoke receiver value result s = (.error token, t) := by
   simp [push, bindStep, stop]
@@ -128,4 +128,32 @@ theorem splice_throw (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
 #print axioms short_remove
 #print axioms after_remove
 #print axioms splice_throw
+-- Decode the observed element directly. In particular false is a value,
+-- and a numeric zero does not cross the Boolean boundary.
+inductive Observed where
+  | boolean : Bool → Observed
+  | number : Nat → Observed
+
+def boolElement : Observed → Option Bool
+  | .boolean b => some b
+  | .number _ => none
+
+theorem bool_roundtrip (b : Bool) : boolElement (.boolean b) = some b := by rfl
+
+theorem bool_reject_number (n : Nat) : boolElement (.number n) = none := by rfl
+
+def observeBool (op : Step σ ε Observed) (invalid : ε) : Step σ ε Bool :=
+  bindStep op fun x t => match boolElement x with
+    | some b => (.ok b, t)
+    | none => (.error invalid, t)
+
+theorem invalid_after_read (op : Step σ ε Observed) (invalid : ε) (s t : σ) (n : Nat)
+    (h : op s = (.ok (.number n), t)) :
+    observeBool op invalid s = (.error invalid, t) := by
+  simp [observeBool, bindStep, h, boolElement]
+
+#print axioms bool_roundtrip
+#print axioms bool_reject_number
+#print axioms invalid_after_read
+
 end LiveWordVectors

@@ -660,3 +660,22 @@ content, length and operand order given the text operations. The
 [replay](returned_views.mjs) separately compares the actual two-width
 extractions, native results, JavaScript and strict TypeScript surfaces,
 and checks changed LLBC and a swapped-operand proof mutation.
+
+### Live scalar vectors
+
+The [element type](../../crates/core-ir/src/word_vectors.rs) determines
+the public list guard, checked read or removal result, push argument
+and host signature for a live vector. The index remains a u32 widened
+to the target usize, including for Boolean vectors. The
+[LLBC check](../../emitter/src/scalar_core/vectors/word_arguments.rs)
+requires a distinct primitive Copy implementation for each role. Both
+kinds can coexist within one [Oxc module](../../crates/backend-js/src/word_vectors.rs).
+Each invocation captures its own receiver. A late invalid element can
+be rejected more strictly than in the reference.
+
+The [mixed replay](bool_vectors.mjs) checks changed reads, reentry,
+exception prefixes and strict TypeScript alongside native Rust. The
+[model](../../proof/LiveWordVectors.lean) generalizes the push lemmas
+over the element type and checks that false is preserved, numbers are
+rejected and failed observations retain effects. It assumes the host
+operations and leaves source and JavaScript correspondence open.

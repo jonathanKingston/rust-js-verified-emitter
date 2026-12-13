@@ -62,6 +62,14 @@ for width in host wasm32; do
         | tee "$work/vector-index/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/vector-index/$width-core.log"
 done
+node tools/cli_equivalence/bool_vectors.mjs "$bundle" "$work" "$work/build" "$work/bool-vectors"
+vector_case=compilation::word_vectors::tests::boolean_elements_and_word_indices
+for width in host wasm32; do
+    LLBC_BOOL_VECTORS="$work/bool-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/bool-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/bool-vectors/$width-core.log"
+done
 node tools/cli_equivalence/word_removal.mjs "$bundle" "$work" "$work/build" "$work/word-removal"
 vector_case=compilation::word_vectors::tests::word_removal_and_move
 for width in host wasm32; do
