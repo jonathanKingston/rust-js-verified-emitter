@@ -100,6 +100,14 @@ for width in host wasm32; do
         | tee "$work/bool-vectors/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/bool-vectors/$width-core.log"
 done
+node tools/cli_equivalence/numeric_vectors.mjs "$bundle" "$work" "$work/build" "$work/numeric-vectors"
+vector_case=compilation::word_vectors::tests::numeric_elements_keep_word_indices
+for width in host wasm32; do
+    LLBC_NUMERIC_VECTORS="$work/numeric-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/numeric-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/numeric-vectors/$width-core.log"
+done
 node tools/cli_equivalence/word_removal.mjs "$bundle" "$work" "$work/build" "$work/word-removal"
 vector_case=compilation::word_vectors::tests::word_removal_and_move
 for width in host wasm32; do

@@ -223,6 +223,22 @@ pub(crate) fn copy_u32(source: &l::Source) -> Result<Value> {
     primitive_copy(source, raw_u32(), "u32")
 }
 
+pub(super) fn copy_i32(source: &l::Source) -> Result<Value> {
+    primitive_copy(
+        source,
+        json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}),
+        "i32",
+    )
+}
+
+pub(super) fn copy_f64(source: &l::Source) -> Result<Value> {
+    primitive_copy(
+        source,
+        json!({"Untagged":{"Scalar":{"Float":"F64"}}}),
+        "f64",
+    )
+}
+
 pub(crate) fn copy_usize(source: &l::Source) -> Result<Value> {
     primitive_copy(
         source,
@@ -243,7 +259,7 @@ pub(super) fn check_option_float_copies(source: &l::Source, body: &Value) -> Res
     check_copies(body, |place, witness| {
         if place["ty"]["Untagged"]["Scalar"]["Float"] == "F64" {
             if expected.is_none() {
-                expected = Some(primitive_copy(source, ty.clone(), "f64")?);
+                expected = Some(copy_f64(source)?);
             }
             if place["ty"] != ty || expected.as_ref() != Some(witness) {
                 return Err("invalid f64 Copy witness".into());

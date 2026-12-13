@@ -110,17 +110,17 @@ impl Unit {
             let name = &entry.core().exports()[0].name;
             let ty = match entry.element() {
                 Element::Bool => "boolean",
-                Element::U32 => "number",
+                Element::U32 | Element::I32 | Element::F64 => "number",
             };
             if let Some(row) = entry.row() {
                 let fields = row
                     .fields
                     .iter()
                     .map(|(field, kind)| {
-                        let item = if *kind == Element::U32 {
-                            "number"
-                        } else {
+                        let item = if *kind == Element::Bool {
                             "boolean"
+                        } else {
+                            "number"
                         };
                         format!("{}: {item}", serde_json::Value::String(field.clone()))
                     })
@@ -672,5 +672,109 @@ mod tests {
         bits.items[0] = word(0);
         assert!(run(0, &[], &mut bits).is_err());
         assert_eq!(run(6, &[], &mut bits), Ok(word(0)));
+    }
+    #[test]
+    #[ignore = "requires the signed and floating vector extraction"]
+    fn numeric_elements_keep_word_indices() {
+        let input = std::fs::read(std::env::var_os("LLBC_NUMERIC_VECTORS").unwrap()).unwrap();
+        let mut names = vec![];
+        for prefix in ["signed", "real"] {
+            for op in ["read", "first", "put", "take", "pack", "pass"] {
+                names.push(format!("{prefix}_{op}"));
+            }
+        }
+        let exports = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| serde_json::json!({"name":n,"function":i}))
+            .collect::<Vec<_>>();
+        let manifest = serde_json::to_vec(
+            &serde_json::json!({"roots":names,"exports":exports,"boundary":"checked_rust_scalars"}),
+        )
+        .unwrap();
+        let unit = compile(&input, &manifest).unwrap().unwrap();
+        assert_eq!(unit.0.len(), 12);
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        #[derive(Default)]
+        struct Store {
+            items: Vec<Value>,
+            calls: Vec<String>,
+        }
+        impl Host for Store {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                self.calls.push(cap.name.clone());
+                match (cap.name.as_str(), args) {
+                    ("word_vec_length", []) => Ok(size(self.items.len() as u64)),
+                    ("word_vec_push", [x]) => {
+                        self.items.push(x.clone());
+                        Ok(Value::Unit)
+                    }
+                    ("word_vec_remove", [index]) => {
+                        assert_eq!(index, &size(0));
+                        Ok(self.items.remove(0))
+                    }
+                    (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => Ok(self.items[*value as usize].clone()),
+                    _ => panic!("wrong numeric vector contract"),
+                }
+            }
+        }
+        for (offset, expected, x, wrong) in [
+            (0, Element::I32, Value::I32(i32::MIN), Value::F64(0)),
+            (
+                6,
+                Element::F64,
+                Value::F64((-0.0f64).to_bits()),
+                Value::I32(0),
+            ),
+            (
+                6,
+                Element::F64,
+                Value::F64(f64::NAN.to_bits()),
+                Value::I32(0),
+            ),
+        ] {
+            let run = |i: usize, args: &[Value], s: &mut Store| {
+                let entry = &unit.0[offset + i];
+                assert_eq!(entry.element(), expected);
+                let u = entry.core();
+                u.execute_with_host(FunctionId(0), args, 128, &mut u.record_storage(), s)
+            };
+            let mut s = Store::default();
+            assert!(run(0, std::slice::from_ref(&x), &mut s).is_err());
+            assert!(run(2, std::slice::from_ref(&wrong), &mut s).is_err());
+            assert!(s.calls.is_empty());
+            assert_eq!(
+                run(0, &[word(u32::MAX.into())], &mut s),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(s.calls, ["word_vec_length"]);
+            assert_eq!(
+                run(2, std::slice::from_ref(&x), &mut s).unwrap(),
+                Value::Unit
+            );
+            assert_eq!(run(0, &[word(0)], &mut s).unwrap(), x);
+            assert_eq!(run(1, &[], &mut s).unwrap(), x);
+            assert_eq!(run(3, &[], &mut s).unwrap(), x);
+            assert!(s.items.is_empty());
+            assert_eq!(
+                run(4, std::slice::from_ref(&x), &mut s).unwrap(),
+                Value::Unit
+            );
+            s.calls.clear();
+            assert_eq!(run(5, &[], &mut s).unwrap(), Value::Unit);
+            assert!(s.calls.is_empty());
+            assert_eq!(s.items, [x]);
+            s.items = vec![wrong];
+            assert!(run(0, &[word(0)], &mut s).is_err());
+            assert_eq!(s.calls, ["word_vec_length", "word_vec_element"]);
+        }
     }
 }

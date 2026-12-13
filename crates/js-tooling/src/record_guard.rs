@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 pub enum SchemaType {
     Bool,
     U32,
+    I32,
+    F64,
     LiveU32(LiveU32Schema),
     Record(RecordSchema),
     Optional(OptionSchema),
@@ -137,6 +139,15 @@ impl SchemaType {
         let read = || Expr::schema_path_read(root, path);
         match self {
             Self::Bool => checks.push(Expr::typeof_is(read(), Typeof::Boolean)),
+            // The vector guard and the checked read bind the element once.
+            // Preserve IEEE Number values verbatim, including NaN and -0.
+            Self::F64 => checks.push(Expr::typeof_is(read(), Typeof::Number)),
+            Self::I32 => checks.extend([
+                Expr::is_integer(read()),
+                Expr::binary(Binary::GreaterEqual, read(), Expr::i32(i32::MIN)),
+                Expr::binary(Binary::LessEqual, read(), Expr::i32(i32::MAX)),
+                Expr::logical_not(Expr::is_negative_zero(read())),
+            ]),
             Self::U32 => checks.extend([
                 Expr::is_integer(read()),
                 Expr::binary(Binary::GreaterEqual, read(), number(0)),

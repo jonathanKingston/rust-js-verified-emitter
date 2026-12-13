@@ -34,6 +34,8 @@ pub enum Effect {
 pub enum Element {
     U32,
     Bool,
+    I32,
+    F64,
 }
 
 impl Element {
@@ -41,6 +43,8 @@ impl Element {
         match self {
             Self::U32 => WORD,
             Self::Bool => Type::Bool,
+            Self::I32 => Type::I32,
+            Self::F64 => Type::F64,
         }
     }
 }
@@ -90,11 +94,12 @@ pub struct Row {
 impl Row {
     fn valid(&self, action: Action, ty: Element) -> bool {
         let mut seen = std::collections::BTreeSet::new();
-        if self
-            .fields
-            .iter()
-            .any(|(name, _)| name.is_empty() || name == "__proto__" || !seen.insert(name))
-        {
+        if self.fields.iter().any(|(name, kind)| {
+            !matches!(kind, Element::U32 | Element::Bool)
+                || name.is_empty()
+                || name == "__proto__"
+                || !seen.insert(name)
+        }) {
             return false;
         }
         match (&self.operation, action) {

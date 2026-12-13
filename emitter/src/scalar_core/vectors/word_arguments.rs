@@ -19,6 +19,30 @@ fn scalar(kind: Element) -> Value {
     match kind {
         Element::U32 => word(),
         Element::Bool => json!({"Untagged":{"Scalar":"Bool"}}),
+        Element::I32 => json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}),
+        Element::F64 => json!({"Untagged":{"Scalar":{"Float":"F64"}}}),
+    }
+}
+fn witness(source: &l::Source, element: Element) -> Result<Value> {
+    match element {
+        Element::Bool => readonly_host_leaf::copy_bool(source),
+        Element::U32 => readonly_host_leaf::copy_u32(source),
+        Element::I32 => readonly_host_leaf::copy_i32(source),
+        Element::F64 => readonly_host_leaf::copy_f64(source),
+    }
+}
+// This entry alone binds the additional numeric elements. Other vector
+// operations retain their original operand comparison and admission.
+fn same_element(a: &l::Type, b: &l::Type) -> bool {
+    use l::{
+        IntegerType::Signed,
+        Scalar::{Float, Integer},
+        Type::Scalar,
+    };
+    match (a, b) {
+        (Scalar(Integer(Signed(x))), Scalar(Integer(Signed(y)))) => x == "I32" && x == y,
+        (Scalar(Float(x)), Scalar(Float(y))) => x == "F64" && x == y,
+        _ => super::push_intrinsic::same_type(a, b),
     }
 }
 fn size() -> Value {
@@ -442,9 +466,10 @@ impl Frame<'_> {
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},{"Move":arg}],"safety":"Inherit"},"dest":dest,"on_unwind":call["on_unwind"]}})
             || func["Regular"]["generics"]["regions"] != json!([{"Body":method_region}])
-            || !self
-                .intrinsics
-                .validate_push_call(&serde_json::from_value(call.clone()).map_err(|_| CALL)?)?
+            || !self.intrinsics.validate_push_operands(
+                &serde_json::from_value(call.clone()).map_err(|_| CALL)?,
+                same_element,
+            )?
         {
             return Err(CALL.into());
         }
@@ -464,7 +489,7 @@ impl Intrinsics {
         if ty["Adt"]["id"] != self.vector? {
             return None;
         }
-        [Element::U32, Element::Bool]
+        [Element::U32, Element::Bool, Element::I32, Element::F64]
             .into_iter()
             .find(|&kind| ty["Adt"]["generics"]["types"][0] == scalar(kind))
     }
@@ -572,10 +597,7 @@ impl Intrinsics {
             return Err(ROOT.into());
         }
         check_layout(d, &types, &mutable, regions, sig, by_ref)?;
-        let copy = match kind {
-            Element::U32 => readonly_host_leaf::copy_u32(source)?,
-            Element::Bool => readonly_host_leaf::copy_bool(source)?,
-        };
+        let copy = witness(source, kind)?;
         if read {
             frame.read(&s, by_ref, &unit, &copy, source)
         } else {

@@ -156,4 +156,57 @@ theorem invalid_after_read (op : Step σ ε Observed) (invalid : ε) (s t : σ) 
 #print axioms bool_reject_number
 #print axioms invalid_after_read
 
+-- One observation of an array element, classified before any numeric
+-- coercion. The Number classification and raw IEEE representation are
+-- assumptions of this model. Bounds and observation order use readAt above.
+inductive Numeric where
+  | integer : Int → Numeric
+  | negZero
+  | otherNumber : BitVec 64 → Numeric
+  | foreignValue
+
+def signedElement : Numeric → Option Int
+  | .integer n => if -2147483648 ≤ n ∧ n < 2147483648 then some n else none
+  | .negZero => none
+  | _ => none
+
+def realElement : Numeric → Option Numeric
+  | .foreignValue => none
+  | n => some n
+
+theorem signed_accepted (n i : Int) :
+    signedElement (.integer n) = some i ↔ -2147483648 ≤ n ∧ n < 2147483648 ∧ i = n := by
+  unfold signedElement
+  split <;> simp_all <;> omega
+
+theorem signed_negative_zero : signedElement .negZero = none := by rfl
+
+theorem real_negative_zero : realElement .negZero = some .negZero := by rfl
+
+theorem real_bits (b : BitVec 64) :
+    realElement (.otherNumber b) = some (.otherNumber b) := by rfl
+
+def decodeAfter (observe : Step σ ε Numeric) (decode : Numeric → Option α)
+    (invalid : ε) : Step σ ε α :=
+  bindStep observe fun x t => match decode x with
+    | some y => (.ok y, t)
+    | none => (.error invalid, t)
+
+theorem post_effect_invalid (observe : Step σ ε Numeric) (decode : Numeric → Option α)
+    (invalid : ε) (s t : σ) (x : Numeric) (done : observe s = (.ok x, t))
+    (refused : decode x = none) : decodeAfter observe decode invalid s = (.error invalid, t) := by
+  simp [decodeAfter, bindStep, done, refused]
+
+theorem post_effect_throw (observe : Step σ ε Numeric) (decode : Numeric → Option α)
+    (invalid token : ε) (s t : σ) (stop : observe s = (.error token, t)) :
+    decodeAfter observe decode invalid s = (.error token, t) := by
+  simp [decodeAfter, bindStep, stop]
+
+#print axioms signed_accepted
+#print axioms signed_negative_zero
+#print axioms real_negative_zero
+#print axioms real_bits
+#print axioms post_effect_invalid
+#print axioms post_effect_throw
+
 end LiveWordVectors

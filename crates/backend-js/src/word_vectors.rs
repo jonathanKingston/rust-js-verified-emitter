@@ -8,6 +8,8 @@ fn schema(element: Element) -> SchemaType {
     match element {
         Element::U32 => SchemaType::U32,
         Element::Bool => SchemaType::Bool,
+        Element::I32 => SchemaType::I32,
+        Element::F64 => SchemaType::F64,
     }
 }
 
@@ -25,7 +27,7 @@ fn record_guard(
         .map(|(name, ty)| {
             let field = match ty {
                 Element::U32 => word.clone(),
-                Element::Bool => SchemaType::Bool,
+                other => schema(*other),
             };
             (m.admit_schema_field(name.clone()), field)
         })
@@ -194,13 +196,16 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
             Action::PushOwned | Action::PushBorrowed | Action::ReadArgument
         ) {
             let value = m.symbol("word")?;
-            body.push(
-                if root.action() == Action::ReadArgument || root.element() == Element::U32 {
-                    Stmt::check_u32(&value)
-                } else {
-                    Stmt::check_bool(&value)
-                },
-            );
+            body.push(if root.action() == Action::ReadArgument {
+                Stmt::check_u32(&value)
+            } else {
+                match root.element() {
+                    Element::U32 => Stmt::check_u32(&value),
+                    Element::Bool => Stmt::check_bool(&value),
+                    Element::I32 => Stmt::check_i32(&value),
+                    Element::F64 => Stmt::check_f64(&value),
+                }
+            });
             args.push(Expr::local(&value));
             params.push(value);
         }

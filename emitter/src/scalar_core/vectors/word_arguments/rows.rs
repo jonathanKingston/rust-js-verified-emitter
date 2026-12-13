@@ -10,13 +10,6 @@ fn kind(ty: &Value) -> Option<Element> {
         .find(|e| scalar(*e) == *ty)
 }
 
-fn witness(source: &l::Source, element: Element) -> Result<Value> {
-    match element {
-        Element::Bool => readonly_host_leaf::copy_bool(source),
-        Element::U32 => readonly_host_leaf::copy_u32(source),
-    }
-}
-
 // One copied scalar argument. Every other field must be a canonical
 // literal of exactly its declared type. No evaluation order is discarded.
 fn initializer(operand: &Value, field: Element, argument: Element) -> Result<Init> {
@@ -25,6 +18,7 @@ fn initializer(operand: &Value, field: Element, argument: Element) -> Result<Ini
     }
     let k = &operand["Const"]["Untagged"]["kind"];
     let (init, expected) = match field {
+        Element::I32 | Element::F64 => return Err(FLOW.into()),
         Element::Bool => {
             let b = k["Bool"].as_bool().ok_or(FLOW)?;
             (Init::Bool(b), json!({"Bool":b}))

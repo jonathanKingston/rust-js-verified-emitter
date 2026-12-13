@@ -817,3 +817,25 @@ to two checked indices. The [comparison](nested_vectors/check.mjs) covers
 shrinking lengths, reentry, throwing getters, malformed witnesses and
 the stricter check on untyped late elements. General nested vector
 storage, mutation and dynamic indices are outside this rule.
+
+## Signed and floating-point vector elements
+
+The [numeric replay](numeric_vectors.mjs) exercises six operations on
+each of `Vec<i32>` and `Vec<f64>` at both pointer widths. It covers
+constant and argument indexing, borrowed push, removal at zero, owned
+push and transfer. The element determines the payload check. Indices
+are still u32 widened to usize before comparison. Source checks require
+the corresponding standard method, Copy implementation, receiver loan
+and cleanup. This extension applies to stand-alone scalar vectors in the
+opt-in owned collections profile. Row and nested types keep their
+previous restrictions.
+
+Signed inputs use canonical in-range integers and reject negative zero.
+Floating inputs allow signed zero, NaN and infinities. The [Lean
+model](../../proof/LiveWordVectors.lean) assumes classification of the
+JavaScript number and preservation of a modeled bit pattern. It proves
+properties of that model and retention of effects after a failed read.
+This does not prove that JavaScript preserves arbitrary NaN payloads.
+If a proxy supplies an invalid value after initial validation, the
+shared removal can throw where the original returns that invalid value.
+Both keep the splice. The comparison retains this difference explicitly.
