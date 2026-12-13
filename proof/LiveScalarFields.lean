@@ -188,4 +188,32 @@ theorem fresh_target :
 
 #print axioms storePath_resolves
 #print axioms fresh_target
+-- On this content-only path the checked standard String destructor
+-- and local cleanup have no observable effects. In particular neither
+-- operation authorizes a second getter on the caller's object.
+def replaceText (guard : S → S × Except E Unit)
+    (put : String → S → S × Except E Unit) (value : String) (s : S) : S × Except E Unit :=
+  match guard s with
+  | (t, .error e) => (t, .error e)
+  | (t, .ok ()) => put value t
+
+theorem text_guard_failed (guard : S → S × Except E Unit)
+    (put : String → S → S × Except E Unit) (value : String) (s t : S) (e : E)
+    (h : guard s = (t, .error e)) :
+    replaceText guard put value s = (t, .error e) := by
+  simp [replaceText, h]
+
+theorem text_setter_throws (guard : S → S × Except E Unit)
+    (put : String → S → S × Except E Unit) (value : String) (s t u : S) (e : E)
+    (h : guard s = (t, .ok ())) (threw : put value t = (u, .error e)) :
+    replaceText guard put value s = (u, .error e) := by
+  simp [replaceText, h, threw]
+
+theorem text_store_trace :
+    replaceText (E := Unit) (fun n : Nat => (n+1, .ok ()))
+      (fun _ n => (n+1, .error ())) "é" 0 = (2, .error ()) := by rfl
+
+#print axioms text_guard_failed
+#print axioms text_setter_throws
+#print axioms text_store_trace
 end LiveScalarFields

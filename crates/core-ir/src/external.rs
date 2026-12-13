@@ -527,6 +527,33 @@ impl ExternalAbi {
             && matches!(b.terminator, crate::Terminator::Return(v) if v==unit.result)
     }
 
+    fn text_replacement(&self, f: &Function) -> bool {
+        let [b] = f.blocks.as_slice() else {
+            return false;
+        };
+        let [
+            (
+                dest,
+                Type::External(ExternalType::Record {
+                    record,
+                    access: RecordAccess::ReadWrite,
+                }),
+            ),
+            (input, Type::Str),
+        ] = b.parameters.as_slice()
+        else {
+            return false;
+        };
+        let [own, write] = b.instructions.as_slice() else {
+            return false;
+        };
+        matches!(own.operation,Operation::StringFromStr(v) if v==*input)
+            && matches!(&write.operation, Operation::HostCall{capability,arguments}
+                if arguments.as_slice()==[*dest,own.result]
+                && matches!(self.effect(*capability),Some(ExternalEffect::WriteDataField{record:r,..}) if r==*record))
+            && matches!(b.terminator,crate::Terminator::Return(v) if v==write.result)
+    }
+
     fn field_copy(&self, f: &Function) -> bool {
         let [b] = f.blocks.as_slice() else {
             return false;
@@ -675,6 +702,7 @@ impl ExternalAbi {
                 }
                 (RecordAccess::ReadWrite, Type::Unit) => {
                     scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
+                        || (scalars == [Type::Str] && self.text_replacement(function))
                         || (matches!(scalars, [Type::Bool | Type::I32 | Type::F64])
                             && self.word_update(function))
                         || (matches!(scalars,[Type::External(ExternalType::Record{record:r,access:RecordAccess::ReadOnly})] if r==record)

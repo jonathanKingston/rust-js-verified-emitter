@@ -183,6 +183,14 @@ for width in host wasm32; do
         | tee "$work/nested-fields/$width-core.log"
     grep -Fx "test $field_case ... ok" "$work/nested-fields/$width-core.log"
 done
+node tools/cli_equivalence/text_replacement.mjs "$bundle" "$work" "$work/build" "$work/text-replacement"
+field_case=llbc_unit::external::text_store_tests::replace_checked_text
+for width in host wasm32; do
+    LLBC_TEXT_REPLACEMENT="$work/text-replacement/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$field_case" -- --exact --ignored \
+        | tee "$work/text-replacement/$width-core.log"
+    grep -Fx "test $field_case ... ok" "$work/text-replacement/$width-core.log"
+done
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
 for width in host wasm32; do

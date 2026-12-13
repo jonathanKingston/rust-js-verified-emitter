@@ -138,7 +138,6 @@
   "features/vecpoprow/owned": [null, "Vec::len requires an immutable vector borrow"],
   "features/concat_text/owned": ["put: only local structs are supported", "expected a closed unary text argument"],
   "features/text_field/owned": ["read: foreign Rust call \"is_empty\"", "payload requires transparent local nominal identity"],
-  "features/text_mut/owned": [null, "ordered removal requires the original straight-line loans and calls"],
   "features/widthbyte/owned": ["byte: unsupported rvalue: UnaryOp", null],
   "features/boolword/owned": ["check: unsupported rvalue: UnaryOp", "unsigned cast requires an unsigned source"],
   "features/wordguard/owned": ["incr: only exhaustive Option matches are supported", "optional record switch requires two explicit tags"]

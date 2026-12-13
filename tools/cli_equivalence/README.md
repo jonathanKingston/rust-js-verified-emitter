@@ -815,6 +815,23 @@ or applies the store to the resolved target. This assumes typed field
 effects. The [replay](nested_fields.mjs) tests one and two captures with
 changing child identities, including a setter throwing after its own write.
 
+### Replacing a String field
+
+On the opt-in live boundary, a mutable product can receive a borrowed
+string through a direct assignment of `String::from`. The
+[checker](../../emitter/src/scalar_core/owned_text/projected_mut/edits/replacement.rs)
+shares the existing indexed editor's standard destructor, repeated
+assignment on unwind and cleanup validation. The source call, field,
+Copy, scopes and argument identities must agree. The external Core
+root performs one conversion and exactly one write after the record
+and text checks. The prior string is never read again for cleanup.
+
+[The replay](text_replacement.mjs) checks Unicode, invalid UTF-16,
+storage and cleanup mutations and throwing setters. The
+[model](../../proof/LiveScalarFields.lean) assumes content-only strings
+and unobservable standard String destruction. It checks guard and store
+failures under those assumptions.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines
