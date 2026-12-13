@@ -68,23 +68,104 @@ causes. The page starts with 100 todos and empty storage.
 | Clear 100 completed | 1.8 | 1.6 | 1.9 |
 | **Scanner throughput** (MiB/s, 1 MiB in 64 KiB chunks) | **321** | **12** (0.04×) | **320** (1.00×) |
 
-## Where the shared output loses
+## Why the shared output is bigger and slower
 
-- **Scanner speed.** The default profile lowers the byte loop to a state
-  machine. Each transition allocates an array of the live values
-  (`$s15_incoming = [...]`), so the scanner allocates for every byte. The
-  compact-control profile recovers structured loops, and with them the
-  default emitter's speed.
-- **TodoMVC size.** `todo-dom.mjs` is 349 KB raw in the default profile and
-  246 KB in compact, against 75 KB from the default emitter. The default
-  profile has 320 block functions, one per basic block, and compact forwarding
-  removes 115 of them. Its helpers are not shared: 15 copies of the checked
-  `u32` add, 16 record copy/object helpers and 13 host result decoders.
-  It also has 552 empty `else {}` arms. Minifying removes the formatting,
-  but the repeated checks still compress worse.
-- **Interactive TodoMVC steps.** Re-validating host results and copying
-  records at each call shows up in add, toggle and reload. Compact control
-  removes most of the cost by forwarding single-use blocks.
+These figures come from the same local build. They use per-function esbuild
+minification of `todo-dom.mjs` and Chromium CPU profiles of the TodoMVC
+benchmark (5 runs of 200 todos after a warm-up, sampled every 50 µs).
+
+### 1. Loops become state machines with packed live values (speed)
+
+The default profile lowers every loop through cyclic Core dispatch:
+`while (true)`, then a chain of `if (state === k)` tests (277 in TodoMVC,
+in descending order, with no `switch`). Each transition copies every live
+value into a new array and unpacks it in the next state (1,729 `x =
+incoming[i]` lines):
+
+```js
+$s2440_incoming = [$s2442_argument, $s2443_argument, /* … 9 values */];
+$s2439_state = 17;
+continue;
+```
+
+The scanner takes several transitions per input byte, so it allocates several
+arrays per byte. That accounts for nearly all of the 27× slowdown:
+compact-control turns the loop back into `while`, and the scanner then
+runs at the default emitter's speed (320 vs 321 MiB/s). In the
+TodoMVC profile, garbage collection takes 382 ms in the shared build against
+150 ms in the default and 163 ms in compact.
+
+Compact-control fixes only part of this in TodoMVC. Nested loops, such as
+`json::encode_number`, stay state machines. The live values move into `let`
+slots instead of arrays, but the build keeps forwarding-only states
+(`state = 17; continue;`) and stores that nothing reads. `encode_number`
+minifies to 363 bytes from the default emitter, 2,724 from the shared
+default (7.5×) and 1,202 from compact (3.3×). In the profile, the shared build
+spends 2.7 s of 7.9 s in generated kernels and blocks. The default emitter
+spends 0.7 s in its generated functions, plus 1.3 s in its `split`/`join`
+replace helper. Compact spends 1.2 s.
+
+### 2. Helpers are copied, not shared (size)
+
+Each compiled root and host call site gets its own copy of the helpers it
+uses. Before minifying, identical function bodies make up 28.7 KB of the
+shared module's 96.8 KB (per-function minified):
+
+| Helper | Copies | Distinct |
+|---|---:|---:|
+| `onEvent` (callback trampoline) | 7 | 1 |
+| `checkedResult` (host `Result` decoder) | 13 | 4 |
+| `checkedAddU32` | 15 | 1 |
+| `recordCopy` / `recordObject` | 16 / 16 | 5 / 10 |
+| identical `block` / `kernel` bodies | 320 / 96 | 223 / 73 |
+
+Deduplicating them shrinks the minified `todo-dom.mjs` from 82.4 KB to
+60.3 KB, but gzip only from 13.3 KB to 12.3 KB, because gzip already
+compresses repeats well. Sharing helpers mostly helps parse time and raw size.
+It is not what closes the transfer-size gap.
+
+### 3. The per-function code is larger (gzip size)
+
+After deduplication, the remaining gzip gap (12.3 KB vs 7.4 KB for
+`todo-dom.mjs`) comes from how each function is written:
+
+- **Basic blocks become functions.** There are 320 `block` functions (205
+  in compact), each called with its live values. The default emitter writes
+  structured `if`/`while` code with labelled `break`/`continue`.
+- **Single static assignment copies remain.** 399 `const a = b;` copies in the
+  shared build and 594 in compact. Minifiers do not remove them.
+- **Results and options use tuples.** Branches pass `[true, value]` and
+  `[false, error]` arrays. Every host `Result` is checked again with
+  `checkedResult`: object shape, own-key count, tag, and `isWellFormed()` on
+  strings, which is O(length). It is then repacked into a tuple, although
+  `dom-checked.mjs` already enforces the same contract. The default emitter
+  only tests `Object.hasOwn(result, "ok")` on the guarded value.
+
+### 4. Shared by both backends: the demo's own JSON save
+
+The largest single cost in the TodoMVC timings comes from the Rust demo, not
+from either backend. `save()` re-encodes the whole snapshot after every
+change. `json::encode_text` makes 34 full-string `replace` passes per title,
+and `encode_number` builds digits by repeated subtraction. With 200 todos,
+the default emitter spends 23% of all profiled time in its `replace` helper.
+This makes add and toggle O(n²) in both builds. It inflates the absolute
+numbers, but not the comparison.
+
+### What would close the gap
+
+1. Lower nested loops to structured `while` with `let` locals in compact-control,
+   as it already does for the scanner, and drop forwarding-only states and
+   stores nothing reads. This addresses most of the remaining speed gap and
+   much of the size gap.
+2. Emit each helper once per module and key it by its type: decoders, checked
+   arithmetic, record copiers and the event trampoline.
+3. Trust the `dom-checked.mjs` guard for host results and branch on the
+   object directly instead of repacking it into a tuple. This removes the
+   per-call re-validation and allocation.
+4. Propagate single-assignment copies, and inline blocks with one predecessor.
+   Compact forwarding already does part of this.
+5. Separately, make the demo's JSON encoder single-pass. That would speed up
+   both builds.
 
 ## Shipping the shared build
 
