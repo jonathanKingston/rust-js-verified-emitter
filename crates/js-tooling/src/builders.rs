@@ -429,7 +429,7 @@ enum StmtKind {
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
     SchemaFieldWrite(Symbol, SchemaField, Expr),
-    CheckedIndex(NumericIndex, Expr, u32, IndexForm),
+    CheckedIndex(NumericIndex, Expr, u64, IndexForm),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
     CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation, Expr),
     IndexedWrite(Symbol, NumericIndex, Expr),
@@ -556,7 +556,17 @@ impl Stmt {
         Self(StmtKind::CheckedIndex(
             index.clone(),
             source,
-            upper_bound,
+            u64::from(upper_bound),
+            IndexForm::Separate,
+        ))
+    }
+    /// Normalize the complete u32 domain, including u32::MAX. The caller
+    /// must independently establish the receiver bound before element access.
+    pub fn checked_word_index(index: &NumericIndex, source: Expr) -> Self {
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            1_u64 << 32,
             IndexForm::Separate,
         ))
     }
@@ -566,7 +576,7 @@ impl Stmt {
         Self(StmtKind::CheckedIndex(
             index.clone(),
             source,
-            upper_bound,
+            u64::from(upper_bound),
             IndexForm::Combined,
         ))
     }
@@ -1084,7 +1094,7 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
 fn checked_index_statements(
     index: &NumericIndex,
     source: Expr,
-    upper_bound: u32,
+    upper_bound: u64,
     form: IndexForm,
 ) -> Vec<Stmt> {
     let value = &index.0;
@@ -1104,7 +1114,7 @@ fn checked_index_statements(
         let outside = Expr::binary(
             Binary::GreaterEqual,
             Expr::local(value),
-            Expr::number(upper_bound.into()).expect("exact u32 bound"),
+            Expr::number(upper_bound).expect("exact index bound"),
         );
         return vec![
             Stmt::mutable(value, source),
@@ -1135,7 +1145,7 @@ fn checked_index_statements(
                 if bigint {
                     Expr::bigint(u128::from(upper_bound))
                 } else {
-                    Expr::number(u64::from(upper_bound)).expect("exact u32 bound")
+                    Expr::number(upper_bound).expect("exact index bound")
                 },
             )),
         ]

@@ -10,6 +10,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Read(u32),
+    ReadArgument,
     PushOwned,
     PushBorrowed,
 }
@@ -60,58 +61,76 @@ impl Entry {
             },
         };
         let (function, effects): (Function, &'static [Effect]) = match action {
-            Action::Read(index) => (
-                Function {
-                    parameters: vec![],
-                    result: WORD,
-                    blocks: vec![
-                        Block {
-                            parameters: vec![],
-                            instructions: vec![
-                                Instruction {
-                                    result: v(0),
-                                    operation: Operation::Literal(Value::UInt {
-                                        ty: UInt::Usize,
-                                        value: index.into(),
-                                    }),
-                                },
-                                call(1, 0, vec![]),
-                                Instruction {
-                                    result: v(2),
-                                    operation: Operation::Compare {
-                                        ty: SIZE,
-                                        op: Comparison::Less,
-                                        left: v(0),
-                                        right: v(1),
+            Action::Read(_) | Action::ReadArgument => {
+                let (parameters, inputs, index) = if let Action::Read(index) = action {
+                    (
+                        vec![],
+                        vec![],
+                        Operation::Literal(Value::UInt {
+                            ty: UInt::Usize,
+                            value: index.into(),
+                        }),
+                    )
+                } else {
+                    (
+                        vec![WORD],
+                        vec![(v(5), WORD)],
+                        Operation::Cast {
+                            value: v(5),
+                            target: UInt::Usize,
+                        },
+                    )
+                };
+                (
+                    Function {
+                        parameters,
+                        result: WORD,
+                        blocks: vec![
+                            Block {
+                                parameters: inputs,
+                                instructions: vec![
+                                    Instruction {
+                                        result: v(0),
+                                        operation: index,
+                                    },
+                                    call(1, 0, vec![]),
+                                    Instruction {
+                                        result: v(2),
+                                        operation: Operation::Compare {
+                                            ty: SIZE,
+                                            op: Comparison::Less,
+                                            left: v(0),
+                                            right: v(1),
+                                        },
+                                    },
+                                ],
+                                terminator: Terminator::Branch {
+                                    condition: v(2),
+                                    yes: Edge {
+                                        target: BlockId(1),
+                                        arguments: vec![v(0)],
+                                    },
+                                    no: Edge {
+                                        target: BlockId(2),
+                                        arguments: vec![],
                                     },
                                 },
-                            ],
-                            terminator: Terminator::Branch {
-                                condition: v(2),
-                                yes: Edge {
-                                    target: BlockId(1),
-                                    arguments: vec![v(0)],
-                                },
-                                no: Edge {
-                                    target: BlockId(2),
-                                    arguments: vec![],
-                                },
                             },
-                        },
-                        Block {
-                            parameters: vec![(v(3), SIZE)],
-                            instructions: vec![call(4, 1, vec![v(3)])],
-                            terminator: Terminator::Return(v(4)),
-                        },
-                        Block {
-                            parameters: vec![],
-                            instructions: vec![],
-                            terminator: Terminator::Trap(Trap::IndexOutOfBounds),
-                        },
-                    ],
-                },
-                &[Effect::Length, Effect::Read],
-            ),
+                            Block {
+                                parameters: vec![(v(3), SIZE)],
+                                instructions: vec![call(4, 1, vec![v(3)])],
+                                terminator: Terminator::Return(v(4)),
+                            },
+                            Block {
+                                parameters: vec![],
+                                instructions: vec![],
+                                terminator: Terminator::Trap(Trap::IndexOutOfBounds),
+                            },
+                        ],
+                    },
+                    &[Effect::Length, Effect::Read],
+                )
+            }
             Action::PushOwned | Action::PushBorrowed => (
                 Function {
                     parameters: vec![WORD],

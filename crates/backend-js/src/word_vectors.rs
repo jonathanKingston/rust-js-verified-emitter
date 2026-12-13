@@ -9,6 +9,7 @@ fn observation(
     receiver: &Symbol,
     lengths: &ArrayLength,
     kind: Effect,
+    action: Action,
     name: &Symbol,
 ) -> Result<Stmt, LoweringError> {
     let arg = m.symbol("operand")?;
@@ -17,11 +18,15 @@ fn observation(
     match kind {
         Effect::Length => body.push(Stmt::return_(lengths.read(receiver))),
         Effect::Read => {
-            // Core has already compared this literal to the full live length.
+            // Core has compared the widened index to the full live length.
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
             let item = m.symbol("observed")?;
-            body.push(Stmt::checked_index(&index, Expr::local(&arg), u32::MAX));
+            body.push(if action == Action::ReadArgument {
+                Stmt::checked_word_index(&index, Expr::local(&arg))
+            } else {
+                Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
+            });
             body.push(Stmt::constant(&item, Expr::indexed_read(receiver, &index)));
             body.push(Stmt::check_rust_value(SchemaType::U32.predicate(&item)));
             body.push(Stmt::return_(Expr::local(&item)));
@@ -64,7 +69,10 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
         let mut body = vec![Stmt::check_rust_value(list.predicate(&receiver))];
-        if matches!(root.action(), Action::PushOwned | Action::PushBorrowed) {
+        if matches!(
+            root.action(),
+            Action::PushOwned | Action::PushBorrowed | Action::ReadArgument
+        ) {
             let value = m.symbol("word")?;
             body.push(Stmt::check_u32(&value));
             args.push(Expr::local(&value));
@@ -78,7 +86,14 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         };
         for (i, &effect) in root.effects().iter().enumerate() {
             let op = m.symbol("observe")?;
-            body.push(observation(&mut m, &receiver, &lengths, effect, &op)?);
+            body.push(observation(
+                &mut m,
+                &receiver,
+                &lengths,
+                effect,
+                root.action(),
+                &op,
+            )?);
             targets
                 .entries
                 .insert(i, host_imports::Target::WordVector(op, effect));
