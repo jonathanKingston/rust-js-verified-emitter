@@ -92,7 +92,8 @@ impl Unit {
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
             let sig = match entry.action() {
-                Action::Read(_) => "(v: Array<number>): number",
+                Action::Read(_) | Action::Remove(_) => "(v: Array<number>): number",
+                Action::ReturnOwned => "(v: Array<number>): Array<number>",
                 Action::ReadArgument => "(v: Array<number>, i: number): number",
                 Action::PushOwned => "(v: Array<number>, x: number): Array<number>",
                 Action::PushBorrowed => "(v: Array<number>, x: number): void",
@@ -281,5 +282,88 @@ mod tests {
                 assert_eq!(live.trace, ["len", "len"]);
             }
         }
+    }
+    #[test]
+    #[ignore = "requires pinned word removal LLBC"]
+    fn word_removal_and_move() {
+        let input = std::fs::read(std::env::var_os("LLBC_WORD_REMOVAL").unwrap()).unwrap();
+        let manifest=br#"{"roots":["transfer","take","shift","second"],"exports":[{"name":"transfer","function":0},{"name":"take","function":1},{"name":"shift","function":2},{"name":"second","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(
+            unit.0.iter().map(Entry::action).collect::<Vec<_>>(),
+            [
+                Action::ReturnOwned,
+                Action::Remove(0),
+                Action::Remove(0),
+                Action::Remove(1)
+            ]
+        );
+        struct Receiver {
+            items: Vec<u64>,
+            trace: Vec<&'static str>,
+            fail: bool,
+        }
+        impl Host for Receiver {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" => {
+                        self.trace.push("length");
+                        assert!(args.is_empty());
+                        Ok(size(self.items.len() as u64))
+                    }
+                    "word_vec_remove" => {
+                        self.trace.push("splice");
+                        let [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ] = args
+                        else {
+                            panic!("expected one usize")
+                        };
+                        let removed = self.items.remove(*value as usize);
+                        if self.fail {
+                            Err(HostFailure {
+                                message: "stopped".into(),
+                            })
+                        } else {
+                            Ok(word(removed))
+                        }
+                    }
+                    _ => panic!("unauthorized capability"),
+                }
+            }
+        }
+        let run = |i: usize, host: &mut Receiver| {
+            let u = unit.0[i].core();
+            u.execute_with_host(FunctionId(0), &[], 128, &mut u.record_storage(), host)
+        };
+        let mut host = Receiver {
+            items: vec![9, 8, 7],
+            trace: vec![],
+            fail: false,
+        };
+        assert_eq!(run(0, &mut host), Ok(Value::Unit));
+        assert!(host.trace.is_empty());
+        assert_eq!(run(3, &mut host), Ok(word(8)));
+        assert_eq!(host.items, [9, 7]);
+        assert_eq!(host.trace, ["length", "splice"]);
+        host.trace.clear();
+        host.fail = true;
+        assert!(
+            matches!(run(2,&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="stopped")
+        );
+        assert_eq!(host.items, [7]);
+        assert_eq!(host.trace, ["length", "splice"]);
+        host.trace.clear();
+        host.fail = false;
+        assert_eq!(
+            run(3, &mut host),
+            Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+        );
+        assert_eq!(host.trace, ["length"]);
+        assert_eq!(run(1, &mut host), Ok(word(7)));
+        assert!(host.items.is_empty());
     }
 }

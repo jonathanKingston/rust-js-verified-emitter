@@ -122,7 +122,7 @@ impl Intrinsics {
         Ok(true)
     }
 }
-fn vector_allocator(id: l::Id) -> Value {
+pub(super) fn vector_allocator(id: l::Id) -> Value {
     json!({"Untagged":{"Adt":{"id":id,"generics":json!({"regions":[],"types":[],"const_generics":[],"trait_refs":[]}),"builtin":null}}})
 }
 

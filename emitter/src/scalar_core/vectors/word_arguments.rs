@@ -43,11 +43,52 @@ fn copied(dest: Value, place: Value, witness: &Value) -> Value {
     json!({"Assign":[dest,{"Use":[{"Copy":[place,witness]},"Yes"]}]})
 }
 
+fn literal_index(call: &Value) -> Result<(Value, u32)> {
+    let literal = &call["call"]["args"][1]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1];
+    let n = literal
+        .as_str()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| *n < u32::MAX)
+        .ok_or(CALL)?;
+    Ok((
+        json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["Usize",n.to_string()]}},"ty":size()}}}),
+        n,
+    ))
+}
+
+fn check_layout(
+    d: &l::Declaration,
+    types: &[Value],
+    mutable: &[bool],
+    regions: u32,
+    sig: Value,
+    by_ref: bool,
+) -> Result<()> {
+    let b = &d.body["Structured"];
+    let slots = b["locals"]["locals"].as_array().ok_or(ROOT)?;
+    if types.len() != mutable.len() {
+        return Err(ROOT.into());
+    }
+    if d.signature != sig
+        || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(by_ref))
+        || b["bound_body_regions"] != regions
+        || slots.len() != types.len()
+        || slots.iter().enumerate().any(|(i, slot)| {
+            slot["index"] != i
+                || slot["ty"] != types[i]
+                || slot["mutable"] != mutable[i]
+                || slot["borrowck_constraints"] != json!([])
+                || slot.get("drop_flag_for") != Some(&Value::Null)
+        })
+    {
+        return Err(ROOT.into());
+    }
+    Ok(())
+}
+
 struct Frame<'a> {
     intrinsics: &'a Intrinsics,
     vector: Value,
-    unit: Value,
-    copy: Value,
     args: usize,
 }
 impl Frame<'_> {
@@ -95,7 +136,110 @@ impl Frame<'_> {
             self.check_exit(cleanup, false)
         }
     }
-    fn read(&self, s: &[&Value], by_ref: bool) -> Result<Action> {
+    // Moves and removals produce no Copy operand. In particular, a
+    // one-function module need not even have a Copy trait declaration.
+    fn transfer(&self, d: &l::Declaration, s: &[&Value]) -> Result<Action> {
+        let v = &self.vector;
+        check_layout(
+            d,
+            &[v.clone(), v.clone()],
+            &[true, false],
+            1,
+            nominals::signature(&[v], v),
+            false,
+        )?;
+        let transfer = json!({"Assign":[slot(0,v),{"Use":[{"Move":slot(1,v)},"Yes"]}]});
+        let drop = *s.get(2).ok_or(FLOW)?;
+        if s != [&live(0), &transfer, drop, &dead(1), &json!("Return")] {
+            return Err(FLOW.into());
+        }
+        self.release(drop, 0, false)?;
+        Ok(Action::ReturnOwned)
+    }
+
+    fn remove(
+        &self,
+        source: &l::Source,
+        d: &l::Declaration,
+        s: &[&Value],
+        by_ref: bool,
+    ) -> Result<Action> {
+        use super::length::{StandardVecMethod, check_standard_vec_method, vector_allocator};
+        let v = &self.vector;
+        let (arg, local, loan_region, method_region, regions) = if by_ref {
+            (
+                loan(v, json!({"Var":{"Free":0}}), "Mut"),
+                loan(v, json!({"Body":1}), "Mut"),
+                2,
+                6,
+                7,
+            )
+        } else {
+            (v.clone(), v.clone(), 1, 5, 8)
+        };
+        let receiver = loan(v, json!({"Body":loan_region}), "Mut");
+        check_layout(
+            d,
+            &[word(), local.clone(), receiver.clone()],
+            &[true, !by_ref, true],
+            regions,
+            nominals::signature(&[&arg], &word()),
+            by_ref,
+        )?;
+        let unit =
+            &s.get(2).ok_or(FLOW)?["Assign"][1]["Ref"]["ptr_metadata"]["Const"]["Untagged"]["ty"];
+        if !canonical_unit(source, unit) {
+            return Err(ROOT.into());
+        }
+        let place = if by_ref {
+            json!({"kind":{"Projection":[slot(1,&local),"Deref"]},"ty":v})
+        } else {
+            slot(1, v)
+        };
+        let receiver = slot(2, &receiver);
+        let capture = borrowed(receiver.clone(), place, "TwoPhaseMut", unit);
+        let invoke = *s.get(3).ok_or(FLOW)?;
+        let mut expected = vec![live(0), live(2), capture, invoke.clone(), dead(2)];
+        if !by_ref {
+            let drop = *s.get(5).ok_or(FLOW)?;
+            self.release(drop, 7, false)?;
+            expected.push(drop.clone());
+        }
+        expected.extend([dead(1), json!("Return")]);
+        if s.iter().copied().ne(expected.iter()) {
+            return Err(FLOW.into());
+        }
+        let call = &invoke["Call"];
+        let target = call["call"]["func"]["Regular"]["kind"]["Fun"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(CALL)?;
+        let decl = source
+            .translated
+            .fun_decls
+            .get(target)
+            .and_then(Option::as_ref)
+            .ok_or(CALL)?;
+        check_standard_vec_method(
+            self.intrinsics.vector.ok_or(CALL)?,
+            decl,
+            StandardVecMethod::Remove,
+        )?;
+        let alloc = vector_allocator(self.intrinsics.global_allocator.ok_or(CALL)?);
+        let func = json!({"Regular":{"kind":{"Fun":target},"generics":{"regions":[{"Body":method_region}],
+            "types":[word(),alloc],"const_generics":[],"trait_refs":[]}}});
+        let (index, n) = literal_index(call)?;
+        if *invoke
+            != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},index],"safety":"Inherit"},
+            "dest":slot(0,&word()),"on_unwind":call["on_unwind"]}})
+        {
+            return Err(CALL.into());
+        }
+        self.on_failure(call, (!by_ref).then_some(6))?;
+        Ok(Action::Remove(n))
+    }
+
+    fn read(&self, s: &[&Value], by_ref: bool, unit: &Value, copy: &Value) -> Result<Action> {
         let dynamic = self.args == 2;
         let first = self.args + 1;
         let item = slot(
@@ -116,19 +260,19 @@ impl Frame<'_> {
             live(0),
             live(first),
             live(first + 1),
-            borrowed(receiver.clone(), place, "Shared", &self.unit),
+            borrowed(receiver.clone(), place, "Shared", unit),
         ];
         if dynamic {
             // A single checked Copy of argument 2, followed by a widening
             // cast. Neither a different scalar nor a second read can enter.
-            expected.extend([live(5),live(6),copied(slot(6,&word()),slot(2,&word()),&self.copy),
+            expected.extend([live(5),live(6),copied(slot(6,&word()),slot(2,&word()),copy),
                 json!({"Assign":[slot(5,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(6,&word())}]}]}),
                 dead(6)]);
         }
         let invoke = *s.get(expected.len()).ok_or(FLOW)?;
         expected.push(invoke.clone());
         let source = json!({"kind":{"Projection":[item,"Deref"]},"ty":word()});
-        expected.push(copied(slot(0, &word()), source, &self.copy));
+        expected.push(copied(slot(0, &word()), source, copy));
         if dynamic {
             expected.push(dead(5));
         }
@@ -156,17 +300,8 @@ impl Frame<'_> {
         let (index, action) = if dynamic {
             (json!({"Move":slot(5,&size())}), Action::ReadArgument)
         } else {
-            let literal =
-                &call["call"]["args"][1]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1];
-            let n = literal
-                .as_str()
-                .and_then(|s| s.parse::<u32>().ok())
-                .filter(|n| *n < u32::MAX)
-                .ok_or(CALL)?;
-            (
-                json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["Usize",n.to_string()]}},"ty":size()}}}),
-                Action::Read(n),
-            )
+            let (index, literal) = literal_index(call)?;
+            (index, Action::Read(literal))
         };
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},index],"safety":"Inherit"},"dest":item,"on_unwind":call["on_unwind"]}})
@@ -176,7 +311,7 @@ impl Frame<'_> {
         self.on_failure(call, (!by_ref).then_some(8))?;
         Ok(action)
     }
-    fn push(&self, s: &[&Value], by_ref: bool) -> Result<Action> {
+    fn push(&self, s: &[&Value], by_ref: bool, unit: &Value, copy: &Value) -> Result<Action> {
         let (temp, method_region) = if by_ref { (3, 6) } else { (4, 5) };
         let place = if by_ref {
             let arg = slot(1, &loan(&self.vector, json!({"Body":1}), "Mut"));
@@ -189,8 +324,8 @@ impl Frame<'_> {
             &loan(&self.vector, json!({"Body":if by_ref{2}else{1}}), "Mut"),
         );
         let arg = slot(temp + 1, &word());
-        let borrow = borrowed(receiver.clone(), place, "TwoPhaseMut", &self.unit);
-        let copy = copied(arg.clone(), slot(2, &word()), &self.copy);
+        let borrow = borrowed(receiver.clone(), place, "TwoPhaseMut", unit);
+        let copy = copied(arg.clone(), slot(2, &word()), copy);
         let invoke = *s.get(if by_ref { 5 } else { 6 }).ok_or(FLOW)?;
         if by_ref {
             if s != [
@@ -234,7 +369,7 @@ impl Frame<'_> {
         }
         let call = &invoke["Call"];
         let func = &call["call"]["func"];
-        let dest = slot(if by_ref { 0 } else { 3 }, &self.unit);
+        let dest = slot(if by_ref { 0 } else { 3 }, unit);
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},{"Move":arg}],"safety":"Inherit"},"dest":dest,"on_unwind":call["on_unwind"]}})
             || func["Regular"]["generics"]["regions"] != json!([{"Body":method_region}])
@@ -268,7 +403,18 @@ impl Intrinsics {
         let slots = b["locals"]["locals"].as_array().ok_or(ROOT)?;
         let s = kinds(&b["body"])?;
         let by_ref = d.signature["inputs"][0]["Untagged"].get("Ref").is_some();
+        let frame = Frame {
+            intrinsics: self,
+            vector: vector.clone(),
+            args,
+        };
+        if args == 1 && !by_ref && d.signature["output"] == vector {
+            return frame.transfer(d, &s);
+        }
         let read = d.signature["output"] == word();
+        if args == 1 && read && slots.len() == 3 {
+            return frame.remove(source, d, &s, by_ref);
+        }
         let unit = match (args, by_ref) {
             (1 | 2, _) if read => {
                 s.get(3).ok_or(ROOT)?["Assign"][1]["Ref"]["ptr_metadata"]["Const"]["Untagged"]["ty"]
@@ -342,32 +488,15 @@ impl Intrinsics {
                 nominals::signature(&[&vector, &word()], &vector),
             )
         };
-        if !canonical_unit(source, &unit)
-            || d.signature != sig
-            || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(by_ref))
-            || b["bound_body_regions"] != regions
-            || slots.len() != types.len()
-            || slots.iter().enumerate().any(|(i, slot)| {
-                slot["index"] != i
-                    || slot["ty"] != types[i]
-                    || slot["mutable"] != mutable[i]
-                    || slot["borrowck_constraints"] != json!([])
-                    || slot.get("drop_flag_for") != Some(&Value::Null)
-            })
-        {
+        if !canonical_unit(source, &unit) {
             return Err(ROOT.into());
         }
-        let frame = Frame {
-            intrinsics: self,
-            vector,
-            unit,
-            copy: readonly_host_leaf::copy_u32(source)?,
-            args,
-        };
+        check_layout(d, &types, &mutable, regions, sig, by_ref)?;
+        let copy = readonly_host_leaf::copy_u32(source)?;
         if read {
-            frame.read(&s, by_ref)
+            frame.read(&s, by_ref, &unit, &copy)
         } else {
-            frame.push(&s, by_ref)
+            frame.push(&s, by_ref, &unit, &copy)
         }
     }
 }

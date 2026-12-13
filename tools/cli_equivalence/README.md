@@ -565,6 +565,9 @@ checked operations on one public `Vec<u32>` receiver. An owned receiver
 or `&Vec<u32>` can yield a word at a literal index below `u32::MAX` or a
 `u32` argument cast to `usize`. The latter can range through `u32::MAX`.
 A push returns the original owned vector or unit for a mutable loan.
+A direct move returns the same array after validation. Both an owned
+receiver and a mutable reborrow can remove one word at a literal index
+below `u32::MAX`.
 All selected roots must fit this profile. Computed indices other than
 this widening cast and mixed signatures remain outside it.
 
@@ -583,6 +586,15 @@ return discards the method result. If the method throws after storing,
 the store persists. Invalid late words, coercive lengths and lengths
 outside the checked pointer and JavaScript safe integer ranges can fail
 more strictly than in the reference.
+
+The [removal replay](word_removal.mjs) checks the original receiver,
+a fresh length before removal and one call to `splice(index, 1)`. The
+first element of the returned object is read after the call. A throwing
+method or getter leaves previous stores visible. Both the direct move
+and removal require the original release or reborrow sequence, including
+the unwind path. Neither operation depends on a Copy witness for an
+unrelated function. A custom method returning an invalid element can
+fail more strictly than in the reference after its effects have occurred.
 
 The [indexed replay](vector_index.mjs) independently checks the widening
 cast and the exact source of the receiver, index and returned word. The

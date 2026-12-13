@@ -62,6 +62,14 @@ for width in host wasm32; do
         | tee "$work/vector-index/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/vector-index/$width-core.log"
 done
+node tools/cli_equivalence/word_removal.mjs "$bundle" "$work" "$work/build" "$work/word-removal"
+vector_case=compilation::word_vectors::tests::word_removal_and_move
+for width in host wasm32; do
+    LLBC_WORD_REMOVAL="$work/word-removal/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/word-removal/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/word-removal/$width-core.log"
+done
 node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move

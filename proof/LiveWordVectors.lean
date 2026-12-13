@@ -84,4 +84,48 @@ theorem read_failure (length : Step σ ε Nat) (read : Nat → Step σ ε α)
 #print axioms argument_read
 #print axioms last_word
 #print axioms read_failure
+-- A move of an owned argument returns the receiver itself. The guard
+-- can have arbitrary state effects and may stop the transfer.
+def transfer (guard : Step σ ε Unit) (receiver : α) : Step σ ε α :=
+  bindStep guard fun _ t => (.ok receiver, t)
+
+theorem transfer_identity (guard : Step σ ε Unit) (receiver : α) (s t : σ)
+    (ok : guard s = (.ok (), t)) :
+    transfer guard receiver s = (.ok receiver, t) := by
+  simp [transfer, bindStep, ok]
+
+theorem transfer_failure (guard : Step σ ε Unit) (receiver : α) (s t : σ)
+    (e : ε) (stop : guard s = (.error e, t)) :
+    transfer guard receiver s = (.error e, t) := by
+  simp [transfer, bindStep, stop]
+
+-- The live removal operation includes the splice method call followed
+-- by reading the first property of its return. These may fail separately.
+def removeAt (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds : ε) (index : Nat) : Step σ ε β :=
+  readAt length (fun i => bindStep (splice i) first) bounds index
+
+theorem short_remove (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds : ε) (n i : Nat) (s t : σ)
+    (size : length s = (.ok n, t)) (short : n ≤ i) :
+    removeAt length splice first bounds i s = (.error bounds, t) := by
+  simp [removeAt, readAt, bindStep, size, Nat.not_lt.mpr short]
+
+theorem after_remove (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds : ε) (n i : Nat) (s t u : σ) (result : α)
+    (size : length s = (.ok n, t)) (inside : i < n) (done : splice i t = (.ok result, u)) :
+    removeAt length splice first bounds i s = first result u := by
+  simp [removeAt, readAt, bindStep, size, inside, done]
+
+theorem splice_throw (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds token : ε) (n i : Nat) (s t u : σ)
+    (size : length s = (.ok n, t)) (inside : i < n) (stop : splice i t = (.error token, u)) :
+    removeAt length splice first bounds i s = (.error token, u) := by
+  simp [removeAt, readAt, bindStep, size, inside, stop]
+
+#print axioms transfer_identity
+#print axioms transfer_failure
+#print axioms short_remove
+#print axioms after_remove
+#print axioms splice_throw
 end LiveWordVectors
