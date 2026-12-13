@@ -434,6 +434,18 @@ pub(crate) fn wrapper(
     worker: &Change,
     removes: bool,
 ) -> Result<Wrapper> {
+    let checked = checked_wrapper(source, target, worker)?;
+    require(checked.removes == removes)?;
+    Ok(checked)
+}
+
+/// A standalone public wrapper chooses its own source literal. Callers
+/// assigning a specific role must additionally check it via `wrapper`.
+pub(crate) fn checked_wrapper(
+    source: &l::Source,
+    target: l::Id,
+    worker: &Change,
+) -> Result<Wrapper> {
     let decl = declaration(source, target)?;
     require(target != worker.function)?;
     let records = records(source)?;
@@ -469,6 +481,11 @@ pub(crate) fn wrapper(
     let function = declaration(source, target_id)?;
     let _ = types(source, function, &records, &[u32_ty(), bool_ty()])?;
     let region = &op["call"]["func"]["Regular"]["generics"]["regions"];
+    // This is only the selector. The complete operand, type, arity and
+    // original callee are checked by the structural comparison below.
+    let removes = op["call"]["args"][2]["Const"]["Untagged"]["kind"]["Bool"]
+        .as_bool()
+        .ok_or(REMOVAL)?;
     require(
         target_id == worker.function
             && op["dest"] == proof.output

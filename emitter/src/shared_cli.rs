@@ -117,6 +117,7 @@ fn manifest(
             Ok(set)
         })
         .transpose()?;
+    let mut scalar_options = false;
     let mut nested = vec![];
     let mut roots = vec![];
     let mut exports = vec![];
@@ -182,6 +183,15 @@ fn manifest(
         if !identifier(&export) || !names.insert(export.clone()) {
             return Err("invalid or duplicate JS export".into());
         }
+        // Only the packaged, unhosted owned-collection request has
+        // authority for a live scalar Option. No host policy is inferred.
+        if route == Route::Extended
+            && evidence.is_some()
+            && bindings.owned_collections
+            && compilation::scalar_option_signature(source, decl)
+        {
+            scalar_options = true;
+        }
         exports.push(json!({"name":export,"function":roots.len()}));
         roots.push(name.as_str());
     }
@@ -198,7 +208,7 @@ fn manifest(
     if let Some(root) = &bindings.scalar_core_root {
         profiles::scalar_root(source, root, &roots)?;
     }
-    let boundary = if route == Route::Options {
+    let boundary = if route == Route::Options || scalar_options {
         "checked_rust_options"
     } else {
         "checked_rust_scalars"
@@ -207,14 +217,22 @@ fn manifest(
     Ok(manifest)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Adapter,
+    Single,
+    Project,
+    Paired,
+}
+
 fn compile(
     input: &[u8],
     bindings: &mut Bindings,
     authority: &mut Option<Vec<u8>>,
     public: &mut BTreeSet<String>,
     route: Route,
-    project: bool,
-    packaged: bool,
+    scope: Scope,
+    mode: Mode,
 ) -> Result<(String, String)> {
     let source: llbc::Source =
         serde_json::from_slice(input).map_err(|err| format!("LLBC JSON: {err}"))?;
@@ -224,7 +242,22 @@ fn compile(
         .iter()
         .flatten()
         .any(|d| d.item_meta.is_extern);
-    if project {
+    let packaged = scope != Scope::Adapter;
+    if mode == Mode::Reviewed && scope == Scope::Project && hosted {
+        // Only this exact multi-command map can request the separately
+        // embedded static-text policy. The resolver checks the crate,
+        // foreign declarations, builtin identities and import signatures.
+        *authority = Some(include_bytes!("../../counter-host-bindings.json").to_vec());
+    }
+    let standalone = mode == Mode::Standalone || (mode == Mode::Reviewed && authority.is_none());
+    if standalone
+        && (hosted
+            || authority.is_some()
+            || (scope != Scope::Project && !bindings.imports.is_empty()))
+    {
+        return Err("standalone input cannot carry host authority".into());
+    }
+    if scope == Scope::Project {
         // The reviewed project map spans several independent CLI commands.
         // Foreign declarations still require the original complete import
         // table and explicit policy. Never discard a present but private name.
@@ -259,20 +292,78 @@ fn compile(
         bindings.imports.clear();
         return unit.emit();
     }
+    // The separate three-argument entry authorizes unhosted operations
+    // only. The empty table is fixed independently of the source. A hint
+    // chooses exactly one existing validator, never a retry on error.
+    let standalone = standalone && evidence.is_some();
+    let record_input = if standalone && bindings.owned_collections {
+        profiles::record_input(&source, bindings)
+    } else {
+        None
+    };
+    let route = if record_input == Some(profiles::RecordInput::External) {
+        Route::External.check(bindings, false)?;
+        *authority = Some(br#"{"imports":{},"host_signatures":{}}"#.to_vec());
+        Route::External
+    } else {
+        route
+    };
     if route == Route::External {
         let policy = authority
             .take()
             .ok_or("explicit external host authority required")?;
         profiles::external_policy(bindings, &policy, hosted)?;
         let manifest = manifest(&source, bindings, public, route, evidence)?;
-        let (unit, targets) =
-            compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?;
-        // The complete, independently supplied policy has been checked above.
+        let (unit, targets) = if standalone {
+            compilation::compile_standalone_external(input, manifest.as_bytes())?
+        } else {
+            compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?
+        };
+        // Only an independently checked policy or the fixed empty one can reach this point.
         bindings.imports.clear();
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, route, evidence)?;
-    if route == Route::Live {
+    if record_input == Some(profiles::RecordInput::Product) {
+        let live = compilation::payloads::compile_live_products(input, manifest.as_bytes())?;
+        return Ok((live.emit()?, live.declarations()?));
+    }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
+        && let Some(unit) = compilation::word_vectors::compile(input, manifest.as_bytes())?
+    {
+        return unit.emit();
+    }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
+        && let Some(unit) = compilation::compile_string_arguments(input, manifest.as_bytes())?
+    {
+        return unit_output::emit(unit, HostTargets::default(), false).map_err(|e| e.to_string());
+    }
+    if standalone
+        && bindings.owned_collections
+        && let Some(unit) = compilation::compile_returned_text(input, manifest.as_bytes())?
+    {
+        return unit_output::emit_indexed(&unit, false).map_err(|e| e.to_string());
+    }
+    // Keep the explicit-policy command's original refusal surface.
+    let plain_values = (standalone || (scope == Scope::Single && !bindings.owned_collections))
+        && route == Route::Extended
+        && evidence.is_some()
+        && authority.is_none()
+        && bindings.imports.is_empty()
+        && compilation::payloads::uses_value_layout(&source, manifest.as_bytes())?;
+    if standalone
+        && plain_values
+        && bindings.owned_collections
+        && let Some(unit) =
+            compilation::payloads::result_inputs::compile(input, manifest.as_bytes())?
+    {
+        return unit.emit();
+    }
+    if route == Route::Live || plain_values {
         if hosted || !bindings.imports.is_empty() {
             return Err("live payloads require an unhosted module".into());
         }
@@ -282,6 +373,11 @@ fn compile(
     if route == Route::Owned {
         if hosted || !bindings.imports.is_empty() {
             return Err("owned payloads require an unhosted module".into());
+        }
+        // Select the checked text-field path by public result type
+        // before compiling. Never retry a rejected owned payload.
+        if let Some(unit) = compilation::compile_returned_text(input, manifest.as_bytes())? {
+            return unit_output::emit_indexed(&unit, false).map_err(|e| e.to_string());
         }
         let owned = compilation::payloads::compile(input, manifest.as_bytes())?;
         return Ok((owned.emit()?, owned.declarations()?));
@@ -321,17 +417,48 @@ fn compile(
         profiles::add_only(&unit)?;
     }
     // Keep the opt-in surface inside the existing declaration intersection.
+    let live_options =
+        route == Route::Extended && unit.boundary() == core_ir::Boundary::CheckedRustOptions;
     let scalar = |ty| {
         matches!(ty, Type::UInt(UInt::U32) | Type::Bool)
             || (route == Route::Extended && matches!(ty, Type::I32 | Type::F64))
+            || (live_options
+                && matches!(
+                    ty,
+                    Type::Option(
+                        core_ir::OptionPayload::UInt(UInt::U32)
+                            | core_ir::OptionPayload::Bool
+                            | core_ir::OptionPayload::I32
+                    )
+                ))
+    };
+    // These values cross the boundary only on return. Existing Oxc
+    // converters allocate a fresh public object/array at each location.
+    // This grants no ability to consume an input collection or alias.
+    let owned_result = |ty| {
+        packaged
+            && !hosted
+            && route == Route::Extended
+            && !live_options
+            && bindings.owned_collections
+            && !bindings.checked_add_only
+            && bindings.scalar_core_root.is_none()
+            && matches!(
+                ty,
+                Type::String
+                    | Type::Vector(
+                        core_ir::VectorElement::UInt(UInt::U32) | core_ir::VectorElement::Record(_)
+                    )
+            )
     };
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
         if ir.parameters.iter().any(|&t| {
             !scalar(t)
-                && t != Type::ByteSlice
+                && (t != Type::ByteSlice || live_options)
                 && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
         }) || !(scalar(ir.result)
+            || owned_result(ir.result)
             || ir.result == Type::Unit
             || (route == Route::Options
                 && matches!(
@@ -345,17 +472,22 @@ fn compile(
             return Err("unsupported shared public signature".into());
         }
     }
+    if live_options && !unit.records().is_empty() {
+        return Err("scalar Option boundary refuses aggregate layouts".into());
+    }
     if unit.records().iter().flat_map(|r| &r.fields).any(|f| {
         f.name == "__proto__"
             || !identifier(&f.name)
-            || !(scalar(f.ty) || (bindings.owned_collections && matches!(f.ty, Type::Record(_))))
+            || !(scalar(f.ty)
+                || owned_result(f.ty)
+                || (bindings.owned_collections && matches!(f.ty, Type::Record(_))))
     }) {
         return Err("unsupported shared record layout".into());
     }
     // The legacy loop recognizer only folds a byte index under both
     // local flags. Preserve the ordinary index check in every other
     // standalone unhosted profile, even when its bound is provable.
-    if packaged && route == Route::Extended && !hosted {
+    if packaged && route == Route::Extended && !hosted && !live_options {
         let compact = bindings.readable_locals && bindings.compact_locals;
         return unit_output::emit_indexed(&unit, compact).map_err(|e| e.to_string());
     }
@@ -370,14 +502,27 @@ fn compile(
     .map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Explicit,
+    Standalone,
+    Reviewed,
+}
+
 pub fn run(args: &[OsString]) -> Result<()> {
-    run_with(args, None)
+    run_with(args, None, Mode::Explicit)
 }
 
 /// The packaged CLI reads the configuration once, selects exactly one linked
 /// shared profile and passes those same bytes here. The ordinary adapter
 /// retains its original explicit mode selection and strict per-job bindings.
-pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
+pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, mode: Mode) -> Result<()> {
+    if mode == Mode::Reviewed && (packaged.is_none() || args.len() != 3) {
+        return Err("usage: llbc-emit-js-reviewed INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
+    }
+    if mode == Mode::Standalone && (packaged.is_none() || args.len() != 3) {
+        return Err("usage: llbc-emit-js-standalone INPUT.llbc OUTPUT.mjs BINDINGS.json".into());
+    }
     let usage = if packaged.is_some() {
         "usage: llbc-emit-js-shared INPUT.llbc OUTPUT.mjs BINDINGS.json [--with INPUT.llbc OUTPUT.mjs] [--host-bindings POLICY.json [--wire-views --external-views | --checked-options] | --owned-payloads | --live-payloads]"
     } else {
@@ -439,6 +584,14 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
         Some(bytes) => parse(bytes)?,
         None => parse(&read(Path::new(config))?)?,
     };
+    if mode == Mode::Reviewed
+        && let Some(bytes) = packaged
+        && !project
+        && let Some((selected, table)) = profiles::reviewed(&bindings, bytes)?
+    {
+        route = selected;
+        policy = Some(table.to_vec());
+    }
     if project && matches!(route, Route::Owned | Route::Live) {
         // The project table is shared. Only the explicit flag selects a codec.
         bindings.owned_collections = true;
@@ -447,6 +600,15 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
     if jobs.len() > 1 && bindings.export_only.is_some() {
         return Err("export_only requires a single module".into());
     }
+    let scope = if packaged.is_none() {
+        Scope::Adapter
+    } else if project {
+        Scope::Project
+    } else if jobs.len() == 1 {
+        Scope::Single
+    } else {
+        Scope::Paired
+    };
     let mut files = vec![];
     let mut public = BTreeSet::new();
     for (input, output) in jobs {
@@ -460,8 +622,8 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>) -> Result<()> {
             &mut policy,
             &mut public,
             route,
-            project,
-            packaged.is_some(),
+            scope,
+            mode,
         )?;
         files.push((output.with_extension("d.mts"), types));
         files.push((output, js));

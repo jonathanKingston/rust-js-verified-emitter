@@ -65,4 +65,57 @@ theorem generated_release_sequence_retains_original_failure (fields : List Owned
 #print axioms release_preserves_outcome
 #print axioms release_preserves_trace
 
+-- Model the admitted terminal projection *after* the public guard. A
+-- successful observation is a receiver token or the checked final word.
+-- The source checker fixes each field and the concrete layout. This model
+-- does not prove the JS guard, the LLBC matcher or the host contract.
+abbrev Observation := Nat → Nat → Except Nat Nat
+
+def sourcePath (read : Observation) (receiver : Nat) :
+    List Nat → Except Nat Nat × List (Nat × Nat)
+  | [] => (.ok receiver, [])
+  | field :: path =>
+    match read receiver field with
+    | .error reason => (.error reason, [(receiver, field)])
+    | .ok child =>
+      let rest := sourcePath read child path
+      (rest.1, (receiver, field) :: rest.2)
+
+def executeReads (read : Observation) (receiver : Nat)
+    (prior : List (Nat × Nat)) : List Nat → Except Nat Nat × List (Nat × Nat)
+  | [] => (.ok receiver, prior)
+  | field :: path =>
+    let trace := prior ++ [(receiver, field)]
+    match read receiver field with
+    | .error reason => (.error reason, trace)
+    | .ok child => executeReads read child trace path
+
+theorem terminal_projection_order (read : Observation) (receiver : Nat)
+    (prior : List (Nat × Nat)) (path : List Nat) :
+    executeReads read receiver prior path =
+      ((sourcePath read receiver path).1, prior ++ (sourcePath read receiver path).2) := by
+  induction path generalizing receiver prior with
+  | nil => simp [executeReads, sourcePath]
+  | cons field path ih =>
+    cases h : read receiver field with
+    | error reason => simp [executeReads, sourcePath, h]
+    | ok child => simp [executeReads, sourcePath, h, ih]
+
+theorem consumed_projection_release (read : Observation) (receiver : Nat)
+    (path : List Nat) (last : Nat) (fields : List OwnedDropShape) :
+    let source := sourcePath read receiver (path ++ [last])
+    (executeReads read receiver [] (path ++ [last]), ([] : List Nat)) =
+      ((finish source.1 (visibleReleases fields), source.2), visibleReleases fields) := by
+  simp [terminal_projection_order, finish, generated_release_sequence_is_silent]
+
+theorem terminal_read_failure_stops (read : Observation) (receiver field reason : Nat)
+    (prior : List (Nat × Nat)) (rest : List Nat) (h : read receiver field = .error reason) :
+    executeReads read receiver prior (field :: rest) =
+      (.error reason, prior ++ [(receiver, field)]) := by
+  simp [executeReads, h]
+
+#print axioms terminal_projection_order
+#print axioms consumed_projection_release
+#print axioms terminal_read_failure_stops
+
 end CoreWireDrop

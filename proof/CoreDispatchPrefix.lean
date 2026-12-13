@@ -51,4 +51,42 @@ theorem selected_action_receives_original_handle
 #print axioms unknown_action_leaves_state
 #print axioms selected_action_receives_original_handle
 
+-- A successful arm either stores a literal or copies the fresh event
+-- handle. A store can include an observable write, a throw or both.
+inductive Write where
+  | literal (field : Nat) (value : UInt32)
+  | handle (field : Nat)
+
+def applyWrite (store : Nat → UInt32 → σ → σ) (write : Write) (event : Event) (s : σ) : σ :=
+  match write with
+  | .literal field value => store field value s
+  | .handle field => store field event.raw s
+
+def lookup : List (UInt32 × Write) → UInt32 → Option Write
+  | [], _ => none
+  | (tag, action) :: rest, code => if code = tag then some action else lookup rest code
+
+def chain (store : Nat → UInt32 → σ → σ) (code raw : UInt32) (s : σ) :
+    List (UInt32 × Write) → σ
+  | [] => s
+  | (tag, action) :: rest =>
+    if code = tag then
+      match action with
+      | .literal field value => store field value s
+      | .handle field => store field raw s
+    else chain store code raw s rest
+
+theorem scalar_write_dispatch (cases : List (UInt32 × Write))
+    (store : Nat → UInt32 → σ → σ) (code raw : UInt32) (s : σ) :
+    source (lookup cases) (applyWrite store) code raw s = chain store code raw s cases := by
+  induction cases with
+  | nil => rfl
+  | cons pair rest ih =>
+    obtain ⟨tag, action⟩ := pair
+    by_cases h : code = tag
+    · cases action <;> simp [source, decode, lookup, chain, applyWrite, h]
+    · simpa only [source, decode, lookup, chain, ite_eq_right h] using ih
+
+#print axioms scalar_write_dispatch
+
 end CoreDispatchPrefix

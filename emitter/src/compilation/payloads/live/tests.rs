@@ -15,14 +15,14 @@ fn fixture() -> LiveUnit {
     compile_live(&source, &serde_json::to_vec(&manifest).unwrap()).unwrap()
 }
 
-fn word(n: u64) -> c::Value {
+pub(super) fn word(n: u64) -> c::Value {
     c::Value::UInt {
         ty: c::UInt::U32,
         value: n,
     }
 }
 
-enum Answer {
+pub(super) enum Answer {
     Number(u64),
     Record(u64),
     Flag(bool),
@@ -69,7 +69,7 @@ impl c::Host for Script<'_> {
     }
 }
 
-fn run(
+pub(super) fn run(
     view: &LiveUnit,
     root: usize,
     steps: Vec<(u64, &'static str, Answer)>,

@@ -19,6 +19,82 @@ bash tools/cli_equivalence/reference.sh "$bundle" "$work"
 node tools/cli_equivalence/check.mjs "$work" "$work/build" "$work/build/package" "$work/equivalence" "$work/audit"
 bash tools/cli_equivalence/callbacks/run.sh "$bundle" "$target" "$work/callbacks" "$work" "$work/build"
 node tools/cli_equivalence/callbacks/join.mjs "$work/equivalence" "$work/callbacks/audit"
+bash tools/cli_equivalence/scalar_options/run.sh "$bundle" "$target" "$work" "$work/build" "$work/scalar-options"
+bash tools/cli_equivalence/owned_outputs/run.sh "$bundle" "$work" "$work/build" "$work/owned-outputs"
+node tools/cli_equivalence/plain_values.mjs "$bundle" "$work" "$work/build" "$work/plain-values"
+bash tools/cli_equivalence/indexed/run.sh "$bundle" "$work" "$work/build" "$work/indexed"
+node tools/cli_equivalence/returned_vectors.mjs "$bundle" "$work" "$work/build" "$work/returned-vectors"
+node tools/cli_equivalence/private_rows.mjs "$bundle" "$work" "$work/build" "$work/private-rows"
+node tools/cli_equivalence/scalar_dispatch.mjs "$bundle" "$work" "$work/build" "$work/scalar-dispatch"
+node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" "$work/consumed-records"
+node tools/cli_equivalence/standalone.mjs "$work" "$work/build" "$work/equivalence" "$work/plain-values" \
+    "$work/owned-outputs" "$work/indexed" "$work/scalar-dispatch" "$work/consumed-records" "$work/standalone"
+node tools/cli_equivalence/reviewed.mjs "$work" "$work/build" "$work/equivalence" "$work/standalone" "$work/reviewed"
+node tools/cli_equivalence/live_products.mjs "$bundle" "$work" "$work/build" "$work/live-products"
+product_case=compilation::payloads::live::product_observations_bind_each_receiver_and_field
+for width in host wasm32; do
+    LLBC_LIVE_PRODUCT="$work/live-products/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$product_case" -- --exact --ignored \
+        | tee "$work/live-products/$width-core.log"
+    grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
+done
+node tools/cli_equivalence/result_inputs.mjs "$bundle" "$work" "$work/build" "$work/result-inputs"
+result_case=compilation::payloads::result_inputs::tests::owned_and_live
+for width in host wasm32; do
+    LLBC_RESULT_INPUTS="$work/result-inputs/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
+        | tee "$work/result-inputs/$width-core.log"
+    grep -Fx "test $result_case ... ok" "$work/result-inputs/$width-core.log"
+done
+node tools/cli_equivalence/word_vectors.mjs "$bundle" "$work" "$work/build" "$work/word-vectors"
+vector_case=compilation::word_vectors::tests::live_vector_operations
+for width in host wasm32; do
+    LLBC_WORD_VECTORS="$work/word-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/word-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/word-vectors/$width-core.log"
+done
+node tools/cli_equivalence/vector_index.mjs "$bundle" "$work" "$work/build" "$work/vector-index"
+vector_case=compilation::word_vectors::tests::checked_word_indices
+for width in host wasm32; do
+    LLBC_VECTOR_INDEX="$work/vector-index/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/vector-index/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/vector-index/$width-core.log"
+done
+node tools/cli_equivalence/bool_vectors.mjs "$bundle" "$work" "$work/build" "$work/bool-vectors"
+vector_case=compilation::word_vectors::tests::boolean_elements_and_word_indices
+for width in host wasm32; do
+    LLBC_BOOL_VECTORS="$work/bool-vectors/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/bool-vectors/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/bool-vectors/$width-core.log"
+done
+node tools/cli_equivalence/word_removal.mjs "$bundle" "$work" "$work/build" "$work/word-removal"
+vector_case=compilation::word_vectors::tests::word_removal_and_move
+for width in host wasm32; do
+    LLBC_WORD_REMOVAL="$work/word-removal/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/word-removal/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/word-removal/$width-core.log"
+done
+node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
+node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
+text_case=compilation::string_arguments::tests::unary_text_calls_and_move
+for width in host wasm32; do
+    LLBC_TEXT_ARGUMENTS="$work/text-arguments/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/text-arguments/$width-core.log"
+    grep -Fx "test $text_case ... ok" "$work/text-arguments/$width-core.log"
+done
+node tools/cli_equivalence/returned_views.mjs "$bundle" "$work" "$work/build" "$work/returned-views"
+text_case=compilation::string_arguments::tests::immutable_return_and_literal_order
+for width in host wasm32; do
+    LLBC_RETURNED_VIEWS="$work/returned-views/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/returned-views/$width-core.log"
+    grep -Fx "test $text_case ... ok" "$work/returned-views/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

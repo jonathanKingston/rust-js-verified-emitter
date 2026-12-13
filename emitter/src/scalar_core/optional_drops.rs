@@ -459,6 +459,7 @@ impl Plan {
     }
     pub(crate) fn bind_returned(&mut self, appends: &super::vector_appends::Sites<'_>) {
         self.calls.extend(appends.returned_cleanup.iter().copied());
+        self.drops.extend(appends.vacated.iter().copied());
     }
 
     pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {

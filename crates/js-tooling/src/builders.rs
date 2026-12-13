@@ -141,6 +141,7 @@ enum ExprKind {
     TextBeforeSuffix(Symbol, Symbol),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     IsInteger(Box<Expr>),
+    IsNegativeZero(Box<Expr>),
     IsArray(Box<Expr>),
     Object(Vec<(String, Expr)>),
     Unit,
@@ -182,6 +183,13 @@ impl Expr {
     /// ```
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
         Self(ExprKind::IndexedRead(array.clone(), index.0.clone()))
+    }
+    /// Use the ordinary splice method and read element zero from its result.
+    /// The caller proves the bound on this receiver. Do not repeat the length
+    /// observation here, since even a successful read may change the array.
+    pub fn array_remove_one(array: &Symbol, index: &NumericIndex) -> Self {
+        Self::record_field(Self(ExprKind::SpliceOne(array.clone(), index.0.clone())), 0)
+            .expect("exact zero")
     }
     /// Invoke the captured object's ordinary push method with one value.
     /// The method lookup, receiver, mutation and any exception belong to JS.
@@ -355,6 +363,10 @@ impl Expr {
     pub fn is_integer(value: Self) -> Self {
         Self(ExprKind::IsInteger(Box::new(value)))
     }
+    /// A fixed Object.is comparison that evaluates its argument once.
+    pub fn is_negative_zero(value: Self) -> Self {
+        Self(ExprKind::IsNegativeZero(Box::new(value)))
+    }
     /// A fixed `Array.isArray` call with one evaluation of its argument.
     pub fn is_array(value: Self) -> Self {
         Self(ExprKind::IsArray(Box::new(value)))
@@ -424,7 +436,7 @@ enum StmtKind {
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
     SchemaFieldWrite(Symbol, SchemaField, Expr),
-    CheckedIndex(NumericIndex, Expr, u32, IndexForm),
+    CheckedIndex(NumericIndex, Expr, u64, IndexForm),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
     CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation, Expr),
     IndexedWrite(Symbol, NumericIndex, Expr),
@@ -551,7 +563,17 @@ impl Stmt {
         Self(StmtKind::CheckedIndex(
             index.clone(),
             source,
-            upper_bound,
+            u64::from(upper_bound),
+            IndexForm::Separate,
+        ))
+    }
+    /// Normalize the complete u32 domain, including u32::MAX. The caller
+    /// must independently establish the receiver bound before element access.
+    pub fn checked_word_index(index: &NumericIndex, source: Expr) -> Self {
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            1_u64 << 32,
             IndexForm::Separate,
         ))
     }
@@ -561,7 +583,7 @@ impl Stmt {
         Self(StmtKind::CheckedIndex(
             index.clone(),
             source,
-            upper_bound,
+            u64::from(upper_bound),
             IndexForm::Combined,
         ))
     }
@@ -1079,7 +1101,7 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
 fn checked_index_statements(
     index: &NumericIndex,
     source: Expr,
-    upper_bound: u32,
+    upper_bound: u64,
     form: IndexForm,
 ) -> Vec<Stmt> {
     let value = &index.0;
@@ -1099,7 +1121,7 @@ fn checked_index_statements(
         let outside = Expr::binary(
             Binary::GreaterEqual,
             Expr::local(value),
-            Expr::number(upper_bound.into()).expect("exact u32 bound"),
+            Expr::number(upper_bound).expect("exact index bound"),
         );
         return vec![
             Stmt::mutable(value, source),
@@ -1130,7 +1152,7 @@ fn checked_index_statements(
                 if bigint {
                     Expr::bigint(u128::from(upper_bound))
                 } else {
-                    Expr::number(u64::from(upper_bound)).expect("exact u32 bound")
+                    Expr::number(upper_bound).expect("exact index bound")
                 },
             )),
         ]
@@ -1328,6 +1350,10 @@ impl Validator<'_> {
                 self.expr(test, visible)?;
                 self.expr(yes, visible)?;
                 self.expr(no, visible)
+            }
+            ExprKind::IsNegativeZero(value) => {
+                self.globals.insert("Object".into());
+                self.expr(value, visible)
             }
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
@@ -1773,6 +1799,26 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             SPAN,
             lower_expr(&Expr::local(slice), ast),
             IdentifierName::new(SPAN, "length", ast),
+            false,
+            ast,
+        ),
+        ExprKind::IsNegativeZero(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                Expression::new_identifier(SPAN, "Object", ast),
+                IdentifierName::new(SPAN, "is", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in(
+                [
+                    Argument::from(lower_expr(value, ast)),
+                    Argument::from(lower_expr(&Expr::negate(Expr::i32(0)), ast)),
+                ],
+                ast,
+            ),
             false,
             ast,
         ),
@@ -2380,26 +2426,7 @@ fn lower_check_i32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
         ),
         Expr::binary(Binary::Greater, local(), Expr::i32(i32::MAX)),
     );
-    let negative_zero = Expression::new_call_expression(
-        SPAN,
-        Expression::new_static_member_expression(
-            SPAN,
-            Expression::new_identifier(SPAN, "Object", ast),
-            IdentifierName::new(SPAN, "is", ast),
-            false,
-            ast,
-        ),
-        None,
-        ArenaVec::from_array_in(
-            [
-                Argument::from(lower_expr(&local(), ast)),
-                Argument::from(lower_expr(&Expr::negate(Expr::i32(0)), ast)),
-            ],
-            ast,
-        ),
-        false,
-        ast,
-    );
+    let negative_zero = lower_expr(&Expr::is_negative_zero(local()), ast);
     Statement::new_if_statement(
         SPAN,
         Expression::new_logical_expression(

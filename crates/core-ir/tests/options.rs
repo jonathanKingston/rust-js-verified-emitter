@@ -476,3 +476,45 @@ fn nested_option_requires_exactly_one_inner_owned_text_option() {
         );
     }
 }
+
+#[test]
+fn discriminant_only_requires_a_scalar_option() {
+    let test = |ty| Function {
+        parameters: vec![ty],
+        result: Type::Bool,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), ty)],
+            instructions: vec![Instruction {
+                result: ValueId(1),
+                operation: Operation::ScalarOptionIsSome(ValueId(0)),
+            }],
+            terminator: Terminator::Return(ValueId(1)),
+        }],
+    };
+    for value in [Value::Bool(false), Value::I32(i32::MIN), u32v(0)] {
+        let payload = OptionPayload::of(value.ty()).unwrap();
+        let unit = unit(vec![test(Type::Option(payload))]).unwrap();
+        assert_eq!(
+            unit.execute(FunctionId(0), &[none(payload)], 10),
+            Ok(Value::Bool(false))
+        );
+        assert_eq!(
+            unit.execute(FunctionId(0), &[some(value)], 10),
+            Ok(Value::Bool(true))
+        );
+    }
+    for ty in [
+        U32,
+        Type::Option(OptionPayload::String),
+        Type::Option(OptionPayload::UInt(UInt::Usize)),
+        Type::OptionalRecord(RECORD),
+    ] {
+        assert_eq!(
+            unit(vec![test(ty)]).unwrap_err(),
+            UnitError::Function {
+                function: FunctionId(0),
+                error: ValidationError::OptionPayload(ValueId(0))
+            }
+        );
+    }
+}

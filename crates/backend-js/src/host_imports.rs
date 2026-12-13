@@ -59,6 +59,8 @@ pub(crate) enum Target {
     Import(Symbol),
     /// Module-private checked operation on a borrowed payload identity.
     LivePayload(Symbol),
+    /// Per-invocation closure over one guarded word vector.
+    WordVector(Symbol, core_ir::word_vectors::Effect),
     CheckedResultImport {
         host: Symbol,
         decode: Symbol,
@@ -407,6 +409,11 @@ pub(crate) fn bind(
                 ExternalEffect::RegisterEvent { .. } => {
                     return Err(LoweringError::InvalidHostImport(id));
                 }
+                ExternalEffect::FinishU32 { record, field }
+                | ExternalEffect::LoadWord { record, field } => Target::GuardedField(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                    Type::UInt(UInt::U32),
+                ),
                 ExternalEffect::ReadU32Field {
                     record,
                     field,

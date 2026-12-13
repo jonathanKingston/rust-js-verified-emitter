@@ -50,12 +50,27 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                     return Err("array declarations require separate backend admission".into());
                 }
                 if unit.boundary() == Boundary::CheckedRustOptions
-                    && *t == Type::Option(core_ir::OptionPayload::String)
+                    && matches!(
+                        *t,
+                        Type::Option(
+                            core_ir::OptionPayload::String
+                                | core_ir::OptionPayload::Bool
+                                | core_ir::OptionPayload::I32
+                                | core_ir::OptionPayload::UInt(UInt::U32)
+                        )
+                    )
                 {
                     return Ok(format!("p{index}: {}", ty(*t)?));
                 }
                 if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
+                }
+                if matches!(t, Type::Str | Type::String)
+                    && unit.boundary() == Boundary::CheckedRustStrings
+                    && unit.external_abi().is_none()
+                    && unit.host_capabilities().is_empty()
+                {
+                    return Ok(format!("p{index}: string"));
                 }
                 if *t == Type::Str && (external || unit.boundary() == Boundary::CheckedRustText) {
                     return Ok(format!("p{index}: string"));

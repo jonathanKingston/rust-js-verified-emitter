@@ -1,0 +1,58 @@
+import Std
+
+/-! Scoped public Result observations after structural validation. The
+state can contain a changing receiver, other aliases and arbitrary effects.
+A wildcard arm performs no payload observation. -/
+namespace LiveResultInputs
+abbrev Step (σ ε α : Type) := σ → Except ε α × σ
+
+def bindStep (op : Step σ ε α) (next : α → Step σ ε β) : Step σ ε β :=
+  fun s => match op s with
+    | (.ok v, t) => next v t
+    | (.error e, t) => (.error e, t)
+
+def choose (isOk : Step σ ε Bool) (yes no : Step σ ε α) : Step σ ε α :=
+  bindStep isOk fun ok => if ok then yes else no
+
+theorem success (isOk : Step σ ε Bool) (read : Step σ ε α) (use : α → Step σ ε β)
+    (other : Step σ ε β) (s t : σ) (tag : isOk s = (.ok true, t)) :
+    choose isOk (bindStep read use) other s = bindStep read use t := by
+  simp [choose, bindStep, tag]
+
+theorem ignored_error (isOk : Step σ ε Bool) (yes : Step σ ε α)
+    (fallback : α) (s t : σ) (tag : isOk s = (.ok false, t)) :
+    choose isOk yes (fun u => (.ok fallback, u)) s = (.ok fallback, t) := by
+  simp [choose, bindStep, tag]
+
+theorem tag_exception (isOk : Step σ ε Bool) (yes no : Step σ ε α)
+    (e : ε) (s t : σ) (stop : isOk s = (.error e, t)) :
+    choose isOk yes no s = (.error e, t) := by
+  simp [choose, bindStep, stop]
+
+theorem payload_exception (isOk : Step σ ε Bool) (read : Step σ ε α) (use : α → Step σ ε β)
+    (other : Step σ ε β) (e : ε) (s t u : σ)
+    (tag : isOk s = (.ok true, t)) (stop : read t = (.error e, u)) :
+    choose isOk (bindStep read use) other s = (.error e, u) := by
+  simp [choose, bindStep, tag, stop]
+
+-- Both pure projections agree with the original owned match when
+-- observations are stable. No such assumption applies to JS proxies.
+def owned (input : Except ε α) (ok : α → β) (err : ε → β) : β :=
+  match input with | .ok v => ok v | .error e => err e
+
+theorem stable (input : Except ε α) (ok : α → β) (err : ε → β)
+    (tag : Step σ δ Bool) (yes no : Step σ δ β) (s : σ)
+    (test : tag s = (.ok input.isOk, s))
+    (left : ∀ v, input = .ok v → yes s = (.ok (ok v), s))
+    (right : ∀ e, input = .error e → no s = (.ok (err e), s)) :
+    choose tag yes no s = (.ok (owned input ok err), s) := by
+  cases input with
+  | ok v => simp [choose, bindStep, test, Except.isOk, Except.toBool, owned, left v rfl]
+  | error e => simp [choose, bindStep, test, Except.isOk, Except.toBool, owned, right e rfl]
+
+#print axioms success
+#print axioms ignored_error
+#print axioms tag_exception
+#print axioms payload_exception
+#print axioms stable
+end LiveResultInputs

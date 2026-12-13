@@ -12,6 +12,8 @@ pub(crate) struct Sites<'body> {
     direct: Option<*const l::CallStatement>,
     pub(crate) returned_owner: Option<l::Id>,
     pub(crate) returned_cleanup: BTreeSet<*const l::CallStatement>,
+    transfers: BTreeSet<*const l::Operand>,
+    pub(super) vacated: BTreeSet<*const l::Statement>,
     checked_capacity: BTreeSet<*const l::CallStatement>,
 }
 
@@ -24,10 +26,33 @@ impl<'body> Sites<'body> {
     ) -> Result<Self> {
         let body = &structured.body;
         let mut sites = Self::default();
-        if records.checked_options
-            && plan.is_none()
-            && let Some(sequence) = vectors::returned::bind(structured, raw, records)?
+        // Argument-driven fresh vectors are a closed, unhosted path. The
+        // older no-input path still needs its explicit Option policy.
+        let from_words = structured.locals.arg_count > 0
+            && records.shared_profile.is_some()
+            && records.host_regions.is_empty()
+            && !records.wire_scope;
+        let sequence = if let Some(&shape) = records.private_row_producers.get(&ptr::from_ref(raw))
         {
+            if plan.is_some() || records.wire_scope || !records.host_regions.is_empty() {
+                return Err("private Vec producer requires a closed value frame".into());
+            }
+            let checked = vectors::fresh_rows::bind(structured, raw, records, shape)?;
+            sites
+                .transfers
+                .extend(checked.moves.into_iter().map(ptr::from_ref));
+            sites
+                .vacated
+                .extend(checked.drops.into_iter().map(ptr::from_ref));
+            Some(checked.sequence)
+        } else if (records.checked_options && structured.locals.arg_count == 0 || from_words)
+            && plan.is_none()
+        {
+            vectors::returned::bind(structured, raw, records)?
+        } else {
+            None
+        };
+        if let Some(sequence) = sequence {
             sites.returned_owner = Some(sequence.owner);
             sites
                 .returned_cleanup
@@ -162,6 +187,14 @@ impl<'body> Sites<'body> {
         }
         self.direct = Some(ptr::from_ref(site.call));
         Ok(())
+    }
+
+    pub(super) fn transfers(&self, operand: &l::Operand) -> bool {
+        self.transfers.contains(&ptr::from_ref(operand))
+    }
+
+    pub(super) fn vacated_drop(&self, statement: &l::Statement) -> bool {
+        self.vacated.contains(&ptr::from_ref(statement))
     }
 
     pub(crate) fn returned_call(&self, call: &l::CallStatement) -> bool {

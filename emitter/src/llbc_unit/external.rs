@@ -7,7 +7,11 @@ use crate::{
 use core_ir as c;
 
 mod apply;
+mod consumed;
+pub(super) mod consumed_source;
 mod fixed;
+mod scalar_writes;
+pub(super) mod word_fields;
 use crate::{
     llbc as l,
     scalar_core::{
@@ -21,7 +25,9 @@ use crate::{
 use std::collections::BTreeMap;
 
 pub(super) enum WritableRoot {
-    Text(Box<standalone::Text>),
+    Words(word_fields::Plan),
+    Writes(crate::scalar_core::dispatch_prefix::writes::Writes),
+    Update(Box<standalone::Update>),
     ConditionalBool(Box<conditional::Witness>),
     RemoveIf(Box<removal::Clear>),
     Drain(Box<Witness>),
@@ -52,17 +58,22 @@ impl WritableRoot {
                         && crate::scalar_core::ty(id.get()) == Ok(U32)
                         && standalone::borrowed_text(records, text.get()) =>
                 {
-                    standalone::Text::dispatch(source, d, records)
+                    standalone::Update::dispatch(source, d, records)
                         .map(Box::new)
-                        .map(Self::Text)
+                        .map(Self::Update)
                 }
                 [_, id, text]
                     if crate::scalar_core::ty(id.get()) == Ok(U32)
                         && standalone::borrowed_text(records, text.get()) =>
                 {
-                    standalone::Text::edit(source, d, records)
+                    standalone::Update::edit(source, d, records)
                         .map(Box::new)
-                        .map(Self::Text)
+                        .map(Self::Update)
+                }
+                [_, id] if crate::scalar_core::ty(id.get()) == Ok(U32) => {
+                    standalone::Update::indexed(source, d)
+                        .map(Box::new)
+                        .map(Self::Update)
                 }
                 [_, arg] if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) => {
                     conditional::check(source, d.def_id)
@@ -85,7 +96,15 @@ impl WritableRoot {
     }
     pub(super) fn receiver<'a>(&self, signature: &'a l::Signature) -> Result<&'a l::Type> {
         let input = match (self, signature.inputs.as_slice()) {
-            (Self::Text(_), [input, ..]) => input,
+            (Self::Words(plan), [input, ..]) if plan.owned => {
+                return match input.get() {
+                    t @ l::Type::Adt(adt) if adt.id == plan.record => Ok(t),
+                    _ => Err("owned update lost its receiver".into()),
+                };
+            }
+            (Self::Words(_), [input, ..]) => input,
+            (Self::Writes(_), [input, _, _]) => input,
+            (Self::Update(_), [input, ..]) => input,
             (Self::ConditionalBool(_), [input, arg])
                 if crate::scalar_core::ty(arg.get()) == Ok(c::Type::Bool) =>
             {
@@ -104,7 +123,9 @@ impl WritableRoot {
     }
     fn record(&self) -> l::Id {
         match self {
-            Self::Text(w) => w.model(),
+            Self::Update(w) => w.model(),
+            Self::Words(w) => w.record,
+            Self::Writes(w) => w.receiver,
             Self::ConditionalBool(w) => w.model,
             Self::RemoveIf(w) => w.model,
             Self::Drain(w) => w.record,
@@ -113,14 +134,25 @@ impl WritableRoot {
     }
     pub(super) fn callees(&self) -> impl Iterator<Item = l::Id> + '_ {
         let plan = match self {
-            Self::Drain(_) | Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Text(_) => None,
+            Self::Words(_)
+            | Self::Writes(_)
+            | Self::Drain(_)
+            | Self::ConditionalBool(_)
+            | Self::RemoveIf(_)
+            | Self::Update(_) => None,
             Self::Ordered(p) => Some(p),
         };
         plan.into_iter().flat_map(|p| p.callees())
     }
     pub(super) fn hosts(&self) -> Vec<l::Id> {
         match self {
-            Self::ConditionalBool(_) | Self::RemoveIf(_) | Self::Text(_) => vec![],
+            Self::Words(_)
+            | Self::Writes(_)
+            | Self::ConditionalBool(_)
+            | Self::RemoveIf(_)
+            | Self::Update(_) => {
+                vec![]
+            }
             Self::Drain(w) => vec![w.host],
             Self::Ordered(p) => p.steps.iter().map(|step| step.host).collect(),
         }
@@ -217,7 +249,9 @@ pub(super) fn signature(
 ) -> Result<CallSignature> {
     let root = external_core::drain_root_type(root_record(witness, records)?);
     let (parameters, result) = match witness {
-        WritableRoot::Text(w) => (w.parameters(root), c::Type::Bool),
+        WritableRoot::Words(plan) => (plan.parameters(root), plan.result),
+        WritableRoot::Writes(_) => (vec![root, U32, U32], c::Type::Unit),
+        WritableRoot::Update(w) => (w.parameters(root), c::Type::Bool),
         WritableRoot::RemoveIf(_) => (vec![root], c::Type::Bool),
         WritableRoot::ConditionalBool(_) => (vec![root, c::Type::Bool], c::Type::Bool),
         WritableRoot::Drain(_) | WritableRoot::Ordered(_) => (vec![root], c::Type::Unit),
@@ -244,8 +278,16 @@ pub(super) fn lower(
         abi,
     };
     let witness = match witness {
-        WritableRoot::Text(_) => {
-            return Err("text update requires private collection dependencies".into());
+        WritableRoot::Words(plan) => {
+            effects.abi.roots.push(id);
+            return Ok(plan.lower(root, &mut effects));
+        }
+        WritableRoot::Writes(plan) => {
+            effects.abi.roots.push(id);
+            return Ok(scalar_writes::lower(plan, root, &mut effects));
+        }
+        WritableRoot::Update(_) => {
+            return Err("collection update requires private dependencies".into());
         }
         WritableRoot::ConditionalBool(witness) => {
             effects.abi.roots.push(id);

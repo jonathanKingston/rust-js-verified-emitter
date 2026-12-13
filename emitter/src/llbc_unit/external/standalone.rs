@@ -1,4 +1,4 @@
-//! Public text updates with no host imports. Follow direct source edges and
+//! Public collection updates with no host imports. Follow direct source edges and
 //! verify every body independently before assigning private Core indices.
 use super::{
     Effects, RecordContext, Result, U32, event_source::Graph, indexed_removal, l, model_edit,
@@ -27,9 +27,9 @@ fn one<T>(mut candidates: impl Iterator<Item = T>) -> Result<T> {
 
 fn private_callee<'a>(graph: &Graph<'a>, caller: &l::Declaration) -> Result<&'a l::Declaration> {
     let l::Body::Structured(body) = serde_json::from_value(caller.body.clone())
-        .map_err(|e| format!("text update body: {e}"))?
+        .map_err(|e| format!("collection update body: {e}"))?
     else {
-        return Err("text update requires a structured source".into());
+        return Err("collection update requires a structured source".into());
     };
     let mut sites = Vec::new();
     crate::llbc_unit::call_sites(&body.body, &mut sites);
@@ -40,7 +40,7 @@ fn private_callee<'a>(graph: &Graph<'a>, caller: &l::Declaration) -> Result<&'a 
         let callee = graph.get(id)?;
         if callee.item_meta.is_local && !callee.item_meta.is_extern && callee.src == "Normal" {
             if callee.item_meta.attr_info.public {
-                return Err("text update requires private local dependencies".into());
+                return Err("collection update requires private local dependencies".into());
             }
             local.push(callee);
         }
@@ -50,18 +50,31 @@ fn private_callee<'a>(graph: &Graph<'a>, caller: &l::Declaration) -> Result<&'a 
 
 mod dispatch;
 
-pub(in crate::llbc_unit) enum Text {
+pub(in crate::llbc_unit) enum Update {
+    Indexed(Box<Indexed>),
     Edit(Box<Edit>),
     Dispatch(dispatch::Plan),
 }
 
-pub(in crate::llbc_unit) struct Edit {
+pub(in crate::llbc_unit) struct Indexed {
     change: change::Change,
-    remove: change::Wrapper,
+    wrapper: change::Wrapper,
+}
+
+pub(in crate::llbc_unit) struct Edit {
+    remove: Indexed,
     edit: model_title::Witness,
 }
 
-impl Text {
+impl Update {
+    pub(super) fn indexed(source: &l::Source, root: &l::Declaration) -> Result<Self> {
+        let graph = Graph::new(source)?;
+        let worker = private_callee(&graph, root)?;
+        let change = change::change(source, worker.def_id)?;
+        let wrapper = change::checked_wrapper(source, root.def_id, &change)?;
+        Ok(Self::Indexed(Box::new(Indexed { change, wrapper })))
+    }
+
     pub(super) fn edit(
         source: &l::Source,
         editor: &l::Declaration,
@@ -97,8 +110,10 @@ impl Text {
         )?;
         let remove = change::wrapper(source, remove.def_id, &change, true)?;
         Ok(Self::Edit(Box::new(Edit {
-            change,
-            remove,
+            remove: Indexed {
+                change,
+                wrapper: remove,
+            },
             edit,
         })))
     }
@@ -113,13 +128,15 @@ impl Text {
 
     pub(super) fn model(&self) -> l::Id {
         match self {
-            Self::Edit(w) => w.change.model,
+            Self::Indexed(w) => w.change.model,
+            Self::Edit(w) => w.remove.change.model,
             Self::Dispatch(w) => w.model,
         }
     }
 
     pub(super) fn parameters(&self, receiver: c::Type) -> Vec<c::Type> {
         match self {
+            Self::Indexed(_) => vec![receiver, U32],
             Self::Edit(_) => vec![receiver, U32, c::Type::Str],
             Self::Dispatch(_) => vec![receiver, U32, U32, c::Type::Str],
         }
@@ -131,13 +148,14 @@ impl Text {
         unit: &mut LoweredLlbc<'_>,
     ) -> Result<c::Function> {
         match self {
+            Self::Indexed(w) => w.lower(entry, unit),
             Self::Edit(w) => w.lower(entry, unit),
             Self::Dispatch(w) => w.lower(entry, unit),
         }
     }
 }
 
-impl Edit {
+impl Indexed {
     fn lower(&self, entry: c::FunctionId, unit: &mut LoweredLlbc<'_>) -> Result<c::Function> {
         let layouts = &unit.records.ids;
         let model = *layouts
@@ -159,19 +177,34 @@ impl Edit {
             U32,
             &mut effects,
         )?);
-        let remove = c::FunctionId(unit.functions.len());
-        unit.functions.push(indexed_removal::lower_wrapper(
-            &self.remove,
+        effects.abi.roots.push(entry);
+        Ok(indexed_removal::lower_wrapper(
+            &self.wrapper,
             model,
             worker,
             U32,
-        ));
-        effects.abi.roots.push(entry);
-        effects.function = entry;
+        ))
+    }
+}
+
+impl Edit {
+    fn lower(&self, entry: c::FunctionId, unit: &mut LoweredLlbc<'_>) -> Result<c::Function> {
+        let body = self.remove.lower(entry, unit)?;
+        let remove = c::FunctionId(unit.functions.len());
+        unit.functions.push(body);
+        let mut effects = Effects {
+            function: entry,
+            abi: unit
+                .targets
+                .external
+                .as_mut()
+                .ok_or("missing collection authority")?,
+            capabilities: &mut unit.capabilities,
+        };
         model_edit::checked_id(
             &self.edit,
-            layouts,
-            (self.remove.function, remove),
+            &unit.records.ids,
+            (self.remove.wrapper.function, remove),
             &mut effects,
         )
     }

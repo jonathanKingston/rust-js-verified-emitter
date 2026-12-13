@@ -402,3 +402,85 @@ fn submit_enters_an_existing_checked_event_leaf_before_the_model_loan() {
         .collect();
     assert_eq!(steps, [75, 128, 68, 143, 114]);
 }
+
+// Exercise the complete external ABI, alongside the original prefix tests.
+#[test]
+#[ignore = "requires both pinned dispatch profiles"]
+fn fresh_scalar_writes_execute_one_selected_effect() {
+    use core_ir as c;
+    #[derive(Default)]
+    struct Sink(Vec<(u64, u64)>);
+    impl c::Host for Sink {
+        fn call(
+            &mut self,
+            _: &c::HostCapability,
+            args: &[c::Value],
+        ) -> std::result::Result<c::Value, c::HostFailure> {
+            let [
+                c::Value::External(handle),
+                c::Value::UInt {
+                    value,
+                    ty: c::UInt::U32,
+                },
+            ] = args
+            else {
+                panic!("unexpected dispatch effect")
+            };
+            self.0.push((handle.token(), *value));
+            Ok(c::Value::Unit)
+        }
+    }
+    let folder = PathBuf::from(std::env::var_os("LLBC_DISPATCH_PREFIX_FIXTURE").unwrap());
+    let manifest=br#"{"roots":["receive"],"exports":[{"name":"receive","function":0}],"boundary":"checked_rust_scalars"}"#;
+    let policy = br#"{"imports":{},"host_signatures":{}}"#;
+    for profile in ["host", "wasm32"] {
+        let input = fs::read(folder.join(format!("{profile}.llbc"))).unwrap();
+        let (unit, _) =
+            llbc_emit_js::compilation::compile_hosted_llbc_external(&input, manifest, policy)
+                .unwrap();
+        let abi = unit.external_abi().unwrap();
+        assert_eq!(abi.roots, [c::FunctionId(0)]);
+        assert_eq!(abi.capabilities.len(), 3);
+        for effect in &abi.capabilities {
+            assert_eq!(
+                effect.effect,
+                c::ExternalEffect::WriteDataField {
+                    record: c::RecordId(0),
+                    field: 0
+                }
+            );
+        }
+        let mut storage = unit.record_storage();
+        let kind = c::ExternalType::Record {
+            record: c::RecordId(0),
+            access: c::RecordAccess::ReadWrite,
+        };
+        let mut calls = Sink::default();
+        let word = |value| c::Value::UInt {
+            ty: c::UInt::U32,
+            value,
+        };
+        for code in [0, 2, 8, 13, u64::from(u32::MAX)] {
+            for raw in [0, 99, u64::from(u32::MAX)] {
+                calls.0.clear();
+                let receiver = c::Value::External(c::ExternalHandle::new(kind, 91));
+                assert_eq!(
+                    unit.execute_with_host(
+                        c::FunctionId(0),
+                        &[receiver, word(code), word(raw)],
+                        128,
+                        &mut storage,
+                        &mut calls
+                    ),
+                    Ok(c::Value::Unit)
+                );
+                let expected = match code {
+                    2 | 13 => vec![(91, raw)],
+                    8 => vec![(91, 0)],
+                    _ => vec![],
+                };
+                assert_eq!(calls.0, expected);
+            }
+        }
+    }
+}

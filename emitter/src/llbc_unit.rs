@@ -133,13 +133,18 @@ pub(crate) fn lower_hosted_external(
     witnesses: &[ResolvedCapability],
     exported: &BTreeSet<usize>,
     bindings: &[u8],
+    standalone: bool,
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
     lower_selected(
         source,
         roots,
         profile,
         witnesses,
-        InputMode::Wire,
+        if standalone {
+            InputMode::Standalone
+        } else {
+            InputMode::Wire
+        },
         Some(ExternalSelection {
             exported,
             bindings: Some(bindings),
@@ -297,9 +302,32 @@ struct ExternalSelection<'a> {
 
 #[derive(PartialEq, Eq)]
 enum InputMode {
+    Standalone,
     Primitive,
     Wire,
     Options,
+    ReturnedText,
+}
+
+pub(crate) fn lower_returned_text(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+) -> Result<Program> {
+    let lowered = lower_selected(
+        source,
+        roots,
+        profile,
+        &[],
+        InputMode::ReturnedText,
+        None,
+        PrivateDependencies::default(),
+    )?;
+    let (program, capabilities, _) = lowered.into_artifacts();
+    if !capabilities.is_empty() {
+        return Err("returned text requires an unhosted unit".into());
+    }
+    Ok(program)
 }
 
 pub(crate) fn lower_options(
@@ -342,9 +370,10 @@ fn lower_selected<'source>(
         .iter()
         .map(|witness| (witness.declaration, witness))
         .collect();
-    let wire = mode == InputMode::Wire;
+    let wire = matches!(mode, InputMode::Wire | InputMode::Standalone);
     let mut records = source_records(source, profile, witnesses, wire)?;
     records.checked_options = mode == InputMode::Options;
+    records.returned_text_fields = mode == InputMode::ReturnedText;
     let mut wire_producers = BTreeSet::new();
     if wire {
         for witness in witnesses
@@ -443,6 +472,27 @@ fn lower_selected<'source>(
             }
             let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
                 .map_err(|error| error.to_string())?;
+            if mode == InputMode::Standalone
+                && external::word_fields::candidate(source, declaration, &signature)
+            {
+                external::empty_policy(bindings)?;
+                let words = external::word_fields::check(source, declaration)?;
+                external.insert(*id, external::WritableRoot::Words(words));
+                continue;
+            }
+            if witnesses.is_empty()
+                && matches!(signature.inputs.as_slice(),
+                [input] if matches!(input.get(),l::Type::Adt(adt) if adt.builtin.is_none()))
+                && matches!(
+                    ty(signature.output.get()),
+                    Ok(c::Type::Unit | c::Type::UInt(c::UInt::U32))
+                )
+            {
+                external::empty_policy(bindings)?;
+                let plan = external::consumed_source::check(source, declaration, &records)?;
+                projections.insert(*id, external::Projection::Consumed(plan));
+                continue;
+            }
             if external::shared_input::text_decoder(declaration, &signature, &records, bindings)? {
                 text_inputs.insert(*id);
                 continue;
@@ -475,6 +525,22 @@ fn lower_selected<'source>(
                     [_, code, handle] if ty(code.get()) == Ok(external::U32)
                         && ty(handle.get()) == Ok(external::U32)
                 ) {
+                    // A closed scalar dispatcher has no imported event authority.
+                    // Require an explicit empty policy and authenticate all
+                    // successful stores before granting a writable root.
+                    if bindings.is_some()
+                        && witnesses.is_empty()
+                        && !declarations.values().any(|d| d.item_meta.is_extern)
+                    {
+                        external::empty_policy(bindings)?;
+                        let writes = crate::scalar_core::dispatch_prefix::writes::check(
+                            source,
+                            declaration,
+                            &records,
+                        )?;
+                        external.insert(*id, external::WritableRoot::Writes(writes));
+                        continue;
+                    }
                     let event = external::check_event(source, declaration, &records, witnesses)?;
                     if events.insert(*id, event).is_some() {
                         return Err("duplicate external dispatch root".into());
@@ -691,6 +757,31 @@ fn lower_selected<'source>(
                 })
         }) {
             continue;
+        }
+        if mode == InputMode::Primitive
+            && hosts.is_empty()
+            && let Some(witness) =
+                private_vector_domain::discover(source, declaration, &body, &records)?
+            && let Some(target) = private_vector_domain::producer(&body, &witness)
+            && let Some(d) = declarations.get(&target)
+            && d.item_meta.is_local
+            && !d.item_meta.is_extern
+            && !d.item_meta.attr_info.public
+            && d.src == "Normal"
+        {
+            let shape = (
+                witness.owner_type,
+                witness.field.field,
+                witness.consumer.element,
+            );
+            if records
+                .private_row_producers
+                .insert(std::ptr::from_ref(&d.body), shape)
+                .is_some_and(|other| other != shape)
+            {
+                return Err("ambiguous private vector producer".into());
+            }
+            records.private_field_observations.insert(id, witness);
         }
         if calls_wire_producer(&body.body, &wire_producers) {
             let Some(offset) = crate::llbc_storage_plan::split::start(&body, &local_records)?
@@ -1137,6 +1228,15 @@ fn lower_selected<'source>(
             collect_type(constructor.output.get(), &types, &mut records, &mut pending)?;
             continue;
         }
+        if matches!(projections.get(id), Some(external::Projection::Consumed(_))) {
+            collect_type(
+                signature.inputs[0].get(),
+                &types,
+                &mut records,
+                &mut pending,
+            )?;
+            continue;
+        }
         if projections.contains_key(id) {
             let l::Type::Ref(_, input, l::Mutability::Shared) = signature.inputs[0].get() else {
                 return Err("missing shared receiver".into());
@@ -1504,7 +1604,7 @@ fn lower_selected<'source>(
             select_storage_scope(&mut records, *id, &wire_users, &wire_writers)?;
             if events.contains_key(id)
                 || constructors.contains_key(id)
-                || matches!(external.get(id), Some(external::WritableRoot::Text(_)))
+                || matches!(external.get(id), Some(external::WritableRoot::Update(_)))
             {
                 // The closed, witnessed handlers receive indices after the
                 // ordinary source functions have been assigned theirs.
@@ -1578,7 +1678,7 @@ fn lower_selected<'source>(
         if shared_inputs.contains(id) {
             external::shared_input::wrap(&mut lowered, ids[id])?;
         }
-        if let Some(external::WritableRoot::Text(plan)) = external.get(id) {
+        if let Some(external::WritableRoot::Update(plan)) = external.get(id) {
             let entry = ids[id];
             lowered.functions[entry.0] = plan.lower(entry, &mut lowered)?;
         }

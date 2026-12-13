@@ -6,6 +6,7 @@ use core_ir::{CompilationUnit, RecordId};
 use js_tooling::Typeof;
 
 pub mod live;
+pub mod result_inputs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sum {
@@ -206,7 +207,7 @@ impl Codecs<'_> {
 
 /// Only use with the explicit layouts produced by checked source admission.
 pub fn lower(unit: &CompilationUnit, sums: &BTreeMap<RecordId, Sum>) -> Result<GeneratedModule> {
-    lower_with_views(unit, sums, None)
+    lower_with_views(unit, sums, None, false)
 }
 
 /// A separate opt-in call. Export names and result codecs stay unchanged.
@@ -215,13 +216,26 @@ pub fn lower_live(
     sums: &BTreeMap<RecordId, Sum>,
     views: live::Views<'_>,
 ) -> Result<GeneratedModule> {
-    lower_with_views(unit, sums, Some(views))
+    lower_with_views(unit, sums, Some(views), false)
+}
+
+/// The source checker supplies only nominal product layouts in this mode.
+/// Do not reinterpret tagged payloads, Results or tuple codecs as records.
+pub fn lower_live_products(
+    unit: &CompilationUnit,
+    views: live::Views<'_>,
+) -> Result<GeneratedModule> {
+    if views.roots.is_empty() && views.transfers.is_empty() {
+        return Err(REFUSE);
+    }
+    lower_with_views(unit, &BTreeMap::new(), Some(views), true)
 }
 
 fn lower_with_views(
     unit: &CompilationUnit,
     sums: &BTreeMap<RecordId, Sum>,
     views: Option<live::Views<'_>>,
+    products: bool,
 ) -> Result<GeneratedModule> {
     if unit.boundary() != core_ir::Boundary::CheckedRustScalars
         || unit.external_abi().is_some()
@@ -244,9 +258,18 @@ fn lower_with_views(
         outputs: symbols(unit.records().len(), "encode")?,
     };
     let entries = symbols(unit.functions().len(), "kernel")?;
+    let product_word = if products {
+        let (word, guard) = js_tooling::SchemaType::live_u32(&mut m)?;
+        decls.push(guard);
+        Some(word)
+    } else {
+        None
+    };
     for i in 0..unit.records().len() {
         if sums.get(&RecordId(i)) != Some(&Sum::Result) {
-            decls.push(if views.as_ref().is_some_and(|v| !v.roots.is_empty()) {
+            decls.push(if let Some(word) = &product_word {
+                codecs.guard_product(&mut m, RecordId(i), word)?
+            } else if views.as_ref().is_some_and(|v| !v.roots.is_empty()) {
                 codecs.guard_view(&mut m, RecordId(i))?
             } else {
                 codecs.decode(&mut m, RecordId(i))?
@@ -261,7 +284,7 @@ fn lower_with_views(
         lengths: Default::default(),
     };
     if let Some(views) = &views {
-        codecs.bind_views(views, &mut m, &mut decls, &mut hosts)?;
+        codecs.bind_views(views, &mut m, &mut decls, &mut hosts, products)?;
     }
     let tables = ScalarTables {
         records: unit.records(),
@@ -271,6 +294,7 @@ fn lower_with_views(
         copies: None,
         complete_unit: true,
         byte_reads: super::ByteReads::ReuseGuard,
+        live_checks: &[],
     };
     let reachable = views
         .as_ref()
@@ -312,7 +336,17 @@ fn lower_with_views(
             .copied()
             .unwrap_or(export.function);
         let value = Expr::call(Expr::local(&entries[target.0]), args);
-        body.push(Stmt::return_(codecs.output(ir.result, value)?));
+        // An authenticated by-value move returns its guarded argument.
+        // Encoding that result would enumerate its fields a second time
+        // and replace the original object (including its prototype).
+        let transfer = views
+            .as_ref()
+            .is_some_and(|v| v.transfers.contains(&export.function.0));
+        body.push(Stmt::return_(if transfer {
+            value
+        } else {
+            codecs.output(ir.result, value)?
+        }));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
     }

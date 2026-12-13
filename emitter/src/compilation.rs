@@ -9,6 +9,11 @@ use std::collections::BTreeSet;
 pub mod aeneas_live;
 pub mod named_callbacks;
 pub mod payloads;
+mod returned_text;
+mod string_arguments;
+pub mod word_vectors;
+pub use returned_text::compile_returned_text;
+pub use string_arguments::compile_string_arguments;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {
@@ -65,6 +70,32 @@ pub struct Program {
     pub records: Vec<core_ir::RecordLayout>,
     pub enums: Vec<core_ir::EnumLayout>,
 }
+/// Select a boundary before lowering. This never authorizes a body. The
+/// ordinary LLBC decoder, nominal declaration and Core validators still
+/// check the complete selected program, including all argument identities.
+pub fn scalar_option_signature(source: &llbc::Source, decl: &llbc::Declaration) -> bool {
+    let Ok(sig) = serde_json::from_value::<llbc::Signature>(decl.signature.clone()) else {
+        return false;
+    };
+    sig.inputs.iter().chain([&sig.output]).any(|ty| {
+        use llbc::{IntegerType, Scalar, Type};
+        let Type::Adt(adt) = ty.get() else {
+            return false;
+        };
+        let Some(Some(def)) = source.translated.type_decls.get(adt.id) else {
+            return false;
+        };
+        let Ok(Some(payload)) = llbc::option_schema::payload(def, adt) else {
+            return false;
+        };
+        match payload.get() {
+            Type::Scalar(Scalar::Bool) => true,
+            Type::Scalar(Scalar::Integer(IntegerType::Signed(w))) => w == "I32",
+            other => other.unsigned("U32"),
+        }
+    })
+}
+
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
     if frontend != "llbc" && matches!(manifest.boundary, BoundarySpec::Options) {
@@ -152,7 +183,22 @@ pub fn compile_hosted_llbc_external(
     compile_hosted(input, manifest, authorized, HostedMode::External)
 }
 
+/// Standalone external roots cannot import capabilities. The unhosted
+/// compiler selects this entry before lowering. No binding file opts in.
+pub fn compile_standalone_external(
+    input: &[u8],
+    manifest: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_hosted(
+        input,
+        manifest,
+        br#"{"imports":{},"host_signatures":{}}"#,
+        HostedMode::Standalone,
+    )
+}
+
 enum HostedMode {
+    Standalone,
     Primitive,
     Wire,
     External,
@@ -176,7 +222,18 @@ fn compile_hosted(
             return Err("checked Option inputs require primitive host authority".into());
         }
         llbc_unit::lower_options(&source, &manifest.roots, profile, &resolved)?
-    } else if matches!(mode, HostedMode::External) {
+    } else if matches!(mode, HostedMode::External | HostedMode::Standalone) {
+        if matches!(mode, HostedMode::Standalone)
+            && (!resolved.is_empty()
+                || source
+                    .translated
+                    .fun_decls
+                    .iter()
+                    .flatten()
+                    .any(|d| d.item_meta.is_extern))
+        {
+            return Err("standalone updates require an unhosted source".into());
+        }
         let exported = manifest.exports.iter().map(|e| e.function).collect();
         llbc_unit::lower_hosted_external(
             &source,
@@ -185,6 +242,7 @@ fn compile_hosted(
             &resolved,
             &exported,
             authorized,
+            matches!(mode, HostedMode::Standalone),
         )?
     } else {
         llbc_unit::lower_hosted(
@@ -253,6 +311,17 @@ fn close_program(
         BoundarySpec::Text => Boundary::CheckedRustText,
         BoundarySpec::Options => Boundary::CheckedRustOptions,
     };
+    close_at_boundary(program, profile, manifest, capabilities, external, boundary)
+}
+
+fn close_at_boundary(
+    program: Program,
+    profile: core_ir::PointerWidth,
+    manifest: Manifest,
+    capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
+    boundary: Boundary,
+) -> Result<CompilationUnit, String> {
     if manifest
         .exports
         .iter()

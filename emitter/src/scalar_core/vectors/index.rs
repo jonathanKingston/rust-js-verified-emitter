@@ -312,6 +312,36 @@ fn size(ty: &l::Type) -> bool {
     matches!(ty,l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(width))) if width=="Usize")
 }
 impl Intrinsics {
+    fn index_args(&self, witness: &IndexWitness, element: &Value, regions: Value) -> Result<Value> {
+        let refusal = || "missing Index global allocator".to_string();
+        let allocator = self.global_allocator.ok_or_else(refusal)?;
+        let allocator =
+            tagged(json!({"Adt":{"id":allocator,"generics":args(json!([])),"builtin":null}}));
+        let witness_ref = binder_value(
+            json!({"TraitImpl":{"id":witness.slice_impl,"generics":args(json!([element]))}}),
+            witness.slice_trait,
+            args(json!([uint(), slice(element.clone()), element])),
+        );
+        Ok(arguments(
+            regions,
+            json!([element, uint(), allocator, element]),
+            json!([witness_ref]),
+        ))
+    }
+
+    // Separate caller shape for a checked usize and a scalar result. Keep
+    // the exact same standard Index and SliceIndex provenance as wire reads.
+    pub(super) fn word_index(&self, id: usize, word: &Value, region: usize) -> Result<Value> {
+        let witness = self
+            .indices
+            .get(&id)
+            .ok_or("unknown word vector Index")?
+            .as_ref()
+            .map_err(String::clone)?;
+        let generics = self.index_args(witness, word, json!([{"Body":region}]))?;
+        Ok(json!({"Regular":{"kind":{"Fun":id},"generics":generics}}))
+    }
+
     pub(crate) fn validate_wire_index(&self, call: &l::CallStatement) -> Result<bool> {
         let Some(witness) = self.indices.get(&function_id(call)) else {
             return Ok(false);
@@ -333,14 +363,6 @@ impl Intrinsics {
             return Err(refusal());
         };
         let (_, result) = shared(call.dest.ty.get()).ok_or_else(refusal)?;
-        let allocator = self.global_allocator.ok_or_else(refusal)?;
-        let allocator =
-            tagged(json!({"Adt":{"id":allocator,"generics":args(json!([])),"builtin":null}}));
-        let witness_ref = binder_value(
-            json!({"TraitImpl":{"id":witness.slice_impl,"generics":args(json!([element]))}}),
-            witness.slice_trait,
-            args(json!([uint(), slice(element.clone()), element])),
-        );
         let generics = &function(call).generics;
         let regions = generics.get("regions").map(Vec::as_slice);
         if !matches!(result,l::Type::Adt(adt) if *adt==expected)
@@ -351,10 +373,10 @@ impl Intrinsics {
             || call.call.safety != "Inherit"
             || generics.len() != 4
             || !matches!(regions,Some([region]) if region.as_object().is_some_and(|o|o.len()==1) && region["Body"].as_u64().is_some())
-            || generics.get("types")
-                != Some(&vec![element.clone(), uint(), allocator, element.clone()])
-            || generics.get("const_generics") != Some(&vec![])
-            || generics.get("trait_refs") != Some(&vec![witness_ref])
+            || serde_json::to_value(generics).map_err(|_| refusal())?
+                != self
+                    .index_args(witness, element, json!(regions))
+                    .map_err(|_| refusal())?
         {
             return Err(refusal());
         }
