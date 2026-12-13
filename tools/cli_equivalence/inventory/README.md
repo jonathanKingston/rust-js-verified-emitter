@@ -105,7 +105,39 @@ actual name mapping, handler semantics and Oxc implementation. Mutations
 must fail at the intended theorem. Existing source and exact-byte checks
 for certified workloads remain independent.
 
-The remaining six failures involve scalar Options alongside a different
-representation, or a mix of product and writable external roots. The
-three selected-root admissions with a rejected sibling and the isolated
-extra admissions are unchanged.
+The second extension handles the six remaining whole modules. It groups
+scalar Options, payload Results, live record products and writable
+receivers under their existing checks. A live receiver takes priority
+over a later text argument. Direct record constructors stay with the
+external validator when live receivers share their table. The empty
+import policy and effect checks still apply. Type aliases use distinct
+reserved prefixes for products, external records, payloads and optional
+records. Nothing on this path authorizes a foreign call.
+
+All 51 reference-positive whole modules and 102 first/last selections
+now emit. [The combined replay](../module_link/combinations.mjs) checks
+all 51 declaration pairs and 355 calls, including mutations, aliases,
+integer edges, IEEE values and panic behavior. It interrupts the combined
+live sequence at each of 60 observations, checks reentry and the surviving
+state, and exercises eight malformed whole-module selections. The model
+also checks that a nested reader sees the updated state. That lemma
+assumes the state actions agree with their implementations.
+
+## Behavioral comparisons on the fixed sets
+
+* [The fixture replay](runtime.mjs) derives small inputs from the reference
+  declarations. It compares the 512 declaration pairs in both directions
+  and checks 4,728 executions, including 288 matching Rust panics. The
+  deliberate infinite loop `loop_fixture::endless` gets declaration and
+  export checks only in its four appearances.
+* [The isolated replay](scenarios.mjs) makes 130 comparisons for the 45
+  isolated command pairs and 112 for the 42 extra pairs, with strict
+  declaration checks. Vectors include NaN, signed zero, overflow, empty
+  arrays, payload variants, Unicode and mutable arguments. Observations
+  include state on failure and whether the result aliases a direct input.
+* The two isolated sets still have six and two additional admissions. The
+  three selected-root differences with an unsupported sibling remain.
+  Outputs for the two invalid CLI references stay separate. See the
+  [binding and late-read restrictions](../README.md) before evaluating a
+  switch. Generated examples cannot decide arbitrary getter behavior,
+  complete admission parity, proof coverage or production performance.
