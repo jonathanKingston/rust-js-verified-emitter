@@ -12,27 +12,30 @@ impl Frame<'_> {
         source: &l::Source,
         d: &l::Declaration,
         steps: &[&Value],
-        result: usize,
+        kind: Element,
+        result: Option<usize>,
     ) -> Result<Action> {
         let formal = loan(&self.vector, json!({"Var":{"Free":0}}), "Shared");
         let local = loan(&self.vector, json!({"Body":1}), "Shared");
         let arg = slot(1, &local);
         let place = json!({"kind":{"Projection":[arg,"Deref"]},"ty":self.vector});
-        let value = word();
+        let value = self.element.clone();
+        let index_ty = word();
         let mut types = vec![value.clone(), local];
         let arity = self.args - 1;
         let mut inputs = vec![&formal];
         for _ in 0..arity {
-            types.push(value.clone());
-            inputs.push(&value);
+            types.push(index_ty.clone());
+            inputs.push(&index_ty);
         }
-        let mut expected = vec![live(0), live(result)];
-        let unit = &steps.get(5).ok_or(FLOW)?["Assign"][1]["Ref"]["ptr_metadata"]["Const"]["Untagged"]
-            ["ty"];
+        let mut expected = vec![live(0)];
+        expected.extend(result.map(live));
+        let unit = &steps.get(expected.len() + 3).ok_or(FLOW)?["Assign"][1]["Ref"]["ptr_metadata"]
+            ["Const"]["Untagged"]["ty"];
         if !canonical_unit(source, unit) {
             return Err(ROOT.into());
         }
-        let copy = readonly_host_leaf::copy_u32(source)?;
+        let copy = witness(source, kind)?;
         let mut indices = [ReadIndex::Literal(0); 2];
         let mut captures = [0; 2];
         for (i, index) in indices.iter_mut().enumerate() {
@@ -60,12 +63,12 @@ impl Frame<'_> {
                     .filter(|n| (2..=self.args).contains(n)).ok_or(FLOW)?;
                 let widened = types.len();
                 let original = widened + 1;
-                types.extend([size(), value.clone()]);
+                types.extend([size(), index_ty.clone()]);
                 expected.extend([
                     live(widened),
                     live(original),
-                    copied(slot(original, &value), slot(slot_id, &value), &copy),
-                    json!({"Assign":[slot(widened,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(original,&value)}]}]}),
+                    copied(slot(original, &index_ty), slot(slot_id, &index_ty), &readonly_host_leaf::copy_u32(source)?),
+                    json!({"Assign":[slot(widened,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(original,&index_ty)}]}]}),
                     dead(original),
                 ]);
                 Some((slot_id - 2, widened))
@@ -97,10 +100,12 @@ impl Frame<'_> {
             }
             expected.push(dead(dest + 2));
         }
-        if types.len() != result {
-            return Err(FLOW.into());
+        if let Some(id) = result {
+            if types.len() != id {
+                return Err(FLOW.into());
+            }
+            types.push(value.clone());
         }
-        types.push(value.clone());
         let mut mutable = vec![true; types.len()];
         mutable[1..=self.args].fill(false);
         check_layout(
@@ -112,25 +117,37 @@ impl Frame<'_> {
             true,
         )?;
         let op = &steps.get(expected.len()).ok_or(FLOW)?["Assign"][1]["BinaryOp"][0];
-        let arithmetic = if *op == json!({"Add":"Panic"}) {
+        let mode = if kind == Element::F64 {
+            "Wrap"
+        } else {
+            "Panic"
+        };
+        let arithmetic = if *op == json!({"Add":mode}) {
             Arithmetic::Add
-        } else if *op == json!({"Sub":"Panic"}) {
+        } else if *op == json!({"Sub":mode}) {
             Arithmetic::Sub
-        } else if *op == json!({"Mul":"Panic"}) {
+        } else if *op == json!({"Mul":mode}) {
             Arithmetic::Mul
         } else {
             return Err(FLOW.into());
         };
-        let lhs = json!({"Copy":[slot(captures[0],&value),copy]});
-        let rhs = json!({"Copy":[slot(captures[1],&value),copy]});
-        expected.extend([
-            json!({"Assign":[slot(result,&value),{"BinaryOp":[op,lhs,rhs]}]}),
-            json!({"Assign":[slot(0,&value),{"Use":[{"Move":slot(result,&value)},"Yes"]}]}),
-        ]);
+        let [lhs, rhs] = captures.map(|id| {
+            if result.is_some() {
+                json!({"Copy":[slot(id,&value),copy]})
+            } else {
+                json!({"Move":slot(id,&value)})
+            }
+        });
+        expected
+            .push(json!({"Assign":[slot(result.unwrap_or(0),&value),{"BinaryOp":[op,lhs,rhs]}]}));
+        if let Some(id) = result {
+            expected
+                .push(json!({"Assign":[slot(0,&value),{"Use":[{"Move":slot(id,&value)},"Yes"]}]}));
+        }
         for dest in captures.into_iter().rev() {
             expected.extend([dead(dest + 1), dead(dest)]);
         }
-        expected.push(dead(result));
+        expected.extend(result.map(dead));
         expected.extend((1..=self.args).rev().map(dead));
         expected.push(json!("Return"));
         if steps.iter().copied().ne(expected.iter()) {

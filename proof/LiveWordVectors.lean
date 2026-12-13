@@ -315,8 +315,8 @@ end
 -- Capture each successful scalar. A subsequent access must observe the
 -- state left by that access, even when both literal indices are equal.
 section
-variable (length : Step σ ε Nat) (read : Nat → Step σ ε Nat) (bounds : ε)
-    (op : Nat → Nat → Except ε Nat) (i j : Nat) (s t u : σ)
+variable (length : Step σ ε Nat) (read : Nat → Step σ ε α) (bounds : ε)
+    (op : α → α → Except ε α) (i j : Nat) (s t u : σ)
 
 def pairRead := bindStep (readAt length read bounds i) fun x =>
   bindStep (readAt length read bounds j) fun y state => (op x y, state)
@@ -325,13 +325,13 @@ theorem first_stop (token : ε) (h : readAt length read bounds i s = (.error tok
     pairRead length read bounds op i j s = (.error token, t) := by
   simp [pairRead, bindStep, h]
 
-theorem second_stop (x : Nat) (token : ε)
+theorem second_stop (x : α) (token : ε)
     (h : readAt length read bounds i s = (.ok x, t))
     (k : readAt length read bounds j t = (.error token, u)) :
     pairRead length read bounds op i j s = (.error token, u) := by
   simp [pairRead, bindStep, h, k]
 
-theorem checked_after_reads (x y : Nat)
+theorem checked_after_reads (x y : α)
     (h : readAt length read bounds i s = (.ok x, t))
     (k : readAt length read bounds j t = (.ok y, u)) :
     pairRead length read bounds op i j s = (op x y, u) := by
@@ -341,6 +341,39 @@ end
 #print axioms first_stop
 #print axioms second_stop
 #print axioms checked_after_reads
+
+-- The signed range check runs after the second observation and retains
+-- its state on a trap. A floating operation is an opaque function on bits.
+def narrowSigned (overflow : ε) (z : Int) : Except ε Int :=
+  if -2147483648 ≤ z ∧ z < 2147483648 then .ok z else .error overflow
+
+theorem signed_overflow_after_reads (length : Step σ ε Nat) (read : Nat → Step σ ε Int)
+    (bounds overflow : ε) (combine : Int → Int → Int) (i j : Nat) (s t u : σ) (x y : Int)
+    (first : readAt length read bounds i s = (.ok x, t))
+    (second : readAt length read bounds j t = (.ok y, u))
+    (outside : combine x y < -2147483648 ∨ 2147483648 ≤ combine x y) :
+    pairRead length read bounds (fun a b => narrowSigned overflow (combine a b)) i j s =
+      (.error overflow, u) := by
+  rw [checked_after_reads length read bounds _ i j s t u x y first second]
+  unfold narrowSigned
+  split
+  · omega
+  · rfl
+
+theorem float_operands (length : Step σ ε Nat) (read : Nat → Step σ ε (BitVec 64))
+    (bounds : ε) (combine : BitVec 64 → BitVec 64 → BitVec 64) (i j : Nat) (s t u : σ)
+    (x y : BitVec 64) (first : readAt length read bounds i s = (.ok x, t))
+    (second : readAt length read bounds j t = (.ok y, u)) :
+    pairRead length read bounds (fun a b => .ok (combine a b)) i j s = (.ok (combine x y), u) :=
+  checked_after_reads length read bounds _ i j s t u x y first second
+
+theorem signed_upper : narrowSigned true 2147483648 = .error true := by rfl
+theorem signed_lower : narrowSigned true (-2147483648) = .ok (-2147483648) := by rfl
+
+#print axioms signed_overflow_after_reads
+#print axioms float_operands
+#print axioms signed_upper
+#print axioms signed_lower
 
 -- This model uses mathematical products. It assumes the host implements
 -- the checked scalar operation and the two separately observed reads.

@@ -32,7 +32,7 @@ pub struct Unit {
 
 struct Context<'s> {
     products: bool,
-    signed_results: bool,
+    numeric_results: bool,
     text_receiver: Option<result_inputs::text_receiver::Checked>,
     source: &'s l::Source,
     records: Vec<c::RecordLayout>,
@@ -191,7 +191,7 @@ fn prepare<'a>(
     }
     let mut ctx = Context {
         products,
-        signed_results: false,
+        numeric_results: false,
         text_receiver: None,
         conversions,
         enums: scalar_core::fieldless_enums::Enums::identify(source),
