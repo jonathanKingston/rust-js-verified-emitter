@@ -448,6 +448,17 @@ records. A borrowed input identity cannot be returned or stored in an
 owned result. Tuple layouts and sum slots cannot be reinterpreted as
 named products. Expansion of a structural guard is bounded.
 
+A by-value record moved directly from the sole argument to the return
+slot keeps its JavaScript identity. The source checker requires the exact
+move and lifetime sequence. The backend checks that the ordinary owned
+Core function has one block, no instructions and a return of the matching
+parameter. The guard runs once and the return skips field reconstruction.
+A new aggregate with the same type still passes through the result codec.
+This preserves extra properties, prototype and getter effects at the JS
+boundary. It does not extend the lifetime of any borrowed Core value.
+The Lean model checks successful and failed guards and the continuation
+on the original object. Reusing pre-guard state must fail two theorems.
+
 The [fixture](live_products.rs) and [replay](live_products.mjs) exercise
 both widths, aliasing, changing nested receivers, field order, exceptional
 prefixes, fresh result identity, arithmetic overflow, forged projections,

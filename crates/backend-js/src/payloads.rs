@@ -224,7 +224,7 @@ pub fn lower_live_products(
     unit: &CompilationUnit,
     views: live::Views<'_>,
 ) -> Result<GeneratedModule> {
-    if views.roots.is_empty() {
+    if views.roots.is_empty() && views.transfers.is_empty() {
         return Err(REFUSE);
     }
     lower_with_views(unit, &BTreeMap::new(), Some(views), true)
@@ -335,7 +335,17 @@ fn lower_with_views(
             .copied()
             .unwrap_or(export.function);
         let value = Expr::call(Expr::local(&entries[target.0]), args);
-        body.push(Stmt::return_(codecs.output(ir.result, value)?));
+        // An authenticated by-value move returns its guarded argument.
+        // Encoding that result would enumerate its fields a second time
+        // and replace the original object (including its prototype).
+        let transfer = views
+            .as_ref()
+            .is_some_and(|v| v.transfers.contains(&export.function.0));
+        body.push(Stmt::return_(if transfer {
+            value
+        } else {
+            codecs.output(ir.result, value)?
+        }));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
     }

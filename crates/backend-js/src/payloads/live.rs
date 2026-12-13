@@ -122,6 +122,9 @@ impl Observation {
 /// implementation receives the corresponding guarded identities.
 pub struct Views<'a> {
     pub roots: &'a BTreeMap<usize, FunctionId>,
+    /// Public owned parameter moves. These use the ordinary Core function
+    /// and never acquire a private WireRecord representation.
+    pub transfers: &'a BTreeSet<usize>,
     pub operations: &'a [Observation],
 }
 
@@ -353,6 +356,7 @@ impl Codecs<'_> {
             return Err(REFUSE);
         }
         let mut required = BTreeSet::new();
+        let mut transfers = BTreeSet::new();
         for export in self.unit.exports() {
             let (params, result) = self.unit.signature(export.function).ok_or(REFUSE)?;
             if !params.iter().any(|t| matches!(t, Type::Record(_))) {
@@ -365,7 +369,24 @@ impl Codecs<'_> {
             {
                 return Err(REFUSE);
             }
-            required.insert(export.function.0);
+            let index = export.function.0;
+            if views.transfers.contains(&index) {
+                let ir = self.unit.functions()[index].ir();
+                let [block] = ir.blocks.as_slice() else {
+                    return Err(REFUSE);
+                };
+                if !products
+                    || params != [result]
+                    || !block.instructions.is_empty()
+                    || !matches!(block.parameters.as_slice(), [(id, ty)]
+                        if *ty == result && matches!(block.terminator, Terminator::Return(v) if v == *id))
+                {
+                    return Err(REFUSE);
+                }
+                transfers.insert(index);
+                continue;
+            }
+            required.insert(index);
             let private = *views.roots.get(&export.function.0).ok_or(REFUSE)?;
             let (wire, out) = self.unit.signature(private).ok_or(REFUSE)?;
             if out != result
@@ -377,7 +398,7 @@ impl Codecs<'_> {
                 return Err(REFUSE);
             }
         }
-        if required.into_iter().ne(views.roots.keys().copied()) {
+        if transfers != *views.transfers || required.into_iter().ne(views.roots.keys().copied()) {
             return Err(REFUSE);
         }
         hosts.wire = !views.roots.is_empty();

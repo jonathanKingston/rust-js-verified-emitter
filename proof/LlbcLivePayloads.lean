@@ -151,6 +151,30 @@ theorem stopped_product_read (read : Nat → Nat → Step σ ε Nat)
   rw [path_continuation]
   simp [bindStep, stop]
 
+-- The public guard may observe or change the heap. A direct owned move
+-- keeps the original identity and must neither reread nor rebuild fields.
+def transfer (check : Step σ ε Unit) (original : α) : Step σ ε α :=
+  bindStep check fun _ t => (.ok original, t)
+
+theorem transfer_after_check (check : Step σ ε Unit) (original : α) (s t : σ)
+    (passed : check s = (.ok (), t)) :
+    transfer check original s = (.ok original, t) := by
+  simp [transfer, bindStep, passed]
+
+theorem transfer_stops (check : Step σ ε Unit) (original : α) (s t : σ) (token : ε)
+    (failed : check s = (.error token, t)) :
+    transfer check original s = (.error token, t) := by
+  simp [transfer, bindStep, failed]
+
+theorem transfer_alias (check : Step σ ε Unit) (original : α) (next : α → Step σ ε β) :
+    bindStep (transfer check original) next = bindStep check (fun _ => next original) := by
+  funext s
+  cases h : check s with
+  | mk result t => cases result <;> simp [transfer, bindStep, h]
+
+#print axioms transfer_after_check
+#print axioms transfer_stops
+#print axioms transfer_alias
 #print axioms path_continuation
 #print axioms two_live_product_reads
 #print axioms stopped_product_read

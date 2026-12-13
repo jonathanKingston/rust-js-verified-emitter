@@ -1,9 +1,10 @@
 // Live nominal products under the unhosted entry, with the legacy
 // artifact produced separately from each unchanged Charon document.
 import assert from 'node:assert/strict';
+import {requireLeanRejection} from '../lean_rejection.mjs';
 import {copyFileSync,mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
-import {absent,artifacts,Contracts,hash,load,matchPair,moduleAt,pair,refusal,run,save,success}
+import {absent,artifacts,Contracts,hash,load,matchPair,moduleAt,pair,read,refusal,root,run,save,success}
   from '../cli_parity/checks.mjs';
 
 const [bundle,work,build,out]=process.argv.slice(2).map(p=>resolve(p));
@@ -22,11 +23,17 @@ const native=success(run(file('native'),[]),'native').trim().split('\n').map(JSO
 assert.equal(native.length,20);
 const report={source:hash(source),oracle:hash(old),candidate:hash(app),pairs:{},histories:0,cuts:0,refused:[]};
 const names=['first','borrowed','sum','choose','nested','fresh','across'];
+const moves=['transfer','pass_group'];
 const pixel=(x,y)=>({x,y,extra:23});
 const invalid={name:'TypeError',message:'Invalid Rust value'};
 function check(api,name) {
   for(const [x,y,a,b,c,i,j,sum] of native) {
     const p=Object.freeze(pixel(x,y)),q=pixel(y,9);
+    if(moves.includes(name)) {
+      const input=name==='transfer'?p:Object.freeze({a:p,b:q});
+      assert.equal(api[name](input),input);
+      continue;
+    }
     const args={first:[p],borrowed:[p],sum:[p],choose:[p,true],fresh:[p],nested:[{a:p,b:q}],across:[p,p]}[name];
     const expected={first:a,borrowed:a,choose:b,sum,nested:sum,across:sum,fresh:{x:i,y:j}}[name];
     if(expected===null) assert.throws(()=>api[name](...args),{name:'Error',message:'Rust panic'});
@@ -38,6 +45,14 @@ function check(api,name) {
       value.x=88;
       assert.deepEqual(api[name](p),expected);
     }
+  }
+  if(name==='transfer') {
+    const input=Object.assign(Object.create({prototypeKey:1}),pixel(-0,3));
+    const result=api.transfer(input);
+    assert.equal(result,input);
+    assert(Object.is(result.x,-0));
+    input.x=42;
+    assert.equal(result.x,42);
   }
   for(const wrong of [null,[],{},Object.create(pixel(3,4)),pixel(-1,0),pixel(0,2**32),pixel(true,1)])
     assert.throws(()=>api[name](wrong,true),invalid);
@@ -61,11 +76,15 @@ function history(api,name,mode,stop) {
   const b=watch('right',{get x(){state+=2;return state;},get y(){return state++;}});
   let reads=0;
   const group=watch('parent',{get a(){return ++reads%2===0?b:a;},b:a});
-  const args=name==='nested'?[group]:name==='across'?[a,mode?a:b]:name==='choose'?[a,mode]:[a];
+  const args=name==='nested'||name==='pass_group'?[group]:name==='across'?[a,mode?a:b]:name==='choose'?[a,mode]:[a];
   let value;
   try {value=api[name](...args);}
   catch(e) {assert.equal(e,fault);value='injected';}
   if(stop) assert.equal(value,'injected');
+  else if(moves.includes(name)) {
+    assert.equal(value,args[0]);
+    value='same reference';
+  }
   return {trace,state,value};
 }
 function emit(binary,input,config,output) {
@@ -86,10 +105,10 @@ for(const width of ['host','wasm32']) {
     '--dest-file='+input,'--','--crate-type=lib','--out-dir='+out,...options,
     ...(width==='host'?[]:['--target=wasm32-unknown-unknown']),source]),width);
   const digest=hash(input);
-  for(const selection of ['all',...names]) {
+  for(const selection of ['all',...names,'mixed',...moves]) {
     const id=width+'-'+selection;
-    const selected=selection==='all'?names:[selection], path=side=>file(id+'-'+side+'.mjs');
-    const config=save(file(id+'.json'),{owned_collections:true,...(selection==='all'?{}:{export_only:selected})});
+    const selected=selection==='all'?names:selection==='mixed'?[...names,...moves]:[selection], path=side=>file(id+'-'+side+'.mjs');
+    const config=save(file(id+'.json'),{owned_collections:true,...(selection==='mixed'?{}:{export_only:selected})});
     const legacy=emit(old,input,config,path('old'));
     const shared=emit(app,input,config,path('shared'));
     emit(app,input,config,path('again'));
@@ -149,11 +168,45 @@ for(const width of ['host','wasm32']) {
     change(decl,decl.body.Structured);
     reject(width+'-'+label,save(file(width+'-'+label+'.llbc'),doc),file(width+'-borrowed.json'),reason);
   }
+  const transfer=file(width+'-transfer.json');
+  reject(width+'-move-live',input,transfer,
+    'live payload function 27: live payload identity cannot escape',strict,['--live-payloads']);
+  reject(width+'-move-owned',input,transfer,
+    'public payload parameters require scalars or owned tagged values',strict,['--owned-payloads']);
+  // The same Core return with an additional source local cannot authorize a move.
+  const doc=load(input);
+  const mover=doc.translated.fun_decls.find(f=>f?.item_meta.name.at(-1).Ident?.[0]==='transfer');
+  const body=mover.body.Structured;
+  const extra=structuredClone(body.locals.locals[1]);
+  extra.index=2;
+  body.locals.locals.push(extra);
+  reject(width+'-extra',save(file(width+'-extra.llbc'),doc),transfer,
+    'live payload function '+mover.def_id+': live payload identity cannot escape');
+  body.locals.locals.pop();
+  body.body.statements[1].kind.Assign[1].Use[0].Move.kind.Local=0;
+  reject(width+'-source',save(file(width+'-source.llbc'),doc),transfer,
+    'payload function '+mover.def_id+': dead or uninitialized payload local');
   assert.equal(hash(input),digest);
 }
 contracts.check();
-assert.equal(Object.keys(report.pairs).length,16);
-assert.equal(report.refused.length,22);
+// Returning with the state from before the guard loses getter effects.
+const model=read(join(root,'proof/LlbcLivePayloads.lean'));
+const step='bindStep check fun _ t => (.ok original, t)';
+assert.equal(model.split(step).length,2);
+const changed=save(file('Stale.lean'),model.replace(step,
+  'fun s => bindStep check (fun _ _ => (.ok original, s)) s'));
+const log=requireLeanRejection(run('lean',['-j1','-M2048','-DElab.async=false',
+  '-DwarningAsError=true','--root='+out,changed]),'pre-guard state');
+save(file('Stale.log'),log);
+const failures=[...log.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
+assert.deepEqual(failures.map(e=>{
+  assert.equal(e[2],'unsolved goals');
+  const prefix=model.split('\n').slice(0,Number(e[1])).join('\n');
+  return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
+}),['transfer_after_check','transfer_alias']);
+assert(log.includes('⊢ s = t') && log.includes('⊢ next original s = next original t'));
+assert.equal(Object.keys(report.pairs).length,22);
+assert.equal(report.refused.length,30);
 save(file('report.json'),report);
 console.log('Live products',report.histories,'ordered histories,',report.cuts,'exception cuts,',
   report.refused.length,'exact refusals and',native.length,'native rows');

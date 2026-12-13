@@ -38,6 +38,14 @@ pub fn across(a: Pixel, b: Pixel) -> u32 {
     a.x + b.y
 }
 
+pub fn transfer(v: Pixel) -> Pixel {
+    v
+}
+
+pub fn pass_group(v: Bounds) -> Bounds {
+    v
+}
+
 #[cfg(native_oracle)]
 fn main() {
     fn pixel(x: u32, y: u32) -> Pixel {
@@ -45,6 +53,13 @@ fn main() {
     }
     for x in [0, 1, 17, 2_147_483_648, u32::MAX] {
         for y in [0, 1, 9, u32::MAX] {
+            let moved = transfer(pixel(x, y));
+            assert_eq!((moved.x, moved.y), (x, y));
+            let group = pass_group(Bounds {
+                a: moved,
+                b: pixel(y, x),
+            });
+            assert_eq!((group.a.x, group.a.y, group.b.x, group.b.y), (x, y, y, x));
             let out = fresh(pixel(x, y));
             assert_eq!(borrowed(&pixel(x, y)), first(pixel(x, y)));
             let add = if x.checked_add(y).is_some() {
