@@ -1,4 +1,4 @@
-//! One borrowed str, a copied condition and an owned string success.
+//! A borrowed str or moved String, a copied condition and an owned success.
 //! Validate the literal or argument error exit, transfer, and both unwind tails.
 use super::*;
 use crate::scalar_core::readonly_host_leaf::{copy_bool, copy_u32};
@@ -23,7 +23,7 @@ impl Results {
                     .parameters
                     .iter()
                     .map(|t| match t {
-                        Type::Str => "value: string",
+                        Type::Str | Type::String => "value: string",
                         Type::Bool => "condition: boolean",
                         Type::UInt(UInt::U32) => "code: number",
                         _ => unreachable!("TextEntry validates the parameter types"),
@@ -61,6 +61,7 @@ pub fn compile_string_results(input: &[u8], spec: &[u8]) -> Result<Option<Result
     let Some(decl) = l::result_schema::identify(&source)? else {
         return Ok(None);
     };
+    let mut text = Intrinsics::identify(&source)?;
     let t = &source.translated;
     let root = |f: &l::Declaration| {
         f.item_meta.is_local
@@ -73,11 +74,13 @@ pub fn compile_string_results(input: &[u8], spec: &[u8]) -> Result<Option<Result
     };
     if !t.fun_decls.iter().flatten().any(|d| {
         root(d)
-            && d.signature["inputs"].as_array().is_some_and(|input| {
-                input
-                    .iter()
-                    .any(|ty| ty["Untagged"]["Ref"][1]["Untagged"]["Adt"]["builtin"] == "Str")
-            })
+            && serde_json::from_value::<l::Signature>(d.signature.clone())
+                .ok()
+                .is_some_and(|sig| {
+                    sig.inputs
+                        .iter()
+                        .any(|v| promoted_str::shared_ref(v.get()) || text.is_string(v.get()))
+                })
             && d.signature["output"]["Untagged"]["Adt"]["id"] == decl.def_id
     }) {
         return Ok(None);
@@ -85,7 +88,6 @@ pub fn compile_string_results(input: &[u8], spec: &[u8]) -> Result<Option<Result
     if t.fun_decls.iter().flatten().any(|d| d.item_meta.is_extern) {
         return Err(SHAPE.into());
     }
-    let mut text = Intrinsics::identify(&source)?;
     let mut functions = vec![];
     for name in &manifest.roots {
         let mut matches = t.fun_decls.iter().flatten().filter(|f| {
@@ -100,7 +102,16 @@ pub fn compile_string_results(input: &[u8], spec: &[u8]) -> Result<Option<Result
         {
             return Err(SHAPE.into());
         }
-        functions.push(lower_root(&source, d, &mut text, decl.def_id)?);
+        let layout = TextOutput::Result(decl.def_id);
+        let ir = if d.body["Structured"]["locals"]["locals"]
+            .as_array()
+            .is_some_and(|s| s.len() == 5)
+        {
+            optional::lower(&source, d, &mut text, layout)?
+        } else {
+            borrowed(&source, d, &mut text, layout)?
+        };
+        functions.push(ir);
     }
     let mut seen = BTreeSet::new();
     let mut entries = vec![];
@@ -121,11 +132,11 @@ pub fn compile_string_results(input: &[u8], spec: &[u8]) -> Result<Option<Result
     Ok(Some(Results(entries)))
 }
 
-fn lower_root(
+pub(super) fn borrowed(
     source: &l::Source,
     d: &l::Declaration,
     text: &mut Intrinsics,
-    result: l::Id,
+    layout: TextOutput,
 ) -> Result<Function> {
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(SHAPE)?;
@@ -133,7 +144,8 @@ fn lower_root(
         Some(n @ (2 | 3)) => n as usize,
         _ => return Err(SHAPE.into()),
     };
-    if slots.len() != 2 * argc + 2
+    if (matches!(layout, TextOutput::Optional(_)) && argc != 2)
+        || slots.len() != 2 * argc + 2
         || b["bound_body_regions"] != 13
         || d.body.as_object().is_none_or(|m| m.len() != 1)
         || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(true))
@@ -193,7 +205,7 @@ fn lower_root(
     let body = |n: u32| reference(json!({"Body":n}));
     let string = &slots[owner]["ty"];
     checked_string(source, text, string)?;
-    let adt = json!({"id":result,"generics":{"regions":[],"types":[string,word],"const_generics":[],"trait_refs":[]},"builtin":null});
+    let adt = layout.adt(string, &word);
     let output = json!({"Untagged":{"Adt":adt}});
     let mut types = vec![&word; slots.len()];
     let arg = body(4);
@@ -233,7 +245,13 @@ fn lower_root(
     if steps[..4].iter().copied().ne(header.iter()) || rest.iter().copied().ne(tail.iter()) {
         return Err(SHAPE.into());
     }
-    let error = if let Some(index) = word_index {
+    let error = if matches!(layout, TextOutput::Optional(_)) {
+        let none = json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,0,null]},[]]}]});
+        if err.iter().copied().ne([none].iter().chain(&tail)) {
+            return Err(SHAPE.into());
+        }
+        None
+    } else if let Some(index) = word_index {
         let prefix = [
             live(code),
             json!({"Assign":[local(code),{"Use":[{"Copy":[local(index+1),copy_u32(source)?]},"Yes"]}]}),
@@ -243,15 +261,9 @@ fn lower_root(
         if err.iter().copied().ne(prefix.iter().chain(&tail)) {
             return Err(SHAPE.into());
         }
-        ErrorInput::Parameter(index)
+        Some(ErrorInput::Parameter(index))
     } else {
-        let n =
-            err.first().ok_or(SHAPE)?["Assign"][1]["Aggregate"][1][0]["Const"]["Untagged"]["kind"]
-                ["Integer"]["Unsigned"][1]
-                .as_str()
-                .and_then(|s| s.parse::<u32>().ok())
-                .ok_or(SHAPE)?;
-        let literal = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":word}}});
+        let (n, literal) = error_literal(err.first().ok_or(SHAPE)?, &word)?;
         if err
             .iter()
             .copied()
@@ -259,7 +271,7 @@ fn lower_root(
         {
             return Err(SHAPE.into());
         }
-        ErrorInput::Literal(n)
+        Some(ErrorInput::Literal(n))
     };
     let witness = &copy["Assign"][1]["Use"][0]["Copy"][1];
     if !shared_str_copy(source, witness, &view, 13)
@@ -296,22 +308,41 @@ fn lower_root(
         json!({"Call":{"call":{"func":{"Regular":{"kind":{"Fun":callee},"generics":args(json!([{"Body":1}]))}},
         "args":[{"Move":local(temp)}],"safety":"Inherit"},"dest":local(owner),"on_unwind":call["on_unwind"]}}),
         dead(temp),
-        aggregate(0, json!({"Move":local(owner)})),
+        aggregate(layout.success(), json!({"Move":local(owner)})),
         json!({"Drop":{"place":local(owner),"kind":"Conditional","fn_ptr":{"kind":{"Fun":glue},"generics":args(json!([{"Body":12}]))},"on_unwind":cleanup}}),
         dead(owner),
     ];
     if ok[..8].iter().copied().ne(expected.iter()) {
         return Err(SHAPE.into());
     }
-    Ok(producer(view_index, flag_index, positive, error))
+    Ok(match error {
+        Some(e) => producer(view_index, flag_index, positive, e, Type::Str),
+        None => optional::producer(view_index, flag_index, positive, Type::Str),
+    })
 }
 
-enum ErrorInput {
+pub(super) fn error_literal(step: &Value, word: &Value) -> Result<(u32, Value)> {
+    let n =
+        step["Assign"][1]["Aggregate"][1][0]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1]
+            .as_str()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or(SHAPE)?;
+    let literal = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":word}}});
+    Ok((n, literal))
+}
+
+pub(super) enum ErrorInput {
     Literal(u32),
     Parameter(usize),
 }
 
-fn producer(text: usize, flag: usize, positive: bool, error: ErrorInput) -> Function {
+pub(super) fn producer(
+    text: usize,
+    flag: usize,
+    positive: bool,
+    error: ErrorInput,
+    ty: Type,
+) -> Function {
     let layout = ResultType::new(
         ResultPayload::Value(OptionPayload::String),
         ResultPayload::Value(OptionPayload::UInt(UInt::U32)),
@@ -325,7 +356,7 @@ fn producer(text: usize, flag: usize, positive: bool, error: ErrorInput) -> Func
             ErrorInput::Parameter(_) => 3,
         }
     ];
-    params[text] = Type::Str;
+    params[text] = ty;
     params[flag] = Type::Bool;
     let n = params.len();
     let success = Edge {
@@ -381,22 +412,27 @@ fn producer(text: usize, flag: usize, positive: bool, error: ErrorInput) -> Func
             no,
         },
     };
+    let mut instructions = vec![];
+    let payload = if ty == Type::Str {
+        instructions.push(Instruction {
+            result: v(n + 1),
+            operation: Operation::StringFromStr(v(n)),
+        });
+        v(n + 1)
+    } else {
+        v(n)
+    };
+    instructions.push(Instruction {
+        result: v(n + 2),
+        operation: Operation::Result {
+            layout,
+            arm: ResultArm::Ok,
+            payload,
+        },
+    });
     let ok = Block {
-        parameters: vec![(v(n), Type::Str)],
-        instructions: vec![
-            Instruction {
-                result: v(n + 1),
-                operation: Operation::StringFromStr(v(n)),
-            },
-            Instruction {
-                result: v(n + 2),
-                operation: Operation::Result {
-                    layout,
-                    arm: ResultArm::Ok,
-                    payload: v(n + 1),
-                },
-            },
-        ],
+        parameters: vec![(v(n), ty)],
+        instructions,
         terminator: Terminator::Return(v(n + 2)),
     };
     Function {
@@ -410,6 +446,77 @@ fn producer(text: usize, flag: usize, positive: bool, error: ErrorInput) -> Func
 mod tests {
     use super::*;
     use core_ir::{self as c, FunctionId, Value as C};
+    #[test]
+    #[ignore = "requires LLBC_TEXT_PACKING extracted at the selected width"]
+    fn ownership_and_tags() {
+        let source = std::fs::read(std::env::var_os("LLBC_TEXT_PACKING").unwrap()).unwrap();
+        let result=br#"{"roots":["owned","owned_reverse"],"exports":[{"name":"owned","function":0},{"name":"owned_reverse","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let option=br#"{"roots":["borrowed","borrowed_reverse"],"exports":[{"name":"borrowed","function":0},{"name":"borrowed_reverse","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let results = compile_string_results(&source, result).unwrap().unwrap();
+        let options = compile_string_arguments(&source, option).unwrap().unwrap();
+        assert_eq!(results.0.len(), 2);
+        for (i, entry) in results.0.iter().enumerate() {
+            let core = entry.core();
+            let raw = core.functions()[0].ir();
+            let Type::Result(layout) = raw.result else {
+                panic!()
+            };
+            assert!(core.host_capabilities().is_empty() && options.host_capabilities().is_empty());
+            let converts = |body: &Function| {
+                body.blocks
+                    .iter()
+                    .flat_map(|b| &b.instructions)
+                    .filter(|ins| matches!(ins.operation, Operation::StringFromStr(_)))
+                    .count()
+            };
+            assert_eq!(converts(raw), 0);
+            assert_eq!(converts(options.functions()[i].ir()), 1);
+            for s in ["", "a\0b", "é", "🎯"] {
+                for flag in [true, false] {
+                    let ok = flag == (i == 0);
+                    let args = |text: C| {
+                        let mut a = [text, C::Bool(flag)];
+                        if i == 1 {
+                            a.reverse();
+                        }
+                        a
+                    };
+                    let owned = args(C::String(s.into()));
+                    let borrowed = args(C::Str(s.into()));
+                    let (arm, payload) = if ok {
+                        (ResultArm::Ok, C::String(s.into()))
+                    } else {
+                        (
+                            ResultArm::Err,
+                            C::UInt {
+                                ty: UInt::U32,
+                                value: if i == 0 { 9 } else { u32::MAX.into() },
+                            },
+                        )
+                    };
+                    assert_eq!(
+                        core.execute(FunctionId(0), &owned, 32).unwrap(),
+                        C::Result {
+                            layout,
+                            arm,
+                            payload: payload.into()
+                        }
+                    );
+                    assert!(core.execute(core.exports()[0].function, &owned, 32).is_ok());
+                    assert_eq!(
+                        options.execute(FunctionId(i), &borrowed, 32).unwrap(),
+                        C::Option {
+                            payload: OptionPayload::String,
+                            value: ok.then(|| C::String(s.into()).into())
+                        }
+                    );
+                    assert!(core.execute(FunctionId(0), &borrowed, 32).is_err());
+                    assert!(options.execute(FunctionId(i), &owned, 32).is_err());
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires the pinned conditional text Result fixture"]
     fn text_arms() {
@@ -442,7 +549,7 @@ mod tests {
                 direct,
                 Err(c::UnitError::ResultExport(FunctionId(0)))
             ));
-            let mut other = producer(0, 1, true, ErrorInput::Literal(n));
+            let mut other = producer(0, 1, true, ErrorInput::Literal(n), Type::Str);
             other.parameters.reverse();
             assert!(TextEntry::new("other".into(), other, core.profile()).is_err());
             for s in ["", "a\0b", "é", "🎯"] {

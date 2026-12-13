@@ -92,7 +92,10 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
             || super::string_arguments::text_vector_root(&sig, &vectors, &text)
         {
             if result.is_some_and(|r| matches!(sig.output.get(),l::Type::Adt(a) if a.id==r.def_id))
-                && sig.inputs.iter().any(|v| promoted_str::shared_ref(v.get()))
+                && sig
+                    .inputs
+                    .iter()
+                    .any(|v| promoted_str::shared_ref(v.get()) || text.is_string(v.get()))
             {
                 Family::TextResults
             } else {

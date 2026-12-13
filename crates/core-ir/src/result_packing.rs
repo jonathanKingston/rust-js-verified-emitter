@@ -185,7 +185,7 @@ impl OptionEntry {
     }
 }
 
-/// Closed borrowed text and condition with an owned success. A raw
+/// Closed borrowed or owned text and condition with an owned success. A raw
 /// Result cannot be an export, including under the text boundary.
 #[derive(Debug)]
 pub struct TextEntry(c::CompilationUnit);
@@ -196,7 +196,8 @@ impl TextEntry {
         };
         let inputs = &ir.parameters;
         if !matches!(inputs.len(), 2 | 3)
-            || !inputs.contains(&Type::Str)
+            || !(inputs.contains(&Type::Str)
+                || (inputs.len() == 2 && inputs.contains(&Type::String)))
             || !inputs.contains(&Type::Bool)
             || (inputs.len() == 3 && !inputs.contains(&Type::UInt(c::UInt::U32)))
             || layout.payload(Success) != Type::String

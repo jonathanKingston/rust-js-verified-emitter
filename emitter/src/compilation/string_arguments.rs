@@ -153,6 +153,28 @@ fn args(regions: Value) -> Value {
     json!({"regions":regions,"types":[],"const_generics":[],"trait_refs":[]})
 }
 
+// Select the nominal wrapper independently of the ownership schedule.
+// Both variants wrap an owned String, but use opposite tag order.
+#[derive(Clone, Copy)]
+enum TextOutput {
+    Optional(l::Id),
+    Result(l::Id),
+}
+impl TextOutput {
+    fn adt(self, string: &Value, word: &Value) -> Value {
+        let (id, types) = match self {
+            Self::Optional(id) => (id, json!([string])),
+            Self::Result(id) => (id, json!([string, word])),
+        };
+        let mut generics = args(json!([]));
+        generics["types"] = types;
+        json!({"id":id,"generics":generics,"builtin":null})
+    }
+    fn success(self) -> usize {
+        usize::from(matches!(self, Self::Optional(_)))
+    }
+}
+
 const PRIVATE: &str = "expected a closed private text predicate";
 
 struct Leaves {
@@ -278,7 +300,7 @@ fn lower(
         return fresh_vector::lower(source, d, text);
     }
     if b["locals"]["arg_count"] == 2
-        && (slots.len(), steps.len()) == (5, 9)
+        && matches!((slots.len(), steps.len()), (5, 9) | (6, 16) | (6, 9))
         && slots[0]["ty"]["Untagged"]["Adt"]["id"]
             .as_u64()
             .is_some_and(|id| {
@@ -290,7 +312,12 @@ fn lower(
                     .is_some_and(l::option_schema::is_option_decl)
             })
     {
-        return optional::lower(source, d, text);
+        let layout = TextOutput::Optional(l::option_schema::identify(source)?.ok_or(BAD)?);
+        return if slots.len() == 5 {
+            optional::lower(source, d, text, layout)
+        } else {
+            results::borrowed(source, d, text, layout)
+        };
     }
     if b["locals"]["arg_count"] == 3 && (slots.len(), steps.len()) == (5, 10) {
         return choice::lower(source, d, text);

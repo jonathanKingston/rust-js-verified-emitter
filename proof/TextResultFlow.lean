@@ -48,4 +48,36 @@ theorem inverted_guard :
 #print axioms select_equivalence
 #print axioms retained_code
 #print axioms inverted_guard
+-- Conditional text wrappers share a transfer step. A borrowed success
+-- makes one owned value. Failure retires any untransferred owner.
+inductive Source where
+  | owned | borrowed
+
+def pack (origin : Source) (positive flag : Bool) (s : String)
+    (wrap : String → α) (absent : α) : α × Nat × Nat :=
+  let success := match origin with
+    | .owned => (wrap s,0,0)
+    | .borrowed => (wrap s,1,0)
+  let failure := match origin with
+    | .owned => (absent,0,1)
+    | .borrowed => (absent,0,0)
+  selected flag (edges positive success failure)
+
+theorem moved_result (positive flag : Bool) (s : String) (n : UInt32) :
+    pack .owned positive flag s Except.ok (.error n) =
+      (result positive flag s n, 0, if flag = positive then 0 else 1) := by
+  cases positive <;> cases flag <;> rfl
+
+theorem copied_option (positive flag : Bool) (s : String) :
+    pack .borrowed positive flag s some none =
+      (if flag = positive then (some s,1,0) else (none,0,0)) := by
+  cases positive <;> cases flag <;> rfl
+
+theorem no_copy_when_absent :
+    pack .borrowed false true "" some none = (none,0,0) := by rfl
+
+#print axioms moved_result
+#print axioms copied_option
+#print axioms no_copy_when_absent
+
 end TextResultFlow

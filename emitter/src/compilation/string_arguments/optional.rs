@@ -1,4 +1,4 @@
-//! Conditional transfer of an owned String into a fresh standard Option.
+//! Conditional transfer of an owned String into a fresh standard Option or Result.
 //! Both branches join before the formal's conditional release. A moved
 //! String is never copied or dropped through a second source place.
 use super::*;
@@ -38,6 +38,7 @@ pub(super) fn lower(
     source: &l::Source,
     d: &l::Declaration,
     text: &mut Intrinsics,
+    layout: TextOutput,
 ) -> Result<Function> {
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(SHAPE)?;
@@ -59,8 +60,9 @@ pub(super) fn lower(
     let owner = 3 - flag;
     let string = &slots[owner]["ty"];
     checked_string(source, text, string)?;
-    let id = l::option_schema::identify(source)?.ok_or(SHAPE)?;
-    let adt = json!({"id":id,"generics":{"regions":[],"types":[string],"const_generics":[],"trait_refs":[]},"builtin":null});
+    let word = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}});
+    let adt = layout.adt(string, &word);
+    let success = layout.success();
     let out = json!({"Untagged":{"Adt":adt}});
     if slots[flag]["ty"] != boolean
         || slots[3]["ty"] != boolean
@@ -120,12 +122,28 @@ pub(super) fn lower(
     if **create != json!({"StorageLive":4})
         || **take != json!({"Assign":[local(4),{"Use":[{"Move":local(owner)},"Yes"]}]})
         || **wrap
-            != json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,1,null]},[{"Move":local(4)}]]}]})
+            != json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,success,null]},[{"Move":local(4)}]]}]})
         || **dead != json!({"StorageDead":4})
-        || **absent != json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,0,null]},[]]}]})
     {
         return Err(SHAPE.into());
     }
+    let error = match layout {
+        TextOutput::Optional(_) => {
+            if **absent != json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,0,null]},[]]}]}) {
+                return Err(SHAPE.into());
+            }
+            None
+        }
+        TextOutput::Result(_) => {
+            let (n, literal) = results::error_literal(absent, &word)?;
+            if **absent
+                != json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,1,null]},[literal]]}]})
+            {
+                return Err(SHAPE.into());
+            }
+            Some(n)
+        }
+    };
     let cleanup = &dispose["Drop"]["on_unwind"];
     let on_error = ids.kinds(cleanup)?;
     let [remaining, _, _, _] = on_error.as_slice() else {
@@ -147,11 +165,24 @@ pub(super) fn lower(
     {
         return Err(RELEASE.into());
     }
+    if let Some(n) = error {
+        return Ok(results::producer(
+            owner - 1,
+            flag - 1,
+            when_true,
+            results::ErrorInput::Literal(n),
+            Type::String,
+        ));
+    }
+    Ok(producer(owner - 1, flag - 1, when_true, Type::String))
+}
+
+pub(super) fn producer(owner: usize, flag: usize, when_true: bool, ty: Type) -> Function {
     let mut parameters = vec![Type::Bool; 2];
-    parameters[owner - 1] = Type::String;
+    parameters[owner] = ty;
     let yes = Edge {
         target: BlockId(1),
-        arguments: vec![ValueId(owner - 1)],
+        arguments: vec![ValueId(owner)],
     };
     let no = Edge {
         target: BlockId(2),
@@ -166,7 +197,7 @@ pub(super) fn lower(
             .collect(),
         instructions: vec![],
         terminator: Terminator::Branch {
-            condition: ValueId(flag - 1),
+            condition: ValueId(flag),
             yes,
             no,
         },
@@ -179,19 +210,33 @@ pub(super) fn lower(
         }],
         terminator: Terminator::Return(ValueId(id)),
     };
-    Ok(Function {
+    let success = if ty == Type::Str {
+        Block {
+            parameters: vec![(ValueId(2), ty)],
+            instructions: vec![
+                Instruction {
+                    result: ValueId(5),
+                    operation: Operation::StringFromStr(ValueId(2)),
+                },
+                Instruction {
+                    result: ValueId(3),
+                    operation: Operation::OptionSome(ValueId(5)),
+                },
+            ],
+            terminator: Terminator::Return(ValueId(3)),
+        }
+    } else {
+        arm(vec![(ValueId(2), ty)], 3, Operation::OptionSome(ValueId(2)))
+    };
+    Function {
         parameters,
         result: Type::Option(OptionPayload::String),
         blocks: vec![
             head,
-            arm(
-                vec![(ValueId(2), Type::String)],
-                3,
-                Operation::OptionSome(ValueId(2)),
-            ),
+            success,
             arm(vec![], 4, Operation::OptionNone(OptionPayload::String)),
         ],
-    })
+    }
 }
 
 #[cfg(test)]

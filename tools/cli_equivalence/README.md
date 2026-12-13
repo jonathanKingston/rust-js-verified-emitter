@@ -1228,6 +1228,22 @@ error packing. Its mutation charges an extra copy to the error path.
 It assumes the input and conversion steps and does not certify the
 JavaScript printer or the translation from LLBC.
 
+### Text constructors and ownership
+
+[The cross-product fixture](text_packing.rs) adds the owned String
+success of a Result with literal u32 error, and conversion of a borrowed
+str into the present arm of an Option. These share the exact moves and
+conditional cleanup of the owned Option path, or the Copy witness and
+conversion of the borrowed Result path. Each nominal has its own tags.
+Only the selected conversion runs, even when the text is empty.
+The public Result still requires a checked packer.
+
+[The checks](text_packing.mjs) cover both branch and parameter orders,
+both widths, mixed exports, native Rust, fresh object identity, Unicode,
+guard exceptions and malformed transfers. The Lean model checks the
+branch-specific copy and release counts and rejects a copy in the absent
+arm. It assumes the semantics of move, conversion and cleanup.
+
 ### Fresh returned string vectors
 
 [The fixture](fresh_vector.rs) accepts a borrowed string, constructs an empty

@@ -316,13 +316,13 @@ pub(crate) fn text_section(
         let mut args = vec![];
         for ty in &unit.functions()[0].ir().parameters {
             let p = m.symbol(match ty {
-                Type::Str => "text",
+                Type::Str | Type::String => "text",
                 Type::Bool => "condition",
                 Type::UInt(UInt::U32) => "code",
                 _ => return Err(REFUSE),
             })?;
             body.push(match ty {
-                Type::Str => Stmt::check_rust_value(Expr::well_formed_text(&p)),
+                Type::Str | Type::String => Stmt::check_rust_value(Expr::well_formed_text(&p)),
                 Type::Bool => Stmt::check_bool(&p),
                 Type::UInt(UInt::U32) => Stmt::check_u32(&p),
                 _ => return Err(REFUSE),
