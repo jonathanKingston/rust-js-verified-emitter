@@ -77,6 +77,7 @@ fn packed_call(
     body: &mut Vec<Stmt>,
     targets: &host_imports::Targets,
     arguments: Vec<Expr>,
+    live_checks: &[(OptionPayload, Symbol)],
 ) -> Result<Expr> {
     let [export] = unit.exports() else {
         return Err(REFUSE);
@@ -110,7 +111,7 @@ fn packed_call(
         copies: None,
         complete_unit: true,
         byte_reads: ByteReads::ReuseGuard,
-        live_checks: &[],
+        live_checks,
     };
     for (i, f) in unit.functions().iter().enumerate() {
         scalar_into(
@@ -187,7 +188,7 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section> 
                 .insert(i, host_imports::Target::LivePayload(op));
         }
         let result = if matches!(root.owned().ir().result, Type::Result(_)) {
-            packed_call(&mut m, unit, &mut body, &targets, arguments)?
+            packed_call(&mut m, unit, &mut body, &targets, arguments, &[])?
         } else {
             let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
             Expr::call(Expr::local(&kernel), arguments)
@@ -201,4 +202,54 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section> 
         body: vec![Stmt::function_group(decls)],
         exports,
     })
+}
+
+/// Preserve the checked Option receiver and let only MatchOptionalRecord
+/// read its value. The output is a fresh public Result object.
+pub fn lower_option_results(
+    roots: &[core_ir::result_packing::OptionEntry],
+) -> Result<GeneratedModule> {
+    let mut m = ModuleBuilder::new();
+    let profile = roots.first().ok_or(REFUSE)?.core().profile();
+    let mut decls = vec![];
+    let mut exports = vec![];
+    for root in roots {
+        let unit = root.core();
+        if unit.profile() != profile {
+            return Err(REFUSE);
+        }
+        let entry = m.symbol("entry")?;
+        let checks = [option_boundary::packed_check(&mut m, &mut decls, root)?];
+        let mut body = vec![];
+        let mut parameters = vec![];
+        for ty in &unit.functions()[0].ir().parameters {
+            let p = m.symbol("argument")?;
+            body.push(match ty {
+                Type::Option(payload) => {
+                    option_boundary::validate_live(&mut m, &p, *payload, &checks)?
+                }
+                Type::Bool => Stmt::check_bool(&p),
+                Type::UInt(UInt::U32) => Stmt::check_u32(&p),
+                _ => return Err(REFUSE),
+            });
+            parameters.push(p);
+        }
+        let targets = host_imports::Targets {
+            entries: BTreeMap::new(),
+            wire: false,
+            external: false,
+            lengths: Default::default(),
+        };
+        let args = parameters.iter().map(Expr::local).collect();
+        let result = packed_call(&mut m, unit, &mut body, &targets, args, &checks)?;
+        body.push(Stmt::return_(result));
+        decls.push(Stmt::function(&entry, parameters, body));
+        exports.push((unit.exports()[0].name.clone(), entry));
+    }
+    Section {
+        builder: m,
+        body: vec![Stmt::function_group(decls)],
+        exports,
+    }
+    .finish()
 }

@@ -879,6 +879,21 @@ current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
 
+### Scalar Option to Result
+
+For the opt-in owned package, [the adapter](../../emitter/src/compilation/payloads/option_results.rs)
+requires a direct, closed scalar Option consumer returning a u32 or
+Boolean Result. The same Option guards run before scalar arguments.
+A binding reads the current value. A wildcard returning a literal
+Result skips that read. Both paths use the private two-slot packer.
+Explicit raw Result exports and unchecked host imports remain refused.
+
+The [differential checks](option_results.mjs) cover both target widths,
+reentry, late malformed values, exception prefixes, both optional
+branches and altered source metadata. The [model](../../proof/LiveResultInputs.lean)
+checks the fresh observation and exception when the binding is selected.
+It assumes the typed read and supplies no frontend or Oxc theorem.
+
 ### A live Result match returning another Result
 
 The [two-width fixture](returned_results.mjs) checks three ordinary

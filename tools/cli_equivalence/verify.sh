@@ -77,6 +77,14 @@ for width in host wasm32; do
         | tee "$work/returned-results/$width-core.log"
     grep -Fx "test $result_case ... ok" "$work/returned-results/$width-core.log"
 done
+node tools/cli_equivalence/option_results.mjs "$bundle" "$work" "$work/build" "$work/option-results"
+result_case=compilation::payloads::option_results::tests::live_option_returns
+for width in host wasm32; do
+    LLBC_OPTION_RESULTS="$work/option-results/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
+        | tee "$work/option-results/$width-core.log"
+    grep -Fx "test $result_case ... ok" "$work/option-results/$width-core.log"
+done
 node tools/cli_equivalence/unit_results.mjs "$bundle" "$work" "$work/build" "$work/unit-results"
 result_case=compilation::payloads::result_inputs::tests::unit_arms_and_scalar_edges
 for width in host wasm32; do

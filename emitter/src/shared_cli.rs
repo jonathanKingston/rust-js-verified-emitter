@@ -369,6 +369,14 @@ fn compile(
         && plain_values
         && bindings.owned_collections
         && let Some(unit) =
+            compilation::payloads::option_results::compile(input, manifest.as_bytes())?
+    {
+        return unit.emit();
+    }
+    if standalone
+        && plain_values
+        && bindings.owned_collections
+        && let Some(unit) =
             compilation::payloads::result_inputs::compile(input, manifest.as_bytes())?
     {
         return unit.emit();

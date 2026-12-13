@@ -6,6 +6,7 @@ mod conversion;
 mod flow;
 mod live;
 pub use live::{LiveUnit, compile_live, compile_live_products};
+pub mod option_results;
 mod question;
 pub mod result_inputs;
 mod results;

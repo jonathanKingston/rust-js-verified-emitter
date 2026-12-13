@@ -118,3 +118,69 @@ pub fn wrapper(
         blocks: vec![block],
     }
 }
+
+// One private producer, one two-slot eliminator and one public wrapper.
+// Both live receiver paths use exactly this call graph.
+pub(crate) fn packed_unit(
+    name: String,
+    ir: c::Function,
+    profile: c::PointerWidth,
+    boundary: c::Boundary,
+    capabilities: Vec<c::HostCapability>,
+) -> Result<c::CompilationUnit, String> {
+    let Type::Result(out) = ir.result else {
+        return Err("expected private Result".into());
+    };
+    let id = c::RecordId(0);
+    let layout = c::RecordLayout {
+        fields: fields(out)?,
+    };
+    let packer = pack(out, id)?;
+    let public = wrapper(ir.parameters.clone(), FunctionId(0), FunctionId(1), id);
+    c::CompilationUnit::validate_with_hosts(
+        vec![ir, packer, public],
+        vec![c::Export {
+            name,
+            function: FunctionId(2),
+        }],
+        boundary,
+        profile,
+        vec![layout],
+        vec![],
+        capabilities,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// A borrowed scalar Option can only feed a closed scalar producer. The
+/// backend additionally checks which instructions may observe its receiver.
+#[derive(Debug)]
+pub struct OptionEntry(c::CompilationUnit);
+
+impl OptionEntry {
+    pub fn new(name: String, ir: c::Function, profile: c::PointerWidth) -> Result<Self, String> {
+        let word_or_bool = |ty| matches!(ty, Type::Bool | Type::UInt(c::UInt::U32));
+        let ([Type::Option(payload), tail @ ..], Type::Result(out)) =
+            (ir.parameters.as_slice(), ir.result)
+        else {
+            return Err("expected scalar Option to Result".into());
+        };
+        if !matches!(
+            payload,
+            c::OptionPayload::Bool | c::OptionPayload::UInt(c::UInt::U32)
+        ) || !tail.iter().copied().all(word_or_bool)
+            || ![Success, Failure]
+                .iter()
+                .all(|&arm| word_or_bool(out.payload(arm)))
+        {
+            return Err("unsupported Option to Result layout".into());
+        }
+        // Reject even a well-typed call into a synthetic packer or wrapper.
+        // The source body must validate without any call or storage table.
+        ir.clone().validate(profile).map_err(|e| e.to_string())?;
+        packed_unit(name, ir, profile, c::Boundary::CheckedRustOptions, vec![]).map(Self)
+    }
+    pub fn core(&self) -> &c::CompilationUnit {
+        &self.0
+    }
+}

@@ -266,6 +266,26 @@ impl Lower<'_> {
         }))
     }
 
+    // Some(_) may return a Result with a literal payload. There is
+    // no source projection to observe. The ordinary constructor validator
+    // still checks tag, nominal type, literal and destination.
+    fn literal_result(&self, statements: &[l::Statement], receiver: l::Id) -> bool {
+        use l::StatementKind as S;
+        let [assign, dead, end] = statements else {
+            return false;
+        };
+        let S::Assign(place, l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(_), None), args)) =
+            &assign.kind
+        else {
+            return false;
+        };
+        matches!(place.kind, l::PlaceKind::Local(0))
+            && self.records.is_result(adt)
+            && matches!(args.as_slice(), [l::Operand::Const(_)])
+            && matches!(dead.kind,S::StorageDead(i) if i==receiver)
+            && matches!(end.kind, S::Return)
+    }
+
     pub(super) fn optional_match<'a>(&self, switch: &'a l::Switch) -> Result<Match<'a>> {
         let l::Scrutinee::Discriminant(option) = &switch.data.scrutinee else {
             return Err("optional record requires a discriminant switch".into());
@@ -317,10 +337,15 @@ impl Lower<'_> {
                     option_type,
                     c::Type::Option(c::OptionPayload::Bool | c::OptionPayload::F64)
                 ))
-            && [false, true].into_iter().any(|truth| {
+            && ([false, true].into_iter().any(|truth| {
                 observer::boolean_return(&switch.branches[some].statements, truth)
                     .is_some_and(|ends| ends == [option_local])
-            });
+            }) || self.records.checked_options
+                && matches!(
+                    option_type,
+                    c::Type::Option(c::OptionPayload::UInt(c::UInt::U32) | c::OptionPayload::Bool)
+                )
+                && self.literal_result(&switch.branches[some].statements, option_local));
         if wildcard
             || (self.option_drops.ignores_optional_payload(switch)
                 && (matches!(option_type, c::Type::OptionalRecord(_))

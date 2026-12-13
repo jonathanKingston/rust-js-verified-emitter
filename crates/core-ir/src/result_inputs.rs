@@ -140,32 +140,30 @@ impl Entry {
         // Keep the live Result private. Only the packed wrapper can be
         // exported. It calls the observed kernel once, then the same
         // checked two-slot packer used by ordinary Result producers.
-        let (functions, function, records) = if let Some(out) = returned {
-            let id = crate::RecordId(0);
-            let layout = crate::RecordLayout {
-                fields: crate::result_packing::fields(out)?,
-            };
-            let packer = crate::result_packing::pack(out, id)?;
-            let wrapper = crate::result_packing::wrapper(
-                ir.parameters.clone(),
-                FunctionId(0),
-                FunctionId(1),
-                id,
-            );
-            (vec![ir, packer, wrapper], FunctionId(2), vec![layout])
+
+        let kernel = if returned.is_some() {
+            crate::result_packing::packed_unit(
+                name,
+                ir,
+                profile,
+                Boundary::CheckedRustScalars,
+                capabilities,
+            )?
         } else {
-            (vec![ir], FunctionId(0), vec![])
+            CompilationUnit::validate_with_hosts(
+                vec![ir],
+                vec![Export {
+                    name,
+                    function: FunctionId(0),
+                }],
+                Boundary::CheckedRustScalars,
+                profile,
+                vec![],
+                vec![],
+                capabilities,
+            )
+            .map_err(|e| e.to_string())?
         };
-        let kernel = CompilationUnit::validate_with_hosts(
-            functions,
-            vec![Export { name, function }],
-            Boundary::CheckedRustScalars,
-            profile,
-            records,
-            vec![],
-            capabilities,
-        )
-        .map_err(|e| e.to_string())?;
         Ok(Self {
             owned,
             kernel,

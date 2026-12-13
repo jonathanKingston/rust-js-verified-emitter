@@ -73,6 +73,26 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
     Ok(Some(Inputs(entries)))
 }
 
+pub(super) fn text(ty: Type) -> Result<&'static str> {
+    match ty {
+        WORD | Type::I32 => Ok("number"),
+        Type::Bool => Ok("boolean"),
+        Type::Unit => Ok("undefined"),
+        _ => Err("invalid scalar Result declaration".into()),
+    }
+}
+
+pub(super) fn returned(ty: Type) -> Result<String> {
+    match ty {
+        Type::Result(layout) => Ok(format!(
+            "{{ ok: {} }} | {{ err: {} }}",
+            text(layout.payload(ResultArm::Ok))?,
+            text(layout.payload(ResultArm::Err))?
+        )),
+        other => Ok(text(other)?.into()),
+    }
+}
+
 impl Inputs {
     pub fn emit(&self) -> Result<(String, String)> {
         let module =
@@ -81,27 +101,12 @@ impl Inputs {
     }
 
     pub(in crate::compilation) fn declarations(&self) -> Result<String> {
-        fn text(ty: Type) -> Result<&'static str> {
-            match ty {
-                WORD | Type::I32 => Ok("number"),
-                Type::Bool => Ok("boolean"),
-                Type::Unit => Ok("undefined"),
-                _ => Err("invalid scalar Result declaration".into()),
-            }
-        }
         let mut declarations = String::new();
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
             let ok = text(entry.layout().payload(ResultArm::Ok))?;
             let err = text(entry.layout().payload(ResultArm::Err))?;
-            let result = match entry.owned().ir().result {
-                Type::Result(layout) => format!(
-                    "{{ ok: {} }} | {{ err: {} }}",
-                    text(layout.payload(ResultArm::Ok))?,
-                    text(layout.payload(ResultArm::Err))?
-                ),
-                other => text(other)?.into(),
-            };
+            let result = returned(entry.owned().ir().result)?;
             let mut args = format!("v: {{ ok: {ok} }} | {{ err: {err} }}");
             for (i, ty) in entry.core().functions()[0]
                 .ir()

@@ -144,4 +144,33 @@ theorem retain_false : slots (Except.ok false : Except UInt32 Bool) =
 #print axioms no_slots_on_throw
 #print axioms opposite_slots
 #print axioms retain_false
+-- A present argument may have a changing value. Run the optional read
+-- only at a source binding, then construct a fresh result from its value.
+def fromOption (someRead : Step σ δ α) (yes : α → Except ε β)
+    (no : Except ε β) (present : Bool) : Step σ δ (Option β × Option ε) :=
+  packAfter (if present then bindStep someRead (fun v s => (.ok (yes v), s))
+    else fun s => (.ok no, s))
+
+theorem absent_branch (read : Step σ δ α) (yes : α → Except ε β)
+    (no : Except ε β) (s : σ) :
+    fromOption read yes no false s = (.ok (slots no), s) := by rfl
+
+theorem selected_branch (read : Step σ δ α) (yes : α → Except ε β)
+    (no : Except ε β) (s t : σ) (v : α) (h : read s = (.ok v, t)) :
+    fromOption read yes no true s = (.ok (slots (yes v)), t) := by
+  simp [fromOption, packAfter, bindStep, h]
+
+theorem binding_failure (read : Step σ δ α) (yes : α → Except ε β)
+    (no : Except ε β) (s t : σ) (e : δ) (h : read s = (.error e, t)) :
+    fromOption read yes no true s = (.error e, t) := by
+  simp [fromOption, packAfter, bindStep, h]
+
+theorem present_reads_once :
+    (fromOption (δ := Unit) (fun s : Nat => (.ok s, s+1))
+      Except.ok (.error false) true 3).2 = 4 := by rfl
+
+#print axioms absent_branch
+#print axioms selected_branch
+#print axioms binding_failure
+#print axioms present_reads_once
 end LiveResultInputs
