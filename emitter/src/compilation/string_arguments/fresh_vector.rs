@@ -53,6 +53,87 @@ impl Layout {
     }
 }
 
+/// Return the argument itself. Never feed this public alias to the
+/// temporary/record transfer rule or to a vector operation.
+pub(super) fn transfer(
+    source: &l::Source,
+    d: &l::Declaration,
+    text: &Intrinsics,
+) -> Result<Function> {
+    const MOVE: &str = "expected one direct text vector move";
+    let b = &d.body["Structured"];
+    let [ret, arg] = b["locals"]["locals"].as_array().ok_or(MOVE)?.as_slice() else {
+        return Err(MOVE.into());
+    };
+    let vector = &arg["ty"];
+    let elem = &vector["Untagged"]["Adt"]["generics"]["types"][0];
+    checked_string(source, text, elem)?;
+    let vecs = vectors::Intrinsics::identify(source)?;
+    let parsed: l::Untagged<l::Type> = serde_json::from_value(vector.clone()).map_err(|_| MOVE)?;
+    if !vecs
+        .element(parsed.get())?
+        .is_some_and(|t| text.is_string(t.get()))
+        || vector["Untagged"]["Adt"]["generics"]["types"] != json!([elem])
+        || d.signature != nominals::signature(&[vector], vector)
+        || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(false))
+        || d.body.as_object().is_none_or(|m| m.len() != 1)
+        || b["bound_body_regions"] != 1
+        || b["locals"]["arg_count"] != 1
+        || ![ret, arg].iter().enumerate().all(|(i, s)| {
+            s["index"] == i
+                && s["mutable"] == (i == 0)
+                && &s["ty"] == vector
+                && s["borrowck_constraints"] == json!([])
+                && s.get("drop_flag_for") == Some(&Value::Null)
+        })
+    {
+        return Err(MOVE.into());
+    }
+    let mut ids = optional::Ids::default();
+    let steps = ids.kinds(&b["body"])?;
+    let [_, _, release, _, _] = steps.as_slice() else {
+        return Err(MOVE.into());
+    };
+    let place = slot(1, arg);
+    let drop = &release["Drop"];
+    let fp = &drop["fn_ptr"];
+    let target = fp["kind"]["Fun"].as_u64().ok_or(CLEAN)? as usize;
+    nominals::function(source, target)?;
+    let parsed = serde_json::from_value(place.clone()).map_err(|_| CLEAN)?;
+    if **release
+        != json!({"Drop":{"place":place,"kind":"Conditional","fn_ptr":fp,"on_unwind":drop["on_unwind"]}})
+        || fp["generics"]["regions"] != json!([{"Body":0}])
+        || !vecs.validate_drop_metadata(&parsed, fp, &drop["kind"])?
+        || ids.kinds(&drop["on_unwind"])?.into_iter().ne([
+            json!({"StorageDead":1}),
+            json!("UnwindResume"),
+        ]
+        .iter())
+    {
+        return Err(CLEAN.into());
+    }
+    let expected = [
+        json!({"StorageLive":0}),
+        json!({"Assign":[slot(0,ret),{"Use":[{"Move":place},"Yes"]}]}),
+        (*release).clone(),
+        json!({"StorageDead":1}),
+        json!("Return"),
+    ];
+    if steps.into_iter().ne(expected.iter()) {
+        return Err(MOVE.into());
+    }
+    let ty = Type::Vector(VectorElement::String);
+    Ok(Function {
+        parameters: vec![ty],
+        result: ty,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), ty)],
+            instructions: vec![],
+            terminator: Terminator::Return(ValueId(0)),
+        }],
+    })
+}
+
 pub(super) fn lower(
     source: &l::Source,
     d: &l::Declaration,
@@ -417,6 +498,29 @@ mod tests {
     use super::*;
     use core_ir::{FunctionId, Value as C};
 
+    #[test]
+    #[ignore = "requires LLBC_TEXT_VECTOR_MOVE extracted on the selected target"]
+    fn identity() {
+        let source = std::fs::read(std::env::var_os("LLBC_TEXT_VECTOR_MOVE").unwrap()).unwrap();
+        let spec=br#"{"roots":["send"],"exports":[{"name":"send","function":0}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile_string_arguments(&source, spec).unwrap().unwrap();
+        assert_eq!(unit.boundary(), Boundary::CheckedRustStrings);
+        assert!(unit.host_capabilities().is_empty());
+        assert!(unit.functions()[0].ir().blocks[0].instructions.is_empty());
+        for words in [vec![], vec![""], vec!["a\0b", "💚", "e\u{301}"]] {
+            let input = C::vector(
+                VectorElement::String,
+                words.into_iter().map(|s| C::String(s.into())).collect(),
+            );
+            assert_eq!(
+                unit.execute(FunctionId(0), std::slice::from_ref(&input), 4)
+                    .unwrap(),
+                input
+            );
+        }
+        let wrong = C::vector(VectorElement::Bool, vec![]);
+        assert!(unit.execute(FunctionId(0), &[wrong], 4).is_err());
+    }
     #[test]
     #[ignore = "requires LLBC_TEXT_SEQUENCE extracted on the selected target"]
     fn ordered_copies() {

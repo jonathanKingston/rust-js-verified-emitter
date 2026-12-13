@@ -1272,3 +1272,22 @@ covers distinct allocations, a direct move, the checked guard, lookup,
 ignored method result and retained state. The negative checks discard a
 receiver mutation or reuse a modeled allocation identity.
 It assumes the host steps and does not prove the LLBC matcher or printer.
+
+### Moved text vector results
+
+[This separate producer](text_vector_move.rs) moves the only owned
+Vec<String> formal directly into its return slot. The LLBC admission
+checks both slots, the exact move and the conditional drop and unwind of
+the moved-out argument. At a checked text export with no internal caller
+the backend and declarations accept only the corresponding one-block
+identity. The public function validates the original array in order and
+returns that same array, including when a getter changes its length.
+
+[The comparison](text_vector_move.mjs) checks live length and item reads,
+aliases, frozen arrays, getter throws, malformed exports and repeated
+declarations. The candidate rejects negative, fractional and out-of-width
+proxy lengths at the read. The reference may accept these, including a
+2^32 length reported on wasm32. These cases are recorded as differences.
+The [Lean model](../../proof/TextVectorTransfer.lean) checks erasure of
+validation history, preservation of receiver identity and a failure
+prefix. It assumes the reader and does not certify the JS array guard.

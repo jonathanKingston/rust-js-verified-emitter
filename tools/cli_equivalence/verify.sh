@@ -117,6 +117,14 @@ for width in host wasm32; do
         | tee "$work/text-sequence/$width-core.log"
     grep -Fx "test $sequence_case ... ok" "$work/text-sequence/$width-core.log"
 done
+node tools/cli_equivalence/text_vector_move.mjs "$bundle" "$work" "$work/build" "$work/text-vector-move"
+sequence_case=compilation::string_arguments::fresh_vector::tests::identity
+for width in host wasm32; do
+    LLBC_TEXT_VECTOR_MOVE="$work/text-vector-move/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$sequence_case" -- --exact --ignored \
+        | tee "$work/text-vector-move/$width-core.log"
+    grep -Fx "test $sequence_case ... ok" "$work/text-vector-move/$width-core.log"
+done
 node tools/cli_equivalence/text_sequence.mjs "$bundle" "$work" "$work/build" "$work/text-forward" --forward
 sequence_case=compilation::string_arguments::tests::checked_tail_return
 for width in host wasm32; do

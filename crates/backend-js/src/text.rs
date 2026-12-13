@@ -222,11 +222,37 @@ fn plan(ir: &core_ir::Function) -> Option<Fresh> {
     })
 }
 
+pub(super) enum VectorReturn {
+    Fresh(Fresh),
+    Transfer,
+}
+
+fn direct_move(ir: &core_ir::Function) -> bool {
+    use core_ir::{Terminator, Type, VectorElement};
+    let ty = Type::Vector(VectorElement::String);
+    let [block] = ir.blocks.as_slice() else {
+        return false;
+    };
+    ir.parameters == [ty]
+        && ir.result == ty
+        && block.instructions.is_empty()
+        && matches!((block.parameters.as_slice(),&block.terminator), ([(arg,t)],Terminator::Return(value)) if t==&ty && arg==value)
+}
+
+/// The declaration writer must admit exactly the same vector inputs as
+/// the checked JS boundary. The positions refer to this validated unit.
+pub fn text_vector_transfers(unit: &core_ir::CompilationUnit) -> std::collections::BTreeSet<usize> {
+    vector_exports(unit)
+        .into_iter()
+        .filter_map(|(id, plan)| matches!(plan, VectorReturn::Transfer).then_some(id))
+        .collect()
+}
+
 // Only a closed public producer can give its native receiver to JS. No
 // private caller may ever see a value changed by a user-supplied push.
-pub(super) fn fresh_text_exports(
+pub(super) fn vector_exports(
     unit: &core_ir::CompilationUnit,
-) -> std::collections::BTreeMap<usize, Fresh> {
+) -> std::collections::BTreeMap<usize, VectorReturn> {
     use core_ir::{Boundary, Operation};
     let mut fresh = std::collections::BTreeMap::new();
     if unit.boundary() != Boundary::CheckedRustStrings || !unit.host_capabilities().is_empty() {
@@ -234,8 +260,11 @@ pub(super) fn fresh_text_exports(
     }
     for export in unit.exports() {
         let id = export.function.0;
-        if let Some(producer) = plan(unit.functions()[id].ir()) {
-            fresh.insert(id, producer);
+        let ir = unit.functions()[id].ir();
+        if let Some(producer) = plan(ir) {
+            fresh.insert(id, VectorReturn::Fresh(producer));
+        } else if unit.external_abi().is_none() && direct_move(ir) {
+            fresh.insert(id, VectorReturn::Transfer);
         }
     }
     if !fresh.is_empty() {
@@ -255,11 +284,19 @@ pub(super) fn fresh_text_exports(
 /// The normal string guard has already run. Conversion from a validated
 /// borrowed string is identity here. Preserve method lookup, receiver,
 /// ignored return value, throws and any mutations the call made.
-pub(super) fn fresh_vector(
+pub(super) fn vector_return(
     module: &mut ModuleBuilder,
     entry: &Symbol,
-    producer: &Fresh,
+    plan: &VectorReturn,
 ) -> Result<Stmt, BuildError> {
+    let VectorReturn::Fresh(producer) = plan else {
+        let input = module.symbol("array")?;
+        return Ok(Stmt::function(
+            entry,
+            vec![input.clone()],
+            vec![Stmt::return_(Expr::local(&input))],
+        ));
+    };
     if producer.appends.is_empty() {
         return Ok(Stmt::function(
             entry,
@@ -283,9 +320,25 @@ pub(super) fn fresh_vector(
     Ok(Stmt::function(entry, inputs, body))
 }
 
+pub(super) fn vector_guard(
+    m: &mut ModuleBuilder,
+    decls: &mut Vec<Stmt>,
+    width: core_ir::PointerWidth,
+) -> Result<js_tooling::SchemaType, BuildError> {
+    use js_tooling::{ArrayLength, SchemaType};
+    let (lengths, guard) = match width {
+        core_ir::PointerWidth::Bits32 => ArrayLength::checked32(m)?,
+        core_ir::PointerWidth::Bits64 => ArrayLength::checked(m)?,
+    };
+    let (text, check) = SchemaType::text(m)?;
+    let (list, validate) = SchemaType::vector_with_length(m, &text, &lengths)?;
+    decls.extend([guard, check, validate]);
+    Ok(list)
+}
+
 #[cfg(test)]
 mod fresh_tests {
-    use super::fresh_text_exports;
+    use super::vector_exports;
     use core_ir::{
         Block, Boundary, CompilationUnit, Export, Function, FunctionId, Instruction, Operation,
         PointerWidth, Terminator, Type, ValueId, VectorElement,
@@ -318,6 +371,51 @@ mod fresh_tests {
                 terminator: Terminator::Return(v(13)),
             }],
         }
+    }
+
+    #[test]
+    fn transfer_requires_a_closed_identity() {
+        let ty = Type::Vector(VectorElement::String);
+        let mut f = Function {
+            parameters: vec![ty],
+            result: ty,
+            blocks: vec![Block {
+                parameters: vec![(ValueId(6), ty)],
+                instructions: vec![],
+                terminator: Terminator::Return(ValueId(6)),
+            }],
+        };
+        let checked = |fs, boundary| {
+            let unit = CompilationUnit::validate(
+                fs,
+                vec![Export {
+                    name: "send".into(),
+                    function: FunctionId(0),
+                }],
+                boundary,
+                PointerWidth::Bits64,
+            )
+            .unwrap();
+            super::text_vector_transfers(&unit)
+        };
+        let mode = Boundary::CheckedRustStrings;
+        assert!(checked(vec![f.clone()], mode).contains(&0));
+        assert!(checked(vec![f.clone()], Boundary::CheckedRustScalars).is_empty());
+        let mut caller = f.clone();
+        caller.blocks[0].instructions.push(Instruction {
+            result: ValueId(9),
+            operation: Operation::Call {
+                function: FunctionId(0),
+                arguments: vec![ValueId(6)],
+            },
+        });
+        caller.blocks[0].terminator = Terminator::Return(ValueId(9));
+        assert!(checked(vec![f.clone(), caller], mode).is_empty());
+        f.blocks[0].instructions.push(Instruction {
+            result: ValueId(8),
+            operation: Operation::VectorEmpty(VectorElement::String),
+        });
+        assert!(checked(vec![f], mode).is_empty());
     }
 
     #[test]
@@ -364,7 +462,7 @@ mod fresh_tests {
                 PointerWidth::Bits64,
             )
             .unwrap();
-            fresh_text_exports(&unit)
+            vector_exports(&unit)
         };
         assert_eq!(
             classify(vec![producer()]).into_keys().collect::<Vec<_>>(),

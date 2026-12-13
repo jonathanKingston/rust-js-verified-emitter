@@ -26,17 +26,20 @@ const BAD: &str = "expected a closed unary text argument";
 const MOVE: &str = "expected a String move before the generated conditional release";
 const LOAN: &str = "expected a scoped shared str argument and its original call";
 
-pub(super) fn empty_text_producer(
+pub(super) fn text_vector_root(
     sig: &l::Signature,
     vectors: &crate::scalar_core::vectors::Intrinsics,
     text: &Intrinsics,
 ) -> bool {
-    sig.inputs.is_empty()
-        && vectors
-            .element(sig.output.get())
+    let is_text_vector = |ty: &l::Type| {
+        vectors
+            .element(ty)
             .ok()
             .flatten()
-            .is_some_and(|ty| text.is_string(ty.get()))
+            .is_some_and(|e| text.is_string(e.get()))
+    };
+    (sig.inputs.is_empty() || matches!(sig.inputs.as_slice(),[arg] if is_text_vector(arg.get())))
+        && is_text_vector(sig.output.get())
 }
 
 /// None selects the ordinary route. A failed text check never falls back.
@@ -56,7 +59,7 @@ pub fn compile_string_arguments(input: &[u8], spec: &[u8]) -> Result<Option<Comp
         sig.inputs
             .iter()
             .any(|v| promoted_str::shared_ref(v.get()) || text.is_string(v.get()))
-            || empty_text_producer(&sig, &vectors, &text)
+            || text_vector_root(&sig, &vectors, &text)
     };
     let selected = |d: &l::Declaration| {
         d.item_meta.is_local
@@ -252,6 +255,18 @@ fn lower(
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
+    if leaves.is_some()
+        && slots.len() == 2
+        && steps.len() == 5
+        && let Ok(sig) = serde_json::from_value::<l::Signature>(d.signature.clone())
+        && text_vector_root(
+            &sig,
+            &crate::scalar_core::vectors::Intrinsics::type_metadata(source)?,
+            text,
+        )
+    {
+        return fresh_vector::transfer(source, d, text);
+    }
     if leaves.is_some()
         && fresh_vector::layout(b, slots.len(), steps.len()).is_some()
         && let Ok(output) =
