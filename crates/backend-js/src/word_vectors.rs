@@ -1,7 +1,7 @@
 //! Each checked public invocation binds just its own JS array. The Core
 //! kernel controls bounds, argument passing and ordering of host effects.
 use super::*;
-use core_ir::word_vectors::{Action, Effect, Element, Entry};
+use core_ir::word_vectors::{Action, Effect, Element, Entry, Init, Row, RowOp};
 use js_tooling::{ArrayLength, SchemaType};
 
 fn schema(element: Element) -> SchemaType {
@@ -9,6 +9,54 @@ fn schema(element: Element) -> SchemaType {
         Element::U32 => SchemaType::U32,
         Element::Bool => SchemaType::Bool,
     }
+}
+
+fn record_guard(
+    m: &mut ModuleBuilder,
+    decls: &mut Vec<Stmt>,
+    lengths: &ArrayLength,
+    row: &Row,
+) -> Result<SchemaType, LoweringError> {
+    let (word, check) = SchemaType::live_u32(m)?;
+    decls.push(check);
+    let fields = row
+        .fields
+        .iter()
+        .map(|(name, ty)| {
+            let field = match ty {
+                Element::U32 => word.clone(),
+                Element::Bool => SchemaType::Bool,
+            };
+            (m.admit_schema_field(name.clone()), field)
+        })
+        .collect();
+    let item = SchemaType::Record(js_tooling::RecordSchema::new(fields)?);
+    let (list, guard) = SchemaType::vector_with_length(m, &item, lengths)?;
+    decls.push(guard);
+    Ok(list)
+}
+
+fn argument(root: &Entry, arg: &Symbol) -> Result<Expr, LoweringError> {
+    let Some(row) = root.row() else {
+        return Ok(Expr::local(arg));
+    };
+    let RowOp::Append(init) = &row.operation else {
+        return Err(LoweringError::UnsupportedSignature);
+    };
+    let fields = row
+        .fields
+        .iter()
+        .zip(init)
+        .map(|((name, _), source)| {
+            let value = match source {
+                Init::Argument => Expr::local(arg),
+                Init::Bool(v) => Expr::boolean(*v),
+                Init::U32(v) => Expr::number(u64::from(*v))?,
+            };
+            Ok((name.clone(), value))
+        })
+        .collect::<Result<Vec<_>, BuildError>>()?;
+    Ok(Expr::object(fields)?)
 }
 
 fn observation(
@@ -39,6 +87,16 @@ fn observation(
             } else {
                 Expr::indexed_read(receiver, &index)
             };
+            let observed = if let Some(row) = root.row() {
+                let RowOp::Field(i) = row.operation else {
+                    return Err(LoweringError::UnsupportedSignature);
+                };
+                let captured = m.symbol("row")?;
+                body.push(Stmt::constant(&captured, observed));
+                Expr::schema_field_read(&captured, &m.admit_schema_field(row.fields[i].0.clone()))
+            } else {
+                observed
+            };
             body.push(Stmt::constant(&item, observed));
             body.push(Stmt::check_rust_value(
                 schema(root.element()).predicate(&item),
@@ -49,7 +107,7 @@ fn observation(
         Effect::Push => {
             body.push(Stmt::expression(Expr::array_push_one(
                 receiver,
-                Expr::local(&arg),
+                argument(root, &arg)?,
             )));
             body.push(Stmt::return_(Expr::unit()));
             params.push(arg);
@@ -72,7 +130,9 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
     let mut lists = BTreeMap::new();
     let mut decls = vec![length_guard];
     for root in roots {
-        if let std::collections::btree_map::Entry::Vacant(slot) = lists.entry(root.element()) {
+        if root.row().is_none()
+            && let std::collections::btree_map::Entry::Vacant(slot) = lists.entry(root.element())
+        {
             let (list, guard) =
                 SchemaType::vector_with_length(&mut m, &schema(root.element()), &lengths)?;
             slot.insert(list);
@@ -95,9 +155,12 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         let receiver = m.symbol("receiver")?;
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
-        let mut body = vec![Stmt::check_rust_value(
-            lists[&root.element()].predicate(&receiver),
-        )];
+        let valid = if let Some(row) = root.row() {
+            record_guard(&mut m, &mut decls, &lengths, row)?.predicate(&receiver)
+        } else {
+            lists[&root.element()].predicate(&receiver)
+        };
+        let mut body = vec![Stmt::check_rust_value(valid)];
         if matches!(
             root.action(),
             Action::PushOwned | Action::PushBorrowed | Action::ReadArgument

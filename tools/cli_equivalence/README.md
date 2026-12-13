@@ -778,3 +778,24 @@ it. The [Lean model](../../proof/OptionalRecordBoundary.lean) covers the
 state after validation, projection failures, a typed final check and
 freshness of the two allocations. The exact LLBC extraction, schema
 predicate and emitted Oxc bytes remain outside this model.
+
+### Vector rows in the standalone and reviewed commands
+
+For flat, public, destructor-free records of u32 and bool fields the
+[vector boundary](../../crates/core-ir/src/word_vectors.rs) admits two
+additional operations. An owned vector may be indexed by a literal
+followed by one field projection. A borrowed mutable vector can append
+a new record initialized from one scalar argument and typed literals.
+These require the explicit unhosted owned collection policy. LLBC
+checks the exact receiver, nominal layout, Copy, Index or push evidence,
+live ranges and cleanup paths. The checked scalar kernel orders the
+full-width bounds check and the scoped host operations. The JavaScript
+host reads the selected row once or passes a new object to the caller's
+push method. A late malformed field can be rejected more strictly than
+in the reference.
+
+The [comparison](record_vectors/check.mjs) checks proxy histories,
+including failure after an append takes effect. The [Lean model](../../proof/LiveRecordVectors.lean)
+covers read order, failure state and construction from typed fields.
+The LLBC matcher, Oxc printing and JavaScript host bridge are tested
+separately and remain outside the model.

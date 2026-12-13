@@ -1,5 +1,6 @@
 //! Source authority for one live scalar vector receiver. Reuse the ordinary
 //! Index, push, Copy and drop witnesses before assigning a Core role.
+mod rows;
 use super::{Intrinsics, Result, external_remove::canonical_unit, l, vector};
 use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf};
 use core_ir::word_vectors::{Action, Element};
@@ -307,6 +308,17 @@ impl Frame<'_> {
             return Err(FLOW.into());
         }
 
+        self.index_call(invoke, by_ref, dynamic, receiver, item)
+    }
+
+    fn index_call(
+        &self,
+        invoke: &Value,
+        by_ref: bool,
+        dynamic: bool,
+        receiver: Value,
+        item: Value,
+    ) -> Result<Action> {
         let call = &invoke["Call"];
         let f = &call["call"]["func"]["Regular"];
         let id = f["kind"]["Fun"]
@@ -331,7 +343,7 @@ impl Frame<'_> {
         Ok(action)
     }
     fn push(&self, s: &[&Value], by_ref: bool, unit: &Value, copy: &Value) -> Result<Action> {
-        let (temp, method_region) = if by_ref { (3, 6) } else { (4, 5) };
+        let temp = if by_ref { 3 } else { 4 };
         let place = if by_ref {
             let arg = slot(1, &loan(&self.vector, json!({"Body":1}), "Mut"));
             json!({"kind":{"Projection":[arg,"Deref"]},"ty":self.vector})
@@ -386,6 +398,18 @@ impl Frame<'_> {
             }
             self.release(drop, 7, false)?;
         }
+        self.push_call(invoke, by_ref, unit, receiver, arg)
+    }
+
+    fn push_call(
+        &self,
+        invoke: &Value,
+        by_ref: bool,
+        unit: &Value,
+        receiver: Value,
+        arg: Value,
+    ) -> Result<Action> {
+        let method_region = if by_ref { 6 } else { 5 };
         let call = &invoke["Call"];
         let func = &call["call"]["func"];
         let dest = slot(if by_ref { 0 } else { 3 }, unit);

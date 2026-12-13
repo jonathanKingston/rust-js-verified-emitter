@@ -24,12 +24,10 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
             && d.item_meta.is_local
             && d.item_meta.name.last().and_then(l::PathPart::ident) == Some(name)
     };
-    if !t
-        .fun_decls
-        .iter()
-        .flatten()
-        .any(|d| types.word_element(d).is_some() && manifest.roots.iter().any(|r| matches(d, r)))
-    {
+    if !t.fun_decls.iter().flatten().any(|d| {
+        (types.word_element(d).is_some() || types.row_candidate(&source, d))
+            && manifest.roots.iter().any(|r| matches(d, r))
+    }) {
         return Ok(None);
     }
     if t.fun_decls.iter().enumerate().any(|(i, d)| {
@@ -65,8 +63,12 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         {
             return Err(ROOT.into());
         }
-        let element = intrinsics.word_element(d).ok_or(ROOT)?;
-        actions.push((element, intrinsics.word_action(&source, d, element)?));
+        actions.push(if let Some(element) = intrinsics.word_element(d) {
+            (element, intrinsics.word_action(&source, d, element)?, None)
+        } else {
+            let (element, action, row) = intrinsics.row_action(&source, d)?;
+            (element, action, Some(row))
+        });
     }
     let mut entries = vec![];
     let mut seen = BTreeSet::new();
@@ -75,8 +77,12 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         if !backend_js::is_binding_name(&e.name) || !seen.insert(e.name.clone()) {
             return Err(ROOT.into());
         }
-        let &(element, action) = actions.get(e.function).ok_or(ROOT)?;
-        entries.push(Entry::typed(e.name, action, element, profile).map_err(|e| e.to_string())?);
+        let (element, action, row) = actions.get(e.function).ok_or(ROOT)?;
+        let entry = Entry::typed(e.name, *action, *element, profile).map_err(|e| e.to_string())?;
+        entries.push(match row {
+            Some(row) => entry.with_row(row.clone())?,
+            None => entry,
+        });
     }
     if entries.is_empty() {
         return Err(ROOT.into());
@@ -94,6 +100,29 @@ impl Unit {
                 Element::Bool => "boolean",
                 Element::U32 => "number",
             };
+            if let Some(row) = entry.row() {
+                let fields = row
+                    .fields
+                    .iter()
+                    .map(|(field, kind)| {
+                        let item = if *kind == Element::U32 {
+                            "number"
+                        } else {
+                            "boolean"
+                        };
+                        format!("{}: {item}", serde_json::Value::String(field.clone()))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let receiver = format!("v: Array<{{ {fields} }}>");
+                let signature = match entry.action() {
+                    Action::Read(_) => format!("({receiver}): {ty}"),
+                    Action::PushBorrowed => format!("({receiver}, x: {ty}): void"),
+                    _ => return Err(ROOT.into()),
+                };
+                ts.push_str(&format!("export function {name}{signature};\n"));
+                continue;
+            }
             let sig = match entry.action() {
                 Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
@@ -168,6 +197,105 @@ mod tests {
             } else {
                 out
             })
+        }
+    }
+    #[test]
+    #[ignore = "requires the pinned record vector extraction"]
+    fn checked_row_effects() {
+        use core_ir::word_vectors::{Init, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_RECORD_VECTORS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["tags","active","add","add_flag"],"exports":[{"name":"tags","function":0},{"name":"active","function":1},{"name":"add","function":2},{"name":"add_flag","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        let fields = vec![
+            ("tag".to_owned(), Element::U32),
+            ("active".to_owned(), Element::Bool),
+        ];
+        for (entry, operation) in roots.0.iter().zip([
+            RowOp::Field(0),
+            RowOp::Field(1),
+            RowOp::Append(vec![Init::Argument, Init::Bool(false)]),
+            RowOp::Append(vec![Init::U32(17), Init::Argument]),
+        ]) {
+            assert_eq!(
+                entry.row(),
+                Some(&Row {
+                    fields: fields.clone(),
+                    operation
+                })
+            );
+        }
+        struct Rows(Vec<&'static str>);
+        impl Host for Rows {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" => {
+                        self.0.push("len");
+                        Ok(size(2))
+                    }
+                    "word_vec_element" if args == [size(0)] => {
+                        self.0.push("first");
+                        Ok(word(19))
+                    }
+                    "word_vec_element" if args == [size(1)] => {
+                        self.0.push("second");
+                        Ok(Value::Bool(true))
+                    }
+                    "word_vec_push" if args == [word(42)] => {
+                        self.0.push("push");
+                        Ok(Value::Unit)
+                    }
+                    "word_vec_push" if args == [Value::Bool(false)] => {
+                        self.0.push("throw");
+                        Err(HostFailure {
+                            message: "stop".into(),
+                        })
+                    }
+                    _ => panic!("unexpected call"),
+                }
+            }
+        }
+        let mut host = Rows(vec![]);
+        let mut run = |index: usize, args: &[Value]| {
+            let u = roots.0[index].core();
+            u.execute_with_host(FunctionId(0), args, 100, &mut u.record_storage(), &mut host)
+        };
+        assert_eq!(run(0, &[]), Ok(word(19)));
+        assert_eq!(run(1, &[]), Ok(Value::Bool(true)));
+        assert_eq!(run(2, &[word(42)]), Ok(Value::Unit));
+        assert!(
+            matches!(run(3,&[Value::Bool(false)]),Err(ExecutionError::HostFailure{error,..}) if error.message=="stop")
+        );
+        assert_eq!(host.0, ["len", "first", "len", "second", "push", "throw"]);
+        for (action, operation) in [
+            (Action::Read(0), RowOp::Field(1)),
+            (Action::Read(0), RowOp::Field(2)),
+            (
+                Action::PushOwned,
+                RowOp::Append(vec![Init::Argument, Init::Bool(false)]),
+            ),
+            (
+                Action::PushBorrowed,
+                RowOp::Append(vec![Init::Argument, Init::Argument]),
+            ),
+            (
+                Action::PushBorrowed,
+                RowOp::Append(vec![Init::Argument, Init::U32(3)]),
+            ),
+            (
+                Action::PushBorrowed,
+                RowOp::Append(vec![Init::U32(1), Init::Bool(false)]),
+            ),
+        ] {
+            let entry = Entry::new("bad".into(), action, roots.0[0].core().profile()).unwrap();
+            assert!(
+                entry
+                    .with_row(Row {
+                        fields: fields.clone(),
+                        operation
+                    })
+                    .is_err()
+            );
         }
     }
     #[test]

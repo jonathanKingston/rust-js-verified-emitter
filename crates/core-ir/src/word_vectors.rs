@@ -61,6 +61,59 @@ impl Effect {
     }
 }
 
+/// A live vector observation can return a field from a captured row,
+/// or append a fresh row whose fields are arguments and typed constants.
+/// The pure scalar kernel still owns bounds checks and host-call order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Init {
+    Argument,
+    Bool(bool),
+    U32(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowOp {
+    Field(usize),
+    Append(Vec<Init>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub fields: Vec<(String, Element)>,
+    pub operation: RowOp,
+}
+
+impl Row {
+    fn valid(&self, action: Action, ty: Element) -> bool {
+        let mut seen = std::collections::BTreeSet::new();
+        if self
+            .fields
+            .iter()
+            .any(|(name, _)| name.is_empty() || name == "__proto__" || !seen.insert(name))
+        {
+            return false;
+        }
+        match (&self.operation, action) {
+            (RowOp::Field(index), Action::Read(_)) => {
+                self.fields.get(*index).is_some_and(|(_, t)| *t == ty)
+            }
+            (RowOp::Append(init), Action::PushBorrowed) => {
+                init.len() == self.fields.len()
+                    && init.iter().filter(|i| **i == Init::Argument).count() == 1
+                    && init.iter().zip(&self.fields).all(|(i, (_, actual))| {
+                        *actual
+                            == match i {
+                                Init::Argument => ty,
+                                Init::Bool(_) => Element::Bool,
+                                Init::U32(_) => Element::U32,
+                            }
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Keep the public return convention, private kernel and allowed host
 /// operations inseparable. Direct transfers and owned pushes return the
 /// captured receiver after a successful unit result, without another read.
@@ -69,6 +122,7 @@ pub struct Entry {
     action: Action,
     element: Element,
     core: CompilationUnit,
+    row: Option<Row>,
     effects: &'static [Effect],
 }
 
@@ -211,8 +265,20 @@ impl Entry {
             action,
             element,
             core,
+            row: None,
             effects,
         })
+    }
+
+    pub fn with_row(mut self, row: Row) -> Result<Self, String> {
+        if self.row.is_some() || !row.valid(self.action, self.element) {
+            return Err("vector row disagrees with scalar observation".into());
+        }
+        self.row = Some(row);
+        Ok(self)
+    }
+    pub fn row(&self) -> Option<&Row> {
+        self.row.as_ref()
     }
 
     pub fn element(&self) -> Element {
