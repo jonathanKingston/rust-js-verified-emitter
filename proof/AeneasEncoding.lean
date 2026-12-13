@@ -271,7 +271,9 @@ private def literalChars : TacticM Unit := do
 private def finishString : TacticM Unit := do
   literalChars
   evalTactic (← `(tactic| apply String.toList_inj.mp))
-  evalTactic (← `(tactic| simp only [String.toList_append, String.toList_intercalate,
+  -- Right-associate the chunks so the kernel doesn't reduce the growing prefix
+  -- again at every append when checking the final list equality.
+  evalTactic (← `(tactic| simp only [List.append_assoc, String.toList_append, String.toList_intercalate,
     String.toList_ofList, List.map, Bool.false_eq_true, ite_false, ite_true]))
   for goal in ← getGoals do
     goal.withContext do goal.refl
