@@ -158,3 +158,350 @@ pub(crate) fn replace_helper(
     ));
     Ok(function)
 }
+
+/// Ordered formal indices, recovered from Core's checked SSA values.
+/// Each append must consume the preceding result. Neither that result nor
+/// any intermediate receiver may be used in another operation.
+pub(super) struct Fresh {
+    arity: usize,
+    appends: Vec<usize>,
+}
+
+fn plan(ir: &core_ir::Function) -> Option<Fresh> {
+    use core_ir::{Operation, Terminator, Type, VectorElement};
+    let [block] = ir.blocks.as_slice() else {
+        return None;
+    };
+    let (empty, rest) = block.instructions.split_first()?;
+    if ir.result != Type::Vector(VectorElement::String)
+        || !matches!(
+            empty.operation,
+            Operation::VectorEmpty(VectorElement::String)
+        )
+        || ir
+            .parameters
+            .iter()
+            .copied()
+            .ne(block.parameters.iter().map(|(_, ty)| *ty))
+    {
+        return None;
+    }
+    let mut receiver = empty.result;
+    let mut appends = Vec::new();
+    match (block.parameters.as_slice(), rest) {
+        ([], []) => {}
+        ([(arg, Type::String)], [push]) if matches!(push.operation,Operation::VectorAppend{vector,value} if vector==receiver && value==*arg) =>
+        {
+            appends.push(0);
+            receiver = push.result;
+        }
+        (args, steps)
+            if !args.is_empty()
+                && !steps.is_empty()
+                && steps.len().is_multiple_of(2)
+                && args.iter().all(|(_, ty)| *ty == Type::Str) =>
+        {
+            for pair in steps.as_chunks::<2>().0 {
+                let Operation::StringFromStr(x) = pair[0].operation else {
+                    return None;
+                };
+                let index = args.iter().position(|(id, _)| *id == x)?;
+                if !matches!(pair[1].operation,Operation::VectorAppend{vector,value} if vector==receiver && value==pair[0].result)
+                {
+                    return None;
+                }
+                appends.push(index);
+                receiver = pair[1].result;
+            }
+        }
+        _ => return None,
+    }
+    matches!(block.terminator,Terminator::Return(x) if x==receiver).then_some(Fresh {
+        arity: ir.parameters.len(),
+        appends,
+    })
+}
+
+pub(super) enum VectorReturn {
+    Fresh(Fresh),
+    Transfer,
+}
+
+fn direct_move(ir: &core_ir::Function) -> bool {
+    use core_ir::{Terminator, Type, VectorElement};
+    let ty = Type::Vector(VectorElement::String);
+    let [block] = ir.blocks.as_slice() else {
+        return false;
+    };
+    ir.parameters == [ty]
+        && ir.result == ty
+        && block.instructions.is_empty()
+        && matches!((block.parameters.as_slice(),&block.terminator), ([(arg,t)],Terminator::Return(value)) if t==&ty && arg==value)
+}
+
+/// The declaration writer must admit exactly the same vector inputs as
+/// the checked JS boundary. The positions refer to this validated unit.
+pub fn text_vector_transfers(unit: &core_ir::CompilationUnit) -> std::collections::BTreeSet<usize> {
+    vector_exports(unit)
+        .into_iter()
+        .filter_map(|(id, plan)| matches!(plan, VectorReturn::Transfer).then_some(id))
+        .collect()
+}
+
+// Only a closed public producer can give its native receiver to JS. No
+// private caller may ever see a value changed by a user-supplied push.
+pub(super) fn vector_exports(
+    unit: &core_ir::CompilationUnit,
+) -> std::collections::BTreeMap<usize, VectorReturn> {
+    use core_ir::{Boundary, Operation};
+    let mut fresh = std::collections::BTreeMap::new();
+    if unit.boundary() != Boundary::CheckedRustStrings || !unit.host_capabilities().is_empty() {
+        return fresh;
+    }
+    for export in unit.exports() {
+        let id = export.function.0;
+        let ir = unit.functions()[id].ir();
+        if let Some(producer) = plan(ir) {
+            fresh.insert(id, VectorReturn::Fresh(producer));
+        } else if unit.external_abi().is_none() && direct_move(ir) {
+            fresh.insert(id, VectorReturn::Transfer);
+        }
+    }
+    if !fresh.is_empty() {
+        for f in unit.functions() {
+            for b in &f.ir().blocks {
+                for step in &b.instructions {
+                    if let Operation::Call { function, .. } = step.operation {
+                        fresh.remove(&function.0);
+                    }
+                }
+            }
+        }
+    }
+    fresh
+}
+
+/// The normal string guard has already run. Conversion from a validated
+/// borrowed string is identity here. Preserve method lookup, receiver,
+/// ignored return value, throws and any mutations the call made.
+pub(super) fn vector_return(
+    module: &mut ModuleBuilder,
+    entry: &Symbol,
+    plan: &VectorReturn,
+) -> Result<Stmt, BuildError> {
+    let VectorReturn::Fresh(producer) = plan else {
+        let input = module.symbol("array")?;
+        return Ok(Stmt::function(
+            entry,
+            vec![input.clone()],
+            vec![Stmt::return_(Expr::local(&input))],
+        ));
+    };
+    if producer.appends.is_empty() {
+        return Ok(Stmt::function(
+            entry,
+            vec![],
+            vec![Stmt::return_(Expr::record(vec![]))],
+        ));
+    }
+    let inputs = (0..producer.arity)
+        .map(|_| module.symbol("text"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let array = module.symbol("array")?;
+    let mut body = vec![Stmt::constant(&array, Expr::record(vec![]))];
+    // A getter or an earlier push may have changed the next method.
+    for &index in &producer.appends {
+        body.push(Stmt::expression(Expr::array_push_one(
+            &array,
+            Expr::local(&inputs[index]),
+        )));
+    }
+    body.push(Stmt::return_(Expr::local(&array)));
+    Ok(Stmt::function(entry, inputs, body))
+}
+
+pub(super) fn vector_guard(
+    m: &mut ModuleBuilder,
+    decls: &mut Vec<Stmt>,
+    width: core_ir::PointerWidth,
+) -> Result<js_tooling::SchemaType, BuildError> {
+    use js_tooling::{ArrayLength, SchemaType};
+    let (lengths, guard) = match width {
+        core_ir::PointerWidth::Bits32 => ArrayLength::checked32(m)?,
+        core_ir::PointerWidth::Bits64 => ArrayLength::checked(m)?,
+    };
+    let (text, check) = SchemaType::text(m)?;
+    let (list, validate) = SchemaType::vector_with_length(m, &text, &lengths)?;
+    decls.extend([guard, check, validate]);
+    Ok(list)
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use super::vector_exports;
+    use core_ir::{
+        Block, Boundary, CompilationUnit, Export, Function, FunctionId, Instruction, Operation,
+        PointerWidth, Terminator, Type, ValueId, VectorElement,
+    };
+
+    fn producer() -> Function {
+        let v = ValueId;
+        Function {
+            parameters: vec![Type::Str],
+            result: Type::Vector(VectorElement::String),
+            blocks: vec![Block {
+                parameters: vec![(v(5), Type::Str)],
+                instructions: vec![
+                    Instruction {
+                        result: v(9),
+                        operation: Operation::VectorEmpty(VectorElement::String),
+                    },
+                    Instruction {
+                        result: v(12),
+                        operation: Operation::StringFromStr(v(5)),
+                    },
+                    Instruction {
+                        result: v(13),
+                        operation: Operation::VectorAppend {
+                            vector: v(9),
+                            value: v(12),
+                        },
+                    },
+                ],
+                terminator: Terminator::Return(v(13)),
+            }],
+        }
+    }
+
+    #[test]
+    fn transfer_requires_a_closed_identity() {
+        let ty = Type::Vector(VectorElement::String);
+        let mut f = Function {
+            parameters: vec![ty],
+            result: ty,
+            blocks: vec![Block {
+                parameters: vec![(ValueId(6), ty)],
+                instructions: vec![],
+                terminator: Terminator::Return(ValueId(6)),
+            }],
+        };
+        let checked = |fs, boundary| {
+            let unit = CompilationUnit::validate(
+                fs,
+                vec![Export {
+                    name: "send".into(),
+                    function: FunctionId(0),
+                }],
+                boundary,
+                PointerWidth::Bits64,
+            )
+            .unwrap();
+            super::text_vector_transfers(&unit)
+        };
+        let mode = Boundary::CheckedRustStrings;
+        assert!(checked(vec![f.clone()], mode).contains(&0));
+        assert!(checked(vec![f.clone()], Boundary::CheckedRustScalars).is_empty());
+        let mut caller = f.clone();
+        caller.blocks[0].instructions.push(Instruction {
+            result: ValueId(9),
+            operation: Operation::Call {
+                function: FunctionId(0),
+                arguments: vec![ValueId(6)],
+            },
+        });
+        caller.blocks[0].terminator = Terminator::Return(ValueId(9));
+        assert!(checked(vec![f.clone(), caller], mode).is_empty());
+        f.blocks[0].instructions.push(Instruction {
+            result: ValueId(8),
+            operation: Operation::VectorEmpty(VectorElement::String),
+        });
+        assert!(checked(vec![f], mode).is_empty());
+    }
+
+    #[test]
+    fn sequence_uses_each_immediate_predecessor() {
+        let mut f = producer();
+        f.parameters.push(Type::Str);
+        let b = &mut f.blocks[0];
+        b.parameters.push((ValueId(15), Type::Str));
+        b.instructions.extend([
+            Instruction {
+                result: ValueId(17),
+                operation: Operation::StringFromStr(ValueId(15)),
+            },
+            Instruction {
+                result: ValueId(19),
+                operation: Operation::VectorAppend {
+                    vector: ValueId(13),
+                    value: ValueId(17),
+                },
+            },
+        ]);
+        b.terminator = Terminator::Return(ValueId(19));
+        assert_eq!(super::plan(&f).unwrap().appends, [0, 1]);
+        for (receiver, value) in [(9, 17), (13, 12)] {
+            f.blocks[0].instructions[4].operation = Operation::VectorAppend {
+                vector: ValueId(receiver),
+                value: ValueId(value),
+            };
+            assert!(super::plan(&f).is_none());
+        }
+    }
+
+    #[test]
+    fn requires_the_only_append_and_no_internal_caller() {
+        let export = Export {
+            name: "singleton".into(),
+            function: FunctionId(0),
+        };
+        let classify = |functions| {
+            let unit = CompilationUnit::validate(
+                functions,
+                vec![export.clone()],
+                Boundary::CheckedRustStrings,
+                PointerWidth::Bits64,
+            )
+            .unwrap();
+            vector_exports(&unit)
+        };
+        assert_eq!(
+            classify(vec![producer()]).into_keys().collect::<Vec<_>>(),
+            [0]
+        );
+        let mut direct = producer();
+        direct.parameters = vec![Type::String];
+        direct.blocks[0].parameters[0].1 = Type::String;
+        direct.blocks[0].instructions.remove(1);
+        direct.blocks[0].instructions[1].operation = Operation::VectorAppend {
+            vector: ValueId(9),
+            value: ValueId(5),
+        };
+        assert!(classify(vec![direct.clone()]).contains_key(&0));
+        direct.blocks[0].terminator = Terminator::Return(ValueId(9));
+        assert!(classify(vec![direct.clone()]).is_empty());
+        direct.blocks[0].instructions.truncate(1);
+        assert!(classify(vec![direct.clone()]).is_empty());
+        direct.parameters.clear();
+        direct.blocks[0].parameters.clear();
+        assert!(classify(vec![direct]).contains_key(&0));
+
+        let mut empty = producer();
+        empty.blocks[0].terminator = Terminator::Return(ValueId(9));
+        assert!(classify(vec![empty]).is_empty());
+        let mut extra = producer();
+        extra.blocks[0].instructions.push(Instruction {
+            result: ValueId(14),
+            operation: Operation::StringFromStr(ValueId(5)),
+        });
+        assert!(classify(vec![extra]).is_empty());
+        let mut caller = producer();
+        caller.blocks[0].instructions = vec![Instruction {
+            result: ValueId(13),
+            operation: Operation::Call {
+                function: FunctionId(0),
+                arguments: vec![ValueId(5)],
+            },
+        }];
+        assert!(classify(vec![producer(), caller]).is_empty());
+    }
+}

@@ -2,7 +2,7 @@
 //! against its actual local, field or constant during preflight and lowering.
 use super::{Result, c, l, ty};
 
-pub(super) fn signed(value: &l::Constant) -> Result<i32> {
+pub(crate) fn signed(value: &l::Constant) -> Result<i32> {
     let l::ConstantKind::Integer(l::IntegerConstant::Signed(width, text)) = &value.kind else {
         return Err("expected a signed i32 literal".into());
     };
@@ -26,14 +26,14 @@ pub(super) fn float(value: &l::Constant) -> Result<c::Value> {
     Ok(c::Value::F64(bits))
 }
 
-pub(super) enum Binary {
+pub(crate) enum Binary {
     Float(c::Arithmetic),
     Checked(c::Arithmetic),
     Word(c::WordOp),
 }
 
 impl Binary {
-    pub(super) fn operation(self, left: c::ValueId, right: c::ValueId) -> c::Numeric {
+    pub(crate) fn operation(self, left: c::ValueId, right: c::ValueId) -> c::Numeric {
         match self {
             Self::Float(op) => c::Numeric::Float64 { op, left, right },
             Self::Checked(op) => c::Numeric::CheckedI32 { op, left, right },
@@ -42,7 +42,7 @@ impl Binary {
     }
 }
 
-pub(super) fn binary(op: &l::BinaryOp, a: &l::Operand, b: &l::Operand) -> Option<Binary> {
+pub(crate) fn binary(op: &l::BinaryOp, a: &l::Operand, b: &l::Operand) -> Option<Binary> {
     use c::Type::I32;
     use l::BinaryOp::*;
     use l::Overflow::{Panic, Ub, Wrap};

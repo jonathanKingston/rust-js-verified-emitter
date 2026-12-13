@@ -24,6 +24,7 @@ impl Unit {
             let ir = self.core.functions()[e.function.0].ir();
             for t in &ir.parameters {
                 if !matches!(*t, WORD | Type::Bool)
+                    && !(products && matches!(*t, Type::I32 | Type::F64))
                     && !matches!(t,Type::Record(id) if products || self.sums.get(id)==Some(&Sum::Tagged))
                 {
                     return Err(
@@ -53,7 +54,7 @@ impl Unit {
     }
     fn text(&self, ty: Type, prefix: &str) -> Result<String> {
         match ty {
-            WORD => Ok("number".into()),
+            WORD | Type::I32 | Type::F64 => Ok("number".into()),
             Type::Bool => Ok("boolean".into()),
             Type::Record(id) => Ok(format!("{prefix}{}", id.0)),
             _ => Err("unsupported payload declaration".into()),

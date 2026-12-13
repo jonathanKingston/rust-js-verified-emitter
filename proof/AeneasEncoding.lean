@@ -235,24 +235,45 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encode_matchOption_bytes
 end AeneasScalar
 
-/- Change only the term representation of string literals. `MVarId.change`
+/- Change only the term representation of string literals. The conversion
 checks definitional equality, so the original String proposition, including its
 include_str target, remains the proposition checked by the kernel. -/
 namespace AeneasByteProof
 open Lean Meta Elab Tactic
 private def literalChars : TacticM Unit := do
   let goal ← getMainGoal
+  let large ← IO.mkRef false
   let normalized ← transform (← goal.getType) (pre := fun expression => do
+    -- A prior prepare step may already have converted the document.
+    -- Its character list is the desired representation. Do not walk
+    -- those thousands of constructors again when finishing the proof.
+    if expression.isAppOfArity ``String.ofList 1 then return .done expression
     match expression with
     | .lit (.strVal text) =>
+      if text.utf8ByteSize > 4096 then large.set true
       let chars ← mkListLit (mkConst ``Char) (text.toList.map toExpr)
       return .done (mkApp (mkConst ``String.ofList) chars)
     | _ => return .continue)
-  replaceMainGoal [← goal.change normalized]
+  if !(← large.get) then
+    replaceMainGoal [← goal.change normalized]
+    return
+  -- Definitional equality in the elaborator visits deeply nested List.cons
+  -- terms recursively. For large, fully determined targets, ask the kernel
+  -- to check the same conversion directly. The final declaration still
+  -- proves the original include_str proposition.
+  let target ← instantiateMVars (← goal.getType)
+  if target.hasMVar || normalized.hasMVar then
+    throwError "expected fully determined literal conversion"
+  match Kernel.isDefEq (← getEnv) (← getLCtx) target normalized with
+  | .ok true => replaceMainGoal [← goal.replaceTargetDefEq normalized]
+  | .ok false => throwError "mismatched literal conversion"
+  | .error ex => throwKernelException ex
 private def finishString : TacticM Unit := do
   literalChars
   evalTactic (← `(tactic| apply String.toList_inj.mp))
-  evalTactic (← `(tactic| simp only [String.toList_append, String.toList_intercalate,
+  -- Right-associate the chunks so the kernel doesn't reduce the growing prefix
+  -- again at every append when checking the final list equality.
+  evalTactic (← `(tactic| simp only [List.append_assoc, String.toList_append, String.toList_intercalate,
     String.toList_ofList, List.map, Bool.false_eq_true, ite_false, ite_true]))
   for goal in ← getGoals do
     goal.withContext do goal.refl

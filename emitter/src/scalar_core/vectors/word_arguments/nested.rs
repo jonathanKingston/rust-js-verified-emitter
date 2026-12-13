@@ -68,10 +68,7 @@ impl Intrinsics {
         )?;
         let at = |i| slot(i, &types[i]);
         let deref = |i, t: &Value| json!({"kind":{"Projection":[at(i),"Deref"]},"ty":t});
-        let copy = match ty {
-            Element::U32 => readonly_host_leaf::copy_u32(source)?,
-            Element::Bool => readonly_host_leaf::copy_bool(source)?,
-        };
+        let copy = witness(source, ty)?;
         if steps
             != [
                 &live(0),
@@ -107,7 +104,7 @@ impl Intrinsics {
                 element: &inner,
                 region: 10,
                 cleanup: Some(11),
-                dynamic: false,
+                operand: IndexOperand::Literal,
             },
             at(5),
             at(4),
@@ -118,7 +115,7 @@ impl Intrinsics {
                 element: &leaf,
                 region: 15,
                 cleanup: Some(11),
-                dynamic: false,
+                operand: IndexOperand::Literal,
             },
             at(3),
             at(2),

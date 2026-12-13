@@ -1,13 +1,15 @@
 //! Each checked public invocation binds just its own JS array. The Core
 //! kernel controls bounds, argument passing and ordering of host effects.
 use super::*;
-use core_ir::word_vectors::{Action, Effect, Element, Entry, Init, Row, RowOp};
+use core_ir::word_vectors::{Absent, Action, Effect, Element, Entry, Init, Row, RowOp};
 use js_tooling::{ArrayLength, SchemaType};
 
 fn schema(element: Element) -> SchemaType {
     match element {
         Element::U32 => SchemaType::U32,
         Element::Bool => SchemaType::Bool,
+        Element::I32 => SchemaType::I32,
+        Element::F64 => SchemaType::F64,
     }
 }
 
@@ -25,7 +27,7 @@ fn record_guard(
         .map(|(name, ty)| {
             let field = match ty {
                 Element::U32 => word.clone(),
-                Element::Bool => SchemaType::Bool,
+                other => schema(*other),
             };
             (m.admit_schema_field(name.clone()), field)
         })
@@ -81,17 +83,30 @@ fn observation(
             body.push(Stmt::return_(lengths.read(slot)));
             params.push(arg);
         }
+        Effect::RemoveRow => {
+            let slot = selected.ok_or(LoweringError::UnsupportedSignature)?;
+            let index = m.numeric_index("index")?;
+            body.push(Stmt::checked_index(&index, Expr::local(&arg), u32::MAX));
+            body.push(Stmt::assign(slot, Expr::array_remove_one(receiver, &index)));
+            body.push(Stmt::return_(Expr::unit()));
+            params.push(arg);
+        }
         Effect::Read | Effect::Remove => {
             let receiver = selected.unwrap_or(receiver);
             // Core has compared the widened index to the full live length.
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
             let item = m.symbol("observed")?;
-            body.push(if root.action() == Action::ReadArgument {
-                Stmt::checked_word_index(&index, Expr::local(&arg))
-            } else {
-                Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
-            });
+            body.push(
+                if matches!(
+                    root.action(),
+                    Action::ReadArgument | Action::ReadOffset(_) | Action::IndexedPair(_)
+                ) {
+                    Stmt::checked_word_index(&index, Expr::local(&arg))
+                } else {
+                    Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
+                },
+            );
             let observed = if kind == Effect::Remove {
                 Expr::array_remove_one(receiver, &index)
             } else {
@@ -161,6 +176,11 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
                 root.action(),
                 Action::Read(u32::MAX)
                     | Action::Remove(u32::MAX)
+                    | Action::ReadPair { left: u32::MAX, .. }
+                    | Action::ReadPair {
+                        right: u32::MAX,
+                        ..
+                    }
                     | Action::Nested {
                         outer: u32::MAX,
                         ..
@@ -178,7 +198,13 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
         let nested = matches!(root.action(), Action::Nested { .. });
-        let valid = if nested {
+        let field = root.vector_field().map(|name| m.admit_schema_field(name));
+        let valid = if root.absent_value().is_some() {
+            SchemaType::optional(&m, lists[&root.element()].clone()).predicate(&receiver)
+        } else if let Some(label) = &field {
+            js_tooling::RecordSchema::new(vec![(label.clone(), lists[&root.element()].clone())])?
+                .predicate(&receiver)
+        } else if nested {
             let (outer, guard) =
                 SchemaType::vector_with_length(&mut m, &lists[&root.element()], &lengths)?;
             decls.push(guard);
@@ -189,16 +215,55 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
             lists[&root.element()].predicate(&receiver)
         };
         let mut body = vec![Stmt::check_rust_value(valid)];
-        if matches!(
-            root.action(),
-            Action::PushOwned | Action::PushBorrowed | Action::ReadArgument
-        ) {
+        let field = if let Some(absent) = root.absent_value() {
+            body.push(Stmt::if_then(
+                Expr::is_null(&receiver),
+                vec![Stmt::return_(match absent {
+                    Absent::Word(n) => Expr::number(u64::from(n))?,
+                    Absent::Flag(b) => Expr::boolean(b),
+                })],
+            ));
+            Some(m.admit_schema_field("value"))
+        } else {
+            field
+        };
+        // A getter may replace the array between validation and the
+        // actual borrow. The subsequent length and read use the same array.
+        let receiver = if let Some(label) = field {
+            let vector = m.symbol("vector")?;
+            body.push(Stmt::constant(
+                &vector,
+                Expr::schema_field_read(&receiver, &label),
+            ));
+            vector
+        } else {
+            receiver
+        };
+        // Validate all scalar arguments before the first effect.
+        let count = match root.action() {
+            Action::PushSeries(series) => series.arity(),
+            Action::IndexedPair(pair) => pair.arity(),
+            Action::PushOwned
+            | Action::PushBorrowed
+            | Action::ReadArgument
+            | Action::ReadOffset(_) => 1,
+            _ => 0,
+        };
+        for _ in 0..count {
             let value = m.symbol("word")?;
             body.push(
-                if root.action() == Action::ReadArgument || root.element() == Element::U32 {
+                if matches!(
+                    root.action(),
+                    Action::ReadArgument | Action::ReadOffset(_) | Action::IndexedPair(_)
+                ) {
                     Stmt::check_u32(&value)
                 } else {
-                    Stmt::check_bool(&value)
+                    match root.element() {
+                        Element::U32 => Stmt::check_u32(&value),
+                        Element::Bool => Stmt::check_bool(&value),
+                        Element::I32 => Stmt::check_i32(&value),
+                        Element::F64 => Stmt::check_f64(&value),
+                    }
                 },
             );
             args.push(Expr::local(&value));
@@ -206,7 +271,8 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         }
         // Keep the capture local to this invocation, including during
         // reentrant calls from getters at either level.
-        let selected = if nested {
+        let removed = root.effects().contains(&Effect::RemoveRow);
+        let selected = if nested || removed {
             let slot = m.symbol("selected")?;
             body.push(Stmt::mutable(&slot, Expr::unit()));
             Some(slot)
@@ -236,7 +302,13 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         }
         let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
         let result = Expr::call(Expr::local(&kernel), args);
-        if matches!(root.action(), Action::PushOwned | Action::ReturnOwned) {
+        if removed {
+            body.push(Stmt::expression(result));
+            let slot = selected
+                .as_ref()
+                .ok_or(LoweringError::UnsupportedSignature)?;
+            body.push(Stmt::return_(Expr::local(slot)));
+        } else if matches!(root.action(), Action::PushOwned | Action::ReturnOwned) {
             body.push(Stmt::expression(result));
             body.push(Stmt::return_(Expr::local(&receiver)));
         } else {

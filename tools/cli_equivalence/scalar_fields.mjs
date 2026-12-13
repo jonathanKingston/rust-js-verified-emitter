@@ -311,7 +311,14 @@ assert.deepEqual(failures.map(e=>{
   assert.equal(e[2],'unsolved goals');
   const prefix=model.split('\n').slice(0,Number(e[1])).join('\n');
   return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
-}),['copy_after_get','source_failed']);
+}),['copy_after_get','source_failed','transfer_failed_first','transfer_second']);
+// Each failed claim must still be about observing the wrong receiver.
+// Extra diagnostics, even unused simp warnings, are not proof evidence.
+for (const [i, failure] of failures.entries()) {
+  const section=badRead.slice(failure.index,failures[i+1]?.index);
+  assert.match(section,/read src s = /);
+  assert.match(section,/⊢ \(match\s+(?:match )?read dst s with/);
+}
 assert.equal(Object.keys(report.pairs).length,14);
 assert.equal(report.refused.length,68);
 assert.equal(report.stricter,12);

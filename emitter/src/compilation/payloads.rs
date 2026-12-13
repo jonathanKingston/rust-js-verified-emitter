@@ -6,6 +6,7 @@ mod conversion;
 mod flow;
 mod live;
 pub use live::{LiveUnit, compile_live, compile_live_products};
+pub mod option_results;
 mod question;
 pub mod result_inputs;
 mod results;
@@ -30,6 +31,9 @@ pub struct Unit {
 }
 
 struct Context<'s> {
+    products: bool,
+    signed_results: bool,
+    text_receiver: Option<result_inputs::text_receiver::Checked>,
     source: &'s l::Source,
     records: Vec<c::RecordLayout>,
     sums: BTreeMap<c::RecordId, Sum>,
@@ -186,6 +190,9 @@ fn prepare<'a>(
         }
     }
     let mut ctx = Context {
+        products,
+        signed_results: false,
+        text_receiver: None,
         conversions,
         enums: scalar_core::fieldless_enums::Enums::identify(source),
         result: l::result_schema::identify(source)?,
@@ -220,8 +227,8 @@ fn prepare<'a>(
             let body = &d.body["Structured"];
             let actual = &body["locals"]["locals"][1]["ty"]["Untagged"]["Ref"];
             if !matches!(params.as_slice(), [Ty::Shared(Type::Record(_)), scalars @ ..]
-                if scalars.iter().all(|t|matches!(t, Ty::Owned(WORD | Type::Bool))))
-                || !matches!(result, Ty::Owned(WORD | Type::Bool))
+                if scalars.iter().all(|t|matches!(t, Ty::Owned(WORD | Type::Bool | Type::I32 | Type::F64))))
+                || !matches!(result, Ty::Owned(WORD | Type::Bool | Type::I32 | Type::F64))
                 || body["bound_body_regions"] != 2
                 || actual[0] != json!({"Body":1})
                 || actual[1] != d.signature["inputs"][0]["Untagged"]["Ref"][1]
