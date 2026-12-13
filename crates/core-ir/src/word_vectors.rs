@@ -33,12 +33,28 @@ pub enum Offset {
 pub struct PushSeries {
     arity: usize,
     order: std::sync::Arc<[usize]>,
+    remove: Option<u32>,
 }
 
 impl PushSeries {
     pub fn new(arity: usize, order: Vec<usize>) -> Option<Self> {
+        Self::checked(arity, order, None)
+    }
+
+    pub fn then_remove(arity: usize, order: Vec<usize>, index: u32) -> Option<Self> {
+        if index == u32::MAX {
+            return None;
+        }
+        Self::checked(arity, order, Some(index))
+    }
+
+    pub fn removal(&self) -> Option<u32> {
+        self.remove
+    }
+
+    fn checked(arity: usize, order: Vec<usize>, remove: Option<u32>) -> Option<Self> {
         if arity == 0
-            || order.len() < 2
+            || (remove.is_none() && order.len() < 2)
             || arity > order.len()
             || order.iter().any(|&slot| slot >= arity)
         {
@@ -51,6 +67,7 @@ impl PushSeries {
         used.iter().all(|&x| x).then(|| Self {
             arity,
             order: order.into(),
+            remove,
         })
     }
 
@@ -195,6 +212,59 @@ impl Entry {
                 arguments,
             },
         };
+        // Values 0..=4 belong to the bounds check and its success edge.
+        // Any prefix uses IDs starting at 5. Length and then read/remove
+        // occupy consecutive capabilities after any prefix capability.
+        let indexed =
+            |parameters, inputs, mut instructions: Vec<Instruction>, index, length: usize| {
+                instructions.extend([
+                    Instruction {
+                        result: v(0),
+                        operation: index,
+                    },
+                    call(1, length, vec![]),
+                    Instruction {
+                        result: v(2),
+                        operation: Operation::Compare {
+                            ty: SIZE,
+                            op: Comparison::Less,
+                            left: v(0),
+                            right: v(1),
+                        },
+                    },
+                ]);
+                Function {
+                    parameters,
+                    result: element.ty(),
+                    blocks: vec![
+                        Block {
+                            parameters: inputs,
+                            instructions,
+                            terminator: Terminator::Branch {
+                                condition: v(2),
+                                yes: Edge {
+                                    target: BlockId(1),
+                                    arguments: vec![v(0)],
+                                },
+                                no: Edge {
+                                    target: BlockId(2),
+                                    arguments: vec![],
+                                },
+                            },
+                        },
+                        Block {
+                            parameters: vec![(v(3), SIZE)],
+                            instructions: vec![call(4, length + 1, vec![v(3)])],
+                            terminator: Terminator::Return(v(4)),
+                        },
+                        Block {
+                            parameters: vec![],
+                            instructions: vec![],
+                            terminator: Terminator::Trap(Trap::IndexOutOfBounds),
+                        },
+                    ],
+                }
+            };
         let (function, effects): (Function, &'static [Effect]) = match action {
             Action::ReturnOwned => (
                 Function {
@@ -326,54 +396,8 @@ impl Entry {
                             },
                         )
                     };
-                instructions.extend([
-                    Instruction {
-                        result: v(0),
-                        operation: index,
-                    },
-                    call(1, 0, vec![]),
-                    Instruction {
-                        result: v(2),
-                        operation: Operation::Compare {
-                            ty: SIZE,
-                            op: Comparison::Less,
-                            left: v(0),
-                            right: v(1),
-                        },
-                    },
-                ]);
                 (
-                    Function {
-                        parameters,
-                        result: element.ty(),
-                        blocks: vec![
-                            Block {
-                                parameters: inputs,
-                                instructions,
-                                terminator: Terminator::Branch {
-                                    condition: v(2),
-                                    yes: Edge {
-                                        target: BlockId(1),
-                                        arguments: vec![v(0)],
-                                    },
-                                    no: Edge {
-                                        target: BlockId(2),
-                                        arguments: vec![],
-                                    },
-                                },
-                            },
-                            Block {
-                                parameters: vec![(v(3), SIZE)],
-                                instructions: vec![call(4, 1, vec![v(3)])],
-                                terminator: Terminator::Return(v(4)),
-                            },
-                            Block {
-                                parameters: vec![],
-                                instructions: vec![],
-                                terminator: Terminator::Trap(Trap::IndexOutOfBounds),
-                            },
-                        ],
-                    },
+                    indexed(parameters, inputs, instructions, index, 0),
                     if matches!(action, Action::Remove(_)) {
                         &[Effect::Length, Effect::Remove]
                     } else {
@@ -384,32 +408,44 @@ impl Entry {
             Action::PushSeries(ref series) => {
                 // Each instruction performs a distinct host method lookup.
                 // The next instruction runs only on a successful return.
+                let base = if series.remove.is_some() { 5 } else { 0 };
                 let parameters = vec![element.ty(); series.arity];
                 let inputs = parameters
                     .iter()
                     .enumerate()
-                    .map(|(i, &ty)| (v(i), ty))
+                    .map(|(i, &ty)| (v(base + i), ty))
                     .collect();
                 let instructions = series
                     .order
                     .iter()
                     .enumerate()
-                    .map(|(i, &source)| call(series.arity + i, 0, vec![v(source)]))
+                    .map(|(i, &source)| call(base + series.arity + i, 0, vec![v(base + source)]))
                     .collect();
-                (
-                    Function {
-                        parameters,
-                        result: Type::Unit,
-                        blocks: vec![Block {
-                            parameters: inputs,
-                            instructions,
-                            terminator: Terminator::Return(
-                                v(series.arity + series.order.len() - 1),
-                            ),
-                        }],
-                    },
-                    &[Effect::Push],
-                )
+                if let Some(index) = series.remove {
+                    let index = Operation::Literal(Value::UInt {
+                        ty: UInt::Usize,
+                        value: index.into(),
+                    });
+                    (
+                        indexed(parameters, inputs, instructions, index, 1),
+                        &[Effect::Push, Effect::Length, Effect::Remove],
+                    )
+                } else {
+                    (
+                        Function {
+                            parameters,
+                            result: Type::Unit,
+                            blocks: vec![Block {
+                                parameters: inputs,
+                                instructions,
+                                terminator: Terminator::Return(v(series.arity
+                                    + series.order.len()
+                                    - 1)),
+                            }],
+                        },
+                        &[Effect::Push],
+                    )
+                }
             }
             Action::PushOwned | Action::PushBorrowed => (
                 Function {

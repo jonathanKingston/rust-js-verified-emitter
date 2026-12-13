@@ -148,7 +148,12 @@ impl Unit {
                         .map(|i| format!("x{i}: {ty}"))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("(v: Array<{ty}>, {arguments}): void")
+                    let result = if series.removal().is_some() {
+                        ty
+                    } else {
+                        "void"
+                    };
+                    format!("(v: Array<{ty}>, {arguments}): {result}")
                 }
                 Action::PushOwned => format!("(v: Array<{ty}>, x: {ty}): Array<{ty}>"),
                 Action::PushBorrowed => format!("(v: Array<{ty}>, x: {ty}): void"),
@@ -861,6 +866,115 @@ mod tests {
                         matches!(result,Err(ExecutionError::HostFailure{error,..}) if error.message=="committed")
                     );
                     assert_eq!(host.seen, expected[..fail_at]);
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned push then remove extraction"]
+    fn push_remove() {
+        use core_ir::word_vectors::PushSeries;
+        let input = std::fs::read(std::env::var_os("LLBC_PUSH_REMOVE").unwrap()).unwrap();
+        let manifest=br#"{"roots":["update","multiple","flag","number","real"],"exports":[{"name":"update","function":0},{"name":"multiple","function":1},{"name":"flag","function":2},{"name":"number","function":3},{"name":"real","function":4}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        assert!(PushSeries::then_remove(1, vec![], 0).is_none());
+        assert!(PushSeries::then_remove(1, vec![0], u32::MAX).is_none());
+        assert!(PushSeries::then_remove(2, vec![1, 1], 0).is_none());
+        struct Receiver {
+            storage: Vec<Value>,
+            trace: Vec<String>,
+            stop: usize,
+            shrink: bool,
+        }
+        impl Host for Receiver {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                self.trace.push(cap.name.clone());
+                let value = match (cap.name.as_str(), args) {
+                    ("word_vec_push", [x]) => {
+                        self.storage.push(x.clone());
+                        Value::Unit
+                    }
+                    ("word_vec_length", []) => size(if self.shrink {
+                        0
+                    } else {
+                        self.storage.len() as u64
+                    }),
+                    (
+                        "word_vec_remove",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => self.storage.remove(*value as usize),
+                    _ => panic!("unexpected host operation"),
+                };
+                if self.stop == self.trace.len() {
+                    Err(HostFailure {
+                        message: "committed".into(),
+                    })
+                } else {
+                    Ok(value)
+                }
+            }
+        }
+        let cases = [
+            (vec![word(1)], vec![0], 0),
+            (vec![word(2), word(3)], vec![1, 0, 1], 2),
+            (vec![Value::Bool(true)], vec![0], 1),
+            (vec![Value::I32(i32::MIN)], vec![0], 0),
+            (vec![Value::F64((-0.0f64).to_bits())], vec![0], 0),
+        ];
+        assert_eq!(roots.0.len(), cases.len());
+        for (entry, (params, order, index)) in roots.0.iter().zip(cases) {
+            let unit = entry.core();
+            let prefix = order
+                .iter()
+                .map(|&i: &usize| params[i].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                entry.action(),
+                Action::PushSeries(PushSeries::then_remove(params.len(), order, index).unwrap())
+            );
+            let mut trace = vec!["word_vec_push"; prefix.len()];
+            trace.extend(["word_vec_length", "word_vec_remove"]);
+            for stop in 0..=trace.len() + 1 {
+                let shrink = stop > trace.len();
+                let mut host = Receiver {
+                    storage: vec![params[0].clone()],
+                    trace: vec![],
+                    stop,
+                    shrink,
+                };
+                let result = unit.execute_with_host(
+                    FunctionId(0),
+                    &params,
+                    100,
+                    &mut unit.record_storage(),
+                    &mut host,
+                );
+                let n = if stop == 0 {
+                    trace.len()
+                } else if shrink {
+                    trace.len() - 1
+                } else {
+                    stop
+                };
+                assert_eq!(host.trace, trace[..n]);
+                let mut expected = vec![params[0].clone()];
+                expected.extend_from_slice(&prefix[..n.min(prefix.len())]);
+                let removed = (n == trace.len()).then(|| expected.remove(index as usize));
+                assert_eq!(host.storage, expected);
+                if shrink {
+                    assert_eq!(result, Err(ExecutionError::Trap(Trap::IndexOutOfBounds)));
+                } else if stop == 0 {
+                    assert_eq!(result, Ok(removed.unwrap()));
+                } else {
+                    assert!(
+                        matches!(result,Err(ExecutionError::HostFailure{error,..}) if error.message=="committed")
+                    );
                 }
             }
         }

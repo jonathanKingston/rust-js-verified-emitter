@@ -881,3 +881,21 @@ The shared wasm32 path rejects it even when the reference reads the
 element. The [model](../../proof/LiveWordVectors.lean) establishes the
 failure point and success ordering given the index operands and host
 operations. It assumes their extraction and native implementation.
+
+## Removal after a sequence of pushes
+
+The reviewed package accepts one mutable scalar vector, a sequence of
+pushes from copied arguments and a final removal at a literal index.
+Each call must release its own borrow. The final call must use the
+correct element type and standard allocator, and the removed element
+must flow to the return slot. The index is below u32::MAX, as in the
+single-removal path.
+
+The [replay](push_remove.mjs) checks the element and caller-visible
+array after pushes, re-entry, a shorter reported length, throwing
+lookups and a throw after the splice. The bounds check observes the
+length after the last successful push. It cannot assume a minimum
+length from the number of pushes because a host method can re-enter.
+The [model](../../proof/LiveWordVectors.lean) proves the composition
+from the individual operations. It assumes the LLBC reconstruction,
+JavaScript host behavior and scalar representations.

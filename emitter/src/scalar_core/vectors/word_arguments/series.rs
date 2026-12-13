@@ -6,9 +6,9 @@ use core_ir::word_vectors::PushSeries;
 impl Frame<'_> {
     pub(super) fn series(
         &self,
+        source: &l::Source,
         d: &l::Declaration,
         steps: &[&Value],
-        unit: &Value,
         copy: &Value,
         count: usize,
     ) -> Result<Action> {
@@ -21,15 +21,28 @@ impl Frame<'_> {
         if args < 2 || args > places.len() || count < 2 || args - 1 > count {
             return Err(ROOT.into());
         }
-        let tail = places.len() == args + 3 * count;
-        if !tail && places.len() != args + 3 * count + 1 {
+        let result = &d.signature["output"];
+        let remove = *result == self.element;
+        let pushes = count - usize::from(remove);
+        let tail = !remove && places.len() == args + 3 * count;
+        if (remove && places.len() != args + 3 * pushes + 2)
+            || (!remove && !tail && places.len() != args + 3 * count + 1)
+        {
+            return Err(ROOT.into());
+        }
+        let unit = if remove {
+            &places[args + 1]["ty"]
+        } else {
+            result
+        };
+        if !canonical_unit(source, unit) {
             return Err(ROOT.into());
         }
         let formal = loan(&self.vector, json!({"Var":{"Free":0}}), "Mut");
         let local = loan(&self.vector, json!({"Body":1}), "Mut");
         let mut inputs = vec![&self.element; args];
         inputs[0] = &formal;
-        let mut types = vec![unit.clone(), local.clone()];
+        let mut types = vec![result.clone(), local.clone()];
         types.resize(args + 1, self.element.clone());
         let mut mutable = vec![false; args + 1];
         mutable[0] = true;
@@ -39,7 +52,7 @@ impl Frame<'_> {
         if actual.next() != Some(&live(0)) {
             return Err(FLOW.into());
         }
-        for i in 0..count {
+        for i in 0..pushes {
             let direct = tail && i + 1 == count;
             let dest = if direct { 0 } else { types.len() };
             if !direct {
@@ -89,7 +102,34 @@ impl Frame<'_> {
                 return Err(FLOW.into());
             }
         }
-        if !tail {
+        // A terminal remove takes a fresh two-phase loan and writes
+        // the element directly to the return place. No push uses it.
+        let removal = if remove {
+            let id = types.len();
+            let borrow_ty = loan(&self.vector, json!({"Body":count+1}), "Mut");
+            let receiver = slot(id, &borrow_ty);
+            types.push(borrow_ty);
+            mutable.push(true);
+            if actual.next() != Some(&live(id))
+                || actual.next() != Some(&borrowed(receiver.clone(), place, "TwoPhaseMut", unit))
+            {
+                return Err(FLOW.into());
+            }
+            let index = self.check_remove(
+                source,
+                actual.next().ok_or(FLOW)?,
+                receiver,
+                4 * count + 3,
+                None,
+            )?;
+            if actual.next() != Some(&dead(id)) {
+                return Err(FLOW.into());
+            }
+            Some(index)
+        } else {
+            None
+        };
+        if !tail && !remove {
             let finish = json!({"Assign":[slot(0,unit),{"Aggregate":[{"Adt":[unit["Untagged"]["Adt"],null,null]},[]]}]});
             if actual.next() != Some(&finish) {
                 return Err(FLOW.into());
@@ -103,17 +143,19 @@ impl Frame<'_> {
         if actual.next() != Some(&json!("Return")) || actual.next().is_some() {
             return Err(FLOW.into());
         }
-        let regions = u32::try_from(4 * count + 3).map_err(|_| ROOT)?;
+        let regions = u32::try_from(4 * count + 3 + usize::from(remove)).map_err(|_| ROOT)?;
         check_layout(
             d,
             &types,
             &mutable,
             regions,
-            nominals::signature(&inputs, unit),
+            nominals::signature(&inputs, result),
             true,
         )?;
-        Ok(Action::PushSeries(
-            PushSeries::new(args - 1, order).ok_or(FLOW)?,
-        ))
+        let series = match removal {
+            Some(index) => PushSeries::then_remove(args - 1, order, index),
+            None => PushSeries::new(args - 1, order),
+        };
+        Ok(Action::PushSeries(series.ok_or(FLOW)?))
     }
 }

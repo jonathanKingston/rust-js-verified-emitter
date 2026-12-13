@@ -276,4 +276,40 @@ theorem after_sub (length : Step σ ε Nat) (read : Nat → Step σ ε α)
 #print axioms after_add
 #print axioms after_sub
 
+-- The length belongs to the state left by the final successful push.
+-- A method lookup may throw, re-enter or mutate the caller's array.
+section
+variable (invoke : γ → Step σ ε Unit) (xs : List γ) (length : Step σ ε Nat)
+    (splice : Nat → Step σ ε α) (first : α → Step σ ε β) (bounds : ε) (i : Nat)
+    (s t u : σ)
+
+def pushRemove := bindStep (pushes invoke xs) fun _ => removeAt length splice first bounds i
+
+theorem failed_prefix (token : ε) (failed : pushes invoke xs s = (.error token, t)) :
+    pushRemove invoke xs length splice first bounds i s = (.error token, t) := by
+  simp [pushRemove, bindStep, failed]
+
+theorem committed_prefix (done : pushes invoke xs s = (.ok (), t)) :
+    pushRemove invoke xs length splice first bounds i s = removeAt length splice first bounds i t := by
+  simp [pushRemove, bindStep, done]
+
+theorem shortened_after_push (n : Nat) (done : pushes invoke xs s = (.ok (), t))
+    (size : length t = (.ok n, u)) (short : n ≤ i) :
+    pushRemove invoke xs length splice first bounds i s = (.error bounds, u) := by
+  rw [committed_prefix invoke xs length splice first bounds i s t done]
+  exact short_remove length splice first bounds n i t u size short
+
+theorem failed_splice_after_push (n : Nat) (r : σ) (token : ε)
+    (done : pushes invoke xs s = (.ok (), t)) (size : length t = (.ok n, u))
+    (inside : i < n) (stop : splice i u = (.error token, r)) :
+    pushRemove invoke xs length splice first bounds i s = (.error token, r) := by
+  rw [committed_prefix invoke xs length splice first bounds i s t done]
+  exact splice_throw length splice first bounds token n i t u r size inside stop
+end
+
+#print axioms failed_prefix
+#print axioms committed_prefix
+#print axioms shortened_after_push
+#print axioms failed_splice_after_push
+
 end LiveWordVectors

@@ -140,7 +140,6 @@
   "features/result_flip/owned": [null, "expected one direct scalar Result match"],
   "features/result_record/owned": [null, "Result inputs require closed scalar bodies"],
   "features/vecwordadd/owned": [null, "expected a closed word vector receiver"],
-  "features/vecwordall/owned": [null, "expected a closed word vector receiver"],
   "features/vecnewtext/owned": [null, "expected a closed unary text argument"],
   "features/vecgroup/owned": [null, "payload type arguments or builtin mismatch"],
   "features/vecpoprow/owned": [null, "Vec::len requires an immutable vector borrow"],

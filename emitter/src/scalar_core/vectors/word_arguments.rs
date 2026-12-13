@@ -232,7 +232,6 @@ impl Frame<'_> {
         s: &[&Value],
         by_ref: bool,
     ) -> Result<Action> {
-        use super::length::{StandardVecMethod, check_standard_vec_method, vector_allocator};
         let v = &self.vector;
         let (arg, local, loan_region, method_region, regions) = if by_ref {
             (
@@ -277,6 +276,25 @@ impl Frame<'_> {
         if s.iter().copied().ne(expected.iter()) {
             return Err(FLOW.into());
         }
+        let n = self.check_remove(
+            source,
+            invoke,
+            receiver,
+            method_region,
+            (!by_ref).then_some(6),
+        )?;
+        Ok(Action::Remove(n))
+    }
+
+    fn check_remove(
+        &self,
+        source: &l::Source,
+        invoke: &Value,
+        receiver: Value,
+        method_region: usize,
+        drop_region: Option<usize>,
+    ) -> Result<u32> {
+        use super::length::{StandardVecMethod, check_standard_vec_method, vector_allocator};
         let call = &invoke["Call"];
         let target = call["call"]["func"]["Regular"]["kind"]["Fun"]
             .as_u64()
@@ -303,8 +321,8 @@ impl Frame<'_> {
         {
             return Err(CALL.into());
         }
-        self.on_failure(call, (!by_ref).then_some(6))?;
-        Ok(Action::Remove(n))
+        self.on_failure(call, drop_region)?;
+        Ok(n)
     }
 
     fn read(
@@ -597,14 +615,11 @@ impl Intrinsics {
         if args == 1 && read && slots.len() == 3 {
             return frame.remove(source, d, &s, by_ref);
         }
-        if by_ref && !read && args >= 2 {
+        if by_ref && args >= 2 && (!read || d.signature["inputs"][0]["Untagged"]["Ref"][2] == "Mut")
+        {
             let count = s.iter().filter(|v| v.get("Call").is_some()).count();
             if count >= 2 {
-                let unit = &d.signature["output"];
-                if !canonical_unit(source, unit) {
-                    return Err(ROOT.into());
-                }
-                return frame.series(d, &s, unit, &witness(source, kind)?, count);
+                return frame.series(source, d, &s, &witness(source, kind)?, count);
             }
         }
         let adjusted = read && by_ref && args == 2 && slots.len() == 9;
