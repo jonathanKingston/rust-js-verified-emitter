@@ -42,6 +42,7 @@ impl Scalar {
 
 enum Op {
     Load(usize, Scalar),
+    LoadShared(usize, Scalar),
     Store(usize, usize, Scalar),
     Literal(u32),
     Not(usize),
@@ -49,11 +50,24 @@ enum Op {
     Unit,
 }
 
+#[derive(Clone, Copy)]
+enum Argument {
+    Scalar(Scalar),
+    Shared,
+}
+
+fn readonly(record: c::RecordId) -> c::Type {
+    c::Type::External(c::ExternalType::Record {
+        record,
+        access: c::RecordAccess::ReadOnly,
+    })
+}
+
 pub(in crate::llbc_unit) struct Plan {
     pub(super) record: l::Id,
     pub(super) result: c::Type,
     pub(super) owned: bool,
-    argument: Option<Scalar>,
+    argument: Option<Argument>,
     ops: Vec<Op>,
 }
 impl Plan {
@@ -65,18 +79,30 @@ impl Plan {
         self.ops.push(op);
         id
     }
-    pub(super) fn parameters(&self, root: c::Type) -> Vec<c::Type> {
-        let mut args = vec![root];
-        args.extend(self.argument.map(Scalar::ty));
+    pub(super) fn parameters(&self, record: c::RecordId) -> Vec<c::Type> {
+        let mut args = vec![external_core::drain_root_type(record)];
+        args.extend(self.argument.map(|arg| match arg {
+            Argument::Scalar(scalar) => scalar.ty(),
+            Argument::Shared => readonly(record),
+        }));
         args
     }
     pub(super) fn lower(&self, record: c::RecordId, effects: &mut Effects<'_>) -> c::Function {
         let root = external_core::drain_root_type(record);
-        let args = self.parameters(root);
+        let args = self.parameters(record);
         let mut instructions = vec![];
         for op in &self.ops {
             let id = self.arity() + instructions.len();
             instructions.push(match *op {
+                Op::LoadShared(field, scalar) => {
+                    let read = effects.add(
+                        &format!("source_{id}"),
+                        c::ExternalEffect::LoadCopySource { record, field },
+                        &[readonly(record)],
+                        scalar.ty(),
+                    );
+                    host(id, read, &[1])
+                }
                 Op::Load(field, scalar) => {
                     let read = effects.add(
                         &format!("load_{id}"),
@@ -148,7 +174,9 @@ pub(in crate::llbc_unit) fn candidate(
             !fields.is_empty() && fields.iter().all(|f| Scalar::decode(&f["ty"]).is_ok())
         })
         && (rest.is_empty()
-            || matches!(rest,[v] if matches!(crate::scalar_core::ty(v.get()),Ok(U32 | c::Type::Bool))))
+            || matches!(rest,[v] if matches!(crate::scalar_core::ty(v.get()),Ok(U32 | c::Type::Bool)))
+            || matches!(rest,[v] if matches!(v.get(), l::Type::Ref(_,inner,l::Mutability::Shared)
+                if matches!(inner.get(), l::Type::Adt(other) if other.id==adt.id))))
         && matches!(
             crate::scalar_core::ty(sig.output.get()),
             Ok(c::Type::Unit | U32 | c::Type::Bool)
@@ -177,6 +205,7 @@ enum Slot {
 struct Body<'a> {
     source: &'a l::Source,
     receiver: Value,
+    shared: Option<Value>,
     fields: &'a [Value],
     slots: &'a [Value],
     locals: Vec<Slot>,
@@ -185,18 +214,22 @@ struct Body<'a> {
 
 impl Body<'_> {
     fn field(&self, place: &Value) -> Result<usize> {
+        self.field_of(place, &self.receiver)
+    }
+    fn field_of(&self, place: &Value, receiver: &Value) -> Result<usize> {
         let i = number(&place["kind"]["Projection"][1]["Field"][1])?;
         let field = self.fields.get(i).ok_or(SLOT)?;
-        if *place
-            != json!({"kind":{"Projection":[self.receiver,{"Field":[null,i]}]},"ty":field["ty"]})
-        {
+        if *place != json!({"kind":{"Projection":[receiver,{"Field":[null,i]}]},"ty":field["ty"]}) {
             return Err(SLOT.into());
         }
         Ok(i)
     }
     fn ready(&self, place: &Value) -> Result<(usize, usize)> {
         let i = number(&place["kind"]["Local"])?;
-        if i < 2 || *place != local(i, &self.slots.get(i).ok_or(SLOT)?["ty"]) {
+        if i < 2
+            || (i == 2 && self.shared.is_some())
+            || *place != local(i, &self.slots.get(i).ok_or(SLOT)?["ty"])
+        {
             return Err(SLOT.into());
         }
         let Some(Slot::Ready(id)) = self.locals.get(i) else {
@@ -231,6 +264,13 @@ impl Body<'_> {
         }
         if place["kind"].get("Local").is_some() {
             return Ok(self.ready(place)?.1);
+        }
+        if let Some(shared) = &self.shared {
+            if self.locals[2] != Slot::Ready(1) {
+                return Err(SLOT.into());
+            }
+            let field = self.field_of(place, shared)?;
+            return Ok(self.plan.push(Op::LoadShared(field, scalar)));
         }
         let field = self.field(place)?;
         Ok(self.plan.push(Op::Load(field, scalar)))
@@ -387,6 +427,10 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let arity = number(&b["locals"]["arg_count"])?;
+    let from_shared = arity == 2
+        && slots
+            .get(2)
+            .is_some_and(|v| v["ty"]["Untagged"].get("Ref").is_some());
     if !matches!(arity, 1 | 2)
         || slots.len() <= arity
         || d.body.as_object().is_none_or(|v| v.len() != 1)
@@ -400,7 +444,7 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
             v["index"] == i
                 && v["borrowck_constraints"] == json!([])
                 && v["drop_flag_for"].is_null()
-                && (i < 2 || Scalar::decode(&v["ty"]).is_ok())
+                && (i < 2 || (i == 2 && from_shared) || Scalar::decode(&v["ty"]).is_ok())
         })
     {
         return Err(BAD.into());
@@ -416,15 +460,40 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
         json!({"Untagged":{"Ref":[{"Var":{"Free":0}},nominal,"Mut"]}})
     };
     let mut args = vec![&parameter];
-    if arity == 2 {
+    let mut binders = nominals::binders(!owned);
+    let mut regions = if owned { 0 } else { 2 };
+    let mut shared = None;
+    let source_param;
+    let argument = if from_shared {
+        // Distinct late-bound regions authorize a read on argument two
+        // and a write on argument one. They imply no JS identity test.
+        let other = &slots[2]["ty"];
+        if owned
+            || slots[2]["mutable"] != false
+            || *other != json!({"Untagged":{"Ref":[{"Body":3},nominal,"Shared"]}})
+        {
+            return Err(BAD.into());
+        }
+        let mut second = binders["regions"][0].clone();
+        second["index"] = json!(1);
+        binders["regions"].as_array_mut().ok_or(BAD)?.push(second);
+        regions = 4;
+        source_param = json!({"Untagged":{"Ref":[{"Var":{"Free":1}},nominal,"Shared"]}});
+        args.push(&source_param);
+        shared = Some(json!({"kind":{"Projection":[local(2,other),"Deref"]},"ty":nominal}));
+        Some(Argument::Shared)
+    } else if arity == 2 {
         args.push(&slots[2]["ty"]);
-    }
+        Some(Argument::Scalar(Scalar::decode(&slots[2]["ty"])?))
+    } else {
+        None
+    };
     if slots[1]["mutable"] != owned
         || slots[0]["mutable"] != true
-        || b["bound_body_regions"] != if owned { 0 } else { 2 }
+        || b["bound_body_regions"] != regions
         || (!owned && *ty != json!({"Untagged":{"Ref":[{"Body":1},nominal,"Mut"]}}))
         || d.signature != nominals::signature(&args, result)
-        || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(!owned))
+        || serde_json::to_value(&d.generics).ok() != Some(binders)
         || fields.is_empty()
         || fields.iter().any(|f| {
             Scalar::decode(&f["ty"]).is_err()
@@ -451,14 +520,11 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
             record: layout.def_id,
             result: output,
             owned,
-            argument: if arity == 2 {
-                Some(Scalar::decode(&slots[2]["ty"])?)
-            } else {
-                None
-            },
+            argument,
             ops: vec![],
         },
         source,
+        shared,
         fields,
         slots,
         locals: vec![Slot::Unused; slots.len()],
@@ -502,6 +568,12 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
         || body.locals[1..].iter().any(|s| *s != Slot::Dead)
     {
         return Err(SLOT.into());
+    }
+    if from_shared
+        && !matches!(body.plan.ops.as_slice(),
+        [Op::LoadShared(_,ty), Op::Store(_,2,other), Op::Unit] if ty==other)
+    {
+        return Err(BAD.into());
     }
     Ok(body.plan)
 }

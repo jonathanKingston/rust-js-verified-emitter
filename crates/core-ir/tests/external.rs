@@ -1401,3 +1401,124 @@ fn boolean_return_observes_the_setter_and_checks_the_new_value() {
         assert_eq!(host.0, ["store", "load"]);
     }
 }
+
+const SHARED_ROOT: Type = Type::External(ExternalType::Record {
+    record: ROOT,
+    access: RO,
+});
+
+fn field_copy_fixture() -> Fixture {
+    let mut f = word_fixture();
+    f.hosts[0].parameters[0] = SHARED_ROOT;
+    f.abi.capabilities[0].effect = ExternalEffect::LoadCopySource {
+        record: ROOT,
+        field: 0,
+    };
+    let function = &mut f.functions[0];
+    function.parameters[1] = SHARED_ROOT;
+    function.result = Type::Unit;
+    let b = &mut function.blocks[0];
+    b.parameters[1].1 = SHARED_ROOT;
+    b.instructions = vec![
+        host(2, READ, 1),
+        Instruction {
+            result: ValueId(3),
+            operation: Operation::HostCall {
+                capability: POSITIVE,
+                arguments: vec![ValueId(0), ValueId(2)],
+            },
+        },
+        Instruction {
+            result: ValueId(4),
+            operation: Operation::Literal(Value::Unit),
+        },
+    ];
+    b.terminator = Terminator::Return(ValueId(4));
+    f
+}
+
+#[test]
+fn scalar_copy_preserves_read_write_roles_and_single_observation() {
+    for mode in 0..7 {
+        let mut f = field_copy_fixture();
+        let function = &mut f.functions[0];
+        let b = &mut function.blocks[0];
+        match mode {
+            0 => function.parameters[1] = ROOT_TYPE,
+            1 => function.parameters[1] = ROW_TYPE,
+            2 => b.instructions[0] = host(2, READ, 0),
+            3 => {
+                b.instructions[1].operation = Operation::HostCall {
+                    capability: POSITIVE,
+                    arguments: vec![ValueId(1), ValueId(2)],
+                }
+            }
+            4 => b.instructions.insert(0, host(5, READ, 1)),
+            5 => b.instructions.swap(0, 1),
+            _ => b.terminator = Terminator::Return(ValueId(3)),
+        }
+        assert_eq!(
+            f.validate().unwrap_err(),
+            UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0))),
+            "case {mode}"
+        );
+    }
+    let mut f = field_copy_fixture();
+    f.hosts[0].parameters[0] = ROOT_TYPE;
+    assert_eq!(
+        f.validate().unwrap_err(),
+        UnitError::External(ExternalAbiError::InvalidCapability(READ))
+    );
+}
+
+#[test]
+fn scalar_copy_interpreter_observes_only_the_source_before_writing() {
+    struct Live(Vec<String>, u64, bool);
+    impl Host for Live {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            self.0.push(cap.name.clone());
+            let x = Value::UInt {
+                ty: UInt::U32,
+                value: u32::MAX.into(),
+            };
+            if cap.name == "load" {
+                assert_eq!(args, &[handle(SHARED_ROOT, self.1)]);
+                if self.2 {
+                    return Err(HostFailure {
+                        message: "getter".into(),
+                    });
+                }
+                Ok(x)
+            } else {
+                assert_eq!(args, &[handle(ROOT_TYPE, 17), x]);
+                Ok(Value::Unit)
+            }
+        }
+    }
+    let unit = field_copy_fixture().validate().unwrap();
+    for source in [17, 19] {
+        for throws in [false, true] {
+            let mut host = Live(vec![], source, throws);
+            let result = unit.execute_with_host(
+                FunctionId(0),
+                &[handle(ROOT_TYPE, 17), handle(SHARED_ROOT, source)],
+                100,
+                &mut unit.record_storage(),
+                &mut host,
+            );
+            if throws {
+                assert!(matches!(
+                    result,
+                    Err(ExecutionError::HostFailure {
+                        capability: READ,
+                        ..
+                    })
+                ));
+                assert_eq!(host.0, ["load"]);
+            } else {
+                assert_eq!(result, Ok(Value::Unit));
+                assert_eq!(host.0, ["load", "store"]);
+            }
+        }
+    }
+}
