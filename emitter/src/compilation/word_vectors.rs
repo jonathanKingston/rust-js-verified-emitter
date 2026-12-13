@@ -93,6 +93,7 @@ impl Unit {
             let name = &entry.core().exports()[0].name;
             let sig = match entry.action() {
                 Action::Read(_) => "(v: Array<number>): number",
+                Action::ReadArgument => "(v: Array<number>, i: number): number",
                 Action::PushOwned => "(v: Array<number>, x: number): Array<number>",
                 Action::PushBorrowed => "(v: Array<number>, x: number): void",
             };
@@ -137,7 +138,12 @@ mod tests {
                 }
                 "word_vec_element" => {
                     self.trace.push("read");
-                    assert_eq!(args, [size(2)]);
+                    let index = if self.length == 1 << 32 {
+                        u64::from(u32::MAX)
+                    } else {
+                        2
+                    };
+                    assert_eq!(args, [size(index)]);
                     word(19)
                 }
                 "word_vec_push" => {
@@ -210,6 +216,70 @@ mod tests {
             );
             assert_eq!(live.trace, ["push", "push"]);
             assert_eq!(live.stored, [word(17), word(17)]);
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned indexed vector LLBC"]
+    fn checked_word_indices() {
+        let input = std::fs::read(std::env::var_os("LLBC_VECTOR_INDEX").unwrap()).unwrap();
+        let manifest=br#"{"roots":["lookup","at","shared"],"exports":[{"name":"lookup","function":0},{"name":"at","function":1},{"name":"shared","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(
+            unit.0.iter().map(Entry::action).collect::<Vec<_>>(),
+            [Action::ReadArgument, Action::ReadArgument, Action::Read(0)]
+        );
+        for entry in &unit.0[..2] {
+            let u = entry.core();
+            let run = |i: u64, live: &mut Live| {
+                u.execute_with_host(
+                    FunctionId(0),
+                    &[word(i)],
+                    128,
+                    &mut u.record_storage(),
+                    live,
+                )
+            };
+            let mut live = Live {
+                length: 2,
+                fail: false,
+                wrong: false,
+                trace: vec![],
+                stored: vec![],
+            };
+            assert_eq!(
+                run(2, &mut live),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(live.trace, ["len"]);
+            live.length = 3;
+            assert_eq!(run(2, &mut live), Ok(word(19)));
+            assert_eq!(live.trace, ["len", "len", "read"]);
+            live.fail = true;
+            assert!(
+                matches!(run(2,&mut live),Err(ExecutionError::HostFailure {error,..}) if error.message=="token")
+            );
+            live.fail = false;
+            live.trace.clear();
+            let max = u64::from(u32::MAX);
+            live.length = max;
+            assert_eq!(
+                run(max, &mut live),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(live.trace, ["len"]);
+            live.length = max + 1;
+            if u.profile() == core_ir::PointerWidth::Bits64 {
+                assert_eq!(run(max, &mut live), Ok(word(19)));
+                assert_eq!(live.trace, ["len", "len", "read"]);
+            } else {
+                assert!(matches!(
+                    run(max, &mut live),
+                    Err(ExecutionError::HostResultOutOfRange(
+                        core_ir::HostCapabilityId(0)
+                    ))
+                ));
+                assert_eq!(live.trace, ["len", "len"]);
+            }
         }
     }
 }

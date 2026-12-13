@@ -329,7 +329,7 @@ impl Intrinsics {
         ))
     }
 
-    // Separate caller shape for a literal usize and a scalar result. Keep
+    // Separate caller shape for a checked usize and a scalar result. Keep
     // the exact same standard Index and SliceIndex provenance as wire reads.
     pub(super) fn word_index(&self, id: usize, word: &Value, region: usize) -> Result<Value> {
         let witness = self

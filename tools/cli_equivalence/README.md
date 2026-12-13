@@ -560,12 +560,13 @@ This audit publishes nothing and does not select a new default.
 
 ## Live word vector arguments
 
-The standalone command with `owned_collections` supports three checked
-operations on a single public `Vec<u32>` receiver. A by-value receiver can
-yield an element at a literal index or be returned after pushing one u32.
-A reborrow of `&mut Vec<u32>` can push one u32 and return unit. Every
-selected root must fit this profile. Other methods, dynamic indices,
-indices at or above `u32::MAX`, and mixed signatures remain out of scope.
+The standalone and reviewed commands with `owned_collections` support
+checked operations on one public `Vec<u32>` receiver. An owned receiver
+or `&Vec<u32>` can yield a word at a literal index below `u32::MAX` or a
+`u32` argument cast to `usize`. The latter can range through `u32::MAX`.
+A push returns the original owned vector or unit for a mutable loan.
+All selected roots must fit this profile. Computed indices other than
+this widening cast and mixed signatures remain outside it.
 
 The [source check](../../emitter/src/scalar_core/vectors/word_arguments.rs)
 uses the pinned Index, SliceIndex, Vec::push, Copy, allocator and drop
@@ -582,6 +583,16 @@ return discards the method result. If the method throws after storing,
 the store persists. Invalid late words, coercive lengths and lengths
 outside the checked pointer and JavaScript safe integer ranges can fail
 more strictly than in the reference.
+
+The [indexed replay](vector_index.mjs) independently checks the widening
+cast and the exact source of the receiver, index and returned word. The
+kernel observes one length for the actual read after validation. A proxy
+can report zero during validation and then 2³² for that observation. On
+a 64-bit target, index `u32::MAX` then selects property `4294967295`.
+On wasm32 this length exceeds `usize` and the checked boundary rejects it
+before reading any property. The reference JavaScript allows this
+out-of-domain observation even for wasm32. The model checks preservation
+of the full argument on both targets and the state at a failed read.
 
 The [replay](word_vectors.mjs) runs both pointer widths, compares with
 independent old and native results and injects failures throughout proxy

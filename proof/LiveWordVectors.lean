@@ -58,4 +58,30 @@ theorem committed_throw (invoke : α → Nat → Step σ ε Unit) (receiver : α
 #print axioms owned
 #print axioms borrowed
 #print axioms committed_throw
+-- The accepted LLBC caller widens a u32 argument to usize before the
+-- live Index call. The source width bound is exclusive, even at MAX.
+def widen (i : Nat) (wide : Bool) : Nat :=
+  i % (if wide then 4294967296 * 4294967296 else 4294967296)
+
+theorem argument_read (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds : ε) (i : Nat) (wide : Bool) (word : i < 4294967296) :
+    readAt length read bounds (widen i wide) = readAt length read bounds i := by
+  have h : widen i wide = i := by
+    unfold widen
+    apply Nat.mod_eq_of_lt
+    cases wide <;> simp <;> omega
+  rw [h]
+
+theorem last_word (wide : Bool) : widen 4294967295 wide = 4294967295 := by
+  cases wide <;> decide
+
+theorem read_failure (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds token : ε) (i n : Nat) (s t u : σ) (size : length s = (.ok n, t))
+    (inside : i < n) (failed : read i t = (.error token, u)) :
+    readAt length read bounds i s = (.error token, u) := by
+  rw [checked_read length read bounds i n s t size inside, failed]
+
+#print axioms argument_read
+#print axioms last_word
+#print axioms read_failure
 end LiveWordVectors

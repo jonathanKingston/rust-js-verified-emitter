@@ -13,6 +13,9 @@ const CALL: &str = "word vector call or instantiation mismatch";
 fn word() -> Value {
     json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}})
 }
+fn size() -> Value {
+    json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}})
+}
 fn loan(ty: &Value, region: Value, mode: &str) -> Value {
     json!({"Untagged":{"Ref":[region,ty,mode]}})
 }
@@ -92,57 +95,86 @@ impl Frame<'_> {
             self.check_exit(cleanup, false)
         }
     }
-    fn read(&self, s: &[&Value]) -> Result<Action> {
-        let receiver = slot(3, &loan(&self.vector, json!({"Body":3}), "Shared"));
-        let item = slot(2, &loan(&word(), json!({"Body":1}), "Shared"));
-        let source = json!({"kind":{"Projection":[item,"Deref"]},"ty":word()});
-        let invoke = *s.get(4).ok_or(FLOW)?;
-        let drop = *s.get(8).ok_or(FLOW)?;
-        let borrow = borrowed(
-            receiver.clone(),
-            slot(1, &self.vector),
-            "Shared",
-            &self.unit,
+    fn read(&self, s: &[&Value], by_ref: bool) -> Result<Action> {
+        let dynamic = self.args == 2;
+        let first = self.args + 1;
+        let item = slot(
+            first,
+            &loan(&word(), json!({"Body":if by_ref {3}else{1}}), "Shared"),
         );
-        let read = copied(slot(0, &word()), source, &self.copy);
-        if s != [
-            &live(0),
-            &live(2),
-            &live(3),
-            &borrow,
-            invoke,
-            &read,
-            &dead(3),
-            &dead(2),
-            drop,
-            &dead(1),
-            &json!("Return"),
-        ] {
+        let receiver = slot(
+            first + 1,
+            &loan(&self.vector, json!({"Body":if by_ref {4}else{3}}), "Shared"),
+        );
+        let place = if by_ref {
+            let arg = slot(1, &loan(&self.vector, json!({"Body":1}), "Shared"));
+            json!({"kind":{"Projection":[arg,"Deref"]},"ty":self.vector})
+        } else {
+            slot(1, &self.vector)
+        };
+        let mut expected = vec![
+            live(0),
+            live(first),
+            live(first + 1),
+            borrowed(receiver.clone(), place, "Shared", &self.unit),
+        ];
+        if dynamic {
+            // A single checked Copy of argument 2, followed by a widening
+            // cast. Neither a different scalar nor a second read can enter.
+            expected.extend([live(5),live(6),copied(slot(6,&word()),slot(2,&word()),&self.copy),
+                json!({"Assign":[slot(5,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(6,&word())}]}]}),
+                dead(6)]);
+        }
+        let invoke = *s.get(expected.len()).ok_or(FLOW)?;
+        expected.push(invoke.clone());
+        let source = json!({"kind":{"Projection":[item,"Deref"]},"ty":word()});
+        expected.push(copied(slot(0, &word()), source, &self.copy));
+        if dynamic {
+            expected.push(dead(5));
+        }
+        expected.extend([dead(first + 1), dead(first)]);
+        if !by_ref {
+            let drop = *s.get(expected.len()).ok_or(FLOW)?;
+            self.release(drop, 9, false)?;
+            expected.push(drop.clone());
+        }
+        expected.extend((1..=self.args).rev().map(dead));
+        expected.push(json!("Return"));
+        if s.iter().copied().ne(expected.iter()) {
             return Err(FLOW.into());
         }
+
         let call = &invoke["Call"];
         let f = &call["call"]["func"]["Regular"];
         let id = f["kind"]["Fun"]
             .as_u64()
             .and_then(|id| usize::try_from(id).ok())
             .ok_or(CALL)?;
-        let func = self.intrinsics.word_index(id, &word(), 7)?;
-        let literal =
-            &call["call"]["args"][1]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1];
-        let n = literal
-            .as_str()
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|n| *n < u32::MAX)
-            .ok_or(CALL)?;
-        let index = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["Usize",n.to_string()]}},"ty":{"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}}}}});
+        let func = self
+            .intrinsics
+            .word_index(id, &word(), if by_ref { 8 } else { 7 })?;
+        let (index, action) = if dynamic {
+            (json!({"Move":slot(5,&size())}), Action::ReadArgument)
+        } else {
+            let literal =
+                &call["call"]["args"][1]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1];
+            let n = literal
+                .as_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .filter(|n| *n < u32::MAX)
+                .ok_or(CALL)?;
+            (
+                json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["Usize",n.to_string()]}},"ty":size()}}}),
+                Action::Read(n),
+            )
+        };
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},index],"safety":"Inherit"},"dest":item,"on_unwind":call["on_unwind"]}})
         {
             return Err(CALL.into());
         }
-        self.on_failure(call, Some(8))?;
-        self.release(drop, 9, false)?;
-        Ok(Action::Read(n))
+        self.on_failure(call, (!by_ref).then_some(8))?;
+        Ok(action)
     }
     fn push(&self, s: &[&Value], by_ref: bool) -> Result<Action> {
         let (temp, method_region) = if by_ref { (3, 6) } else { (4, 5) };
@@ -236,15 +268,52 @@ impl Intrinsics {
         let slots = b["locals"]["locals"].as_array().ok_or(ROOT)?;
         let s = kinds(&b["body"])?;
         let by_ref = d.signature["inputs"][0]["Untagged"].get("Ref").is_some();
+        let read = d.signature["output"] == word();
         let unit = match (args, by_ref) {
-            (1, false) => {
+            (1 | 2, _) if read => {
                 s.get(3).ok_or(ROOT)?["Assign"][1]["Ref"]["ptr_metadata"]["Const"]["Untagged"]["ty"]
                     .clone()
             }
             (2, _) => slots.get(if by_ref { 0 } else { 3 }).ok_or(ROOT)?["ty"].clone(),
             _ => return Err(ROOT.into()),
         };
-        let (types, mutable, regions, sig) = if by_ref {
+        let (types, mutable, regions, sig) = if read {
+            let arg = if by_ref {
+                loan(&vector, json!({"Var":{"Free":0}}), "Shared")
+            } else {
+                vector.clone()
+            };
+            let mut types = vec![
+                word(),
+                if by_ref {
+                    loan(&vector, json!({"Body":1}), "Shared")
+                } else {
+                    vector.clone()
+                },
+            ];
+            let mut mutable = vec![true, false];
+            let index = word();
+            let mut inputs = vec![&arg];
+            if args == 2 {
+                types.push(index.clone());
+                inputs.push(&index);
+                mutable.push(false);
+            }
+            types.extend([
+                loan(&word(), json!({"Body":if by_ref {3}else{1}}), "Shared"),
+                loan(&vector, json!({"Body":if by_ref {4}else{3}}), "Shared"),
+            ]);
+            if args == 2 {
+                types.extend([size(), word()]);
+            }
+            mutable.resize(types.len(), true);
+            (
+                types,
+                mutable,
+                if by_ref { 9 } else { 10 },
+                nominals::signature(&inputs, &word()),
+            )
+        } else if by_ref {
             let arg = loan(&vector, json!({"Var":{"Free":0}}), "Mut");
             (
                 vec![
@@ -257,18 +326,6 @@ impl Intrinsics {
                 vec![true, false, false, true, true],
                 7,
                 nominals::signature(&[&arg, &word()], &unit),
-            )
-        } else if args == 1 {
-            (
-                vec![
-                    word(),
-                    vector.clone(),
-                    loan(&word(), json!({"Body":1}), "Shared"),
-                    loan(&vector, json!({"Body":3}), "Shared"),
-                ],
-                vec![true, false, true, true],
-                10,
-                nominals::signature(&[&vector], &word()),
             )
         } else {
             (
@@ -307,8 +364,8 @@ impl Intrinsics {
             copy: readonly_host_leaf::copy_u32(source)?,
             args,
         };
-        if args == 1 {
-            frame.read(&s)
+        if read {
+            frame.read(&s, by_ref)
         } else {
             frame.push(&s, by_ref)
         }
