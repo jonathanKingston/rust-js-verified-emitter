@@ -192,6 +192,8 @@ jobs:
             target/retirement-*/compact/replay/*.stderr
             target/retirement-*/counter-browser.json
             target/retirement-*/counter-browser/result.json
+            target/bench/report.json
+            target/bench/report.md
             target/browser-fixtures/todo-shared-llbc/revised-*/build.json
             target/browser-fixtures/todo-shared-llbc/revised-*/chromium/*/result.json
             target/browser-fixtures/todo-shared-aeneas/revised-*/build.json

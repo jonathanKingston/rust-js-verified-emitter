@@ -23,8 +23,8 @@ function copy(input, name) {
   mkdirSync(dirname(file(name)), { recursive: true });
   copyFileSync(input, file(name));
 }
-function run(label, program, args) {
-  const result = spawnSync(program, args, { encoding: "utf8", timeout: 120_000 });
+function run(label, program, args, cwd) {
+  const result = spawnSync(program, args, { cwd, encoding: "utf8", timeout: 120_000 });
   if (result.status !== 0) console.error(result.stdout, result.stderr);
   requireProcessSuccess(result, label);
 }
@@ -72,8 +72,8 @@ for (const name of ["todomvc-common/base.css", "todomvc-app-css/index.css"]) {
 }
 run("revised shared public API", process.execPath, [join(modules, "typescript/bin/tsc"), "--strict",
   "--noEmit", "--target", "es2024", "--module", "nodenext", file("abi/consumer.mts")]);
-run("revised shared bundle", join(modules, ".bin/esbuild"), [file("dist/todo-entry.mjs"),
-  "--bundle", "--format=esm", "--target=es2024", "--log-level=error", "--outfile=" + file("dist/todo-app.mjs")]);
+run("revised shared bundle", join(modules, ".bin/esbuild"), ["todo-entry.mjs",
+  "--bundle", "--format=esm", "--target=es2024", "--log-level=error", "--outfile=todo-app.mjs"], file("dist"));
 const files = Object.fromEntries(readdirSync(output, { recursive: true, withFileTypes: true })
   .filter(f => f.isFile()).map(f => {
     const name = join(f.parentPath, f.name).slice(output.length + 1);
