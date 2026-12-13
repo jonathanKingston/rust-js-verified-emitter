@@ -1090,6 +1090,8 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasBorrowedText.olean" "$2/proof/AeneasBorrowedText.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreScalar.olean" "$2/proof/AeneasJsCoreScalar.lean"
+        # Proved once: the Lean reading of any Aeneas scalar tree evaluates like the tree.
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreSound.olean" "$2/proof/AeneasJsCoreSound.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasPrivateDecoders.olean" "$2/proof/AeneasPrivateDecoders.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorAppend.olean" "$2/proof/AeneasVectorAppend.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorEmpty.olean" "$2/proof/AeneasVectorEmpty.lean"
@@ -1123,8 +1125,8 @@ time (
         check node "$2/tools/aeneas_completion.mjs" --single "$1/proof/generated/AeneasScalarArtifact.lean"
         "$2/target/emitter/debug/scalar-unit-emit" aeneas "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json" "$1/dist/counter-aeneas.mjs"
         # Every counter build is checked against the tree Aeneas exported for the
-        # Rust source: CounterSpec proves the tree computes the model, and each
-        # certificate kernel-checks that the symbolic executor computes that tree
+        # Rust source: source_eq proves the tree computes the model, AeneasJsCoreSound
+        # carries that to JavaScript for every tree, and each certificate kernel-checks that the symbolic executor computes that tree
         # from the exact bytes of the build.
         check lean -DwarningAsError=true --root="$1/proof/generated" -o "$1/AeneasScalarArtifact.olean" \
             "$1/proof/generated/AeneasScalarArtifact.lean"
