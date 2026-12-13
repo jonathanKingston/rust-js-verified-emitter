@@ -229,9 +229,14 @@ panics. `export_agrees_u32` and `export_spec_u32` add a build's `source_eq`
 (the tree computes the Aeneas model of the Rust function). The result is a
 statement about the Rust model that needs no proof specific to the program:
 the export returns the model's result, throws where the model panics, and
-satisfies any property proved of the model. An `undef` failure is excluded.
-Aeneas models never produce one, and the reading never accepts a tree that
-could.
+satisfies any property proved of the model.
+
+`toTree` checks syntax. It can accept a tree that reads a missing parameter
+or adds two Booleans. Both examples evaluate to `.fail .undef`.
+`tree_sound` relates returned values and failures other than `.undef` for
+`u32` and Boolean arguments and locals. `export_sound` also requires the
+argument types to match the export signature. For the counter, `source_eq`
+and `update_count_total` establish that evaluation succeeds on every valid input.
 
 The reading covers trees built from returns, checked `u32` addition and
 subtraction (alone or bound to a local), branches on Boolean or `u32`
