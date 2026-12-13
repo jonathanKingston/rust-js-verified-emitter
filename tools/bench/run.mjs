@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Cdp } from "../browser_completion.mjs";
+import { scannerConsistency } from "./consistency.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const args = process.argv.slice(2);
@@ -135,12 +136,14 @@ const sites = Object.fromEntries(opt.variants.map(v => [v.name, stage(v)]));
 const server = await serve(sites);
 const { cdp, child, ws } = await chrome();
 const samples = Object.fromEntries(opt.variants.map(v => [v.name, []]));
+const checkScanner = scannerConsistency();
 try {
   // One untimed warm-up round per variant, then alternate.
   for (let r = -1; r < opt.rounds; r++) {
     for (const v of r % 2 ? opt.variants : [...opt.variants].reverse()) {
       const url = `http://127.0.0.1:${server.address().port}/${v.name}/bench/todo.html`;
       const value = await round(cdp, url, { n: opt.n, scannerModule: "../dist/scanner.mjs" });
+      checkScanner(v.name, value.scanner_headings);
       if (r >= 0) samples[v.name].push(value);
     }
   }
