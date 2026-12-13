@@ -145,7 +145,10 @@ fn check_layout(
 
 enum IndexOperand {
     Literal,
-    PairedLiteral,
+    Paired {
+        widened: Option<usize>,
+        result: usize,
+    },
     Parameter,
     Offset(Offset),
 }
@@ -452,10 +455,13 @@ impl Frame<'_> {
             .ok_or(CALL)?;
         let func = self.intrinsics.word_index(id, site.element, site.region)?;
         let (index, action) = match site.operand {
-            IndexOperand::Literal | IndexOperand::PairedLiteral => {
+            IndexOperand::Literal | IndexOperand::Paired { widened: None, .. } => {
                 let (index, literal) = literal_index(call)?;
                 (index, Action::Read(literal))
             }
+            IndexOperand::Paired {
+                widened: Some(id), ..
+            } => (json!({"Move":slot(id,&size())}), Action::ReadArgument),
             IndexOperand::Parameter => (json!({"Move":slot(5,&size())}), Action::ReadArgument),
             IndexOperand::Offset(op) => (json!({"Move":slot(5,&size())}), Action::ReadOffset(op)),
         };
@@ -479,12 +485,12 @@ impl Frame<'_> {
         // The arithmetic temporary remains live across these Index calls.
         // It must retire before all arguments on the unwind edge.
         let live_result = match site.operand {
-            IndexOperand::Offset(_) => Some(2),
-            IndexOperand::PairedLiteral => Some(1),
+            IndexOperand::Offset(_) => Some((2, 8)),
+            IndexOperand::Paired { result, .. } => Some((self.args, result)),
             _ => None,
         };
-        if let Some(arity) = live_result {
-            let mut expected = vec![dead(8)];
+        if let Some((arity, result)) = live_result {
+            let mut expected = vec![dead(result)];
             expected.extend((1..=arity).rev().map(dead));
             expected.push(json!("UnwindResume"));
             if site.cleanup.is_some()
@@ -635,8 +641,12 @@ impl Intrinsics {
             return frame.transfer(d, &s);
         }
         let read = d.signature["output"] == element;
-        if args == 1 && read && kind == Element::U32 && by_ref && slots.len() == 9 {
-            return frame.paired(source, d, &s);
+        if read
+            && kind == Element::U32
+            && by_ref
+            && matches!((args, slots.len()), (1, 9) | (2, 12 | 14) | (3, 15))
+        {
+            return frame.paired(source, d, &s, slots.len() - 1);
         }
         if args == 1 && read && slots.len() == 3 {
             return frame.remove(source, d, &s, by_ref);

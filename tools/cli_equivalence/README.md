@@ -1163,7 +1163,7 @@ JavaScript host behavior and scalar representations.
 
 ## Checked arithmetic over two reads
 
-For a shared vector of u32 values, each of two literal indices gets
+For a shared vector of u32 values, each of two indexed reads gets
 its own length and element observations. The left scalar survives the
 second call. Only success on both paths reaches the checked addition,
 subtraction or multiplication. Even two equal literal indices can observe different
@@ -1177,6 +1177,22 @@ read results with a supplied arithmetic operation. The product lemmas
 check the state after both reads and the 32-bit limit, including the
 last valid product and the first overflow. They assume source recognition,
 implementation of each operation and printing.
+
+[Argument-indexed reads](paired_arguments.mjs) cover a literal on either
+side of a dynamic index, the same argument twice and two arguments in
+reverse order. Every dynamic use copies a declared u32 argument and
+widens it to usize. The checked layout requires every argument to be
+used. The second argument value, when needed, crosses the first bounds
+check. The body then reads the first element before checking the second
+length. Both paths share the same unwind obligations for the arithmetic
+temporary and incoming arguments.
+
+The tests compare getter order, exact exception identity, underflow and
+overflow, changed lengths and the maximum dynamic index. A proxy exposing
+a length of 2^32 after validation fits the host profile. The wasm32
+profile refuses that out-of-range length even when the reference accepts
+it. The Lean model checks argument lookup and composition after both reads.
+It assumes correct source recognition and width conversion.
 
 ### Conditional text results
 

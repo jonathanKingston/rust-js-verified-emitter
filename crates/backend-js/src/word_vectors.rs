@@ -98,7 +98,10 @@ fn observation(
             let index = m.numeric_index("index")?;
             let item = m.symbol("observed")?;
             body.push(
-                if matches!(root.action(), Action::ReadArgument | Action::ReadOffset(_)) {
+                if matches!(
+                    root.action(),
+                    Action::ReadArgument | Action::ReadOffset(_) | Action::IndexedPair(_)
+                ) {
                     Stmt::checked_word_index(&index, Expr::local(&arg))
                 } else {
                     Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
@@ -236,6 +239,7 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         // Validate all scalar arguments before the first effect.
         let count = match root.action() {
             Action::PushSeries(series) => series.arity(),
+            Action::IndexedPair(pair) => pair.arity(),
             Action::PushOwned
             | Action::PushBorrowed
             | Action::ReadArgument
@@ -245,7 +249,10 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         for _ in 0..count {
             let value = m.symbol("word")?;
             body.push(
-                if matches!(root.action(), Action::ReadArgument | Action::ReadOffset(_)) {
+                if matches!(
+                    root.action(),
+                    Action::ReadArgument | Action::ReadOffset(_) | Action::IndexedPair(_)
+                ) {
                     Stmt::check_u32(&value)
                 } else {
                     match root.element() {

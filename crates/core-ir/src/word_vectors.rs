@@ -16,6 +16,7 @@ pub enum Action {
         right: u32,
         op: crate::Arithmetic,
     },
+    IndexedPair(IndexedPair),
     Nested {
         outer: u32,
         inner: u32,
@@ -27,6 +28,43 @@ pub enum Action {
     PushOwned,
     PushBorrowed,
     PushSeries(PushSeries),
+}
+
+/// Scalar arguments are numbered from zero after the vector receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadIndex {
+    Literal(u32),
+    Argument(usize),
+}
+
+/// Both index expressions refer to this call's immutable arguments.
+/// They never share the result of a host read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexedPair {
+    arity: usize,
+    indices: [ReadIndex; 2],
+    op: crate::Arithmetic,
+}
+
+impl IndexedPair {
+    pub fn new(arity: usize, indices: [ReadIndex; 2], op: crate::Arithmetic) -> Option<Self> {
+        use crate::Arithmetic::{Add, Mul, Sub};
+        if !(1..=2).contains(&arity)
+            || !matches!(op, Add | Sub | Mul)
+            || indices.iter().any(|index| match index {
+                ReadIndex::Literal(i) => *i == u32::MAX,
+                ReadIndex::Argument(i) => *i >= arity,
+            })
+            || !(0..arity).all(|i| indices.contains(&ReadIndex::Argument(i)))
+        {
+            return None;
+        }
+        Some(Self { arity, indices, op })
+    }
+
+    pub fn arity(&self) -> usize {
+        self.arity
+    }
 }
 
 /// A checked u32 calculation before widening, never a usize operation.
@@ -302,6 +340,100 @@ impl Entry {
                     ],
                 }
             };
+        let paired = |arity: usize, [left, right]: [ReadIndex; 2], op| {
+            // IDs 0..11 form the fixed pair graph. The entry parameters
+            // are 12 and 13, and 14 carries the right operand if needed.
+            let entry = |slot| v(12 + slot);
+            let mut first_edge = vec![v(0)];
+            let mut right_params = vec![(v(3), SIZE)];
+            if let ReadIndex::Argument(slot) = right {
+                first_edge.push(entry(slot));
+                right_params.push((v(14), WORD));
+            }
+            // Keep the first scalar (not a borrow) across the second
+            // check. The second length can differ even for one receiver.
+            let inspect = |i: usize, at: ReadIndex| {
+                [
+                    Instruction {
+                        result: v(i),
+                        operation: match at {
+                            ReadIndex::Literal(n) => Operation::Literal(Value::UInt {
+                                ty: UInt::Usize,
+                                value: n.into(),
+                            }),
+                            ReadIndex::Argument(slot) => Operation::Cast {
+                                value: if i == 0 { entry(slot) } else { v(14) },
+                                target: UInt::Usize,
+                            },
+                        },
+                    },
+                    call(i + 1, 0, vec![]),
+                    Instruction {
+                        result: v(i + 2),
+                        operation: Operation::Compare {
+                            ty: SIZE,
+                            op: Comparison::Less,
+                            left: v(i),
+                            right: v(i + 1),
+                        },
+                    },
+                ]
+            };
+            let branch = |condition, target, arguments| Terminator::Branch {
+                condition: v(condition),
+                yes: Edge {
+                    target: BlockId(target),
+                    arguments,
+                },
+                no: Edge {
+                    target: BlockId(3),
+                    arguments: vec![],
+                },
+            };
+            let mut second = vec![call(4, 1, vec![v(3)])];
+            second.extend(inspect(5, right));
+            (
+                Function {
+                    parameters: vec![WORD; arity],
+                    result: WORD,
+                    blocks: vec![
+                        Block {
+                            parameters: (0..arity).map(|i| (entry(i), WORD)).collect(),
+                            instructions: inspect(0, left).into(),
+                            terminator: branch(2, 1, first_edge),
+                        },
+                        Block {
+                            parameters: right_params,
+                            instructions: second,
+                            terminator: branch(7, 2, vec![v(4), v(5)]),
+                        },
+                        Block {
+                            parameters: vec![(v(8), WORD), (v(9), SIZE)],
+                            instructions: vec![
+                                call(10, 1, vec![v(9)]),
+                                Instruction {
+                                    result: v(11),
+                                    operation: Operation::Binary {
+                                        ty: UInt::U32,
+                                        op,
+                                        overflow: crate::Overflow::Checked,
+                                        left: v(8),
+                                        right: v(10),
+                                    },
+                                },
+                            ],
+                            terminator: Terminator::Return(v(11)),
+                        },
+                        Block {
+                            parameters: vec![],
+                            instructions: vec![],
+                            terminator: Terminator::Trap(Trap::IndexOutOfBounds),
+                        },
+                    ],
+                },
+                &[Effect::Length, Effect::Read] as &'static [Effect],
+            )
+        };
         let (function, effects): (Function, &'static [Effect]) = match action {
             Action::ReturnOwned => (
                 Function {
@@ -319,84 +451,9 @@ impl Entry {
                 &[],
             ),
             Action::ReadPair { left, right, op } => {
-                // Keep the first scalar (not a borrow) across the second
-                // check. The second length can differ even for one receiver.
-                let inspect = |i: usize, at: u32| {
-                    [
-                        Instruction {
-                            result: v(i),
-                            operation: Operation::Literal(Value::UInt {
-                                ty: UInt::Usize,
-                                value: at.into(),
-                            }),
-                        },
-                        call(i + 1, 0, vec![]),
-                        Instruction {
-                            result: v(i + 2),
-                            operation: Operation::Compare {
-                                ty: SIZE,
-                                op: Comparison::Less,
-                                left: v(i),
-                                right: v(i + 1),
-                            },
-                        },
-                    ]
-                };
-                let branch = |condition, target, arguments| Terminator::Branch {
-                    condition: v(condition),
-                    yes: Edge {
-                        target: BlockId(target),
-                        arguments,
-                    },
-                    no: Edge {
-                        target: BlockId(3),
-                        arguments: vec![],
-                    },
-                };
-                let mut second = vec![call(4, 1, vec![v(3)])];
-                second.extend(inspect(5, right));
-                (
-                    Function {
-                        parameters: vec![],
-                        result: WORD,
-                        blocks: vec![
-                            Block {
-                                parameters: vec![],
-                                instructions: inspect(0, left).into(),
-                                terminator: branch(2, 1, vec![v(0)]),
-                            },
-                            Block {
-                                parameters: vec![(v(3), SIZE)],
-                                instructions: second,
-                                terminator: branch(7, 2, vec![v(4), v(5)]),
-                            },
-                            Block {
-                                parameters: vec![(v(8), WORD), (v(9), SIZE)],
-                                instructions: vec![
-                                    call(10, 1, vec![v(9)]),
-                                    Instruction {
-                                        result: v(11),
-                                        operation: Operation::Binary {
-                                            ty: UInt::U32,
-                                            op,
-                                            overflow: crate::Overflow::Checked,
-                                            left: v(8),
-                                            right: v(10),
-                                        },
-                                    },
-                                ],
-                                terminator: Terminator::Return(v(11)),
-                            },
-                            Block {
-                                parameters: vec![],
-                                instructions: vec![],
-                                terminator: Terminator::Trap(Trap::IndexOutOfBounds),
-                            },
-                        ],
-                    },
-                    &[Effect::Length, Effect::Read],
-                )
+                paired(0, [ReadIndex::Literal(left), ReadIndex::Literal(right)], op)
             }
+            Action::IndexedPair(pair) => paired(pair.arity, pair.indices, pair.op),
             Action::Nested { outer, inner } => {
                 let literal = |i: u32| {
                     Operation::Literal(Value::UInt {

@@ -375,4 +375,51 @@ theorem product_exceeds : checkedProduct true 65536 65536 = .error true := by rf
 #print axioms product_limit
 #print axioms product_exceeds
 
+-- Resolve each index against the immutable parameters of this invocation.
+-- A host read can change the vector, but cannot change these arguments.
+inductive IndexSource where
+  | constant (index : Nat)
+  | argument (slot : Nat)
+
+def indexAt (args : List Nat) : IndexSource → Option Nat
+  | .constant i => some i
+  | .argument k => args[k]?
+
+def indexedReads (length : Step σ ε Nat) (read : Nat → Step σ ε Nat)
+    (bounds : ε) (op : Nat → Nat → Except ε Nat) (args : List Nat)
+    (a b : IndexSource) : Option (Step σ ε Nat) := do
+  let i ← indexAt args a
+  let j ← indexAt args b
+  pure (pairRead length read bounds op i j)
+
+section
+variable (length : Step σ ε Nat) (read : Nat → Step σ ε Nat)
+    (bounds : ε) (op : Nat → Nat → Except ε Nat)
+
+theorem reversed_arguments (i j : Nat) :
+    indexedReads length read bounds op [i,j] (.argument 1) (.argument 0)
+      = some (pairRead length read bounds op j i) := by rfl
+
+theorem repeated_argument (i : Nat) :
+    indexedReads length read bounds op [i] (.argument 0) (.argument 0)
+      = some (pairRead length read bounds op i i) := by rfl
+
+theorem missing_argument (i j : Nat) :
+    indexedReads length read bounds op [i] (.constant j) (.argument 1)
+      = none := by rfl
+
+theorem carried_argument (args : List Nat) (a b : IndexSource) (i j x y : Nat) (s t u : σ)
+    (left : indexAt args a = some i) (right : indexAt args b = some j)
+    (h : readAt length read bounds i s = (.ok x, t))
+    (k : readAt length read bounds j t = (.ok y, u)) :
+    (indexedReads length read bounds op args a b).map (fun f => f s) = some (op x y, u) := by
+  simp [indexedReads, left, right, checked_after_reads length read bounds op i j s t u x y h k]
+
+end
+
+#print axioms reversed_arguments
+#print axioms repeated_argument
+#print axioms missing_argument
+#print axioms carried_argument
+
 end LiveWordVectors

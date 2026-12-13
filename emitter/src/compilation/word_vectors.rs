@@ -177,6 +177,13 @@ impl Unit {
                 }
                 Action::Nested { .. } => format!("(v: Array<Array<{ty}>>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
+                Action::IndexedPair(pair) => {
+                    let indices = (0..pair.arity())
+                        .map(|i| format!("i{i}: number"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("(v: Array<{ty}>, {indices}): {ty}")
+                }
                 Action::ReadArgument | Action::ReadOffset(_) => {
                     format!("(v: Array<{ty}>, i: number): {ty}")
                 }
@@ -1245,6 +1252,107 @@ mod tests {
             }
         }
     }
+    struct PairHistory {
+        replies: [u64; 4],
+        seen: Vec<Option<Value>>,
+        stop: usize,
+    }
+    impl Host for PairHistory {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            let value = self.replies[self.seen.len()];
+            let answer = match (cap.name.as_str(), args) {
+                ("word_vec_length", []) => size(value),
+                (
+                    "word_vec_element",
+                    [
+                        Value::UInt {
+                            ty: UInt::Usize, ..
+                        },
+                    ],
+                ) => word(value),
+                _ => panic!("unexpected observation"),
+            };
+            self.seen.push(args.first().cloned());
+            if self.stop == self.seen.len() {
+                Err(HostFailure {
+                    message: "point".into(),
+                })
+            } else {
+                Ok(answer)
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires extracted paired u32 indices"]
+    fn paired_arguments() {
+        use core_ir::{
+            Arithmetic::{Add, Div, Mul, Sub},
+            word_vectors::{
+                IndexedPair,
+                ReadIndex::{Argument as Arg, Literal as Lit},
+            },
+        };
+        let input = std::fs::read(std::env::var_os("LLBC_PAIRED_ARGUMENTS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["first","second","both","two"],"exports":[{"name":"first","function":0},{"name":"second","function":1},{"name":"both","function":2},{"name":"two","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        for (arity, indices, op) in [
+            (0, [Arg(0), Lit(0)], Add),
+            (2, [Arg(0), Arg(0)], Add),
+            (1, [Arg(0), Arg(1)], Add),
+            (1, [Arg(0), Lit(u32::MAX)], Add),
+            (1, [Arg(0), Lit(0)], Div),
+        ] {
+            assert!(IndexedPair::new(arity, indices, op).is_none());
+        }
+        for (i, indices, op, left, right, result) in [
+            (0, [Arg(0), Lit(1)], Add, 2, 1, 11),
+            (1, [Lit(1), Arg(0)], Sub, 1, 2, 3),
+            (2, [Arg(0), Arg(0)], Mul, 2, 2, 28),
+            (3, [Arg(1), Arg(0)], Sub, 0, 2, 3),
+        ] {
+            let entry = &unit.0[i];
+            let u = entry.core();
+            let args = if i == 3 {
+                vec![word(2), word(0)]
+            } else {
+                vec![word(2)]
+            };
+            let expected = IndexedPair::new(args.len(), indices, op).unwrap();
+            assert_eq!(entry.action(), Action::IndexedPair(expected));
+            let trace = [None, Some(size(left)), None, Some(size(right))];
+            let run = |replies, stop, count| {
+                let mut host = PairHistory {
+                    replies,
+                    seen: vec![],
+                    stop,
+                };
+                let r = u.execute_with_host(
+                    FunctionId(0),
+                    &args,
+                    100,
+                    &mut u.record_storage(),
+                    &mut host,
+                );
+                assert_eq!(host.seen, trace[..count]);
+                r
+            };
+            let ok = [3, 7, 3, 4];
+            assert_eq!(run(ok, 0, 4), Ok(word(result)));
+            for stop in 1..=4 {
+                assert!(
+                    matches!(run(ok,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="point")
+                );
+            }
+            for (reply, count) in [([left, 7, 3, 4], 1), ([3, 7, right, 4], 3)] {
+                assert_eq!(
+                    run(reply, 0, count),
+                    Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires pinned paired vector reads"]
     fn paired_reads() {
@@ -1253,36 +1361,6 @@ mod tests {
         let manifest=br#"{"roots":["sum","twice","difference","product","square"],"exports":[{"name":"sum","function":0},{"name":"twice","function":1},{"name":"difference","function":2},{"name":"product","function":3},{"name":"square","function":4}],"boundary":"checked_rust_scalars"}"#;
         let unit = compile(&input, manifest).unwrap().unwrap();
         assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
-        struct History {
-            replies: [u64; 4],
-            seen: Vec<Option<Value>>,
-            stop: usize,
-        }
-        impl Host for History {
-            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
-                let value = self.replies[self.seen.len()];
-                let answer = match (cap.name.as_str(), args) {
-                    ("word_vec_length", []) => size(value),
-                    (
-                        "word_vec_element",
-                        [
-                            Value::UInt {
-                                ty: UInt::Usize, ..
-                            },
-                        ],
-                    ) => word(value),
-                    _ => panic!("unexpected observation"),
-                };
-                self.seen.push(args.first().cloned());
-                if self.stop == self.seen.len() {
-                    Err(HostFailure {
-                        message: "point".into(),
-                    })
-                } else {
-                    Ok(answer)
-                }
-            }
-        }
         let max = u64::from(u32::MAX);
         for (i, left, right, op) in [
             (0, 0, 1, Arithmetic::Add),
@@ -1301,7 +1379,7 @@ mod tests {
                 Some(size(right.into())),
             ];
             let test = |replies, stop, n| {
-                let mut host = History {
+                let mut host = PairHistory {
                     replies,
                     seen: vec![],
                     stop,
