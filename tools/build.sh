@@ -1037,10 +1037,6 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerSpec.olean" "$2/proof/ScannerSpec.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerValidation.olean" "$2/proof/ScannerValidation.lean"
-        check lean -DwarningAsError=true --run "$2/proof/ValidateScannerMain.lean" \
-            "$1/dist/scanner.mjs" "$1/proof/generated/ScannerArtifact.lean"
-        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
-        check python3 "$2/tools/test_scanner_validation.py" "$1/dist/scanner.mjs" "$2/proof/ValidateScannerMain.lean"
         check node "$2/tools/test_shared_scanner.mjs" "$1/scanner-native" \
             "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
         if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
@@ -1133,6 +1129,16 @@ time (
         check python3 "$2/tools/test_counter_validation.py" core "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" aeneas "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" shared-llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        # The scanner build is checked the same way: ScannerCheck proves the loop
+        # tree implements the Aeneas scanner model, and the certificate kernel-checks
+        # that the symbolic executor computes that tree from the exact bytes.
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerCheck.olean" "$2/proof/ScannerCheck.lean"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateScannerJsMain.lean" ScannerArtifact \
+            "$1/proof/generated/ScannerArtifact.lean" scanner.mjs \
+            scanner.mjs "$1/dist/scanner.mjs" ../../dist/scanner.mjs \
+            ./scalar-add.mjs "$1/dist/scalar-add.mjs" ../../dist/scalar-add.mjs
+        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
+        check python3 "$2/tools/test_counter_validation.py" scanner "$1/dist" "$2/proof/ValidateScannerJsMain.lean"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"

@@ -57,29 +57,34 @@ def Implements (model : Result U32) (call : Nat → Except Fault (Value × Heap)
 
 theorem computes {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty} {target : Tree}
     (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon) :
-    ∃ t, symExport k prog path exported tys = some t ∧ ∀ vs, evalT vs [] t = evalT vs [] target := by
+    ∃ t, symExport k prog path exported tys = some t ∧ ∀ ps, evalT ps [] t = evalT ps [] target := by
   cases h : symExport k prog path exported tys with
   | none => simp [h] at hc
   | some t =>
     simp only [h, Option.map_some, Option.some.injEq] at hc
-    exact ⟨t, rfl, fun vs => by rw [← canon_evalT, hc, canon_evalT]⟩
+    exact ⟨t, rfl, fun ps => by rw [← canon_evalT, hc, canon_evalT]⟩
 
 theorem implements_of_spec {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
-    (inputs : List Input) (typed : allOk (pad tys.length (allocateAll [] inputs).1) tys = true)
-    {model : Result U32} (spec : model ⦃ n => evalT (allocateAll [] inputs).1 [] target = .ok (.num n.val) ⦄) :
+    (inputs : List Input)
+    (typed : allOk (allocateAll [] inputs).2 (pad tys.length (allocateAll [] inputs).1) tys = true)
+    {model : Result U32}
+    (spec : model ⦃ n => ∃ fuel,
+      evalT ⟨(allocateAll [] inputs).1, (allocateAll [] inputs).2, fuel⟩ [] target = .ok (.num n.val) ⦄) :
     Implements model (fun fuel => callExport fuel prog path exported inputs) := by
   obtain ⟨t, ht, he⟩ := computes hc
   have hr := (symExport_sound ht inputs).1 typed
   unfold Implements
   apply WP.spec_mono spec
-  intro n hn
-  rw [he, hn] at hr
-  exact hr
+  intro n ⟨fuel, hn⟩
+  have h := hr fuel
+  rw [he, hn] at h
+  exact h
 
 theorem rejects_of {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
-    (inputs : List Input) (bad : allOk (pad tys.length (allocateAll [] inputs).1) tys = false) :
+    (inputs : List Input)
+    (bad : allOk (allocateAll [] inputs).2 (pad tys.length (allocateAll [] inputs).1) tys = false) :
     ∃ fuel, callExport fuel prog path exported inputs = .error .thrown := by
   obtain ⟨t, ht, -⟩ := computes hc
   exact (symExport_sound ht inputs).2 bad

@@ -5,11 +5,9 @@ Aeneas model of the Rust source from the same build. The Rust emitter is not
 trusted by these checks. They validate each shipped artifact; they are not a
 proof of the emitter in general or of an ECMAScript engine.
 
-All four certified counter builds are checked by one general symbolic executor whose
-soundness is proved once (see [A symbolic executor for emitted
-exports](#a-symbolic-executor-for-emitted-exports) below). The scanner still has
-its own reference AST and interpreter; it moves to the same executor once that
-covers loops.
+All four certified counter builds and the scanner are checked by one general
+symbolic executor whose soundness is proved once (see [A symbolic executor for
+emitted exports](#a-symbolic-executor-for-emitted-exports) below).
 
 ## Assumptions shared by every certificate
 
@@ -57,48 +55,17 @@ precise scope.
 
 ## Scanner JavaScript translation validation
 
-`proof/JsLoops.lean` extends the same approach to the structured-loop subset the
-default emitter prints for the Markdown scanner. Its fail-closed, line-oriented
-parser accepts labelled `while` loops, labelled and plain `continue`, `break`,
-`switch` with literal cases and a default, `if`/`else`, `let` declarations,
-typed-array `length` and integer indexing, `<` and `===` on numbers, `+=` with a
-literal and the checked-add import. Its interpreter gives `switch` JavaScript's
-fall-through semantics, matches `continue` labels against the enclosing loop and
-evaluates the loop test before every iteration. Reading an undeclared local or
-any value outside the modeled shapes is stuck rather than coerced. Numbers are
-exact naturals, and `+=` at or above `2^53` is stuck.
+The shipped scanner (`dist/scanner.mjs` and the `scalar-add.mjs` it imports) is
+checked by the same symbolic executor as the counters; see [The scanner
+build](#the-scanner-build) below. The executor reads the labelled `while`
+loop, the `switch` with fall-through, `continue` and `break`, the `Uint8Array`
+length and indexing and the returned record straight from the parsed bytes.
 
-`proof/ScannerJs.lean` fixes the accepted preamble (the import and the
-`$bytes`/`$u32` guards) and one reference AST for `dist/scanner.mjs`. As for the
-counter, the reference AST is **not assumed correct**. `expected_scan` executes it
-symbolically for every byte list of length at most `u32::MAX` and every `u32`
-phase and heading count. The result equals `scanBytes`, a byte-at-a-time state
-machine, and heading-count overflow is a thrown exception. Execution uses fuel,
-and any fuel of at least `10 * length + 20` gives that result. The loop proof is
-an induction on the remaining bytes, with one lemma for a single iteration.
-
-`proof/ValidateScannerMain.lean` writes `proof/generated/ScannerArtifact.lean`,
-which the build checks with the kernel:
-
-- `ScannerArtifact.bytes_match` and `characters_match` tie the embedded text to
-  the independently read `dist/scanner.mjs`.
-- `ScannerArtifact.parses`: the exact text parses to the reference AST.
-- `ScannerArtifact.scan_implements_spec`: calling the parsed `scan` export
-  computes `scanBytes`, or throws on overflow.
-
-`tools/test_scanner_validation.py` checks that 22 mutations are rejected. They
-change the loop bound and label, the indexed local, the offset increment, a case
-label, a `continue` or a `break` (changing fall-through), strict equality, the
-checked add, the phase reset, the byte guard, the import, the export and the
-returned fields. Malformed numerals, a missing semicolon, an undeclared local, an
-extra statement, `return` followed by a newline, trailing code, a duplicated module
-and truncation are also rejected. The kernel also rejects a forged parse certificate.
-
-This certificate covers the shipped scanner text, not the emitter's general loop
-lowering or its readability rewrites. The same JavaScript assumptions as the
-counter apply. In addition, the chunk is a genuine `Uint8Array` whose length and
-contents are stable during the call, and `addU32` implements checked addition
-(see [EMISSION-PROOF.md](EMISSION-PROOF.md)).
+`proof/JsLoops.lean` and `proof/ScannerJs.lean` (an earlier line-oriented parser
+and interpreter with a reference AST for the scanner) no longer check the
+shipped scanner. They remain for the opt-in shared scanner check
+([SHARED-SCANNER-PROOF.md](SHARED-SCANNER-PROOF.md)), and `ScannerJs.scanBytes`,
+the byte-at-a-time state machine, is still the specification both use.
 
 ### Connection to the Aeneas scanner model
 
@@ -113,16 +80,8 @@ unfolds Aeneas's `loop` once per byte, by induction on the bytes still to read.
 resultValue (scanBytes ...)`. Here `toJs` maps a model result to the returned
 record, a panic to a thrown exception, and divergence to a stuck evaluation.
 
-The certificate therefore also states:
-
-- `ScannerArtifact.scan_implements_model`: calling the shipped module on the chunk's
-  bytes and the two `u32` values gives `toJs` of the Aeneas model.
-- `ScannerArtifact.scan_bounded`: composed with `ScannerBounds.scan_bounded`, a
-  valid phase and room for one heading per byte give a normal return with a
-  phase in `0..=2`.
-
-These rely on Rust, Charon and Aeneas producing a faithful model, as the counter
-results do.
+`ScannerCheck.implements_model` uses `loop_rel` directly, so the scanner
+certificate states its model theorems for the JsCore semantics (below).
 
 ### Streams and the heading count
 
@@ -135,21 +94,15 @@ panics exactly when the total exceeds `u32::MAX`. `scanChunks_flatten` shows tha
 scanning chunk by chunk equals scanning the concatenation. This includes a split
 between `#` and the space.
 
-`runChunks` drives a parsed module the way a caller does: it calls `scan` once per
-chunk and passes the returned `{ phase, headings }` to the next call. The
-certificate adds:
-
-- `ScannerArtifact.stream_implements_spec`: for any chunking with each chunk at
-  most `u32::MAX` bytes, driving the shipped module gives `scanBytes` of the
-  whole stream.
-- `ScannerArtifact.stream_counts_markers`: from phase 0 and count 0 it returns
-  `markers` of the whole stream, or throws exactly when that exceeds `u32::MAX`.
+`ScannerCheck.Stream` describes a caller driving the module: it calls `scan`
+once per chunk and passes the returned `{ phase, headings }` to the next call.
+The scanner certificate states `stream_implements_spec` and
+`stream_counts_markers` for it (below).
 
 ## One JavaScript specification: JsCore
 
-The four counter certificates use the same JavaScript semantics, checked
-against Node. The scanner still uses its own validator. Its generated module
-also runs through the differential suite.
+The four counter certificates and the scanner certificate use the same
+JavaScript semantics, checked against Node.
 
 It covers the syntax the emitter, the Lean scalar runtime and the input guards
 print: imports and exports, function declarations, block-scoped `let` and
@@ -211,10 +164,10 @@ run is a separate serial check.
 
 `proof/JsCoreSym.lean` is the validator built on JsCore. `symExport` takes a
 program parsed by `JsCore.Parse` and an export, runs the export symbolically and
-returns the scalar tree it computes: checked `u32` addition and subtraction,
-comparisons, strict equality, `!`, Boolean branches and `u32` let-bindings (the
-scalar subset of the trees Aeneas exports, `proof/JsCoreScalar.lean`). It
-follows what the emitters print:
+returns the tree it computes: checked `u32` addition and subtraction,
+comparisons, strict equality, `!`, Boolean branches, `u32` let-bindings, loops
+over a state of `u32` and Boolean values, byte reads and returned records of
+scalars (`proof/JsCoreScalar.lean`). It follows what the emitters print:
 
 - `let` and `const` locals, including locals declared without a value and
   assigned later, with JavaScript's block scoping;
@@ -231,6 +184,14 @@ follows what the emitters print:
   another. Holes, length writes, growth and dynamic dense indexing remain
   outside the supported fragment. Literal computed property names are checked
   for duplicates and reserved prototype keys.
+- labelled and unlabelled `while` loops. At the loop head every mutable scalar
+  local becomes a fresh loop variable, and the body must end each iteration
+  (by falling through, `continue` or `break`) with the same heap and every
+  other local unchanged, so the loop tree only carries the scalar state;
+- `switch` on a `u32` with literal cases, a default and fall-through, and
+  `break`/`continue` out of blocks, switches and loops;
+- `Uint8Array` arguments (with the `$bytes` entry guard): `length`, and reads at
+  a `u32` index, which yield a byte or leave the tree stuck when out of range.
 
 Anything else makes it return `none`. Nothing in it is specific to one program.
 
@@ -240,7 +201,11 @@ can pass, calling the export under the JsCore semantics either:
 
 - throws, when some argument is missing or not of its parameter type
   (including out-of-range numbers, strings, `null` and objects), or
-- returns exactly the tree's value, or throws exactly where the tree panics.
+- returns exactly the tree's value (a number, a Boolean, or a fresh record
+  holding the tree's fields), or throws exactly where the tree panics.
+
+A loop tree runs for at most a fuel bound taken from the caller's context; the
+theorem holds for every bound, and a bound that runs out claims nothing.
 
 JsCore's interpreter takes a fuel bound. `proof/JsCoreMono.lean` proves that any
 answer other than running out of fuel is final, so the theorem says *some* fuel
@@ -303,5 +268,40 @@ Each must be refused, either by the parser or by the kernel refuting the
 certificate's claim about the mutated bytes. Exporting `update` under the name
 `update_mut` is accepted, correctly: both compute the same function.
 
-The scanner still uses its own reference AST. It needs loops, `switch` and byte
-arrays in the executor first.
+### The scanner build
+
+`proof/ScannerCheck.lean` fixes the loop tree the executor computes for the
+scanner's `scan` export and proves, once, that for a byte array of at most
+`u32::MAX` bytes and `u32` state it gives the record `scanBytes` gives, or
+panics exactly where `scanBytes` overflows. With `ScannerValidation.loop_rel`
+it derives model and stream theorems from one fact, `Computes program path`.
+`proof/ValidateScannerJsMain.lean` writes `proof/generated/ScannerArtifact.lean`,
+checked entirely by Lean's kernel:
+
+- `bytes_match` and `parses`: the shared parser reads the exact bytes of
+  `scanner.mjs` and `scalar-add.mjs`.
+- `scan_computes`: the executor computes the scanner tree from `scan`.
+- `scan_implements_spec`: for every byte list and `u32` state, calling `scan`
+  returns the `{ phase, headings }` record `scanBytes` gives, or throws on
+  heading-count overflow.
+- `scan_implements_model`: the same against `MarkdownModel.scan`, the Aeneas
+  model of `src/scanner.rs`.
+- `scan_rejects`: arguments that are not a byte array and two `u32`s throw.
+- `scan_bounded`: a valid phase and room for one heading per byte give a
+  normal return with a phase in `0..=2`.
+- `stream_implements_spec` and `stream_counts_markers`: a caller feeding each
+  returned state into the next call gets `scanBytes` of the whole stream, and
+  from the initial state the line-start `# ` markers of the whole stream, or a
+  throw exactly when that count exceeds `u32::MAX`.
+
+`tools/test_counter_validation.py scanner` checks that 21 edits plus trailing
+code and a duplicated module are refused: the loop bound, label, start and step,
+the indexed local, a case label, a `continue` or a `break` (changing
+fall-through), loose equality, an unchecked add, the phase reset, the byte and
+`u32` guards, the import, the export, the returned fields, `return` followed by
+a newline, a malformed numeral, an undeclared local, an extra statement and the
+overflow bound in `scalar-add.mjs`.
+
+The byte theorems assume, as JavaScript guarantees for a `Uint8Array`, that
+every element is at most 255; the chunk's length and contents are stable
+during the call.

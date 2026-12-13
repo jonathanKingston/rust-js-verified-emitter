@@ -1,14 +1,14 @@
-"""Mutation tests for the counter builds and their JsCore certificates.
+"""Mutation tests for the counter and scanner builds and their JsCore certificates.
 
 usage: test_counter_validation.py BUILD DIST DRIVER
-  BUILD   llbc (counter.mjs + scalar.mjs), core (counter-core.mjs), aeneas (counter-aeneas.mjs)
-          or shared-llbc (counter-shared-llbc.mjs)
+  BUILD   llbc (counter.mjs + scalar.mjs), core (counter-core.mjs), aeneas (counter-aeneas.mjs),
+          shared-llbc (counter-shared-llbc.mjs) or scanner (scanner.mjs + scalar-add.mjs)
   DIST    folder holding the shipped modules
-  DRIVER  proof/ValidateCounterJsMain.lean
+  DRIVER  proof/ValidateCounterJsMain.lean, or proof/ValidateScannerJsMain.lean for the scanner
 
 Each mutated build must be refused: either the untrusted driver cannot parse
 it, or Lean's kernel refutes the certificate's claim that the symbolic executor
-computes the counter tree from it. The semantic mutations are checked against
+computes the expected tree (the counter or the scanner tree) from it. The semantic mutations are checked against
 their own mutated bytes. An additional stale-certificate control changes the
 file after generation and must fail at the exact-bytes theorem. Run inside
 the Aeneas `lake env` with the build's oleans on LEAN_PATH.
@@ -104,6 +104,33 @@ BUILDS = {
                                 "const $s36_value = 10; globalThis.bad = 1;"),
         },
     },
+    "scanner": {
+        "namespace": "ScannerArtifact",
+        "modules": [("scanner.mjs", "scanner.mjs"), ("./scalar-add.mjs", "scalar-add.mjs")],
+        "changes": {
+            "loop-bound": ("scanner.mjs", "offset < chunk.length", "offset <= chunk.length"),
+            "loop-label": ("scanner.mjs", "$loop0: while", "$loop1: while"),
+            "index": ("scanner.mjs", "byte = chunk[offset];", "byte = chunk[phase];"),
+            "increment": ("scanner.mjs", "offset += 1;", "offset += 2;"),
+            "start": ("scanner.mjs", "offset = 0;", "offset = 1;"),
+            "case-label": ("scanner.mjs", "case 35:", "case 36:"),
+            "newline-continue": ("scanner.mjs", "phase = 0;\n        continue $loop0;", "phase = 0;"),
+            "fall-through": ("scanner.mjs", "continue $loop0;\n        }\n        break;", "continue $loop0;\n        }"),
+            "loose-equality": ("scanner.mjs", "phase === 1", "phase == 1"),
+            "unchecked-add": ("scanner.mjs", "($add(headings, 1))", "(headings + 1)"),
+            "phase-reset": ("scanner.mjs", "phase = 2;", "phase = 1;"),
+            "byte-guard": ("scanner.mjs", "value.length > 0xffffffff", "value.length > 0xfffffffe"),
+            "guard-missing": ("scanner.mjs", "  $u32(headings);\n", ""),
+            "import": ("scanner.mjs", 'from "./scalar-add.mjs"', 'from "./scalar.mjs"'),
+            "export": ("scanner.mjs", "as scan }", "as scanner }"),
+            "return-record": ("scanner.mjs", "headings: headings", "headings: phase"),
+            "return-newline": ("scanner.mjs", "return {", "return\n{"),
+            "literal-leading-zero": ("scanner.mjs", "case 10:", "case 010:"),
+            "undeclared-local": ("scanner.mjs", "let v0, offset, byte;", "let v0, offset;"),
+            "extra-statement": ("scanner.mjs", "phase = 2;", "phase = 2; headings = 0;"),
+            "helper-bound": ("scalar-add.mjs", "value > 4294967295", "value > 10"),
+        },
+    },
 }
 # Exporting `update` as `update_mut` (or the reverse) is not a mutation: both
 # exports implement the same Aeneas tree, so the executor rightly accepts it.
@@ -170,8 +197,10 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
-        # Larger modules cause higher peak memory during kernel evaluation.
-        with ThreadPoolExecutor(max_workers=1 if build == "shared-llbc" else 3) as pool:
+        # Larger modules cause higher peak memory during kernel evaluation, and
+        # each scanner check loads the Aeneas model and Mathlib.
+        serial = build in ("shared-llbc", "scanner")
+        with ThreadPoolExecutor(max_workers=1 if serial else 3) as pool:
             outcomes = dict(zip(mutations, pool.map(lambda item: check(folder, *item), mutations.items())))
     if build == "shared-llbc":
         parser_cases = {"hole", "effectful-void", "reserved-key", "trailing", "duplicate"}
@@ -182,7 +211,7 @@ def main():
     parsed = sum(1 for how in outcomes.values() if how == "parser")
     stale = sum(1 for how in outcomes.values() if how == "bytes")
     extra = f", {stale} by the exact-bytes theorem" if stale else ""
-    print(f"{build} counter: {len(mutations)} mutations rejected ({parsed} by the parser, "
+    print(f"{build}: {len(mutations)} mutations rejected ({parsed} by the parser, "
           f"{len(mutations) - parsed - stale} by the kernel-checked symbolic executor{extra}).", flush=True)
 
 

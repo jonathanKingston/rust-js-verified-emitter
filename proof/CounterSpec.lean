@@ -24,9 +24,9 @@ def tree : Tree := (toTree AeneasScalarArtifact.program).getD Tree.panic
 theorem translates : toTree AeneasScalarArtifact.program = some tree :=
   eq_some_getD (by decide +kernel)
 
-theorem tree_spec (count : U32) (increment : Bool) :
+theorem tree_spec0 (count : U32) (increment : Bool) :
     CounterModel.update_count count increment ⦃ n =>
-      evalT [.num count.val, .bool increment] [] tree = .ok (.num n.val) ⦄ := by
+      evalT ⟨[.num count.val, .bool increment], [], 0⟩ [] tree = .ok (.num n.val) ⦄ := by
   have ht : tree = .branch (.atom (.param 1)) (.branch (.less (.param 0) (.lit 10)) (.arith .add (.param 0) (.lit 1)) (.ret (.param 0))) (.branch (.greater (.param 0) (.lit 0)) (.arith .sub (.param 0) (.lit 1)) (.ret (.param 0))) := by
     simp [tree, toTree, toExpr, toCond, AeneasScalarArtifact.program]
   rw [ht]
@@ -66,8 +66,14 @@ theorem tree_spec (count : U32) (increment : Bool) :
       rw [WP.spec_ok]
       simp [evalT, evalE, Cond.expr, compareNum, u32Max, hge]
 
+theorem tree_spec (count : U32) (increment : Bool) :
+    CounterModel.update_count count increment ⦃ n =>
+      ∃ fuel, evalT ⟨[.num count.val, .bool increment], [], fuel⟩ [] tree = .ok (.num n.val) ⦄ :=
+  WP.spec_mono (tree_spec0 count increment) (fun _ hn => ⟨0, hn⟩)
+
 theorem typed (count : U32) (increment : Bool) :
-    allOk (pad 2 (allocateAll [] [.num count.val, .bool increment]).1) [.u32, .bool] = true := by
+    allOk (allocateAll [] [.num count.val, .bool increment]).2
+      (pad 2 (allocateAll [] [.num count.val, .bool increment]).1) [.u32, .bool] = true := by
   have hc : count.val ≤ 4294967295 := by scalar_tac
   simp [allocateAll, allocate, pad, allOk, okTy, u32Max]
   omega
@@ -80,7 +86,7 @@ theorem update_implements {prog : Program} {path : String} (hc : Computes prog p
     (count : U32) (increment : Bool) :
     Implements (CounterModel.update_count count increment)
       (fun fuel => callExport fuel prog path "update" [.num count.val, .bool increment]) :=
-  implements_of_spec hc _ (typed count increment) (tree_spec count increment)
+  implements_of_spec hc _ (typed count increment) (by simpa [allocateAll, allocate] using tree_spec count increment)
 
 theorem update_mut_implements {prog : Program} {path : String} (hc : Computes prog path "update_mut")
     (count : U32) (increment : Bool) :
@@ -89,11 +95,11 @@ theorem update_mut_implements {prog : Program} {path : String} (hc : Computes pr
   have : CounterModel.update_mut count increment = CounterModel.update_count count increment := by
     simp [CounterModel.update_mut, CounterModel.Counter.update]
   rw [this]
-  exact implements_of_spec hc _ (typed count increment) (tree_spec count increment)
+  exact implements_of_spec hc _ (typed count increment) (by simpa [allocateAll, allocate] using tree_spec count increment)
 
 /-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/
 theorem rejects {prog : Program} {path fname : String} (hc : Computes prog path fname) (inputs : List Input)
-    (bad : allOk (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
+    (bad : allOk (allocateAll [] inputs).2 (pad 2 (allocateAll [] inputs).1) [.u32, .bool] = false) :
     ∃ fuel, callExport fuel prog path fname inputs = .error .thrown :=
   rejects_of hc inputs bad
 

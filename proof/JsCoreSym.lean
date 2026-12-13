@@ -15,7 +15,14 @@ understands. It follows what the emitters print:
   inlined (the checked `u32` helpers and the entry guards are recognised by
   shape instead);
 * object and dense array literals, field reads and field writes, tracked in
-  a symbolic heap. Dense arrays have fixed own slots indexed by literal keys.
+  a symbolic heap. Dense arrays have fixed own slots indexed by literal keys;
+* `Uint8Array` arguments: their `length` and in-range byte reads;
+* `+=` on `u32` locals whose result stays in range;
+* `switch` on a `u32` with numeric cases, `default` and fall-through;
+* labelled or unlabelled `while` loops with `break` and `continue`. A loop is
+  summarised once: every mutable scalar local becomes part of the loop state,
+  locals not yet assigned may hold anything, and the body must leave every
+  other local and the heap as it found them.
 
 `symExport_sound` (in `JsCoreSymSound.lean`) proves once, for every program,
 that calling the export behaves exactly as the computed tree. A certificate
@@ -67,6 +74,9 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ v3 = v ∧ isThrow t = true then some .u32 else none
   | [v], [.branch (.bin .strictNe (.typeOf (.var v1)) (.lit (.str "boolean"))) t none] =>
     if v1 = v ∧ isThrow t = true then some .bool else none
+  | [v], [.branch (.or (.not (.isBytes (.var v1)))
+      (.bin .gt (.field (.var v2) "length") (.lit (.num 4294967295)))) t none] =>
+    if v1 = v ∧ v2 = v ∧ isThrow t = true then some .bytes else none
   | _, _ => none
 
 /-! ## Symbolic state -/
@@ -76,6 +86,11 @@ inductive SVal where
   | undef
   /-- An object created by the code itself: index into the symbolic heap. -/
   | ref (address : Nat)
+  /-- The byte array passed as argument `param`. -/
+  | bytes (param : Nat)
+  /-- A local whose value is not tracked (one not yet assigned on entry to a
+  loop). Reading it is refused. -/
+  | havoc
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -89,7 +104,7 @@ abbrev SRecord := List (Name × SVal)
 structure SObject where
   kind : ObjectKind
   fields : SRecord
-  deriving Repr
+  deriving DecidableEq, Repr
 
 /-- The objects allocated since the call began, in order. -/
 abbrev SHeap := List SObject
@@ -105,6 +120,8 @@ structure St where
 inductive Out where
   | next (st : St)
   | ret (value : SVal) (heap : SHeap) (n : Nat)
+  | brk (label : Option Name) (st : St)
+  | cont (label : Option Name) (st : St)
   deriving Repr
 
 /-- Symbolic results: a tree of branches and checked operations whose
@@ -114,6 +131,10 @@ inductive STree (α : Type) where
   | panic
   | branch (c : SExpr) (yes no : STree α)
   | bind (op : Op) (a b : SExpr) (body : STree α)
+  /-- Bind a value that may be undefined (then the tree is stuck). -/
+  | let_ (e : SExpr) (body : STree α)
+  /-- A summarised loop, then the rest. -/
+  | loop (init : List SExpr) (body : Tree) (after : STree α)
   deriving Repr
 
 def STree.graft {α β : Type} : STree α → (α → Option (STree β)) → Option (STree β)
@@ -121,6 +142,8 @@ def STree.graft {α β : Type} : STree α → (α → Option (STree β)) → Opt
   | .panic, _ => some .panic
   | .branch c y n, k => do return .branch c (← y.graft k) (← n.graft k)
   | .bind op a b t, k => do return .bind op a b (← t.graft k)
+  | .let_ e t, k => do return .let_ e (← t.graft k)
+  | .loop i b a, k => do return .loop i b (← a.graft k)
 
 def lookupS (env : SEnv) (x : Name) : Option SVal := (env.find? (·.name == x)).map (·.value)
 
@@ -139,7 +162,9 @@ def setFieldS : SRecord → Name → SVal → SRecord
 /-! ## Expressions without effects -/
 
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
-  | .var x => lookupS env x
+  | .var x => match lookupS env x with
+    | some .havoc => none
+    | v => v
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
@@ -147,6 +172,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
       | none => none
+    | some (.bytes i) => if k = "length" then some (.scalar (.byteLen i) .u32) else none
     | _ => none
   | .not a => match pureE env sh a with
     | some (.scalar s .bool) => some (.scalar (.not s) .bool)
@@ -182,6 +208,99 @@ abbrev VOut := SVal × SHeap × Nat
 def endCall : Out → Option (STree VOut)
   | .next st => some (.leaf (.undef, st.heap, st.n))
   | .ret v sh n => some (.leaf (v, sh, n))
+  | _ => none
+
+/-- Leave a block or `switch` whose scope began with `n` locals. -/
+def closeScope (n : Nat) : Out → Out
+  | .next st => .next { st with env := st.env.take n }
+  | .brk l st => .brk l { st with env := st.env.take n }
+  | .cont l st => .cont l { st with env := st.env.take n }
+  | o => o
+
+/-- What a `switch` hands on: an unlabelled `break` ends it. -/
+def endSwitch : Out → Out
+  | .brk none st => .next st
+  | o => o
+
+/-- The `case` tests of a `switch` on the `u32` value `s`, in order. `run j`
+runs the statements from clause `j` on; `dflt` runs when no case matches. -/
+def switchChain (run : Nat → Option (STree Out)) (s : SExpr) (dflt : Option (STree Out)) :
+    Nat → List (Option Lit × List Stmt) → Option (STree Out)
+  | _, [] => dflt
+  | j, (some (.num n), _) :: rest =>
+    if 0 ≤ n ∧ n ≤ u32Max then do
+      return .branch (.equal s (.lit n.toNat)) (← run j) (← switchChain run s dflt (j + 1) rest)
+    else none
+  | j, (none, _) :: rest => switchChain run s dflt (j + 1) rest
+  | _, (some (.str _), _) :: _ => none
+
+/-! ## Loops -/
+
+/-- The state at the head of a loop: each mutable scalar local becomes a
+fresh tree local (numbered from `n`), and each mutable local still
+`undefined` may hold anything. Returns the new locals and the initial state. -/
+def generalizeEnv : Nat → SEnv → SEnv × List SExpr
+  | _, [] => ([], [])
+  | n, b :: rest =>
+    if b.constant then
+      let r := generalizeEnv n rest
+      (b :: r.1, r.2)
+    else match b.value with
+      | .scalar s t =>
+        let r := generalizeEnv (n + 1) rest
+        ({ b with value := .scalar (.local n) t } :: r.1, s :: r.2)
+      | .undef =>
+        let r := generalizeEnv n rest
+        ({ b with value := .havoc } :: r.1, r.2)
+      | _ =>
+        let r := generalizeEnv n rest
+        (b :: r.1, r.2)
+
+/-- A slot of the loop state: mutable and scalar at the loop head. -/
+def isState (b : Slot) : Bool :=
+  !b.constant && match b.value with
+    | .scalar _ _ => true
+    | _ => false
+
+/-- The new loop state at the end of an iteration: the head `env` and the
+locals `env'` there must agree except in state slots (same type) and
+untracked ones. -/
+def loopVals : SEnv → SEnv → Option (List SExpr)
+  | [], [] => some []
+  | a :: as, b :: bs =>
+    if a.name = b.name ∧ a.constant = b.constant then
+      if isState a then match a.value, b.value with
+        | .scalar _ t, .scalar s t' => if t = t' then (s :: ·) <$> loopVals as bs else none
+        | _, _ => none
+      else if a.value = .havoc then loopVals as bs
+      else if a.value = b.value then loopVals as bs
+      else none
+    else none
+  | _, _ => none
+
+def loopVars (n m : Nat) : List SExpr := (List.range m).map fun i => .local (n + i)
+
+/-- How an iteration of the loop labelled `label`, with head state `head`,
+ends. -/
+def loopLeaf (label : Option Name) (head : St) : Out → Option Tree
+  | .next st => if st.heap = head.heap then .next <$> loopVals head.env st.env else none
+  | .cont l st =>
+    if (l = none ∨ l = label) ∧ st.heap = head.heap then .next <$> loopVals head.env st.env else none
+  | .brk l st =>
+    if (l = none ∨ l = label) ∧ st.heap = head.heap then .exit <$> loopVals head.env st.env else none
+  | .ret _ _ _ => none
+
+/-- Turn a symbolic tree into a `Tree`, ending each path as `leaf` says. -/
+def finishWith (leaf : Out → Option Tree) : STree Out → Option Tree
+  | .leaf o => leaf o
+  | .panic => some .panic
+  | .branch c y n => do return .branch (.atom c) (← finishWith leaf y) (← finishWith leaf n)
+  | .bind op a b t => do return .bind op a b (← finishWith leaf t)
+  | .let_ e t => do return .let_ e (← finishWith leaf t)
+  | .loop i b a => do return .loop i b (← finishWith leaf a)
+
+def finishLoop (label : Option Name) (head : St) : STree Out → Option Tree :=
+  finishWith (loopLeaf label head)
 
 /-! ## Statements -/
 
@@ -214,6 +333,10 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
     | .object kind fields => do
       let r ← pureFields st.env st.heap fields
       return .leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n)
+    | .index o i => do
+      let .bytes j ← pureE st.env st.heap o | none
+      let .scalar s .u32 ← pureE st.env st.heap i | none
+      return .let_ (.byteAt j s) (.leaf (.scalar (.local st.n) .u32, st.heap, st.n + 1))
     | e => do return .leaf (← pureE st.env st.heap e, st.heap, st.n)
 
 def symDecl : Nat → Program → String → Bool → St → List (Name × Option Expr) → Option (STree Out)
@@ -236,6 +359,11 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       let _ ← lookupS st.env x
       let t ← symRhs k p path st e
       t.graft fun (v, sh, n) => do return .leaf (.next ⟨← storeS st.env x v, sh, n⟩)
+    | .assign (.var x) .add e => do
+      let .scalar a .u32 ← lookupS st.env x | none
+      let .scalar b .u32 ← pureE st.env st.heap e | none
+      let env ← storeS st.env x (.scalar (.local st.n) .u32)
+      return .let_ (.plus a b) (.leaf (.next ⟨env, st.heap, st.n + 1⟩))
     | .assign (.field o key) .set e => do
       let .ref a ← pureE st.env st.heap o | none
       let r ← st.heap[a]?
@@ -249,9 +377,7 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       t.graft fun (_, sh, n) => some (.leaf (.next ⟨st.env, sh, n⟩))
     | .block body => do
       let t ← symList k p path st body
-      t.graft fun o => match o with
-        | .next st' => some (.leaf (.next { st' with env := st'.env.take st.env.length }))
-        | o => some (.leaf o)
+      t.graft fun o => some (.leaf (closeScope st.env.length o))
     | .branch c yes no => do
       let .scalar s .bool ← pureE st.env st.heap c | none
       let y ← symStmt k p path st yes
@@ -264,6 +390,23 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       let t ← symRhs k p path st e
       t.graft fun (v, sh, n) => some (.leaf (.ret v sh n))
     | .throw e => if isThrow (.throw e) = true then some .panic else none
+    | .brk l => some (.leaf (.brk l st))
+    | .cont l => some (.leaf (.cont l st))
+    | .switch subject clauses => do
+      let .scalar s .u32 ← pureE st.env st.heap subject | none
+      let run := fun j => symList k p path st ((clauses.drop j).flatMap (·.2))
+      let dflt := match clauses.findIdx? (·.1.isNone) with
+        | some j => run j
+        | none => some (.leaf (.next st))
+      let t ← switchChain run s dflt 0 clauses
+      t.graft fun o => some (.leaf (endSwitch (closeScope st.env.length o)))
+    | .loop label c body => do
+      let g := generalizeEnv st.n st.env
+      let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
+      let .scalar cs .bool ← pureE head.env head.heap c | none
+      let b ← symStmt k p path head body
+      let bt ← finishLoop label head b
+      return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.next head))
     | _ => none
 
 def symList : Nat → Program → String → St → List Stmt → Option (STree Out)
@@ -288,16 +431,24 @@ def checkGuards (p : Program) (path : String) : List Name → List Ty → List S
   | _, _, _ => none
 
 def initialSlots : Nat → List Name → List Ty → SEnv
+  | i, q :: qs, .bytes :: ts => ⟨q, false, .bytes i⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
-/-- The scalar tree of a finished body: every path returns a scalar. -/
-def finishTree : STree Out → Option Tree
-  | .leaf (.ret (.scalar s _) _ _) => some (.ret s)
-  | .leaf _ => none
-  | .panic => some .panic
-  | .branch c y n => do return .branch (.atom c) (← finishTree y) (← finishTree n)
-  | .bind op a b t => do return .bind op a b (← finishTree t)
+def scalarFields : SRecord → Option (List (Name × SExpr))
+  | [] => some []
+  | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
+  | _ => none
+
+/-- A finished body returns a scalar or a fresh record of scalars. -/
+def finishLeaf : Out → Option Tree
+  | .ret (.scalar s _) _ _ => some (.ret s)
+  | .ret (.ref a) sh _ => match sh[a]? with
+    | some ⟨.record, fs⟩ => .record <$> scalarFields fs
+    | _ => none
+  | _ => none
+
+def finishTree : STree Out → Option Tree := finishWith finishLeaf
 
 /-- The tree computed by the function `path` exports as `exported`, whose
 parameters are guarded to `tys`. -/
@@ -321,6 +472,8 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .equal a b => .equal a.canon b.canon
   | .different a b => .different a.canon b.canon
   | .not a => .not a.canon
+  | .plus a b => .plus a.canon b.canon
+  | .byteAt i a => .byteAt i a.canon
   | e => e
 
 /-- Comparisons face one way, conditions are plain expressions, and a checked
@@ -335,6 +488,8 @@ def _root_.JsCore.Scalar.Tree.canonAt : Nat → Tree → Tree
     | .ret (.local i) => if i = n then .arith op a.canon b.canon else .bind op a.canon b.canon (.ret (.local i))
     | body => .bind op a.canon b.canon (canonAt (n + 1) body)
   | _, .panic => .panic
+  | n, .let_ e body => .let_ e.canon (canonAt (n + 1) body)
+  | _, t => t
 
 def _root_.JsCore.Scalar.Tree.canon (t : Tree) : Tree := t.canonAt 0
 
