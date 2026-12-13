@@ -523,11 +523,34 @@ fn compile(
     if live_options && !unit.records().is_empty() {
         return Err("scalar Option boundary refuses aggregate layouts".into());
     }
+    // An owned return may contain a fresh standard scalar Option.
+    // Keep ordinary input, live Option and hosted profiles unchanged.
+    // Authenticate the raw Copy evidence for every selected source body.
+    let optional_field = |ty| {
+        matches!(
+            ty,
+            Type::Option(core_ir::OptionPayload::UInt(UInt::U32) | core_ir::OptionPayload::Bool)
+        )
+    };
+    let fields = standalone
+        && owned_boundary
+        && unit
+            .records()
+            .iter()
+            .flat_map(|r| &r.fields)
+            .any(|f| optional_field(f.ty));
+    if fields {
+        if unit.functions().len() != unit.exports().len() {
+            return Err("optional fields require closed public roots".into());
+        }
+        compilation::record_options::check(&source, manifest.as_bytes())?;
+    }
     if unit.records().iter().flat_map(|r| &r.fields).any(|f| {
         f.name == "__proto__"
             || !identifier(&f.name)
             || !(scalar(f.ty)
                 || owned_result(f.ty)
+                || (fields && optional_field(f.ty))
                 || (bindings.owned_collections && matches!(f.ty, Type::Record(_))))
     }) {
         return Err("unsupported shared record layout".into());

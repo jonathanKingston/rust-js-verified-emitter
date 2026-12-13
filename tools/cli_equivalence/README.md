@@ -879,6 +879,18 @@ current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
 
+### Records with scalar Option fields
+
+Only the standalone and reviewed unhosted owned profiles may return
+a record with u32 or Boolean Option fields from closed roots. The [CLI
+gate](../../emitter/src/shared_cli.rs) rechecks raw Copy witnesses, then
+uses the existing record and Option converters. No new input codec or
+host import is authorized. [Two target widths](option_fields.mjs) check
+fresh records and wrappers, null, false and zero, invalid arguments,
+strict declarations and malformed LLBC refusals. The [model](../../proof/OptionalRecordBoundary.lean)
+assumes a fresh allocation counter and checks preservation and freshness
+in that model.
+
 ### Conditional String transfer
 
 The [text input adapter](../../emitter/src/compilation/string_arguments/optional.rs)

@@ -261,6 +261,14 @@ for width in host wasm32; do
         | tee "$work/optional-text/$width-core.log"
     grep -Fx "test $text_case ... ok" "$work/optional-text/$width-core.log"
 done
+node tools/cli_equivalence/option_fields.mjs "$bundle" "$work" "$work/build" "$work/option-fields"
+text_case=compilation::record_options::field_tests::optional_outputs
+for width in host wasm32; do
+    LLBC_OPTION_FIELDS="$work/option-fields/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/option-fields/$width-core.log"
+    grep -Fx "test $text_case ... ok" "$work/option-fields/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"
