@@ -62,3 +62,55 @@ export function checkLiveProducts(legacy, candidate) {
   }
   return {histories, cuts, invalid};
 }
+
+// Rust i32 needs four guard reads and a separate live observation. The
+// guard for a companion field still runs before the selected field is read.
+export function checkSignedProducts(legacy, candidate) {
+  const ensure = (ok, message) => { if (!ok) throw Error(message); };
+  for (const [name, first, last] of [['read', 'x', 'y'], ['second', 'first', 'second']]) {
+    const signed = name === 'read' ? first : last;
+    const path = ['own:' + first, ...Array(4).fill(first), 'own:' + last,
+      ...Array(name === 'read' ? 1 : 4).fill(last), signed];
+    for (const api of [legacy, candidate]) {
+      for (let i = 0; i <= path.length; i++) {
+        let involved = 0;
+        const seen = [], failure = {};
+        function note(key) {
+          seen.push(key);
+          if (i === seen.length) throw failure;
+        }
+        const row = new Proxy({[first]: 1, [last]: true}, {
+          getOwnPropertyDescriptor(t, key) {
+            note('own:' + key);
+            return Reflect.getOwnPropertyDescriptor(t, key);
+          },
+          get(t, key, receiver) {
+            ensure(receiver === row, 'receiver changed');
+            note(key);
+            if (key !== signed) return name === 'read' ? true : 42;
+            return ++involved === 5 ? -2147483648 : 2147483647;
+          }
+        });
+        let stopped = false;
+        try { ensure(api[name](row) === -2147483648, 'stale signed projection'); }
+        catch (err) { if (err !== failure) throw err; stopped = true; }
+        ensure(stopped === (i > 0), 'incorrect signed throw');
+        ensure(JSON.stringify(seen) === JSON.stringify(i ? path.slice(0, i) : path), 'signed property order');
+      }
+      for (const x of [-2147483649, 2147483648, -0, 1.5, Infinity, NaN, true, 1n]) {
+        let error;
+        const row = name === 'read' ? {x, y:true} : {first:0, second:x};
+        try { api[name](row); } catch (e) { error = e; }
+        ensure(error instanceof TypeError && error.message === 'Invalid Rust value', 'invalid signed value');
+      }
+    }
+  }
+  const late = () => {
+    let i = 0;
+    return {get x() { return ++i === 5 ? -0 : 1; }, y:true};
+  };
+  ensure(Object.is(legacy.read(late()), -0), 'changed signed late control');
+  let failure;
+  try { candidate.read(late()); } catch (e) { failure = e; }
+  ensure(failure instanceof TypeError && failure.message === 'Invalid Rust value', 'late negative zero');
+}

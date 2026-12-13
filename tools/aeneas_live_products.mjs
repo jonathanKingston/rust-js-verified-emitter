@@ -9,7 +9,7 @@ import {requireKernelFalseClaim} from './lean_rejection.mjs';
 import {mutateCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
 import {absent, artifacts, load, matchPair, moduleAt, pair, read, refusal, root, run, save, success} from './cli_parity/checks.mjs';
-import {checkLiveProducts} from './aeneas_live_product_checks.mjs';
+import {checkLiveProducts, checkSignedProducts} from './aeneas_live_product_checks.mjs';
 
 const [bundle, bin, dir] = process.argv.slice(2);
 mkdirSync(dir);
@@ -28,8 +28,29 @@ success(execute(join(bundle, 'charon'), ['rustc', '--preset=aeneas', '--sysroot=
 success(execute(join(bundle, 'aeneas'), ['-backend', 'lean', llbc, '-dest', dir, '-namespace', 'ProductSource'], rust), 'product Aeneas');
 const lean = args => execute('lean', ['-DwarningAsError=true', ...args], env);
 success(lean(['--root=' + dir, '-o', file('Live.olean'), file('Live.lean')]), 'product Lean');
-success(lean(['--run', 'proof/RunAeneasScalar.lean', 'Live', roots.join(','), doc, cert,
-  'unit.json', '--closed-calls']), 'product exporter');
+const selected = ['read', 'second'];
+const signedRoots = selected.map(name => 'ProductSource.' + name);
+const signedDoc = file('signed.json'), signedCert = file('Signed.lean');
+const denied = [
+  ['read', [], 'unsupported or erased nominal functional type: Aeneas.Std.I32'],
+  ['write', ['--signed-fields'], 'expected a direct signed field on a flat record'],
+  ['cast', ['--signed-fields'], 'expected a direct signed field on a flat record'],
+  ['sum', ['--signed-fields'], 'checked arithmetic is currently limited to u32'],
+];
+const requests = [
+  ['Live', roots.join(','), doc, cert, 'unit.json', '--closed-calls'],
+  ['Live', signedRoots.join(','), signedDoc, signedCert, 'signed.json', '--closed-calls', '--signed-fields'],
+  ...denied.map(([name, flags]) => ['Live', 'ProductSource.' + name, file(name + '.json'),
+    file(name + '.lean'), name + '.json', '--closed-calls', ...flags])
+];
+const outcomes = file('outcomes.json');
+// Only the source-module load is shared. Each accepted artifact still passes
+// a separate kernel check. Process failure never supplies a negative result.
+success(lean(['--run', 'proof/RunAeneasScalar.lean', '--batch', 'Live', save(file('requests.json'), requests),
+  outcomes]), 'product exporter');
+assert.deepEqual(load(outcomes), [{exit_code:0,error:''}, {exit_code:0,error:''},
+  ...denied.map(([, , error]) => ({exit_code:1, error}))]);
+for (const request of requests.slice(2)) absent(request.slice(2, 4));
 const proof = path => lean(['-j1', '-M4096', '-DElab.async=false', path]);
 const original = read(cert), text = read(doc);
 assert.deepEqual(load(doc).functions.map(f => f.name), roots);
@@ -80,7 +101,9 @@ const aeneas = await moduleAt(result), reference = await moduleAt(legacy);
 assert.deepEqual(Object.keys(aeneas), names);
 const native = file('native');
 success(execute('rustc', [...opts, '--cfg', 'native_oracle', source, '-o', native], rust), 'product native');
-const rows = success(run(native, []), 'product native rows').trim().split('\n');
+const all = success(run(native, []), 'product native rows').trim().split('\n');
+const signedRows = all.slice(0,14), rows = all.slice(14);
+assert.equal(signedRows.length, 14);
 assert.equal(rows.length, 16);
 for (const row of rows) {
   const [name, a, b, out] = row.split(' ');
@@ -89,8 +112,53 @@ for (const row of rows) {
 }
 const observations = checkLiveProducts(reference, aeneas);
 assert.deepEqual(observations, {histories: 4, cuts: 26, invalid: 14});
+
+// Same-type field substitution exercises the source claim, independently
+// of the document proof, using a second signed receiver layout.
+const signedProof = read(signedCert), signedText = read(signedDoc);
+assert.deepEqual(load(signedDoc).functions.map(f => f.name), signedRoots);
+requireClosedCompletion(proof(signedCert), signedProof, 'signed projections', signedRoots.length);
+const fromField = '["field",1,1,["param",0]]', toField = '["field",1,0,["param",0]]';
+const swapped = mutateCertificate(signedProof, '(.field 1 1 (.param 0))',
+  '(.field 1 0 (.param 0))', fromField, toField);
+save(join(wrong, 'signed.json'), replaceUnique(signedText, fromField, toField, 'signed field'));
+const coherent = withoutSourceProofs(swapped);
+requireClosedCompletion(proof(save(join(wrong, 'SignedBytes.lean'), coherent)), coherent,
+  'signed coherent forgery', signedRoots.length, 'callee-only');
+requireKernelFalseClaim(proof(save(join(wrong, 'SignedSource.lean'), swapped)), 'wrong signed index');
+requireKernelFalseClaim(proof(save(join(wrong, 'SignedOriginal.lean'), signedProof)), 'wrong signed bytes');
+const signedSpec = save(file('signed-selection.json'), {...spec, roots:signedRoots,
+  exports:selected.map((name, i) => ({name, function:i}))});
+const signed = file('signed.mjs'), oldSigned = file('old-signed.mjs');
+const signedBindings = save(file('signed-bindings.json'), {owned_collections:true, export_only:selected});
+success(run(join(bin, 'llbc-emit-js'), [llbc, oldSigned, signedBindings]), 'signed reference');
+for (const js of [signed, file('signed-repeat.mjs')]) {
+  absent(pair(js));
+  success(emit(signedDoc, signedSpec, js, live), 'signed products');
+}
+matchPair(signed, file('signed-repeat.mjs'));
+const before = await moduleAt(oldSigned), after = await moduleAt(signed);
+assert.deepEqual(Object.keys(after), selected);
+checkSignedProducts(before, after);
+for (const row of signedRows) {
+  const [name, x, y, out] = row.split(' ');
+  const arg = name === 'read' ? {x:Number(x), y:JSON.parse(y)} : {first:Number(x), second:Number(y)};
+  for (const api of [before, after]) assert.equal(api[name](Object.freeze(arg)), Number(out));
+}
+reject('ordinary-signed', signedDoc, signedSpec, [], 'Aeneas scalar JSON: data did not match any variant of untagged enum Scalar at line 1 column 87');
+const changed = load(signedDoc);
+changed.functions[0].body = ['branch', ['field', 0, 1, ['param', 0]], changed.functions[0].body, changed.functions[0].body];
+reject('signed-branch', save(file('branch.json'), changed), signedSpec, live, unsupported);
+save(file('signed-report.json'), {rows:signedRows.length, legacy:artifacts(oldSigned), live:artifacts(signed)});
 const types = save(file('check.mts'), `import * as before from './legacy.mjs';
 import * as after from './live.mjs';
+import * as oldSigned from './old-signed.mjs';
+import * as signed from './signed.mjs';
+const sameSigned: typeof oldSigned = signed;
+const reverseSigned: typeof signed = oldSigned;
+const x: number = sameSigned.read({x:-1,y:false});
+// @ts-expect-error Signed fields require numbers.
+reverseSigned.second({first:true,second:1});
 const same: typeof before = after;
 const reverse: typeof after = before;
 const flag: boolean = same.both({a: true, b: false});
@@ -103,4 +171,5 @@ after.value({enabled: true, count: false});
 success(run('node', [join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
   '--module', 'NodeNext', types]), 'functional product types');
 save(file('report.json'), {rows: rows.length, ...observations, legacy: artifacts(legacy), live: artifacts(result)});
+console.log('Signed projection proofs, refusals, 14 native executions and live signed bounds passed.');
 console.log('Aeneas live products passed both source/callee and document proofs, two forgeries, 16 native results, 4 getter histories, 26 throws, 14 guard cases and repeat JS/declarations.');

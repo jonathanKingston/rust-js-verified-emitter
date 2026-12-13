@@ -120,6 +120,13 @@ comparisons for the original workload. This inventory reports no timings.
 
 `scalar-unit-emit aeneas INPUT SELECTION OUTPUT.mjs --live-products` admits a
 flat record of booleans and u32s as the sole argument to each selected root.
+For a record containing i32 fields the whole body must directly return
+one signed field. Its separate Lean export requires the exact suffix
+`--closed-calls --signed-fields`. The signed value has its own typed Lean
+constructor. The ordinary Rust document decoder cannot deserialize signed
+fields. The live product decoder can supply them to the same Core/Oxc path.
+No signed arithmetic, cast, computed signed expression or writeback is
+admitted by the field mode.
 Only direct field tests and scalar leaves are admitted. Each arm receives the
 same receiver. Every function must be exported. The ordinary scalar command
 still refuses public record inputs. No Charon companion body is used during

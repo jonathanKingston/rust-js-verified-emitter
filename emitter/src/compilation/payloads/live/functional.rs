@@ -6,7 +6,21 @@ use super::*;
 const REFUSE: &str = "expected a read-only functional record decision tree";
 
 pub fn compile_live_aeneas(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
-    let original = crate::compilation::compile("aeneas", input, manifest)?;
+    let manifest = checked_manifest(manifest)?;
+    if manifest.source_artifacts.is_some()
+        || !matches!(manifest.boundary, crate::compilation::BoundarySpec::Scalars)
+    {
+        return Err(REFUSE.into());
+    }
+    let program = crate::aeneas_core::products::lower(input, &manifest.roots)?;
+    // Only fixed-width scalar leaves and direct fields reach specialization.
+    let original = crate::compilation::close_program(
+        program,
+        c::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )?;
     let records = original.records();
     if original.boundary() != c::Boundary::CheckedRustScalars
         || !original.host_capabilities().is_empty()
@@ -17,7 +31,7 @@ pub fn compile_live_aeneas(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
                 || layout
                     .fields
                     .iter()
-                    .any(|field| !matches!(field.ty, Type::Bool | WORD))
+                    .any(|field| !matches!(field.ty, Type::Bool | WORD | Type::I32))
         })
     {
         return Err(REFUSE.into());
@@ -38,11 +52,11 @@ pub fn compile_live_aeneas(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
         let kernel = plan.register(public)?;
         if plan.roots.insert(public.0, kernel).is_none() {
             let mut body = functions[public.0].clone();
-            specialize(&mut body, &mut plan)?;
+            specialize(&mut body, &mut plan, records)?;
             functions.push(body);
         }
     }
-    // No private calls, implicit extra roots, or hidden record producers.
+    // Each selected functional definition must have a public entry.
     if plan.roots.is_empty() || plan.roots.len() != plan.offset {
         return Err(REFUSE.into());
     }
@@ -71,11 +85,19 @@ pub fn compile_live_aeneas(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
 // Each arm receives exactly its parent's receiver. Preserve the original
 // blocks, result IDs, edges and field indices. No computed receiver, join,
 // mutation, host import, or returned identity is permitted.
-fn specialize(body: &mut c::Function, plan: &mut Plan) -> Result<()> {
+fn specialize(body: &mut c::Function, plan: &mut Plan, records: &[c::RecordLayout]) -> Result<()> {
     let [Type::Record(parent)] = *body.parameters.as_slice() else {
         return Err(REFUSE.into());
     };
-    if !matches!(body.result, Type::Bool | WORD) {
+    let signed = records[parent.0]
+        .fields
+        .iter()
+        .any(|field| field.ty == Type::I32);
+    if signed {
+        if body.result != Type::I32 || body.blocks.len() != 1 {
+            return Err(REFUSE.into());
+        }
+    } else if !matches!(body.result, Type::Bool | WORD) {
         return Err(REFUSE.into());
     }
     body.parameters[0] = Type::WireRecord(parent);

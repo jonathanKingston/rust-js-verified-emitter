@@ -363,3 +363,50 @@ fn live_functional_branches_use_the_guarded_receiver() {
         Ok(c::Value::Bool(true))
     );
 }
+
+#[test]
+fn signed_fields_require_the_matching_layout_and_a_live_projection() {
+    use tests::{Answer::*, run};
+    let doc = json!({
+        "version":1,
+        "records":[{"name":"Probe.Point","fields":[
+            {"name":"x","ty":"i32"},{"name":"y","ty":"i32"}]}],
+        "functions":[{"name":"Probe.get","parameters":[{"record":0}],"result":"i32",
+          "body":["ret",["field",0,1,["param",0]]]}]
+    });
+    let manifest = json!({"roots":["Probe.get"],"exports":[{"name":"get","function":0}],
+                         "boundary":"checked_rust_scalars"})
+    .to_string();
+    let view = |doc: &Value| compile_live_aeneas(doc.to_string().as_bytes(), manifest.as_bytes());
+    assert!(
+        crate::compilation::compile("aeneas", doc.to_string().as_bytes(), manifest.as_bytes())
+            .is_err()
+    );
+    let live = view(&doc).unwrap();
+    for x in [i32::MIN, -1, 0, i32::MAX] {
+        assert_eq!(
+            run(&live, 0, vec![(1, "second", Signed(x))]),
+            Ok(c::Value::I32(x))
+        );
+    }
+    assert!(matches!(run(&live,0,vec![(1,"second",Fail)]),
+        Err(c::ExecutionError::HostFailure { error, .. }) if error.message=="original"));
+    for (path, changed) in [
+        ("/records/0/fields/1/ty", json!("u32")),
+        ("/functions/0/body/1/1", json!(1)),
+        ("/functions/0/body/1/2", json!(2)),
+        ("/functions/0/result", json!("u32")),
+        ("/functions/0/parameters/0", json!("i32")),
+        ("/functions/0/body", json!(["ret", ["literal", 1]])),
+        ("/version", json!(2)),
+    ] {
+        let mut altered = doc.clone();
+        *altered.pointer_mut(path).unwrap() = changed;
+        assert!(view(&altered).is_err(), "{path}");
+    }
+    for key in ["hosts", "source_target", "enums"] {
+        let mut altered = doc.clone();
+        altered[key] = json!([]);
+        assert!(view(&altered).is_err(), "{key}");
+    }
+}
