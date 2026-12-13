@@ -12,11 +12,55 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import test_counter_validation as counter
 import validate
 import verify
 import verify_shared_counter
 import verify_compact_scanner
 from validation_timing import Timings
+
+
+class CounterSchedulingTests(unittest.TestCase):
+    def test_core_mutations_run_once_in_order_with_original_files(self):
+        labels = [*counter.BUILDS["core"]["changes"], "trailing", "duplicate"]
+        self.assertEqual(len(labels), 13)
+        mutations = {name: object() for name in labels}
+        seen = []
+
+        def check(name, files):
+            self.assertIs(files, mutations[name])
+            seen.append(name)
+            return "parser" if name == "duplicate" else "kernel"
+
+        with patch.object(counter, "ThreadPoolExecutor", wraps=counter.ThreadPoolExecutor) as pool:
+            with redirect_stdout(io.StringIO()):
+                outcomes = counter.run_mutations("core", mutations, check)
+        pool.assert_called_once_with(max_workers=1)
+        self.assertEqual(seen, labels)
+        self.assertEqual(list(outcomes), labels)
+        self.assertEqual(outcomes["duplicate"], "parser")
+        self.assertEqual(outcomes["bound"], "kernel")
+
+    def test_interrupted_counter_is_never_logged_as_rejected(self):
+        for error in (subprocess.TimeoutExpired("lean", 600),
+                      subprocess.CalledProcessError(-15, "lean"),
+                      AssertionError("unexpected diagnostic")):
+            def interrupted(name, files):
+                raise error
+
+            log = io.StringIO()
+            with self.subTest(error=error), redirect_stdout(log), self.assertRaises(type(error)):
+                counter.run_mutations("core", {"bound": {}}, interrupted)
+            self.assertIn("bound: start", log.getvalue())
+            self.assertNotIn("rejected", log.getvalue())
+
+    def test_other_builds_keep_their_worker_limits(self):
+        for build, workers in (("llbc", 3), ("aeneas", 3), ("scanner", 1), ("shared-llbc", 1)):
+            with self.subTest(build=build), patch.object(
+                    counter, "ThreadPoolExecutor", wraps=counter.ThreadPoolExecutor) as pool:
+                self.assertEqual(counter.run_mutations(build, {"a": 1, "b": 2},
+                                                      lambda name, files: files), {"a": 1, "b": 2})
+                pool.assert_called_once_with(max_workers=workers)
 
 
 class CompactScannerTests(unittest.TestCase):
