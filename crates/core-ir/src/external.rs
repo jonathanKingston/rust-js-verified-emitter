@@ -106,6 +106,18 @@ pub enum ExternalEffect {
     BorrowWireRecord {
         record: RecordId,
     },
+    /// Final scalar projection of a consumed record. Unlike an opaque
+    /// observation this must check the fresh property value before return.
+    FinishU32 {
+        record: RecordId,
+        field: usize,
+    },
+    /// Read one fresh word from the writable parameter. Only a closed
+    /// straight-line update may turn this observation into a checked u32.
+    LoadWord {
+        record: RecordId,
+        field: usize,
+    },
     ReadU32Field {
         record: RecordId,
         field: usize,
@@ -268,7 +280,155 @@ impl fmt::Display for ExternalAbiError {
 }
 impl std::error::Error for ExternalAbiError {}
 
+/// The two-argument mutation boundary is only a checked forwarding
+/// wrapper. The private worker receives the original receiver and key,
+/// followed by a literal mode. Ordinary call, effect, SSA and escape
+/// validation is still required for both functions.
+fn forwards_indexed_update(root: &Function, functions: &[Function], exports: &[Export]) -> bool {
+    let [block] = root.blocks.as_slice() else {
+        return false;
+    };
+    let [(receiver, ty), (key, Type::UInt(UInt::U32))] = block.parameters.as_slice() else {
+        return false;
+    };
+    let [mode, call] = block.instructions.as_slice() else {
+        return false;
+    };
+    let Operation::Call {
+        function,
+        arguments,
+    } = &call.operation
+    else {
+        return false;
+    };
+    let Some(worker) = functions.get(function.0) else {
+        return false;
+    };
+    root.parameters.first() == Some(ty)
+        && matches!(mode.operation, Operation::Literal(crate::Value::Bool(_)))
+        && arguments == &[*receiver, *key, mode.result]
+        && matches!(block.terminator, crate::Terminator::Return(id) if id == call.result)
+        && !exports.iter().any(|export| export.function == *function)
+        && worker.parameters == [*ty, Type::UInt(UInt::U32), Type::Bool]
+        && worker.result == Type::Bool
+}
+
 impl ExternalAbi {
+    /// A consumed input is validated live at entry. Only a chain of readonly
+    /// receiver projections ending in a checked scalar may run after that,
+    /// or just a unit literal when all that remains is allocation cleanup.
+    fn terminal_projection(&self, root: &Function) -> bool {
+        let [block] = root.blocks.as_slice() else {
+            return false;
+        };
+        let [(first, receiver)] = block.parameters.as_slice() else {
+            return false;
+        };
+        let Some((last, path)) = block.instructions.split_last() else {
+            return false;
+        };
+        if root.parameters != [*receiver]
+            || !matches!(block.terminator, crate::Terminator::Return(id) if id == last.result)
+        {
+            return false;
+        }
+        if root.result == Type::Unit {
+            return path.is_empty()
+                && matches!(last.operation, Operation::Literal(crate::Value::Unit));
+        }
+        let mut cursor = *first;
+        for read in path {
+            let Operation::HostCall {
+                capability,
+                arguments,
+            } = &read.operation
+            else {
+                return false;
+            };
+            if arguments != &[cursor]
+                || !matches!(
+                    self.effect(*capability),
+                    Some(ExternalEffect::CaptureRecord {
+                        parent_access: RecordAccess::ReadOnly,
+                        access: RecordAccess::ReadOnly,
+                        ..
+                    })
+                )
+            {
+                return false;
+            }
+            cursor = read.result;
+        }
+        matches!(&last.operation, Operation::HostCall{capability,arguments}
+            if arguments == &[cursor] && matches!(self.effect(*capability),Some(ExternalEffect::FinishU32{..})))
+    }
+
+    // Core also validates all operand types, definitions and uses. Here
+    // exclude indirect effects, observations on aliases and stale returns.
+    fn word_update(&self, f: &Function) -> bool {
+        let word = Type::UInt(UInt::U32);
+        let [b] = f.blocks.as_slice() else {
+            return false;
+        };
+        let Some(&(
+            receiver,
+            Type::External(ExternalType::Record {
+                record,
+                access: RecordAccess::ReadWrite,
+            }),
+        )) = b.parameters.first()
+        else {
+            return false;
+        };
+        let Some(last) = b.instructions.last() else {
+            return false;
+        };
+        if !matches!(&b.terminator, crate::Terminator::Return(v) if *v==last.result)
+            || !matches!(f.parameters.as_slice(), [_] | [_, Type::UInt(UInt::U32)])
+        {
+            return false;
+        }
+        let mut wrote = false;
+        for step in &b.instructions {
+            match &step.operation {
+                Operation::HostCall {
+                    capability,
+                    arguments,
+                } => match self.effect(*capability) {
+                    Some(ExternalEffect::LoadWord { record: r, .. })
+                        if r == record && arguments.as_slice() == [receiver] => {}
+                    Some(ExternalEffect::WriteDataField { record: r, .. })
+                        if r == record && matches!(arguments.as_slice(),[a,_] if *a==receiver) =>
+                    {
+                        wrote = true
+                    }
+                    _ => return false,
+                },
+                Operation::Literal(crate::Value::UInt { ty: UInt::U32, .. })
+                | Operation::Binary {
+                    ty: UInt::U32,
+                    overflow: crate::Overflow::Checked,
+                    op: crate::Arithmetic::Add,
+                    ..
+                } => {}
+                Operation::Literal(crate::Value::Unit) if step.result == last.result => {}
+                _ => return false,
+            }
+        }
+        wrote
+            && match last.operation {
+                Operation::Literal(crate::Value::Unit) => f.result == Type::Unit,
+                Operation::HostCall { capability, .. } => {
+                    f.result == word
+                        && matches!(
+                            self.effect(capability),
+                            Some(ExternalEffect::LoadWord { .. })
+                        )
+                }
+                _ => false,
+            }
+    }
+
     pub fn effect(&self, id: HostCapabilityId) -> Option<ExternalEffect> {
         self.capabilities
             .iter()
@@ -368,12 +528,18 @@ impl ExternalAbi {
             else {
                 return Err(ExternalAbiError::InvalidRoot(id));
             };
-            // A shared receiver has no other parameters and can only
-            // publish an owned product or text. No live identity can escape.
+            // A readonly receiver cannot let a live identity escape.
             let admitted = match (access, function.result) {
                 (RecordAccess::ReadOnly, Type::Record(_) | Type::String) => scalars.is_empty(),
+                (RecordAccess::ReadOnly, Type::Unit | Type::UInt(UInt::U32)) => {
+                    scalars.is_empty() && self.terminal_projection(function)
+                }
+                (RecordAccess::ReadWrite, Type::UInt(UInt::U32)) => self.word_update(function),
                 (RecordAccess::ReadWrite, Type::Unit) => {
                     scalars.iter().all(|ty| *ty == Type::UInt(UInt::U32))
+                }
+                (RecordAccess::ReadWrite, Type::Bool) if scalars == [Type::UInt(UInt::U32)] => {
+                    forwards_indexed_update(function, functions, exports)
                 }
                 (RecordAccess::ReadWrite, Type::Bool) => matches!(
                     scalars,
@@ -609,6 +775,62 @@ impl ExternalAbi {
                 }
                 ExternalEffect::ShareRecord { record: id } => {
                     (vec![record(id, writable)], record(id, readonly))
+                }
+                ExternalEffect::FinishU32 {
+                    record: parent,
+                    field,
+                } => {
+                    if field_type(parent, field) != Some(Type::UInt(UInt::U32)) {
+                        return Err(wrong);
+                    }
+                    // This capability must occur only as the final read of one
+                    // public projection, never as a conversion in another body.
+                    let mut found = false;
+                    for (index, function) in functions.iter().enumerate() {
+                        for block in &function.blocks {
+                            for step in &block.instructions {
+                                if matches!(step.operation, Operation::HostCall{capability,..} if capability == entry.id)
+                                {
+                                    if found
+                                        || !roots.contains(&index)
+                                        || !self.terminal_projection(function)
+                                        || !matches!(block.terminator,crate::Terminator::Return(id) if id == step.result)
+                                    {
+                                        return Err(wrong);
+                                    }
+                                    found = true;
+                                }
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(wrong);
+                    }
+                    (vec![record(parent, readonly)], Type::UInt(UInt::U32))
+                }
+                ExternalEffect::LoadWord {
+                    record: parent,
+                    field,
+                } => {
+                    if field_type(parent, field) != Some(Type::UInt(UInt::U32)) {
+                        return Err(wrong);
+                    }
+                    let mut found = false;
+                    for (index, f) in functions.iter().enumerate() {
+                        for step in f.blocks.iter().flat_map(|b| &b.instructions) {
+                            if matches!(step.operation, Operation::HostCall{capability,..} if capability==entry.id)
+                            {
+                                if found || !roots.contains(&index) || !self.word_update(f) {
+                                    return Err(wrong);
+                                }
+                                found = true;
+                            }
+                        }
+                    }
+                    if !found {
+                        return Err(wrong);
+                    }
+                    (vec![record(parent, writable)], Type::UInt(UInt::U32))
                 }
                 ExternalEffect::ReadU32Field {
                     record: parent,

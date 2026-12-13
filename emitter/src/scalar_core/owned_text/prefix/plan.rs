@@ -342,8 +342,8 @@ impl Sites<'_, '_> {
             || !wire_views::body_region(b, self.bound)
             || *proof
                 != tag(
-                    json!({"kind":{"TraitImpl":{"id":target.copy_impl,"generics":arguments(json!([a]),json!([view]))}},
-              "trait_decl_ref":reference(target.copy_trait,&shared(b,&view))}),
+                    json!({"kind":{"TraitImpl":{"id":target.copy.implementation,"generics":arguments(json!([a]),json!([view]))}},
+              "trait_decl_ref":reference(target.copy.trait_id,&shared(b,&view))}),
                 )
         {
             return Err(FLOW.into());

@@ -87,17 +87,22 @@ pub(crate) fn schemas(
         .map(|id| {
             let Some((
                 [
-                    Type::External(ExternalType::Record { record, .. }),
+                    Type::External(ExternalType::Record { record, access }),
                     rest @ ..,
                 ],
-                result @ (Type::Unit | Type::Bool | Type::Record(_) | Type::String),
+                result @ (Type::Unit
+                | Type::UInt(UInt::U32)
+                | Type::Bool
+                | Type::Record(_)
+                | Type::String),
             )) = unit.signature(id)
             else {
                 return Err(LoweringError::InvalidExternalTargets);
             };
             // Preserve the text and shared guard rules. Standalone bulk
             // updates need the same per-observation integer checks.
-            builder.live = rest.last() == Some(&Type::Str)
+            builder.live = *access == core_ir::RecordAccess::ReadOnly
+                || rest.last() == Some(&Type::Str)
                 || matches!(result, Type::Record(_) | Type::String)
                 || (result == Type::Bool && lengths.is_checked());
             Ok((id.0, builder.record(*record)?))

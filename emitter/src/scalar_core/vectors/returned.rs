@@ -1,4 +1,5 @@
-//! A single new Vec<u32> returned after straight-line push calls.
+//! A single fresh vector returned after straight-line pushes. The
+//! unhosted argument path accepts u32 copies and trivial scalar rows.
 //! A reservation may surround scalar calls, including authorized imports.
 //! No argument can observe the owner. Check the drop on each unwind edge
 //! before allowing the ordinary scalar lowering to consume that call.
@@ -34,6 +35,7 @@ struct Owner<'a, 's> {
     id: l::Id,
     vector: &'a l::Type,
     region_count: u64,
+    arguments: usize,
     types: BTreeMap<l::Id, &'a l::Type>,
     records: &'a RecordContext<'s>,
 }
@@ -41,6 +43,18 @@ impl Owner<'_, '_> {
     fn check(&self, p: &l::Place) -> Result<()> {
         if local(p)? != self.id || !same_type(p.ty.get(), self.vector) {
             return Err(BAD.into());
+        }
+        Ok(())
+    }
+
+    fn resume(&self, cleanup: &[l::Statement]) -> Result<()> {
+        let Some((last, prefix)) = cleanup.split_last() else {
+            return Err(CLEANUP.into());
+        };
+        if !matches!(last.kind, l::StatementKind::UnwindResume)
+            || !retire_arguments(prefix, self.arguments)
+        {
+            return Err(CLEANUP.into());
         }
         Ok(())
     }
@@ -70,17 +84,18 @@ impl Owner<'_, '_> {
         } else {
             let resume: l::Block =
                 serde_json::from_value(on_unwind.clone()).map_err(|_| CLEANUP)?;
-            if !matches!(
-                resume.statements.as_slice(),
-                [l::Statement {
-                    kind: l::StatementKind::UnwindResume
-                }]
-            ) {
-                return Err(CLEANUP.into());
-            }
+            self.resume(&resume.statements)?;
         }
         Ok(())
     }
+}
+
+fn retire_arguments(steps: &[l::Statement], n: usize) -> bool {
+    steps.len() == n
+        && steps
+            .iter()
+            .zip((1..=n).rev())
+            .all(|(s, id)| matches!(s.kind, l::StatementKind::StorageDead(k) if k == id))
 }
 
 pub(in crate::scalar_core) fn bind<'a>(
@@ -89,6 +104,14 @@ pub(in crate::scalar_core) fn bind<'a>(
     records: &RecordContext<'_>,
 ) -> Result<Option<Returned<'a>>> {
     use l::StatementKind as S;
+    let arguments = body.locals.arg_count;
+    let Some((ret, prefix)) = body.body.statements.split_last() else {
+        return Ok(None);
+    };
+    let Some(split) = prefix.len().checked_sub(arguments) else {
+        return Ok(None);
+    };
+    let (steps, retired) = prefix.split_at(split);
     let [
         start,
         live,
@@ -98,8 +121,7 @@ pub(in crate::scalar_core) fn bind<'a>(
         transfer,
         drop,
         dead,
-        ret,
-    ] = body.body.statements.as_slice()
+    ] = steps
     else {
         return Ok(None);
     };
@@ -108,13 +130,28 @@ pub(in crate::scalar_core) fn bind<'a>(
     else {
         return Ok(None);
     };
-    if !matches!(result.kind, l::PlaceKind::Local(0))
-        || !records.vectors.matches_new_call(new)?
-        || records.ty(result.ty.get())? != c::Type::Vector(c::VectorElement::UInt(c::UInt::U32))
-    {
+    if !matches!(result.kind, l::PlaceKind::Local(0)) || !records.vectors.matches_new_call(new)? {
         return Ok(None);
     }
 
+    let Some(element) = records.vectors.element(result.ty.get())? else {
+        return Ok(None);
+    };
+    let copy = if arguments == 0 {
+        if !element.get().unsigned("U32") {
+            return Ok(None);
+        }
+        None
+    } else {
+        let source = records.pattern_source.ok_or(BAD)?;
+        if let l::Type::Adt(adt) = element.get() {
+            crate::scalar_core::wire_drop::Releases::require_trivial_element(source, records, adt)
+                .map_err(|_| "fresh Vec requires a scalar row with no destructor")?;
+        } else if !element.get().unsigned("U32") {
+            return Err(BAD.into());
+        }
+        Some(crate::scalar_core::readonly_host_leaf::copy_u32(source)?)
+    };
     let id = local(&new.dest)?;
     let types: BTreeMap<_, _> = body
         .locals
@@ -125,6 +162,7 @@ pub(in crate::scalar_core) fn bind<'a>(
     let vector = *types.get(&id).ok_or(BAD)?;
     let owner = Owner {
         id,
+        arguments,
         vector,
         types,
         records,
@@ -132,8 +170,10 @@ pub(in crate::scalar_core) fn bind<'a>(
             .as_u64()
             .ok_or(BAD)?,
     };
-    if body.locals.arg_count != 0
-        || id == 0
+    owner.resume(&new.on_unwind.statements)?;
+    if id <= arguments
+        || !retire_arguments(retired, arguments)
+        || !(1..=arguments).all(|k| owner.types.get(&k).is_some_and(|ty| ty.unsigned("U32")))
         || mode != "Yes"
         || !matches!(start.kind, S::StorageLive(0))
         || !matches!(live.kind,S::StorageLive(k) if k==id)
@@ -154,16 +194,24 @@ pub(in crate::scalar_core) fn bind<'a>(
     }
     owner.release(drop, false)?;
 
+    // The first four statements establish the output, owner, new and
+    // fake read. Copy witnesses must use the corresponding raw statement.
+    let raw_steps = raw["Structured"]["body"]["statements"]
+        .as_array()
+        .ok_or(BAD)?;
+    if raw_steps.len() != body.body.statements.len() {
+        return Err(BAD.into());
+    }
     let mut active = BTreeSet::new();
     let mut initialized = BTreeSet::new();
-    let mut seen = BTreeSet::from([0, id]);
+    let mut seen: BTreeSet<_> = (0..=arguments).chain([id]).collect();
     let mut pending = None;
     let mut plan = Returned {
         owner: id,
         appends: vec![],
         calls: vec![],
     };
-    for statement in middle {
+    for (index, statement) in middle.iter().enumerate() {
         match &statement.kind {
             S::StorageLive(k) if owner.types.contains_key(k) && seen.insert(*k) => {
                 active.insert(*k);
@@ -188,6 +236,50 @@ pub(in crate::scalar_core) fn bind<'a>(
                 }
                 pending = Some((statement, loan, borrow));
             }
+            S::Assign(dest, l::Rvalue::Use(l::Operand::Copy(arg, _), mode)) if arguments > 0 => {
+                let slot = local(dest)?;
+                let param = local(arg)?;
+                // The typed decoder drops Copy evidence. Check the original operand too.
+                let step = &raw_steps[4 + index]["kind"]["Assign"];
+                if pending.is_none()
+                    || mode != "Yes"
+                    || !active.contains(&slot)
+                    || !initialized.insert(slot)
+                    || !(1..=arguments).contains(&param)
+                    || !owner.types[&slot].unsigned("U32")
+                    || !dest.ty.get().unsigned("U32")
+                    || !arg.ty.get().unsigned("U32")
+                    || Some(&step[1]["Use"][0]["Copy"][1]) != copy.as_ref()
+                {
+                    return Err(BAD.into());
+                }
+            }
+            S::Assign(dest, l::Rvalue::Aggregate(l::Aggregate::Adt(adt, None, None), fields))
+                if arguments > 0 =>
+            {
+                let slot = local(dest)?;
+                if pending.is_none()
+                    || !active.contains(&slot)
+                    || !matches!(element.get(),l::Type::Adt(t) if t==adt)
+                    || !same_type(owner.types[&slot], element.get())
+                    || !same_type(dest.ty.get(), element.get())
+                    || !initialized.insert(slot)
+                {
+                    return Err(BAD.into());
+                }
+                for item in fields {
+                    let l::Operand::Move(p) = item else {
+                        return Err(BAD.into());
+                    };
+                    let temp = local(p)?;
+                    if !initialized.remove(&temp)
+                        || !owner.types[&temp].unsigned("U32")
+                        || !p.ty.get().unsigned("U32")
+                    {
+                        return Err(BAD.into());
+                    }
+                }
+            }
             S::Call(call) => {
                 let dest = local(&call.dest)?;
                 if !active.contains(&dest)
@@ -196,13 +288,11 @@ pub(in crate::scalar_core) fn bind<'a>(
                 {
                     return Err(BAD.into());
                 }
-                let [release, resume] = call.on_unwind.statements.as_slice() else {
+                let Some((release, resume)) = call.on_unwind.statements.split_first() else {
                     return Err(CLEANUP.into());
                 };
                 owner.release(release, true)?;
-                if !matches!(resume.kind, S::UnwindResume) {
-                    return Err(CLEANUP.into());
-                }
+                owner.resume(resume)?;
                 plan.calls.push(call);
                 if records.vectors.validate_push_call(call)? {
                     let (reservation, loan, receiver) = pending.take().ok_or(BAD)?;
@@ -230,7 +320,8 @@ pub(in crate::scalar_core) fn bind<'a>(
                         call,
                     });
                 } else {
-                    if pending.is_none()
+                    if arguments != 0
+                        || pending.is_none()
                         || records.ty(call.dest.ty.get())? != c::Type::UInt(c::UInt::U32)
                     {
                         return Err(BAD.into());

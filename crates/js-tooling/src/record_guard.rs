@@ -126,7 +126,8 @@ impl SchemaType {
         Ok((Self::Text(TextSchema(function)), guard))
     }
 
-    fn predicate(&self, root: &Symbol) -> Expr {
+    /// Check an already captured root without wrapping or rereading its parent.
+    pub fn predicate(&self, root: &Symbol) -> Expr {
         let mut checks = Vec::new();
         self.append_checks(root, &mut Vec::new(), &mut checks);
         conjunction(checks)

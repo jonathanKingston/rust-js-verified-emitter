@@ -2,6 +2,7 @@
 set -euo pipefail
 
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+node --test "$app/tools/aeneas_staged_replay.test.mjs"
 node --test "$app/tools/scanner_unit_freshness.test.mjs" "$app/tools/aeneas_byte_matches.test.mjs" "$app/tools/llbc_u8_switch_tools.test.mjs" "$app/tools/aeneas_unsigned_controls.test.mjs" "$app/tools/aeneas_vector_checks.test.mjs" "$app/tools/aeneas_enum_checks.test.mjs" "$app/tools/aeneas_return_checks.test.mjs" "$app/tools/aeneas_completion.test.mjs" "$app/tools/lean_rejection.test.mjs" "$app/tools/record_rejection_checks.test.mjs" "$app/tools/aeneas_certificate.test.mjs" "$app/tools/loop_rejection_checks.test.mjs" "$app/tools/closed_call_certificate.test.mjs" "$app/tools/aeneas_loop_rejections.test.mjs" "$app/tools/loop_certificate.test.mjs" "$app/tools/product_certificate.test.mjs" "$app/tools/product_alias_checks.test.mjs" "$app/tools/exporter_reuse.test.mjs" "$app/tools/llbc_unsigned_tools.test.mjs" "$app/tools/llbc_unsigned_outputs.test.mjs"
 node "$app/tools/scanner_slice_refusals.mjs" --self-test
 node --test "$app/tools/todo_shared_browser_fixture.test.mjs"
@@ -98,9 +99,14 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/SharedPayloads.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcObservableViews.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcLivePayloads.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveWordVectors.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveResultInputs.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcPublicRoots.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcOptionalEffects.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedByteRead.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ScalarOptionReads.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveWordFields.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedForward.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
     lean -j1 -DwarningAsError=true --root=proof proof/LlbcWords.lean
@@ -391,6 +397,9 @@ time (
         "$staged/moved-vector-native" "$staged" "$app/node_modules/typescript/bin/tsc"
     node tools/verify_llbc_promoted_str.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/promoted-str.llbc" "$staged"
     node tools/verify_llbc_owned_text.mjs "$app/target/emitter/debug/scalar-unit-emit" "$staged/owned-text.llbc" "$staged/owned-text-native" "$staged"
+    LLBC_RETURNED_TEXT="$staged/owned-text.llbc" \
+        cargo test --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" \
+            --lib returned_string_requires_explicit_ownership -- --ignored
     cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter" --example string-view-reference
     for profile in host wasm; do
         node tools/verify_llbc_string_view.mjs "$app/target/emitter/debug/scalar-unit-emit" \
@@ -1041,6 +1050,7 @@ time (
             "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
         if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
             cp "$1/scanner-unit-llbc.mjs" "$1/scanner-unit-llbc.d.mts" "$LLBC_RETIREMENT_INPUTS/"
+            check bash "$2/tools/cli_equivalence/historical_scanner.sh" "$1" "$LLBC_RETIREMENT_INPUTS/historical-scanner"
         fi
         # One JavaScript specification for every validator, checked against Node
         # on random programs and on the shipped counter and scanner modules.

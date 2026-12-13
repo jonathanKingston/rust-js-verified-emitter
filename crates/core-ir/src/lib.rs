@@ -3,7 +3,9 @@
 #![doc = include_str!("../README.md")]
 
 mod numeric;
+pub mod word_vectors;
 pub use numeric::Numeric;
+pub mod result_inputs;
 mod result_value;
 pub use result_value::{ResultArm, ResultPayload, ResultType};
 
@@ -387,6 +389,9 @@ pub enum Operation {
     OptionalRecordSome(ValueId),
     /// `None` of a general `Option<T>`.
     OptionNone(OptionPayload),
+    /// Observe only the scalar discriminant. Unlike a Some edge this never
+    /// requests the payload. A live boundary can observe the difference.
+    ScalarOptionIsSome(ValueId),
     /// `Some(value)`; the payload type is the operand's validated type.
     OptionSome(ValueId),
     Result {
@@ -978,6 +983,17 @@ fn operation_type(
         } => {
             expect(local, payload, layout.payload(arm))?;
             Type::Result(layout)
+        }
+        Operation::ScalarOptionIsSome(id) => {
+            if !matches!(
+                lookup(local, id)?,
+                Type::Option(
+                    OptionPayload::UInt(UInt::U32) | OptionPayload::I32 | OptionPayload::Bool
+                )
+            ) {
+                return Err(ValidationError::OptionPayload(id));
+            }
+            Type::Bool
         }
         Operation::OptionNone(payload) => Type::Option(payload),
         Operation::OptionSome(value) => {
@@ -1877,6 +1893,9 @@ fn evaluate(
             arm,
             payload: Arc::new(values[&payload].clone()),
         },
+        Operation::ScalarOptionIsSome(id) => {
+            Value::Bool(matches!(values[&id], Value::Option { value: Some(_), .. }))
+        }
         Operation::OptionNone(payload) => Value::Option {
             payload,
             value: None,

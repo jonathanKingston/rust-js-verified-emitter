@@ -1,0 +1,159 @@
+import Std
+
+/-! A caller owns a single receiver for each invocation. The state includes
+any changes made by getters, setters and push, even when they throw. -/
+namespace LiveWordVectors
+
+abbrev Step (σ ε α : Type) := σ → Except ε α × σ
+
+def bindStep (op : Step σ ε α) (next : α → Step σ ε β) : Step σ ε β :=
+  fun s => match op s with
+    | (.ok value, t) => next value t
+    | (.error e, t) => (.error e, t)
+
+def readAt (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds : ε) (index : Nat) : Step σ ε α :=
+  bindStep length fun n t => if index < n then read index t else (.error bounds, t)
+
+theorem checked_read (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds : ε) (index n : Nat) (s t : σ) (size : length s = (.ok n, t)) (ok : index < n) :
+    readAt length read bounds index s = read index t := by
+  simp [readAt, bindStep, size, ok]
+
+theorem shortened (guard : Step σ ε Unit) (length : Step σ ε Nat)
+    (read : Nat → Step σ ε α) (bounds : ε) (index n : Nat) (s t u : σ)
+    (accepted : guard s = (.ok (), t)) (size : length t = (.ok n, u))
+    (outside : n ≤ index) :
+    bindStep guard (fun _ => readAt length read bounds index) s = (.error bounds, u) := by
+  simp [readAt, bindStep, accepted, size, Nat.not_lt.mpr outside]
+
+theorem length_throw (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds token : ε) (index : Nat) (s t : σ) (stop : length s = (.error token, t)) :
+    readAt length read bounds index s = (.error token, t) := by
+  simp [readAt, bindStep, stop]
+
+-- The public result is the receiver or Unit. Neither observes the push result.
+def push (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
+    (result : β) : Step σ ε β :=
+  bindStep (invoke receiver value) fun _ t => (.ok result, t)
+
+theorem owned (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
+    (s t : σ) (done : invoke receiver value s = (.ok (), t)) :
+    push invoke receiver value receiver s = (.ok receiver, t) := by
+  simp [push, bindStep, done]
+
+theorem borrowed (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
+    (s t : σ) (done : invoke receiver value s = (.ok (), t)) :
+    push invoke receiver value () s = (.ok (), t) := by
+  simp [push, bindStep, done]
+
+theorem committed_throw (invoke : α → γ → Step σ ε Unit) (receiver : α) (value : γ)
+    (result : β) (s t : σ) (token : ε) (stop : invoke receiver value s = (.error token, t)) :
+    push invoke receiver value result s = (.error token, t) := by
+  simp [push, bindStep, stop]
+
+#print axioms checked_read
+#print axioms shortened
+#print axioms length_throw
+#print axioms owned
+#print axioms borrowed
+#print axioms committed_throw
+-- The accepted LLBC caller widens a u32 argument to usize before the
+-- live Index call. The source width bound is exclusive, even at MAX.
+def widen (i : Nat) (wide : Bool) : Nat :=
+  i % (if wide then 4294967296 * 4294967296 else 4294967296)
+
+theorem argument_read (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds : ε) (i : Nat) (wide : Bool) (word : i < 4294967296) :
+    readAt length read bounds (widen i wide) = readAt length read bounds i := by
+  have h : widen i wide = i := by
+    unfold widen
+    apply Nat.mod_eq_of_lt
+    cases wide <;> simp <;> omega
+  rw [h]
+
+theorem last_word (wide : Bool) : widen 4294967295 wide = 4294967295 := by
+  cases wide <;> decide
+
+theorem read_failure (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds token : ε) (i n : Nat) (s t u : σ) (size : length s = (.ok n, t))
+    (inside : i < n) (failed : read i t = (.error token, u)) :
+    readAt length read bounds i s = (.error token, u) := by
+  rw [checked_read length read bounds i n s t size inside, failed]
+
+#print axioms argument_read
+#print axioms last_word
+#print axioms read_failure
+-- A move of an owned argument returns the receiver itself. The guard
+-- can have arbitrary state effects and may stop the transfer.
+def transfer (guard : Step σ ε Unit) (receiver : α) : Step σ ε α :=
+  bindStep guard fun _ t => (.ok receiver, t)
+
+theorem transfer_identity (guard : Step σ ε Unit) (receiver : α) (s t : σ)
+    (ok : guard s = (.ok (), t)) :
+    transfer guard receiver s = (.ok receiver, t) := by
+  simp [transfer, bindStep, ok]
+
+theorem transfer_failure (guard : Step σ ε Unit) (receiver : α) (s t : σ)
+    (e : ε) (stop : guard s = (.error e, t)) :
+    transfer guard receiver s = (.error e, t) := by
+  simp [transfer, bindStep, stop]
+
+-- The live removal operation includes the splice method call followed
+-- by reading the first property of its return. These may fail separately.
+def removeAt (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds : ε) (index : Nat) : Step σ ε β :=
+  readAt length (fun i => bindStep (splice i) first) bounds index
+
+theorem short_remove (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds : ε) (n i : Nat) (s t : σ)
+    (size : length s = (.ok n, t)) (short : n ≤ i) :
+    removeAt length splice first bounds i s = (.error bounds, t) := by
+  simp [removeAt, readAt, bindStep, size, Nat.not_lt.mpr short]
+
+theorem after_remove (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds : ε) (n i : Nat) (s t u : σ) (result : α)
+    (size : length s = (.ok n, t)) (inside : i < n) (done : splice i t = (.ok result, u)) :
+    removeAt length splice first bounds i s = first result u := by
+  simp [removeAt, readAt, bindStep, size, inside, done]
+
+theorem splice_throw (length : Step σ ε Nat) (splice : Nat → Step σ ε α)
+    (first : α → Step σ ε β) (bounds token : ε) (n i : Nat) (s t u : σ)
+    (size : length s = (.ok n, t)) (inside : i < n) (stop : splice i t = (.error token, u)) :
+    removeAt length splice first bounds i s = (.error token, u) := by
+  simp [removeAt, readAt, bindStep, size, inside, stop]
+
+#print axioms transfer_identity
+#print axioms transfer_failure
+#print axioms short_remove
+#print axioms after_remove
+#print axioms splice_throw
+-- Decode the observed element directly. In particular false is a value,
+-- and a numeric zero does not cross the Boolean boundary.
+inductive Observed where
+  | boolean : Bool → Observed
+  | number : Nat → Observed
+
+def boolElement : Observed → Option Bool
+  | .boolean b => some b
+  | .number _ => none
+
+theorem bool_roundtrip (b : Bool) : boolElement (.boolean b) = some b := by rfl
+
+theorem bool_reject_number (n : Nat) : boolElement (.number n) = none := by rfl
+
+def observeBool (op : Step σ ε Observed) (invalid : ε) : Step σ ε Bool :=
+  bindStep op fun x t => match boolElement x with
+    | some b => (.ok b, t)
+    | none => (.error invalid, t)
+
+theorem invalid_after_read (op : Step σ ε Observed) (invalid : ε) (s t : σ) (n : Nat)
+    (h : op s = (.ok (.number n), t)) :
+    observeBool op invalid s = (.error invalid, t) := by
+  simp [observeBool, bindStep, h, boolElement]
+
+#print axioms bool_roundtrip
+#print axioms bool_reject_number
+#print axioms invalid_after_read
+
+end LiveWordVectors

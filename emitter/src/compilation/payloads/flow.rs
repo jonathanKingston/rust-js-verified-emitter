@@ -45,6 +45,7 @@ struct Builder<'a, 's> {
     ctx: &'a mut Context<'s>,
     views: Option<&'a mut live::Plan>,
     wire: BTreeSet<Id>,
+    mark_result_reads: bool,
     locals: Vec<Ty>,
     regions: u64,
     panic: scalar_core::literal_panic::Plan,
@@ -56,6 +57,22 @@ pub(super) fn lower(
     ctx: &mut Context,
     decl: &l::Declaration,
     views: Option<&mut live::Plan>,
+) -> Result<c::Function> {
+    lower_using(ctx, decl, views, false)
+}
+
+pub(super) fn lower_observed_result(
+    ctx: &mut Context,
+    decl: &l::Declaration,
+) -> Result<c::Function> {
+    lower_using(ctx, decl, None, true)
+}
+
+fn lower_using(
+    ctx: &mut Context,
+    decl: &l::Declaration,
+    views: Option<&mut live::Plan>,
+    mark_result_reads: bool,
 ) -> Result<c::Function> {
     let (params, result) = ctx.signature(decl)?;
     let body: l::StructuredBody = serde_json::from_value(decl.body["Structured"].clone())
@@ -123,6 +140,7 @@ pub(super) fn lower(
         ctx,
         views,
         wire: BTreeSet::new(),
+        mark_result_reads,
         locals,
         regions,
         panic,
@@ -279,6 +297,13 @@ impl Builder<'_, '_> {
                             .values
                             .get(&p)
                             .ok_or("Result projection outside selected arm")?;
+                        // Only the direct public receiver gets a marker.
+                        // Binding once and reusing a local must read once.
+                        if self.mark_result_reads
+                            && matches!(p.as_slice(), [Step::Local(1), Step::Arm(_)])
+                        {
+                            v.id = self.push(b, Op::Copy(v.id));
+                        }
                     }
                     Proj::Field(variant, i) if self.wire.contains(&v.id) => {
                         let Type::Record(parent) = v.ty.owned()? else {

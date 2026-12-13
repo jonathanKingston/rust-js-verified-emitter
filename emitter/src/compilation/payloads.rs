@@ -1,12 +1,13 @@
-//! Explicit, host-free LLBC value subset. The normal scalar, hosted and legacy
-//! paths do not call this entry. No fallback after a failed admission.
+//! Host-free LLBC value subset. The standalone package may select live
+//! values before lowering. No fallback after a failed admission.
 mod admission;
 mod boundary;
 mod conversion;
 mod flow;
 mod live;
-pub use live::{LiveUnit, compile_live};
+pub use live::{LiveUnit, compile_live, compile_live_products};
 mod question;
+pub mod result_inputs;
 mod results;
 mod schema;
 
@@ -67,16 +68,65 @@ fn local_name<'a>(source: &l::Source, meta: &'a l::ItemMeta) -> Result<&'a str> 
         .ok_or_else(|| "missing payload name".into())
 }
 
+/// Dispatch hint only. The same source and selection must subsequently
+/// pass the complete payload admission, including callee and layout checks.
+/// An unrelated type declaration or unselected body cannot select this path.
+pub fn uses_value_layout(source: &l::Source, manifest: &[u8]) -> Result<bool> {
+    let manifest = checked_manifest(manifest)?;
+    let t = &source.translated;
+    for d in t.fun_decls.iter().flatten() {
+        if !d.item_meta.is_local
+            || d.src != "Normal"
+            || !d.item_meta.attr_info.public
+            || d.item_meta
+                .name
+                .last()
+                .and_then(l::PathPart::ident)
+                .is_none_or(|name| !manifest.roots.iter().any(|root| root == name))
+        {
+            continue;
+        }
+        let Ok(locals) =
+            serde_json::from_value::<l::Locals>(d.body["Structured"]["locals"].clone())
+        else {
+            // A non-structured body still faces the ordinary LLBC validator.
+            continue;
+        };
+        for local in locals.locals {
+            let l::Type::Adt(a) = local.ty.get() else {
+                continue;
+            };
+            let Some(decl) = t.type_decls.get(a.id).and_then(Option::as_ref) else {
+                continue;
+            };
+            if (a.builtin.as_deref() == Some("Tuple")
+                && a.generics.get("types").is_some_and(|args| !args.is_empty()))
+                || conversion::path(&decl.item_meta, &["core", "result", "Result"])
+                || (decl.item_meta.is_local
+                    && decl.kind["Enum"].as_array().is_some_and(|arms| {
+                        arms.iter().any(|arm| {
+                            arm["fields"]
+                                .as_array()
+                                .is_some_and(|fields| !fields.is_empty())
+                        })
+                    }))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
     compile_using(input, manifest, None)
 }
 
-fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) -> Result<Unit> {
-    let manifest = checked_manifest(manifest)?;
-    if matches!(manifest.boundary, super::BoundarySpec::Options) {
-        return Err("payloads and primitive Option boundaries are separate".into());
-    }
-    let (source, profile) = checked_llbc(input, &manifest)?;
+fn prepare<'a>(
+    source: &'a l::Source,
+    manifest: &super::Manifest,
+    products: bool,
+) -> Result<Context<'a>> {
     let t = &source.translated;
     if t.fun_decls
         .iter()
@@ -124,7 +174,7 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             return Err("payload refuses explicit drop".into());
         }
         if entry["item_meta"]["is_local"] != false {
-            conversions.insert(conversion::local(&source, entry)?);
+            conversions.insert(conversion::local(source, entry)?);
         }
     }
     for d in t.trait_decls.iter().flatten() {
@@ -137,9 +187,9 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
     }
     let mut ctx = Context {
         conversions,
-        enums: scalar_core::fieldless_enums::Enums::identify(&source),
-        result: l::result_schema::identify(&source)?,
-        source: &source,
+        enums: scalar_core::fieldless_enums::Enums::identify(source),
+        result: l::result_schema::identify(source)?,
+        source,
         records: vec![],
         sums: BTreeMap::new(),
         nominal: BTreeMap::new(),
@@ -157,13 +207,41 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             || !d.item_meta.attr_info.public
             // Visibility of ancestors is not reconstructed for nested items.
             || d.item_meta.name.len() != 2
-            || local_name(&source, &d.item_meta)? != root
-            || !d.generics.values().all(Vec::is_empty)
+            || local_name(source, &d.item_meta)? != root
+            || (!products && !d.generics.values().all(Vec::is_empty))
         {
             return Err("expected a unique public monomorphic payload root".into());
         }
+        if products && !d.generics.values().all(Vec::is_empty) {
+            // signature authenticates the single anonymous late binder,
+            // its free region and the input/output types. Only a readonly
+            // record with a scalar result can use this entry.
+            let (params, result) = ctx.signature(d)?;
+            let body = &d.body["Structured"];
+            let actual = &body["locals"]["locals"][1]["ty"]["Untagged"]["Ref"];
+            if !matches!(params.as_slice(), [Ty::Shared(Type::Record(_))])
+                || !matches!(result, Ty::Owned(WORD | Type::Bool))
+                || body["bound_body_regions"] != 2
+                || actual[0] != json!({"Body":1})
+                || actual[1] != d.signature["inputs"][0]["Untagged"]["Ref"][1]
+                || actual[2] != "Shared"
+            {
+                return Err("live product requires one scoped readonly receiver".into());
+            }
+        }
         ctx.register(d.def_id)?;
     }
+    Ok(ctx)
+}
+
+fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) -> Result<Unit> {
+    let manifest = checked_manifest(manifest)?;
+    if matches!(manifest.boundary, super::BoundarySpec::Options) {
+        return Err("payloads and primitive Option boundaries are separate".into());
+    }
+    let (source, profile) = checked_llbc(input, &manifest)?;
+    let products = views.as_ref().is_some_and(|v| v.products);
+    let mut ctx = prepare(&source, &manifest, products)?;
     let mut functions = vec![];
     while let Some(&work) = ctx.queue.get(functions.len()) {
         let function = match work {
@@ -196,6 +274,13 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             function: results::export(&mut functions, &mut ctx, e.function)?,
         });
     }
+    if products
+        && (!ctx.tuples.is_empty()
+            || !ctx.sums.is_empty()
+            || ctx.nominal.len() != ctx.records.len())
+    {
+        return Err("live products require named record layouts without sums or tuples".into());
+    }
     let capabilities = match views {
         Some(plan) => plan.extend(&mut ctx, &mut functions, &exports)?,
         None => vec![],
@@ -215,7 +300,7 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
         core,
         sums: ctx.sums,
     };
-    unit.check_boundary()?;
+    unit.check_boundary(products)?;
     Ok(unit)
 }
 

@@ -1,6 +1,6 @@
 # Opt-in production CLI and package comparison
 
-The standalone `llbc-emit-js-shared` accepts the same three positional paths as
+The opt-in `llbc-emit-js-shared` accepts the same three positional paths as
 the production emitter. Selecting this executable opts into shared lowering
 and printing. The default executable, its existing `--shared` adapter, and
 its `--canonical-output` mode keep their previous behavior.
@@ -70,6 +70,70 @@ validation and use. The compiler rejects a borrowed return, an unbound import,
 or a hosted module without retrying the snapshot codec. The gate runs both
 modes on the same payload source, compares the live pair to the independent
 driver's reviewed bytes and checks cross-argument writes and exceptions.
+
+## Plain value modules
+
+A single standalone command with no imports, host policy, project map,
+owned collections, add-only or hybrid request can also select the checked
+live path directly. Selection inspects the selected roots' local types
+for a nonempty tuple, local enum with fields or standard Result. The
+hint grants no authority. The same inputs must pass full value admission
+including nominal types, control flow, cleanup, callees and the public
+boundary. Scalar and tagged inputs only are allowed. An escaping identity
+or malformed tuple fails the command without a second compilation attempt.
+
+The plain-value gate checks 23 unflagged module and individual-root pairs
+against the reference, strict declaration compatibility, separate fresh
+builds, exact agreement with explicit live output, native cases, changing
+getter and alias traces and 13 exact refusals. A late invalid payload still
+fails closed even where the reference would coerce it. The earlier explicit
+modes and the project-wide table keep their own admission rules.
+These comparisons reuse the existing checked lowering. They do not
+establish a general theorem about the selector or JavaScript observations.
+
+## Indexed collection updates
+
+A single owned module can explicitly request
+`--host-bindings EMPTY.json --wire-views --external-views` where the empty
+policy contains exactly `{"imports":{},"host_signatures":{}}`.
+For a mutable record, a u32 key and a boolean result, require the original
+checked wrapper, live reborrow, forwarded key, literal mode and unique private
+worker. Reuse the original indexed loop, including checked cursor arithmetic,
+separate captures for each operation and allocation-only cleanup. The Core
+entry rule accepts only a literal and a private call returning its result.
+Existing callers that require a particular mode still check that mode.
+
+The reference replay uses both target widths, all three roots together and
+each root separately. It checks the public declarations, repeat and direct
+bytes, duplicate IDs, row aliases, getter changes and every recorded throw
+position, including partial splice writes. A valid changed literal changes
+the operation even when the export name remains fixed. Malformed calls,
+private roots and missing authority are separate negative cases.
+
+`IndexedForward.lean` checks the abstract forwarding protocol for a live
+receiver, including the post-guard state and a worker exception. It does
+not establish equivalence of the full source loop or Oxc output. Direct
+mutations of the mode and forwarded state must fail at the named theorem.
+
+### Closed scalar dispatch
+
+The same empty-table external mode also admits a public mutable receiver
+and two u32 inputs when a checked local constructor and TryFrom selector
+lead to a single scalar field assignment in each successful arm. The
+unknown code must return without writing. A successful arm can assign a
+u32 literal or copy the original handle directly or via a private helper.
+The source check covers the constructor, conversion, scoped reborrows,
+copy evidence, callee body, receiver, field, lifetimes and unwind paths.
+This path cannot authorize imports or a custom destructor.
+
+`scalar_dispatch.mjs` runs the original fixture on both widths. It
+compares the ordinary and selected exports against the independent
+emitter, native execution and strict declarations, including dynamic
+property reads, writes, a throw after the setter commits, invalid inputs
+and a changed literal. The Core test checks the receiver and write trace.
+`CoreDispatchPrefix.lean` relates a list of authenticated actions to the
+comparison chain for an arbitrary store operation. The Rust recognizer,
+Core instruction emission and JavaScript effects require separate checks.
 
 ## Optional text and ordered callbacks
 
@@ -188,6 +252,109 @@ and changed LLBC documents exercise rejection with no new files.
 selection model. Rust parsing, extraction and their agreement with the
 modeled predicates remain assumptions.
 
+## Owned return values
+
+For unhosted owned collections the standalone package also accepts a
+validated String, a vector of u32s or a vector of records as a result or
+record field. The regular Core/Oxc return converters create fresh arrays
+and nested records. This selection grants no access to a caller's array
+or record, no new borrow or cleanup rule and no host capability.
+
+The verification suite compares six existing Rust fixtures at both pointer
+widths. It checks exact direct and repeated output, compatible declarations,
+detached arrays, native behavior and refusal without files. The vector
+fixtures cover empty vectors. The string comparison selects `make` from
+the original module. The module's conditional drop in `into_record`
+still fails closed and has its own negative check.
+
+### Returned String fields under explicit ownership
+
+For a standalone unhosted request with `owned_collections` and
+`--owned-payloads`, a selected record result containing a String selects
+a separate checked LLBC path. It accepts zero-input String producers
+and products containing a single owned String returned through a local
+and a temporary. Both transfers must be moves. The ordinary ownership
+walk checks the conditional destructor identities and unwind order.
+This preserves the original scalar and unflagged refusal checks. A
+rejected program is never retried through the other payload compiler.
+
+`owned_outputs` compares the original module and selected function on
+host and wasm32, including a native field read, fresh object identity,
+embedded NUL and Unicode, strict TypeScript, matching repeat bytes and
+malformed source and user destructor refusals. The move model in
+`CoreMovedVector.lean` checks payload and cleanup flags through two
+transfers. It assumes the source slots and does not prove Rust drop
+reconstruction or JavaScript object identity.
+
+### Fresh vectors returned from scalar arguments
+
+The additional unhosted tests in `returned_vectors.rs` cover straight-line
+pushes into a new vector. The checked path copies u32 arguments and may
+assemble a fresh scalar record from moved copies. It authenticates the
+original Copy witness, the private receiver reservation, the push and
+element types, the final move, the destructor, and the exact argument
+retirements on normal and exceptional paths. The scalar-row case requires
+the existing no-destructor witness. This scope excludes borrowed inputs,
+user destructors, arbitrary helper calls, and loop-carried vectors.
+
+The public package still requires owned collections for these results.
+The host and wasm32 extractions check push order, field order, detached
+arrays and rows, strict declaration compatibility, exact direct and repeat
+bytes and rejection without outputs. `CoreVectorAppend.lean` proves the
+order of a fitting sequence of completed pushes from the empty vector.
+The theorem assumes validated items and the capacity bound. It leaves
+source admission, allocation and JavaScript representation as separate
+obligations.
+
+### Private vectors returned inside a product
+
+The unhosted LLBC route recognizes a private zero-argument producer only
+at the fresh owner of a checked read-only traversal. Each activation
+reserves the same local vector, builds a row from scalar literals and one
+owned string from promoted text, and pushes the row once. The source check
+binds the element and field identities, typed moves, retirement order,
+conditional drops and unwind edges. The vector is moved through a local
+into the result. No input record, host import or wire view participates.
+
+`private_rows.mjs` checks the original private-vector observation fixture
+on host and wasm32, both selections, strict declarations, direct and repeat
+bytes, a changed last item and exact refusals. The existing pinned
+observation test also executes the complete Core unit for both inputs.
+`CoreVectorAppend.lean` proves ordered observation and short-circuit failure
+for a bounded sequence in a list model. Source recognition, cleanup
+metadata, heap behavior and target generation remain separate obligations.
+
+## Scalar Option arguments and results
+
+For an unhosted program with `owned_collections` and a public
+`Option<u32>`, `Option<i32>` or `Option<bool>`, the package uses the
+checked Option boundary. Each public wrapper is `null` or an object with
+an own `value` property. On typed inputs the boundary preserves the reference
+validation reads (three for a u32, four for an i32, one for a bool).
+An ignored payload adds no reads. Each binding observes the live object
+again, after the preceding argument checks and operations. A second match
+or two aliases can therefore see a new value. Each successful owned Some
+result uses a fresh wrapper.
+
+Functions with live Option arguments can use scalar operations and return
+a freshly constructed scalar Option. Each returning block must define its
+own Some or None and return that exact value. This rules out forwarding an
+input as a block argument and returning it, even on just one branch.
+An input wrapper cannot be returned, stored or passed to another function.
+There is no authority for host imports, aggregate layouts or byte-slice
+arguments in this profile. The earlier direct scalar boundary still refuses
+public Option inputs. The direct comparison uses `checked_rust_options`.
+
+The test suite compares the original command, Core execution and the
+packaged strict, dispatch and control modes on host and wasm32 extractions.
+It also checks strict TypeScript, reproducible output and exact refusals.
+The `ScalarOptionReads` model establishes schedule agreement when each
+successful getter returns a typed value. The new checks reject a getter
+returning an invalid value even on a later projection. The reference may
+return an out-of-range word in this case. This stronger rejection is
+recorded separately. The model leaves source lowering, JavaScript numeric
+predicates and printed code outside its claims.
+
 ## Byte reads in packaged unhosted scalar modules
 
 In the reference an ordinary byte index observes the length again, even
@@ -212,6 +379,165 @@ and emitted bytes are outside that model. The Core prefix check uses
 instruction shape and proven aliases. Matching every source-level local
 use and loop transformation in the reference remains an open question.
 
+## Owned records consumed at return
+
+The opt-in external mode can validate an owned nominal input, then
+return unit or copy one u32 through a sequence of record fields. Supply
+`--host-bindings empty.json --wire-views --external-views` with empty
+`imports` and `host_signatures`. The source must retire the argument with
+the original conditional, allocation-only release on the checked normal
+and unwind paths. The source matcher checks the Copy proof, destination,
+nominal field path and destructor identity. User-defined drops refuse.
+
+The input remains live during validation. A subsequent projection starts
+again at the argument and reads every field once, in order. The final
+observation must itself be a u32. A getter that starts returning -1 on
+that last read exposes a difference with the reference, which returns
+the invalid value. The checked path raises RangeError.
+
+`consumed_records.mjs` compares both extraction widths, both individual
+exports and the complete module. It tests changing receivers, shrinking
+arrays, read exceptions, TypeScript compatibility, negative source changes,
+native retirement, and exact repeated and direct output. The Lean model
+assumes authenticated paths and typed successful reads. It proves trace
+order, stopping at a failed read and erasure of allocation-only cleanup.
+It does not connect the implemented matcher or JavaScript to that model.
+
+## Original arguments for unhosted modules
+
+The same build also links `llbc-emit-js-standalone`. Selecting this binary
+chooses a fixed policy that allows no host imports. It takes exactly the
+three positional paths, including the original binding file.
+
+```sh
+"$BUILD/package/llbc-emit-js-standalone" "$INPUTS/todo.llbc" "$DIST/model.mjs" todo-bindings.json
+```
+
+The standalone entry shares all three code generators with the explicit
+command. For a selected owned record receiver it can supply the fixed
+empty host table to the existing external validator. The checked return
+path handles zero-input text fields. Tagged and tuple values use live
+observations. These choices are made before lowering. A failed check
+terminates the command. Neither a path nor a source declaration can
+supply host authority. Only the pinned project-wide map can contain
+unused counter imports, and foreign declarations are refused even there.
+
+`standalone.mjs` replays all 149 original invocations. It requires the
+tested JS and declaration bytes for 95 pairs, including the fixed
+keyword declaration and the independently replayed **live** payload pair.
+It requires 47 ordinary refusals, including the partial export defect,
+and seven refusals of valid hosted programs. Those inputs need either the
+explicit host policy or the reviewed executable. It also checks 26 selected
+outputs and seven malformed or unauthorized requests. The entry adds
+no Core operations, changes no recognizers and claims no new semantic
+equivalence proof.
+
+## Three-argument command with reviewed hosts
+
+The same build links a separate `llbc-emit-js-reviewed` executable. Choosing
+it opts into a closed set of host authorities. For example, the following
+commands use the original binding files with no extra switches.
+
+```sh
+"$BUILD/package/llbc-emit-js-reviewed" "$INPUTS/host.llbc" "$DIST/host.mjs" bindings.json
+"$BUILD/package/llbc-emit-js-reviewed" "$INPUTS/revised/todo-dom.llbc" "$DIST/todo-dom.mjs" "$INPUTS/revised/dom-bindings.json"
+```
+
+The [registry](../../emitter/src/shared_profiles.rs) compares imports,
+signatures and callback state with the embedded optional-text and named
+callback policies. For DOM it authenticates the entire input snapshot
+against the two independent Lean-generated SHA-256 pins. For the exact
+project map, foreign declarations require the separate embedded static
+text policy. The chosen compiler still checks the source, host contracts
+and target identities. Altering the path alone has no effect. Changed
+policy content, a mismatched source or extra CLI options fail without a
+second attempt. Unhosted commands use the standalone semantics.
+
+The [replay](reviewed.mjs) runs the 149 commands with an empty PATH.
+It requires 95 pairs from the standalone comparison and seven from the
+explicit hosted comparison. This covers all 101 valid legacy outputs
+and one repaired keyword declaration. It also checks all 47 refusals,
+strict TypeScript, repeated hosted builds from relocated inputs and 23
+negative controls. Exact JavaScript and declaration equality to the
+tested shared modules ties these results to the separate browser and
+host replays. Host implementations remain a deployment obligation.
+This packaging change adds no Core operation or general proof of CLI
+equivalence. The default driver and both other opt-in packages keep
+their existing authority rules.
+
+## Live nominal product arguments
+
+The three-argument standalone entry accepts named records containing u32,
+bool and other admitted products under `owned_collections`. A single
+shared record reference may supply a scalar result when its declaration
+and body have the matching late-bound region. Mutable operations and
+allocation-only release remain under separate source checks.
+
+The guard checks own fields in source order. It permits unrelated keys
+and repeats the complete path to each nested field. The private Core
+function receives the original identity. Each used scalar is checked
+again at the point of access. A valid result can contain newly constructed
+records. A borrowed input identity cannot be returned or stored in an
+owned result. Tuple layouts and sum slots cannot be reinterpreted as
+named products. Expansion of a structural guard is bounded.
+
+A by-value record moved directly from the sole argument to the return
+slot keeps its JavaScript identity. The source checker requires the exact
+move and lifetime sequence. The backend checks that the ordinary owned
+Core function has one block, no instructions and a return of the matching
+parameter. The guard runs once and the return skips field reconstruction.
+A new aggregate with the same type still passes through the result codec.
+This preserves extra properties, prototype and getter effects at the JS
+boundary. It does not extend the lifetime of any borrowed Core value.
+The Lean model checks successful and failed guards and the continuation
+on the original object. Reusing pre-guard state must fail two theorems.
+
+The [fixture](live_products.rs) and [replay](live_products.mjs) exercise
+both widths, aliasing, changing nested receivers, field order, exceptional
+prefixes, fresh result identity, arithmetic overflow, forged projections,
+lifetime evidence and strict declaration compatibility. A late invalid
+number is rejected even when the original emitter returns it. The Lean
+model relates a field path to repeated stateful reads and the point where
+a throw stops execution. Source parsing, layout recovery and printing
+remain separate obligations.
+
+## Standalone string arguments
+
+With `owned_collections`, the unhosted standalone package can accept
+a shared string slice for `str::is_empty` or `String::from`, and a String
+moved directly into the result. All selected roots must have one of these
+bodies. Each loan uses the pinned Charon schedule for its receiver, pointer
+metadata or Copy witness, call and unwind. The owned move must precede the
+standard conditional drop of the vacated slot. Arbitrary destructors,
+borrowed results and mixed modules remain outside this path.
+
+The opt-in boundary checks a primitive string with `isWellFormed()` before
+the call. It preserves the production TypeError and any exception from that
+method. The [fixture](string_arguments.rs) and [comparison](string_arguments.mjs)
+also check the borrowed-only extraction without an alloc::String declaration,
+native Unicode and empty values, invalid UTF-16, strict TypeScript, repeated
+module bytes and the original profile refusals. The CoreOwnedText model tracks
+content and cleanup of the moved slot. It assumes a valid source witness and
+does not establish correct lowering, allocation behavior or JavaScript output.
+
+## Live scalar field updates
+
+The unhosted standalone command accepts straight-line writes to a nominal
+record of u32 fields with at most one additional u32 parameter. It checks
+the receiver, Copy witnesses, local lifetimes, field types, order and
+checked addition. Returning a word requires a fresh field load after a
+write. The guarded load belongs to exactly one instruction in a public
+update. It cannot recast a value from the opaque observation interface.
+
+The reference mutates the caller's object even for a record taken by value.
+This is a JavaScript compatibility decision. The [comparison](word_fields.mjs)
+checks the mutation separately from the [native Rust results](word_fields.rs).
+Changing getters and setters, failure prefixes and a setter followed by
+overflow are observable. An invalid late u32 observation receives a stricter
+refusal. The LiveWordFields Lean model assumes the source schedule and
+checks the order of state and errors. It does not certify the LLBC loader
+or generated JavaScript.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including
@@ -231,3 +557,137 @@ TryFrom dispatcher and Todo's `select_filters` also differ. All nine
 scanner profiles now agree with the corresponding reference getter probes.
 Keep the original source, browser, proof and mutation gates in place.
 This audit publishes nothing and does not select a new default.
+
+## Live word vector arguments
+
+The standalone and reviewed commands with `owned_collections` support
+checked operations on one public `Vec<u32>` receiver. An owned receiver
+or `&Vec<u32>` can yield a word at a literal index below `u32::MAX` or a
+`u32` argument cast to `usize`. The latter can range through `u32::MAX`.
+A push returns the original owned vector or unit for a mutable loan.
+A direct move returns the same array after validation. Both an owned
+receiver and a mutable reborrow can remove one word at a literal index
+below `u32::MAX`.
+All selected roots must fit this profile. Computed indices other than
+this widening cast and mixed signatures remain outside it.
+
+The [source check](../../emitter/src/scalar_core/vectors/word_arguments.rs)
+uses the pinned Index, SliceIndex, Vec::push, Copy, allocator and drop
+witnesses. The temporary slots, borrow, return move and cleanup order
+are checked independently. Only the generated release of this vector
+with trivial elements can disappear from a failed path.
+
+Each invocation binds its own receiver in the Oxc wrapper. A closed
+[Core entry](../../crates/core-ir/src/word_vectors.rs) can ask for a fresh
+length and then read an element only on the in-bounds edge, or invoke
+the receiver's push method once. There is no length check between the
+guard and push. An owned return keeps the array's identity. The borrowed
+return discards the method result. If the method throws after storing,
+the store persists. Invalid late words, coercive lengths and lengths
+outside the checked pointer and JavaScript safe integer ranges can fail
+more strictly than in the reference.
+
+The [removal replay](word_removal.mjs) checks the original receiver,
+a fresh length before removal and one call to `splice(index, 1)`. The
+first element of the returned object is read after the call. A throwing
+method or getter leaves previous stores visible. Both the direct move
+and removal require the original release or reborrow sequence, including
+the unwind path. Neither operation depends on a Copy witness for an
+unrelated function. A custom method returning an invalid element can
+fail more strictly than in the reference after its effects have occurred.
+
+The [indexed replay](vector_index.mjs) independently checks the widening
+cast and the exact source of the receiver, index and returned word. The
+kernel observes one length for the actual read after validation. A proxy
+can report zero during validation and then 2³² for that observation. On
+a 64-bit target, index `u32::MAX` then selects property `4294967295`.
+On wasm32 this length exceeds `usize` and the checked boundary rejects it
+before reading any property. The reference JavaScript allows this
+out-of-domain observation even for wasm32. The model checks preservation
+of the full argument on both targets and the state at a failed read.
+
+The [replay](word_vectors.mjs) runs both pointer widths, compares with
+independent old and native results and injects failures throughout proxy
+histories. It also checks reentrant push, strict declarations, unchanged
+explicit refusals and malformed source inputs without output files.
+[Lean](../../proof/LiveWordVectors.lean) models checked reads and state
+after a push or an exception. Reusing pre-push state must fail both
+success lemmas. These results leave source decoding, host behavior and
+printing as separate verification obligations.
+
+## Live scalar Result arguments
+
+With `owned_collections`, the standalone command can match a single
+`Result<T, E>` argument. Both payloads and the return must be `bool` or
+`u32`. Each selected function must be a direct two-arm match with closed
+scalar branches. [LLBC lowering](../../emitter/src/compilation/payloads/result_inputs.rs)
+requires the standard Result definition and marks each source projection.
+[Core](../../crates/core-ir/src/result_inputs.rs) validates the owned
+match, replaces the tag and marked projections with ordered observations
+and validates the resulting kernel again. Ordinary raw Result exports
+remain forbidden.
+
+The [Oxc wrapper](../../crates/backend-js/src/payloads/result_inputs.rs)
+checks the original object, rechecks the tag when dispatching and reads
+the selected field only for an actual projection. Ignoring a payload
+skips the projection, including any exception it would have raised.
+Getters can change between validation and dispatch. Invalid values
+returned by late getters may fail more strictly than in the reference.
+
+The [two-width replay](result_inputs.mjs) covers stable native results,
+changes of tag, exceptions at individual reads, strict declarations,
+repeat builds and malformed inputs with neither file written. The
+[Lean model](../../proof/LiveResultInputs.lean) checks the observation
+order, exception prefixes and agreement on stable inputs. The stale-state
+mutation must be rejected at the ignored-error claim. These checks leave
+the connection to source decoding and the generated JavaScript open.
+
+### Returning text content
+
+With `owned_collections`, the unhosted and reviewed CLI packages accept
+unary shared text roots that return the input view, return its trim, or
+return an owned literal replacement. The [LLBC check](../../emitter/src/compilation/string_arguments/returns.rs)
+requires the same late binder on borrowed inputs and outputs, the exact
+receiver and metadata projections, and the original releases. Move-only
+replacement checks both promoted strings, their UTF-8 byte lengths, the
+Pattern implementation and the instantiated call. It cannot authorize
+a copied loan in the general pattern planner.
+
+The public JavaScript result is immutable string content. No reference,
+raw borrowed return, arbitrary string chain or general lifetime proof is
+exposed. The [Lean model](../../proof/CoreOwnedText.lean) checks the
+content, length and operand order given the text operations. The
+[replay](returned_views.mjs) separately compares the actual two-width
+extractions, native results, JavaScript and strict TypeScript surfaces,
+and checks changed LLBC and a swapped-operand proof mutation.
+
+### Live scalar vectors
+
+The [element type](../../crates/core-ir/src/word_vectors.rs) determines
+the public list guard, checked read or removal result, push argument
+and host signature for a live vector. The index remains a u32 widened
+to the target usize, including for Boolean vectors. The
+[LLBC check](../../emitter/src/scalar_core/vectors/word_arguments.rs)
+requires a distinct primitive Copy implementation for each role. Both
+kinds can coexist within one [Oxc module](../../crates/backend-js/src/word_vectors.rs).
+Each invocation captures its own receiver. A late invalid element can
+be rejected more strictly than in the reference.
+
+The [mixed replay](bool_vectors.mjs) checks changed reads, reentry,
+exception prefixes and strict TypeScript alongside native Rust. The
+[model](../../proof/LiveWordVectors.lean) generalizes the push lemmas
+over the element type and checks that false is preserved, numbers are
+rejected and failed observations retain effects. It assumes the host
+operations and leaves source and JavaScript correspondence open.
+
+### Historical scanner control
+
+The retirement gate [replays the original scanner validator](historical_scanner.sh)
+from the same pinned Git tree used to build the production reference.
+It checks the staged scanner bytes, compares a freshly generated
+certificate with the frozen one, kernel-checks it, and repeats the
+historical mutations and forgery with the current process-failure
+classifier. The proof stays in a private evidence directory. The
+current JsCore scanner certificate and its sidecar checks still run
+and remain the published artifacts. The two compact package certificates
+are separate checks of their own exact bytes.

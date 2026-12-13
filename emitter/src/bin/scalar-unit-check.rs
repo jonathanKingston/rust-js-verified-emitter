@@ -72,6 +72,28 @@ fn record_json(
         }
     })
 }
+fn parse_scalar_option(
+    payload: core_ir::OptionPayload,
+    text: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    if !matches!(
+        payload,
+        core_ir::OptionPayload::I32
+            | core_ir::OptionPayload::Bool
+            | core_ir::OptionPayload::UInt(UInt::U32)
+    ) {
+        return Err("unsupported diagnostic argument".into());
+    }
+    let value = if text == "none" {
+        None
+    } else {
+        let value = text
+            .strip_prefix("some:")
+            .ok_or("expected none or some:VALUE")?;
+        Some(parse_argument(&payload.ty(), value)?.into())
+    };
+    Ok(Value::Option { payload, value })
+}
 fn parse_hex(hex: &str, malformed: &'static str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(malformed.into());
@@ -146,6 +168,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map(|(ty, text)| {
                 if *ty == Type::Str && unit.boundary() == core_ir::Boundary::CheckedRustText {
                     parse_borrowed_text(text)
+                } else if let Type::Option(payload) = *ty
+                    && unit.boundary() == core_ir::Boundary::CheckedRustOptions
+                {
+                    parse_scalar_option(payload, text)
                 } else {
                     parse_argument(ty, text)
                 }

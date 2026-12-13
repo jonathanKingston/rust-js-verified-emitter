@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {forgeReference, planClosedReplay, requireForgedWhole} from './aeneas_staged_replay.mjs';
+import {forgeReference, planClosedReplay, replayTimeout, requireForgedWhole} from './aeneas_staged_replay.mjs';
+
+test('only complete byte equalities get the longer process deadline', () => {
+  assert.equal(replayTimeout('ordinary'), 300_000);
+  assert.equal(replayTimeout('whole'), 600_000);
+  assert.equal(replayTimeout('forged'), replayTimeout('whole'));
+  assert.throws(() => replayTimeout('unknown'), /Unknown replay stage/);
+});
 
 const options = 'set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\n' +
   'set_option maxHeartbeats 4000000\nopen Aeneas Aeneas.Std AeneasScalar\n';
@@ -74,6 +81,8 @@ test('whole negative requires equality rejection at the original whole proof and
     ':2: error: Tactic \x60rfl\x60 failed: equality lhs\n'};
   requireForgedWhole(correct, file, line, false);
   for (const change of [{status: 0}, {status: 137}, {signal: 'SIGABRT'}, {error: new Error('spawn failure')},
+    {status: null, signal: 'SIGTERM', error: new Error('spawnSync /bin/sh ETIMEDOUT')},
+    {error: new Error('spawnSync /bin/sh ETIMEDOUT')}, {signal: 'SIGTERM'},
     {stderr: 'out-of-memory'}, {stdout: correct.stdout.replace(':100:', ':99:')},
     {stdout: correct.stdout.replace('equality lhs', 'equality lhs\nmaximum recursion depth has been reached')},
     {stdout: file + ':100:2: error: type mismatch\n'}]) {

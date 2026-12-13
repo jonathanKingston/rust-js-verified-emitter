@@ -144,7 +144,27 @@ jobs:
             target/retirement-*/cli/audit/report.json
             target/retirement-*/cli/build/package/package.json
             target/retirement-*/cli/equivalence/report.json
+            target/retirement-*/cli/scalar-options/report.json
+            target/retirement-*/cli/owned-outputs/report.json
             target/retirement-*/cli/package-proof/report.json
+            target/retirement-*/cli/plain-values/report.json
+            target/retirement-*/cli/indexed/report.json
+            target/retirement-*/cli/returned-vectors/report.json
+            target/retirement-*/cli/private-rows/report.json
+            target/retirement-*/cli/scalar-dispatch/report.json
+            target/retirement-*/cli/consumed-records/report.json
+            target/retirement-*/cli/standalone/report.json
+            target/retirement-*/cli/reviewed/report.json
+            target/retirement-*/cli/live-products/report.json
+            target/retirement-*/cli/result-inputs/report.json
+            target/retirement-*/cli/word-vectors/report.json
+            target/retirement-*/cli/vector-index/report.json
+            target/retirement-*/cli/bool-vectors/report.json
+            target/retirement-*/cli/word-removal/report.json
+            target/retirement-*/cli/word-fields/report.json
+            target/retirement-*/cli/text-arguments/report.json
+            target/retirement-*/cli/returned-views/report.json
+            target/retirement-*/historical-scanner/proof/generated/ScannerArtifact.lean
             target/retirement-*/cli/chromium/*/result.json
             target/retirement-*/payloads/receipt.json
             target/retirement-*/payloads/live-receipt.json

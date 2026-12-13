@@ -163,6 +163,20 @@ fn fresh_local_vector_observer_binds_private_roles() {
     for profile in ["host", "wasm32"] {
         let input = fs::read(Path::new(&fixtures).join(format!("{profile}.llbc"))).unwrap();
         let receipt = check(&input, false, true).unwrap();
+        // In addition to the isolated observation witness below, check
+        // both complete producer/traversal/consumer executions.
+        use core_ir as c;
+        let manifest=br#"{"roots":["observe"],"exports":[{"name":"observe","function":0}],"boundary":"checked_rust_scalars"}"#;
+        let unit = llbc_emit_js::compilation::compile("llbc", &input, manifest).unwrap();
+        for enabled in [false, true] {
+            assert_eq!(
+                unit.execute(c::FunctionId(0), &[c::Value::Bool(enabled)], 1024),
+                Ok(c::Value::UInt {
+                    ty: c::UInt::U32,
+                    value: 23
+                })
+            );
+        }
         assert_eq!(receipt.argument, 0);
         forged_observations(&input, false, receipt);
         assert_eq!(

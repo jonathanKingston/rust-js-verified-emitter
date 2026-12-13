@@ -21,6 +21,21 @@ pub fn compile_live(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
     Ok(LiveUnit { unit, plan })
 }
 
+/// An independent public boundary for by-value or readonly nominal records.
+/// A direct by-value move keeps the caller's already checked object.
+/// Borrowed identities, writable aliases, sums and tuples cannot escape.
+pub fn compile_live_products(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
+    let mut plan = Plan {
+        products: true,
+        ..Plan::default()
+    };
+    let unit = compile_using(input, manifest, Some(&mut plan))?;
+    if plan.roots.is_empty() && plan.transfers.is_empty() {
+        return Err("live products require a public record argument".into());
+    }
+    Ok(LiveUnit { unit, plan })
+}
+
 impl LiveUnit {
     pub fn declarations(&self) -> Result<String> {
         self.unit.declarations()
@@ -29,22 +44,51 @@ impl LiveUnit {
     pub fn emit(&self) -> Result<String> {
         let views = Views {
             roots: &self.plan.roots,
+            transfers: &self.plan.transfers,
             operations: &self.plan.effects,
         };
-        let module = payloads::lower_live(&self.unit.core, &self.unit.sums, views)
-            .map_err(|e| e.to_string())?;
+        let module = if self.plan.products {
+            payloads::lower_live_products(&self.unit.core, views)
+        } else {
+            payloads::lower_live(&self.unit.core, &self.unit.sums, views)
+        }
+        .map_err(|e| e.to_string())?;
         Ok(module.source().to_owned())
     }
 }
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) products: bool,
     offset: usize,
     roots: BTreeMap<usize, c::FunctionId>,
+    transfers: BTreeSet<usize>,
     // One specialization per original function. A mixed call containing
     // owned and borrowed records must still satisfy the exact Core signature.
     queue: Vec<usize>,
     effects: Vec<Observation>,
+}
+
+// Check the source move as well as the independently validated owned Core
+// return. A projection, a loan or a fresh aggregate never gets this role.
+fn direct_move(d: &l::Declaration) -> bool {
+    let ty = &d.signature["output"];
+    let body = &d.body["Structured"];
+    let Some([live, assign, dead, ret]) = body["body"]["statements"].as_array().map(Vec::as_slice)
+    else {
+        return false;
+    };
+    let place = |index: usize| json!({"kind":{"Local":index},"ty":ty});
+    ty["Untagged"].get("Adt").is_some()
+        && d.signature["inputs"] == json!([ty])
+        && body["bound_body_regions"] == 0
+        && body["locals"]["locals"]
+            .as_array()
+            .is_some_and(|v| v.len() == 2)
+        && live["kind"] == json!({"StorageLive":0})
+        && assign["kind"] == json!({"Assign":[place(0),{"Use":[{"Move":place(1)},"Yes"]}]})
+        && dead["kind"] == json!({"StorageDead":1})
+        && ret["kind"] == "Return"
 }
 
 impl Plan {
@@ -101,6 +145,13 @@ impl Plan {
                 .iter()
                 .any(|ty| matches!(ty, Type::Record(_)))
             {
+                if self.products
+                    && let Some(&Work::Source(id)) = ctx.queue.get(root.0)
+                    && direct_move(ctx.function(id)?)
+                {
+                    self.transfers.insert(root.0);
+                    continue;
+                }
                 let private = self.register(root)?;
                 self.roots.insert(root.0, private);
             }
@@ -126,4 +177,100 @@ impl Plan {
             })
             .collect()
     }
+}
+
+// Keep this fixture outside the tagged payload test filter. It uses
+// independent Charon documents with no payload tags.
+#[test]
+#[ignore = "requires the live product fixture"]
+fn product_observations_bind_each_receiver_and_field() {
+    use tests::{Answer::*, run, word};
+    let source = std::fs::read(std::env::var_os("LLBC_LIVE_PRODUCT").unwrap()).unwrap();
+    let manifest=serde_json::to_vec(&json!({
+        "roots":["first","sum","nested","borrowed"],
+        "exports":[{"name":"first","function":0},{"name":"sum","function":1},{"name":"nested","function":2},{"name":"borrowed","function":3}],
+        "boundary":"checked_rust_scalars"
+    })).unwrap();
+    let mut view = compile_live_products(&source, &manifest).unwrap();
+    assert_eq!(run(&view, 0, vec![(1, "first", Number(17))]), Ok(word(17)));
+    assert_eq!(run(&view, 3, vec![(1, "first", Number(19))]), Ok(word(19)));
+    assert_eq!(
+        run(
+            &view,
+            1,
+            vec![(1, "first", Number(2)), (1, "second", Number(5))]
+        ),
+        Ok(word(7))
+    );
+    assert_eq!(
+        run(
+            &view,
+            2,
+            vec![
+                (1, "first", Record(8)),
+                (8, "first", Number(2)),
+                (1, "second", Record(9)),
+                (9, "first", Number(11))
+            ]
+        ),
+        Ok(word(13))
+    );
+    assert!(
+        matches!(run(&view,2,vec![(1,"first",Record(8)),(8,"first",Number(2)),
+        (1,"second",Fail)]),Err(c::ExecutionError::HostFailure{error,..}) if error.message=="original")
+    );
+    assert!(matches!(
+        run(&view, 0, vec![(1, "first", Flag(true))]),
+        Err(c::ExecutionError::HostResultShape(_))
+    ));
+    assert!(view.unit.emit().is_err());
+    view.emit().unwrap();
+    let i = view
+        .plan
+        .effects
+        .iter()
+        .position(|op| {
+            matches!(op,
+        Observation::Field{parent,variant:None,index:0}
+        if view.unit.core.records()[parent.0].fields[0].name=="x")
+        })
+        .unwrap();
+    let original = view.plan.effects[i];
+    let Observation::Field { index, .. } = &mut view.plan.effects[i] else {
+        unreachable!()
+    };
+    *index = 1;
+    assert!(view.emit().is_err());
+    view.plan.effects[i] = original;
+    view.emit().unwrap();
+    view.plan.roots.remove(&0);
+    assert!(view.emit().is_err());
+
+    let manifest = serde_json::to_vec(&json!({
+        "roots":["transfer","fresh"],
+        "exports":[{"name":"transfer","function":0},{"name":"fresh","function":1}],
+        "boundary":"checked_rust_scalars"
+    }))
+    .unwrap();
+    let mut mixed = compile_live_products(&source, &manifest).unwrap();
+    let input = json!({"x": 17, "y": 3});
+    assert_eq!(
+        mixed
+            .unit
+            .observe("transfer", std::slice::from_ref(&input))
+            .unwrap(),
+        Some(input)
+    );
+    assert_eq!(mixed.plan.transfers, BTreeSet::from([0]));
+    mixed.emit().unwrap();
+    mixed.plan.transfers.clear();
+    assert!(mixed.emit().is_err());
+    mixed.plan.transfers.insert(0);
+    mixed.plan.transfers.insert(999);
+    assert!(mixed.emit().is_err());
+    mixed.plan.transfers.remove(&999);
+    mixed.plan.transfers.insert(1);
+    mixed.plan.roots.remove(&1);
+    // Same nominal signature, but the body reads and constructs a new value.
+    assert!(mixed.emit().is_err());
 }

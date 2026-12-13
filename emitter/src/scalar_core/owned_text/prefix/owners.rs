@@ -2,6 +2,7 @@
 //! Conditional drops retain their *slots* after a move. The live payload,
 //! separately, is consumed by the Lower environment and CFG transfer.
 mod fields;
+mod returned;
 use super::{Method, Plan, Result, arguments, l, wire_views};
 use crate::scalar_core::{RecordContext, optional_records::OwnershipMove};
 use serde_json::{Value, json};
@@ -56,12 +57,14 @@ impl Owners {
         plan: &Plan,
     ) -> Result<Self> {
         let mut owners = Self::default();
-        if plan.is_empty()
-            || (!plan.has_fields()
-                && !body.locals.locals.iter().any(|local| {
-                    local.index > body.locals.arg_count
-                        && records.owned_text.is_string(local.ty.get())
-                }))
+        let returned = records.returned_text_fields && returned::check(body, records)?;
+        if !returned
+            && (plan.is_empty()
+                || (!plan.has_fields()
+                    && !body.locals.locals.iter().any(|local| {
+                        local.index > body.locals.arg_count
+                            && records.owned_text.is_string(local.ty.get())
+                    })))
         {
             return Ok(owners);
         }
@@ -189,7 +192,13 @@ impl Scope<'_, '_> {
         }
         let ty = super::adt(self.records.owned_text.string.ok_or(DROP)?, None);
         let region = &d["fn_ptr"]["generics"]["regions"][0];
-        let glue = self.records.owned_text.string_glue.ok_or(DROP)?;
+        let glue = if self.records.returned_text_fields {
+            self.records
+                .owned_text
+                .standard_destructor(self.records.pattern_source.ok_or(DROP)?)?
+        } else {
+            self.records.owned_text.string_glue.ok_or(DROP)?
+        };
         if !self.string(id)
             || d["place"] != json!({"kind":{"Local":id},"ty":ty})
             || d["kind"] != "Conditional"

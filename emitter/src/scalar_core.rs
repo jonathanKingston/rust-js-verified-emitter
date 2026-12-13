@@ -84,6 +84,7 @@ pub(crate) struct RecordContext<'source> {
     // None retains the legacy selected-kernel admission, not a public usize ABI.
     pub shared_profile: Option<c::PointerWidth>,
     pub checked_options: bool,
+    pub returned_text_fields: bool,
     pub ids: BTreeMap<l::Id, c::RecordId>,
     pub layouts: Vec<c::RecordLayout>,
     pub word_source: Option<&'source l::Translated>,
@@ -99,6 +100,8 @@ pub(crate) struct RecordContext<'source> {
     // observation's private dense input and length premise.
     pub private_vec_observations:
         BTreeMap<l::Id, vectors::bounded_map::observations::Observations<'source>>,
+    /// Exact private producer body -> (product, vector field, row).
+    pub private_row_producers: BTreeMap<*const serde_json::Value, (l::Id, usize, l::Id)>,
     pub private_field_observations: BTreeMap<l::Id, vectors::private_observation::Witness<'source>>,
     pub conditional_vec_producers:
         BTreeMap<l::Id, vectors::bounded_map::observations::ConditionalObservation<'source>>,
@@ -1701,6 +1704,7 @@ impl Lower<'_> {
                     && !self.option_drops.strings.consumes(o)
                     && !self.option_drops.strings.takes_field(o)
                     && !self.vector_loans.private.transfers(o)
+                    && !self.vector_appends.transfers(o)
                 {
                     // The constructor can produce a return value. Source moves
                     // still require validation against initialization and drops.
@@ -1708,6 +1712,7 @@ impl Lower<'_> {
                 }
                 if self.records.vectors.element(p.ty.get())?.is_some()
                     && !self.vector_loans.private.transfers(o)
+                    && !self.vector_appends.transfers(o)
                     && !self.option_drops.strings.consumes(o)
                     && !matches!((o,&p.kind),(l::Operand::Move(_),l::PlaceKind::Local(id)) if self.moved_vectors.contains(*id))
                 {
@@ -2247,7 +2252,10 @@ impl Lower<'_> {
             return Err("conditional Vec drop is not proved vacuous after one record move".into());
         }
         if !self.type_only
-            && self.vector_loans.private.vacated_drop(statement)
+            && (self.vector_loans.private.vacated_drop(statement)
+                || self.vector_appends.vacated_drop(statement)
+                || self.records.returned_text_fields
+                    && self.option_drops.strings.drop_site(statement))
             && env.contains_key(&id)
         {
             return Err("bounded traversal drop still owns its source value".into());
@@ -2259,6 +2267,7 @@ impl Lower<'_> {
     fn consume_traversal_moves(&self, operands: &[l::Operand], env: &mut Env) -> Result<()> {
         for operand in operands {
             if self.vector_loans.private.transfers(operand)
+                || self.vector_appends.transfers(operand)
                 || self.option_drops.strings.consumes(operand)
             {
                 let l::Operand::Move(l::Place {
@@ -2463,6 +2472,33 @@ impl Lower<'_> {
                         }
                         let some_sequence =
                             plan.some.iter().chain(suffix.iter().copied()).collect();
+                        // The live scalar ABI must distinguish an ignored
+                        // payload from a binding whose value is later unused.
+                        if self.records.checked_options
+                            && plan.payload.local.is_none()
+                            && matches!(
+                                option_type,
+                                c::Type::Option(
+                                    c::OptionPayload::I32
+                                        | c::OptionPayload::UInt(c::UInt::U32)
+                                        | c::OptionPayload::Bool
+                                )
+                            )
+                        {
+                            let condition =
+                                self.push(c::Operation::ScalarOptionIsSome(option), &mut out);
+                            let yes = self.child(some_sequence, &env)?;
+                            self.blocks[index] = Some(c::Block {
+                                parameters,
+                                instructions: out,
+                                terminator: c::Terminator::Branch {
+                                    condition,
+                                    yes,
+                                    no: none,
+                                },
+                            });
+                            return Ok(());
+                        }
                         let some =
                             self.child_with_payload(some_sequence, &env, Some(plan.payload))?;
                         self.blocks[index] = Some(c::Block {

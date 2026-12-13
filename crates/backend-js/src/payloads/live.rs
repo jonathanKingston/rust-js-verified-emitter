@@ -122,6 +122,9 @@ impl Observation {
 /// implementation receives the corresponding guarded identities.
 pub struct Views<'a> {
     pub roots: &'a BTreeMap<usize, FunctionId>,
+    /// Public owned parameter moves. These use the ordinary Core function
+    /// and never acquire a private WireRecord representation.
+    pub transfers: &'a BTreeSet<usize>,
     pub operations: &'a [Observation],
 }
 
@@ -157,7 +160,7 @@ impl Views<'_> {
     }
 }
 
-fn object(input: &Symbol) -> Stmt {
+pub(super) fn object(input: &Symbol) -> Stmt {
     check(Expr::logical_and(
         Expr::logical_and(
             Expr::typeof_is(Expr::local(input), Typeof::Object),
@@ -197,6 +200,52 @@ impl Codecs<'_> {
             }
         }
         exact_size(m, input, fields.len() + usize::from(tagged), body)
+    }
+
+    /// Use a path predicate rather than decoding a child once. A property
+    /// can change between the type check, each bound and the actual body.
+    /// Nominal products permit extra keys. Tagged codecs retain exact_size.
+    pub(super) fn guard_product(
+        &self,
+        m: &mut ModuleBuilder,
+        id: RecordId,
+        word: &js_tooling::SchemaType,
+    ) -> Result<Stmt> {
+        use js_tooling::{RecordSchema, SchemaType};
+        fn schema(
+            m: &mut ModuleBuilder,
+            layouts: &[RecordLayout],
+            id: RecordId,
+            word: &SchemaType,
+            remaining: &mut usize,
+        ) -> Result<RecordSchema> {
+            let fields = &layouts.get(id.0).ok_or(REFUSE)?.fields;
+            // Bound expansion across repeated child layouts as well as depth.
+            *remaining = remaining.checked_sub(1 + fields.len()).ok_or(REFUSE)?;
+            let mut checked = vec![];
+            for f in fields {
+                let ty = match f.ty {
+                    Type::Bool => SchemaType::Bool,
+                    Type::UInt(UInt::U32) => word.clone(),
+                    Type::Record(child) => {
+                        SchemaType::Record(schema(m, layouts, child, word, remaining)?)
+                    }
+                    _ => return Err(REFUSE),
+                };
+                checked.push((m.admit_schema_field(&f.name), ty));
+            }
+            Ok(RecordSchema::new(checked)?)
+        }
+        let input = m.symbol("product")?;
+        let guard = schema(m, self.unit.records(), id, word, &mut 256)?;
+        Ok(Stmt::function(
+            &self.inputs[id.0],
+            vec![input.clone()],
+            vec![
+                check(guard.predicate(&input)),
+                Stmt::return_(Expr::local(&input)),
+            ],
+        ))
     }
 
     pub(super) fn guard_view(&self, m: &mut ModuleBuilder, id: RecordId) -> Result<Stmt> {
@@ -300,24 +349,44 @@ impl Codecs<'_> {
         m: &mut ModuleBuilder,
         decls: &mut Vec<Stmt>,
         hosts: &mut host_imports::Targets,
+        products: bool,
     ) -> Result<()> {
         let capabilities = self.unit.host_capabilities();
         if capabilities.len() != views.operations.len() {
             return Err(REFUSE);
         }
         let mut required = BTreeSet::new();
+        let mut transfers = BTreeSet::new();
         for export in self.unit.exports() {
             let (params, result) = self.unit.signature(export.function).ok_or(REFUSE)?;
             if !params.iter().any(|t| matches!(t, Type::Record(_))) {
                 continue;
             }
-            if params
-                .iter()
-                .any(|t| matches!(t, Type::Record(id) if self.sums.get(id) != Some(&Sum::Tagged)))
+            if !products
+                && params.iter().any(
+                    |t| matches!(t, Type::Record(id) if self.sums.get(id) != Some(&Sum::Tagged)),
+                )
             {
                 return Err(REFUSE);
             }
-            required.insert(export.function.0);
+            let index = export.function.0;
+            if views.transfers.contains(&index) {
+                let ir = self.unit.functions()[index].ir();
+                let [block] = ir.blocks.as_slice() else {
+                    return Err(REFUSE);
+                };
+                if !products
+                    || params != [result]
+                    || !block.instructions.is_empty()
+                    || !matches!(block.parameters.as_slice(), [(id, ty)]
+                        if *ty == result && matches!(block.terminator, Terminator::Return(v) if v == *id))
+                {
+                    return Err(REFUSE);
+                }
+                transfers.insert(index);
+                continue;
+            }
+            required.insert(index);
             let private = *views.roots.get(&export.function.0).ok_or(REFUSE)?;
             let (wire, out) = self.unit.signature(private).ok_or(REFUSE)?;
             if out != result
@@ -329,7 +398,7 @@ impl Codecs<'_> {
                 return Err(REFUSE);
             }
         }
-        if required.into_iter().ne(views.roots.keys().copied()) {
+        if transfers != *views.transfers || required.into_iter().ne(views.roots.keys().copied()) {
             return Err(REFUSE);
         }
         hosts.wire = !views.roots.is_empty();

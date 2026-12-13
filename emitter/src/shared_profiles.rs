@@ -149,12 +149,49 @@ pub(super) fn add_only(unit: &CompilationUnit) -> Result<()> {
 }
 
 // These are digests of the two reviewed Lean-generated host *policies*.
-// The caller must supply the original bytes independently. Never select a
-// policy by looking at a source, a filename, or the requested output flags.
+// Explicit callers supply the policy independently. The reviewed package
+// can also authenticate an exact snapshot against these same pins. Neither
+// a filename nor requested output flags can authorize a host.
 const CHECKED_HOST_TABLES: &[&str] = &[
     "0b11bf025daa850cbf928ebf8d43b38c524baf68173f7abefed1f49fa9c620c3",
     "d23d9aa223ea662a62df26df81cc5b9e67f4eb58aaf215c0adb317bad8714bf5",
 ];
+
+fn checked_dom(bytes: &[u8]) -> bool {
+    CHECKED_HOST_TABLES.contains(&format!("{:x}", Sha256::digest(bytes)).as_str())
+}
+
+/// Only the reviewed three-argument package can select these authorities.
+/// This is a closed registry, not a mechanism for trusting a CLI argument.
+/// The selected route must still validate the entire job and LLBC source.
+pub(super) fn reviewed<'a>(
+    bindings: &Bindings,
+    bytes: &'a [u8],
+) -> Result<Option<(Route, &'a [u8])>> {
+    if bindings.imports.is_empty()
+        && bindings.host_signatures.is_none()
+        && bindings.callback_state.is_none()
+    {
+        return Ok(None);
+    }
+    if checked_dom(bytes) {
+        return Ok(Some((Route::External, bytes)));
+    }
+    let policies: &[(Route, &[u8])] = &[
+        (Route::Named, include_bytes!("../NAMED-CALLBACK-HOSTS.json")),
+        (Route::Options, include_bytes!("optional-text-host.json")),
+    ];
+    for &(route, policy) in policies {
+        let table = super::parse(policy)?;
+        if bindings.imports == table.imports
+            && bindings.host_signatures == table.host_signatures
+            && bindings.callback_state == table.callback_state
+        {
+            return Ok(Some((route, policy)));
+        }
+    }
+    Err("no reviewed host authority for these bindings".into())
+}
 
 pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -> Result<()> {
     // Deserialize with duplicate checks even for the empty (unhosted) table.
@@ -169,8 +206,7 @@ pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -
             return Err("unhosted external views require an empty host table".into());
         }
     } else {
-        let digest = format!("{:x}", Sha256::digest(bytes));
-        if !CHECKED_HOST_TABLES.contains(&digest.as_str()) {
+        if !checked_dom(bytes) {
             return Err("unapproved external host table".into());
         }
         if bindings.imports != table.imports
@@ -183,4 +219,84 @@ pub(super) fn external_policy(bindings: &Bindings, bytes: &[u8], hosted: bool) -
         }
     }
     Ok(())
+}
+
+/// Only a hint for selecting the validator. No capability originates here.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RecordInput {
+    Product,
+    External,
+}
+
+pub(super) fn record_input(source: &llbc::Source, bindings: &Bindings) -> Option<RecordInput> {
+    let t = &source.translated;
+    let local_record = |ty: &llbc::Type| {
+        let llbc::Type::Adt(a) = ty else { return false };
+        a.builtin.is_none()
+            && t.type_decls
+                .get(a.id)
+                .and_then(Option::as_ref)
+                .is_some_and(|d| {
+                    d.def_id == a.id && d.item_meta.is_local && d.kind["Struct"].is_array()
+                })
+    };
+    let mut hint = None;
+    for d in t.fun_decls.iter().flatten() {
+        if d.src != "Normal"
+            || !d.item_meta.is_local
+            || !d.item_meta.attr_info.public
+            || bindings.export_only.as_ref().is_some_and(|names| {
+                d.item_meta
+                    .name
+                    .last()
+                    .and_then(llbc::PathPart::ident)
+                    .is_none_or(|name| !names.iter().any(|s| s == name))
+            })
+        {
+            continue;
+        }
+        let Ok(sig) = serde_json::from_value::<llbc::Signature>(d.signature.clone()) else {
+            continue;
+        };
+        let Some(first) = sig.inputs.first() else {
+            continue;
+        };
+        // Borrowed scalar projections need only the product checker.
+        // Mutable receivers, collection views and generated release
+        // operations must instead pass the external ABI's witnesses.
+        if let llbc::Type::Ref(_, inner, mode) = first.get()
+            && local_record(inner.get())
+        {
+            if matches!(mode, llbc::Mutability::Shared)
+                && sig.inputs.len() == 1
+                && matches!(sig.output.get(), llbc::Type::Scalar(_))
+            {
+                hint = Some(RecordInput::Product);
+                continue;
+            }
+            return Some(RecordInput::External);
+        }
+        if local_record(first.get())
+            && d.body["Structured"]["locals"]["locals"][1]["mutable"] == true
+            && matches!(sig.inputs.as_slice(), [_] | [_, _])
+        {
+            return Some(RecordInput::External);
+        }
+        if sig.inputs.len() == 1
+            && local_record(first.get())
+            && d.body["Structured"]["body"]["statements"]
+                .as_array()
+                .is_some_and(|steps| {
+                    steps
+                        .iter()
+                        .any(|s| s["kind"]["Drop"]["place"]["kind"]["Local"] == 1)
+                })
+        {
+            return Some(RecordInput::External);
+        }
+        if sig.inputs.iter().any(|arg| local_record(arg.get())) {
+            hint = Some(RecordInput::Product);
+        }
+    }
+    hint
 }

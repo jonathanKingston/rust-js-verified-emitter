@@ -115,6 +115,69 @@ def addArgs := bindStep firstArg fun a => bindStep secondArg fun b s => (.ok (a+
 theorem cross_argument :
     checkRadius firstArg (checkRadius secondArg addArgs) (7, 0) = (.ok 12, (10, 4)) := by rfl
 
+-- Each guard rereads a complete field path. The path may revisit an
+-- ancestor multiple times and each access may replace its child or throw.
+def fieldPath (read : Nat → Nat → Step σ ε Nat) (root : Nat) :
+    List Nat → Step σ ε Nat
+  | [] => fun s => (.ok root, s)
+  | key :: tail => bindStep (read root key) fun child => fieldPath read child tail
+
+theorem path_continuation (read : Nat → Nat → Step σ ε Nat)
+    (startPath endPath : List Nat) (root : Nat) :
+    fieldPath read root (startPath ++ endPath) =
+      bindStep (fieldPath read root startPath) (fun child => fieldPath read child endPath) := by
+  induction startPath generalizing root with
+  | nil => rfl
+  | cons key tail ih =>
+    funext s
+    cases h : read root key s with
+    | mk result t =>
+      cases result <;> simp [fieldPath, bindStep, h, ih]
+
+theorem two_live_product_reads (read : Nat → Nat → Step σ ε Nat)
+    (root : Nat) (startPath left right : List Nat)
+    (combine : Nat → Nat → Step σ ε β) :
+    bindStep (fieldPath read root (startPath ++ left)) (fun a =>
+      bindStep (fieldPath read root (startPath ++ right)) (combine a)) =
+    bindStep (bindStep (fieldPath read root startPath) fun child => fieldPath read child left)
+      (fun a => bindStep (bindStep (fieldPath read root startPath) fun child => fieldPath read child right)
+        (combine a)) := by
+  rw [path_continuation read startPath left, path_continuation read startPath right]
+
+theorem stopped_product_read (read : Nat → Nat → Step σ ε Nat)
+    (root : Nat) (startPath rest : List Nat) (s t : σ) (failure : ε)
+    (stop : fieldPath read root startPath s = (.error failure, t)) :
+    fieldPath read root (startPath ++ rest) s = (.error failure, t) := by
+  rw [path_continuation]
+  simp [bindStep, stop]
+
+-- The public guard may observe or change the heap. A direct owned move
+-- keeps the original identity and must neither reread nor rebuild fields.
+def transfer (check : Step σ ε Unit) (original : α) : Step σ ε α :=
+  bindStep check fun _ t => (.ok original, t)
+
+theorem transfer_after_check (check : Step σ ε Unit) (original : α) (s t : σ)
+    (passed : check s = (.ok (), t)) :
+    transfer check original s = (.ok original, t) := by
+  simp [transfer, bindStep, passed]
+
+theorem transfer_stops (check : Step σ ε Unit) (original : α) (s t : σ) (token : ε)
+    (failed : check s = (.error token, t)) :
+    transfer check original s = (.error token, t) := by
+  simp [transfer, bindStep, failed]
+
+theorem transfer_alias (check : Step σ ε Unit) (original : α) (next : α → Step σ ε β) :
+    bindStep (transfer check original) next = bindStep check (fun _ => next original) := by
+  funext s
+  cases h : check s with
+  | mk result t => cases result <;> simp [transfer, bindStep, h]
+
+#print axioms transfer_after_check
+#print axioms transfer_stops
+#print axioms transfer_alias
+#print axioms path_continuation
+#print axioms two_live_product_reads
+#print axioms stopped_product_read
 #print axioms guard_agrees
 #print axioms three_observations
 #print axioms invalid_second

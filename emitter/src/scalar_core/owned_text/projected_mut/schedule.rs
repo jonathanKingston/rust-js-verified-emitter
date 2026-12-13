@@ -470,7 +470,7 @@ fn arms<'a>(row: &'a Value, condition: &Value) -> Result<(&'a Value, &'a Value)>
     Ok((yes, no))
 }
 
-pub(super) fn shared_str_copy(
+pub(crate) fn shared_str_copy(
     source: &l::Source,
     witness: &Value,
     str_ty: &Value,

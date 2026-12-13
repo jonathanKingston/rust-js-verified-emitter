@@ -1,0 +1,452 @@
+//! Explicit public root selection. All selected inputs must have a closed
+//! scalar vector schedule. No imports or ambient host mappings participate.
+use super::{BoundarySpec, checked_llbc, checked_manifest};
+use crate::{
+    llbc as l,
+    scalar_core::{dispatch_prefix::nominals, vectors::Intrinsics},
+};
+use core_ir::word_vectors::{Action, Element, Entry};
+use std::collections::BTreeSet;
+
+const ROOT: &str = "expected an unhosted word vector root";
+pub struct Unit(Vec<Entry>);
+
+pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars) {
+        return Ok(None);
+    }
+    let (source, profile) = checked_llbc(input, &manifest)?;
+    let t = &source.translated;
+    let types = Intrinsics::type_metadata(&source)?;
+    let matches = |d: &l::Declaration, name: &str| {
+        d.src == "Normal"
+            && d.item_meta.is_local
+            && d.item_meta.name.last().and_then(l::PathPart::ident) == Some(name)
+    };
+    if !t
+        .fun_decls
+        .iter()
+        .flatten()
+        .any(|d| types.word_element(d).is_some() && manifest.roots.iter().any(|r| matches(d, r)))
+    {
+        return Ok(None);
+    }
+    if t.fun_decls.iter().enumerate().any(|(i, d)| {
+        d.as_ref()
+            .is_some_and(|d| d.item_meta.is_extern || d.def_id != i)
+    }) || t
+        .type_decls
+        .iter()
+        .enumerate()
+        .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.trait_decls
+            .iter()
+            .enumerate()
+            .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.trait_impls.as_ref().is_none_or(|v| {
+            v.iter()
+                .enumerate()
+                .any(|(i, d)| !d.is_null() && d["def_id"] != i)
+        })
+    {
+        return Err(ROOT.into());
+    }
+    let intrinsics = Intrinsics::identify(&source)?;
+    let mut actions = vec![];
+    for name in &manifest.roots {
+        let mut candidates = t.fun_decls.iter().flatten().filter(|d| matches(d, name));
+        let d = candidates.next().ok_or(ROOT)?;
+        if candidates.next().is_some()
+            || !nominals::closed_local(d)
+            || !d.item_meta.attr_info.public
+            || d.body.as_object().is_none_or(|m| m.len() != 1)
+            || !matches!(d.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
+        {
+            return Err(ROOT.into());
+        }
+        let element = intrinsics.word_element(d).ok_or(ROOT)?;
+        actions.push((element, intrinsics.word_action(&source, d, element)?));
+    }
+    let mut entries = vec![];
+    let mut seen = BTreeSet::new();
+    for e in manifest.exports {
+        backend_js::validate_export_name(&e.name).map_err(|e| e.to_string())?;
+        if !backend_js::is_binding_name(&e.name) || !seen.insert(e.name.clone()) {
+            return Err(ROOT.into());
+        }
+        let &(element, action) = actions.get(e.function).ok_or(ROOT)?;
+        entries.push(Entry::typed(e.name, action, element, profile).map_err(|e| e.to_string())?);
+    }
+    if entries.is_empty() {
+        return Err(ROOT.into());
+    }
+    Ok(Some(Unit(entries)))
+}
+
+impl Unit {
+    pub fn emit(&self) -> Result<(String, String), String> {
+        let js = backend_js::word_vectors::lower(&self.0).map_err(|e| e.to_string())?;
+        let mut ts = String::new();
+        for entry in &self.0 {
+            let name = &entry.core().exports()[0].name;
+            let ty = match entry.element() {
+                Element::Bool => "boolean",
+                Element::U32 => "number",
+            };
+            let sig = match entry.action() {
+                Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
+                Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
+                Action::ReadArgument => format!("(v: Array<{ty}>, i: number): {ty}"),
+                Action::PushOwned => format!("(v: Array<{ty}>, x: {ty}): Array<{ty}>"),
+                Action::PushBorrowed => format!("(v: Array<{ty}>, x: {ty}): void"),
+            };
+            ts.push_str(&format!("export function {name}{sig};\n"));
+        }
+        Ok((js.source().into(), ts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_ir::{
+        ExecutionError, FunctionId, Host, HostCapability, HostFailure, Trap, UInt, Value,
+    };
+    fn size(value: u64) -> Value {
+        Value::UInt {
+            ty: UInt::Usize,
+            value,
+        }
+    }
+    fn word(value: u64) -> Value {
+        Value::UInt {
+            ty: UInt::U32,
+            value,
+        }
+    }
+    struct Live {
+        length: u64,
+        fail: bool,
+        wrong: bool,
+        trace: Vec<&'static str>,
+        stored: Vec<Value>,
+    }
+    impl Host for Live {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            let out = match cap.name.as_str() {
+                "word_vec_length" => {
+                    self.trace.push("len");
+                    assert!(args.is_empty());
+                    size(self.length)
+                }
+                "word_vec_element" => {
+                    self.trace.push("read");
+                    let index = if self.length == 1 << 32 {
+                        u64::from(u32::MAX)
+                    } else {
+                        2
+                    };
+                    assert_eq!(args, [size(index)]);
+                    word(19)
+                }
+                "word_vec_push" => {
+                    self.trace.push("push");
+                    assert_eq!(args, [word(17)]);
+                    self.stored.extend_from_slice(args);
+                    Value::Unit
+                }
+                _ => panic!("unauthorized operation"),
+            };
+            if self.fail && cap.name != "word_vec_length" {
+                return Err(HostFailure {
+                    message: "token".into(),
+                });
+            }
+            Ok(if self.wrong && cap.name == "word_vec_element" {
+                Value::Bool(true)
+            } else {
+                out
+            })
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned word vector LLBC"]
+    fn live_vector_operations() {
+        let input = std::fs::read(std::env::var_os("LLBC_WORD_VECTORS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["third","append","extend"],"exports":[{"name":"third","function":0},{"name":"append","function":1},{"name":"extend","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        assert_eq!(
+            unit.0.iter().map(Entry::action).collect::<Vec<_>>(),
+            [Action::Read(2), Action::PushOwned, Action::PushBorrowed]
+        );
+        let run = |i: usize, args: &[Value], live: &mut Live| {
+            let u = unit.0[i].core();
+            u.execute_with_host(FunctionId(0), args, 128, &mut u.record_storage(), live)
+        };
+        let mut live = Live {
+            length: 2,
+            fail: false,
+            wrong: false,
+            trace: vec![],
+            stored: vec![],
+        };
+        assert_eq!(
+            run(0, &[], &mut live),
+            Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+        );
+        assert_eq!(live.trace, ["len"]);
+        live.length = 3;
+        assert_eq!(run(0, &[], &mut live), Ok(word(19)));
+        assert_eq!(live.trace, ["len", "len", "read"]);
+        live.wrong = true;
+        assert!(matches!(
+            run(0, &[], &mut live),
+            Err(ExecutionError::HostResultShape(_))
+        ));
+        live.fail = true;
+        assert!(
+            matches!(run(0,&[],&mut live),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+        );
+        for i in 1..=2 {
+            live.trace.clear();
+            live.stored.clear();
+            live.fail = false;
+            assert_eq!(run(i, &[word(17)], &mut live), Ok(Value::Unit));
+            live.fail = true;
+            assert!(
+                matches!(run(i,&[word(17)],&mut live),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+            );
+            assert_eq!(live.trace, ["push", "push"]);
+            assert_eq!(live.stored, [word(17), word(17)]);
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned indexed vector LLBC"]
+    fn checked_word_indices() {
+        let input = std::fs::read(std::env::var_os("LLBC_VECTOR_INDEX").unwrap()).unwrap();
+        let manifest=br#"{"roots":["lookup","at","shared"],"exports":[{"name":"lookup","function":0},{"name":"at","function":1},{"name":"shared","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(
+            unit.0.iter().map(Entry::action).collect::<Vec<_>>(),
+            [Action::ReadArgument, Action::ReadArgument, Action::Read(0)]
+        );
+        for entry in &unit.0[..2] {
+            let u = entry.core();
+            let run = |i: u64, live: &mut Live| {
+                u.execute_with_host(
+                    FunctionId(0),
+                    &[word(i)],
+                    128,
+                    &mut u.record_storage(),
+                    live,
+                )
+            };
+            let mut live = Live {
+                length: 2,
+                fail: false,
+                wrong: false,
+                trace: vec![],
+                stored: vec![],
+            };
+            assert_eq!(
+                run(2, &mut live),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(live.trace, ["len"]);
+            live.length = 3;
+            assert_eq!(run(2, &mut live), Ok(word(19)));
+            assert_eq!(live.trace, ["len", "len", "read"]);
+            live.fail = true;
+            assert!(
+                matches!(run(2,&mut live),Err(ExecutionError::HostFailure {error,..}) if error.message=="token")
+            );
+            live.fail = false;
+            live.trace.clear();
+            let max = u64::from(u32::MAX);
+            live.length = max;
+            assert_eq!(
+                run(max, &mut live),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(live.trace, ["len"]);
+            live.length = max + 1;
+            if u.profile() == core_ir::PointerWidth::Bits64 {
+                assert_eq!(run(max, &mut live), Ok(word(19)));
+                assert_eq!(live.trace, ["len", "len", "read"]);
+            } else {
+                assert!(matches!(
+                    run(max, &mut live),
+                    Err(ExecutionError::HostResultOutOfRange(
+                        core_ir::HostCapabilityId(0)
+                    ))
+                ));
+                assert_eq!(live.trace, ["len", "len"]);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned word removal LLBC"]
+    fn word_removal_and_move() {
+        let input = std::fs::read(std::env::var_os("LLBC_WORD_REMOVAL").unwrap()).unwrap();
+        let manifest=br#"{"roots":["transfer","take","shift","second"],"exports":[{"name":"transfer","function":0},{"name":"take","function":1},{"name":"shift","function":2},{"name":"second","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(
+            unit.0.iter().map(Entry::action).collect::<Vec<_>>(),
+            [
+                Action::ReturnOwned,
+                Action::Remove(0),
+                Action::Remove(0),
+                Action::Remove(1)
+            ]
+        );
+        struct Receiver {
+            items: Vec<u64>,
+            trace: Vec<&'static str>,
+            fail: bool,
+        }
+        impl Host for Receiver {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" => {
+                        self.trace.push("length");
+                        assert!(args.is_empty());
+                        Ok(size(self.items.len() as u64))
+                    }
+                    "word_vec_remove" => {
+                        self.trace.push("splice");
+                        let [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ] = args
+                        else {
+                            panic!("expected one usize")
+                        };
+                        let removed = self.items.remove(*value as usize);
+                        if self.fail {
+                            Err(HostFailure {
+                                message: "stopped".into(),
+                            })
+                        } else {
+                            Ok(word(removed))
+                        }
+                    }
+                    _ => panic!("unauthorized capability"),
+                }
+            }
+        }
+        let run = |i: usize, host: &mut Receiver| {
+            let u = unit.0[i].core();
+            u.execute_with_host(FunctionId(0), &[], 128, &mut u.record_storage(), host)
+        };
+        let mut host = Receiver {
+            items: vec![9, 8, 7],
+            trace: vec![],
+            fail: false,
+        };
+        assert_eq!(run(0, &mut host), Ok(Value::Unit));
+        assert!(host.trace.is_empty());
+        assert_eq!(run(3, &mut host), Ok(word(8)));
+        assert_eq!(host.items, [9, 7]);
+        assert_eq!(host.trace, ["length", "splice"]);
+        host.trace.clear();
+        host.fail = true;
+        assert!(
+            matches!(run(2,&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="stopped")
+        );
+        assert_eq!(host.items, [7]);
+        assert_eq!(host.trace, ["length", "splice"]);
+        host.trace.clear();
+        host.fail = false;
+        assert_eq!(
+            run(3, &mut host),
+            Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+        );
+        assert_eq!(host.trace, ["length"]);
+        assert_eq!(run(1, &mut host), Ok(word(7)));
+        assert!(host.items.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the mixed scalar vector extraction"]
+    fn boolean_elements_and_word_indices() {
+        let input = std::fs::read(std::env::var_os("LLBC_BOOL_VECTORS").unwrap()).unwrap();
+        let names = ["bit", "put", "choose", "pack", "shift", "moved", "word"];
+        let exports = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| serde_json::json!({"name":n,"function":i}))
+            .collect::<Vec<_>>();
+        let manifest = serde_json::to_vec(
+            &serde_json::json!({"roots":names,"exports":exports,"boundary":"checked_rust_scalars"}),
+        )
+        .unwrap();
+        let unit = compile(&input, &manifest).unwrap().unwrap();
+        assert!(unit.0[..6].iter().all(|e| e.element() == Element::Bool));
+        assert_eq!(unit.0[6].element(), Element::U32);
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        #[derive(Default)]
+        struct Bits {
+            items: Vec<Value>,
+            calls: usize,
+        }
+        impl Host for Bits {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                self.calls += 1;
+                match (cap.name.as_str(), args) {
+                    ("word_vec_length", []) => Ok(size(self.items.len() as u64)),
+                    ("word_vec_push", [v @ Value::Bool(_)]) => {
+                        self.items.push(v.clone());
+                        Ok(Value::Unit)
+                    }
+                    (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => Ok(self.items[*value as usize].clone()),
+                    (
+                        "word_vec_remove",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => Ok(self.items.remove(*value as usize)),
+                    _ => panic!("unexpected observation"),
+                }
+            }
+        }
+        let mut bits = Bits::default();
+        let run = |i: usize, args: &[Value], bits: &mut Bits| {
+            let u = unit.0[i].core();
+            u.execute_with_host(FunctionId(0), args, 128, &mut u.record_storage(), bits)
+        };
+        assert!(run(1, &[word(0)], &mut bits).is_err());
+        assert!(run(2, &[Value::Bool(true)], &mut bits).is_err());
+        assert_eq!(bits.calls, 0);
+        assert_eq!(run(1, &[Value::Bool(false)], &mut bits), Ok(Value::Unit));
+        assert_eq!(run(3, &[Value::Bool(true)], &mut bits), Ok(Value::Unit));
+        assert_eq!(run(0, &[], &mut bits), Ok(Value::Bool(false)));
+        assert_eq!(run(2, &[word(1)], &mut bits), Ok(Value::Bool(true)));
+        assert_eq!(
+            run(2, &[word(u32::MAX.into())], &mut bits),
+            Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+        );
+        assert_eq!(run(4, &[], &mut bits), Ok(Value::Bool(false)));
+        assert_eq!(bits.items, [Value::Bool(true)]);
+        assert_eq!(bits.calls, 9);
+        assert_eq!(run(5, &[], &mut bits), Ok(Value::Unit));
+        assert_eq!(bits.calls, 9);
+        bits.items[0] = word(0);
+        assert!(run(0, &[], &mut bits).is_err());
+        assert_eq!(run(6, &[], &mut bits), Ok(word(0)));
+    }
+}

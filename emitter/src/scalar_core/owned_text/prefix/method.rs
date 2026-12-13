@@ -1,6 +1,6 @@
 use super::*;
 
-impl Target {
+impl<C> Target<C> {
     fn reverse_searcher(&self, source: &l::Source) -> Result<(l::Id, l::Id)> {
         let reverse =
             unique(
