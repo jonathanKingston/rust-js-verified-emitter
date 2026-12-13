@@ -879,6 +879,22 @@ current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
 
+### Conditional String transfer
+
+The [text input adapter](../../emitter/src/compilation/string_arguments/optional.rs)
+accepts a checked String and a Boolean in either order. The selected
+branch can move the owner into a fresh standard Option. The empty branch
+retains it until its conditional release. The raw LLBC check covers
+both normal and unwind paths, the moved temporary, the destructor and
+the cleanup termination target. The public result distinguishes an
+empty string inside a fresh object from null.
+
+[Two target-width tests](optional_text.mjs) compare native outputs,
+strict TypeScript, validation order, repeated calls, malformed UTF-16
+and forged sources. The [model](../../proof/LlbcClosedTextCall.lean)
+counts remaining owners assuming ordinary String cleanup. It does not
+establish the LLBC decoder or JavaScript implementation.
+
 ### Scalar Option to Result
 
 For the opt-in owned package, [the adapter](../../emitter/src/compilation/payloads/option_results.rs)

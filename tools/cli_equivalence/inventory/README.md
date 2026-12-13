@@ -159,13 +159,14 @@ resetting a field with two mutable receivers adds one more, for 27 of 40. A writ
 through a nested product brings this to 28 of 40. Replacing a String field
 from a borrowed string brings it to 29 of 40. A signed Result input brings
 this to 30 of 40. A live match returning another Result brings it to 31 of 40. The checked scalar Option
-to Result path brings it to 32 of 40. The
+to Result path brings it to 32 of 40. A conditional String move into an
+Option brings it to 33 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
 |---|---|
-| Five sum and aggregate cases | Return a record containing an Option, use a String or vector in an Option, accept a Result with a record or return one with a string. |
+| Four sum and aggregate cases | Return a record containing an Option, use a vector in an Option, accept a Result with a record or return one with a string. |
 | Three vector cases | Build a fresh text vector, read a vector field or remove a record. |
 
 [The property replay](observations.mjs) adds proxy traces to the four

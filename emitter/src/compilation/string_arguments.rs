@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod choice;
+mod optional;
 mod returns;
 
 type Result<T> = std::result::Result<T, String>;
@@ -203,6 +204,21 @@ fn lower(
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
+    if b["locals"]["arg_count"] == 2
+        && (slots.len(), steps.len()) == (5, 9)
+        && slots[0]["ty"]["Untagged"]["Adt"]["id"]
+            .as_u64()
+            .is_some_and(|id| {
+                source
+                    .translated
+                    .type_decls
+                    .get(id as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(l::option_schema::is_option_decl)
+            })
+    {
+        return optional::lower(source, d, text);
+    }
     if b["locals"]["arg_count"] == 3 && (slots.len(), steps.len()) == (5, 10) {
         return choice::lower(source, d, text);
     }
