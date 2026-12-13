@@ -143,12 +143,18 @@ fn parse_borrowed_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1).peekable();
     let trap_kind = args.next_if(|arg| arg == "--trap-kind").is_some();
-    let [frontend, input, manifest]: [String; 3] = args
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| "usage: scalar-unit-check [--trap-kind] FRONTEND INPUT MANIFEST")?;
-    let unit =
-        llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?;
+    let fresh = args.next_if(|arg| arg == "--fresh-vectors").is_some();
+    let [frontend, input, manifest]: [String; 3] = args.collect::<Vec<_>>().try_into().map_err(
+        |_| "usage: scalar-unit-check [--trap-kind] [--fresh-vectors] FRONTEND INPUT MANIFEST",
+    )?;
+    let unit = if fresh {
+        if frontend != "aeneas" {
+            return Err("fresh vectors require Aeneas".into());
+        }
+        llbc_emit_js::compilation::compile_fresh_aeneas(&fs::read(input)?, &fs::read(manifest)?)?
+    } else {
+        llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?
+    };
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut fields = line.split_whitespace();

@@ -129,6 +129,18 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
     close_program(program, profile, manifest, vec![], None)
 }
 
+/// Opt-in, source-independent-width interchange for fresh vector results.
+/// The caller must check the source and exact document certificate separately.
+pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars) || manifest.source_artifacts.is_some() {
+        return Err("fresh vectors require the plain checked scalar boundary".into());
+    }
+    let program = aeneas_core::lower_fresh_vectors(input, &manifest.roots)?;
+    let profile = aeneas_core::source_profile(input, None)?;
+    close_program(program, profile, manifest, vec![], None)
+}
+
 /// Link Aeneas's typed opaque calls using the pinned original source
 /// declarations and the caller's generated host table.
 pub fn compile_hosted_aeneas(
