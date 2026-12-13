@@ -242,6 +242,16 @@ fn lower_with_views(
     views: Option<live::Views<'_>>,
     products: bool,
 ) -> Result<GeneratedModule> {
+    section(ModuleBuilder::new(), unit, sums, views, products)?.finish()
+}
+
+pub(super) fn section(
+    mut m: ModuleBuilder,
+    unit: &CompilationUnit,
+    sums: &BTreeMap<RecordId, Sum>,
+    views: Option<live::Views<'_>>,
+    products: bool,
+) -> Result<Section> {
     if unit.boundary() != core_ir::Boundary::CheckedRustScalars
         || unit.external_abi().is_some()
         || (views.is_none() && !unit.host_capabilities().is_empty())
@@ -249,7 +259,6 @@ fn lower_with_views(
     {
         return Err(REFUSE);
     }
-    let mut m = ModuleBuilder::new();
     let mut decls = vec![];
     let mut symbols = |count: usize, name: &str| {
         (0..count)
@@ -355,5 +364,9 @@ fn lower_with_views(
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
     }
-    Ok(m.finish(vec![Stmt::function_group(decls)], exports)?)
+    Ok(Section {
+        builder: m,
+        body: vec![Stmt::function_group(decls)],
+        exports,
+    })
 }

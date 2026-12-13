@@ -3,42 +3,16 @@
 import assert from 'node:assert/strict';
 import {copyFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
-import {artifacts,Contracts,load,moduleAt,read,save} from '../../cli_parity/checks.mjs';
+import {absent,artifacts,Contracts,hash,load,moduleAt,pair,read,refusal,run,save} from '../../cli_parity/checks.mjs';
+
+import {calls,observe} from './vectors.mjs';
 
 const [dir,scalar]=process.argv.slice(2).map(x=>resolve(x));
 const fixture=read(join(import.meta.dirname,'../inventory/modules.jsonl')).trim().split('\n').map(x=>JSON.parse(x));
 const report=load(join(dir,'report.json'));
 const types=new Contracts(dir);
-const extra=['all_words','mix_text_norm_words_bit','mix_complex_flag_words_at'];
-const included=probes();
-const selected=fixture.filter(x=>(x.name.startsWith('with_') && Object.hasOwn(included,x.cases[1][1])) || extra.includes(x.name));
-assert.equal(selected.length,23);
-function probes() {
-  const row={tag:22,active:true};
-  const max=0xffffffff;
-  const text=[[' old 🙂old  '],[''],['é\u2003']];
-  return {
-    lookup:[[[0,max],1],[[1],max]], at:[[[0,2],1],[[],0]], shared:[[[max]],[[]]],
-    drop_item:[[[5,7]],[[]]],transfer:[[[1,2]],[[]]],put:[[[false],true],[[],false]],
-    bit:[[[false]],[[]]],nested:[[[[4]]],[[[]]],[[]]],take:[[[4,9]],[[]]],
-    pass:text,keep:text,is_empty:text,change:text,norm:text,
-    opt:[[null],[{value:row}]],build:[[0,false],[max,true]],tags:[[[row]],[[]]],
-    add:[[[],max],[[row],4]],flag:[[{ok:4},1],[{err:false},max],[{ok:max},1]],
-    check:[[{ok:undefined}],[{err:max}]],
-  };
-}
-const calls={...included,plus:[[0],[0xfffffffe],[0xffffffff]],source:[[0,1],[2,0xffffffff]]};
-function observe(fn,values) {
-  const args=structuredClone(values);
-  let result;
-  try {
-    result=fn(...args);
-  } catch(e) {
-    assert(e instanceof Error);
-    return {args,failure:[e.name,e.message]};
-  }
-  return {args,result,alias:args.findIndex(v=>typeof v==='object'&&v!==null&&Object.is(v,result))};
-}
+const selected=fixture.filter(row=>report.cases['modules/'+row.name+'/all'].reference.js);
+assert.equal(selected.length,51);
 let comparisons=0;
 for(const {name,rust} of selected) {
   const root=join(dir,'modules-'+name);
@@ -60,6 +34,82 @@ for(const {name,rust} of selected) {
     comparisons++;
   }
 }
+
+// Drive live mutation, reads, nested calls and a throwing getter through
+// different wrappers of the same assembled module. Reenter the pure product
+// reader after a setter writes. Failure must retain the exact previous writes.
+function live(api,cut=0) {
+  const trace=[],marker={};
+  const see=label=>{trace.push(label);if(cut===trace.length)throw marker;};
+  const row={tag:4,active:false},other={tag:6,active:true},list=[];
+  const liveRow=new Proxy(row,{
+    get(obj,k){see('read '+k);return obj[k];},
+    set(obj,k,value){
+      obj[k]=value;
+      see('write '+k);
+      see('reenter '+api.by_ref(obj,1));
+      return true;
+    },
+  });
+  try {
+    const sum=api.one(liveRow,{get tag(){see('other');row.tag=9;return 3;},active:true});
+    api.flip(liveRow);
+    api.inc(liveRow);
+    api.addr(liveRow,other);
+    const active=api.toggle(liveRow,false);
+    const opt=api.opt({get value(){see('borrow');return liveRow;}});
+    list.push(liveRow);
+    api.add(list,api.flag({ok:opt},2));
+    const first=api.tags(list);
+    assert.equal(cut,0);
+    return {trace,sum,active,opt,first,appended:list[1],row};
+  } catch(e) {
+    assert.equal(e,marker);
+    assert.equal(trace.length,cut);
+    return {trace,row,appended:list[1],stopped:true};
+  }
+}
+const [legacy,shared]=await Promise.all(['oracle','candidate'].map(side=>
+  moduleAt(join(dir,'modules-all_complex','all-'+side+'.mjs'))));
+const expected=live(legacy);
+assert.equal(expected.sum,12);
+assert.deepEqual(expected.row,{tag:6,active:false});
+assert.deepEqual(expected.appended,{tag:8,active:false});
+assert.deepEqual(live(shared),expected);
+for(let cut=1;cut<=expected.trace.length;cut++) assert.deepEqual(live(shared,cut),live(legacy,cut));
+console.log('Cross-section failures',expected.trace.length);
+
+
+// A single malformed section must fail the full selected module atomically.
+const driver=resolve(process.argv[4]);
+assert.equal(hash(driver),report.candidate);
+const negative=[];
+for(const [name,root,mode,reason] of [
+  ['all_complex','flip','body','expected a closed scalar field update'],
+  ['all_complex','opt','unsafe','expected a closed public optional record source'],
+  ['all_complex','one','unsafe','payload function 20: payload requires safe monomorphic Rust value calls'],
+  ['all_signed','div','body','LLBC dependency body: invalid value: map, expected map with a single key'],
+  ['all_signed','fun','body','invalid mixed public selection'],
+  ['all_complex','addr','unsafe','expected a closed scalar field update'],
+  ['all_complex','flip','extern','standalone input cannot carry host authority'],
+  ['all_complex','addr','foreign','invalid public root identity'],
+]) {
+  const id=[name,root,mode].join('-');
+  const module=join(dir,'modules-'+name);
+  const doc=load(join(module,'input.llbc'));
+  const target=doc.translated.fun_decls.filter(f=>f?.item_meta.is_local&&f.item_meta.name.at(-1).Ident[0]===root);
+  assert.equal(target.length,1);
+  const [d]=target;
+  if(mode==='body') d.body={};
+  if(mode==='unsafe') d.signature.is_unsafe=true;
+  if(mode==='extern') d.item_meta.is_extern=true;
+  if(mode==='foreign') d.item_meta.name[0].Ident[0]='other';
+  const src=save(join(dir,id+'.llbc'),doc),js=join(dir,id+'.mjs');
+  absent(pair(js));
+  refusal(run(driver,[src,js,join(module,'all.json')],{PATH:''}),id,'LLBC emission failed: '+reason,pair(js));
+  negative.push({id,source:hash(src),reason});
+}
+
 types.check();
-save(join(dir,'combined.json'),{modules:selected.map(x=>x.name),comparisons});
+save(join(dir,'combined.json'),{modules:selected.map(x=>x.name),comparisons,cuts:expected.trace.length,negative});
 console.log('Combined module replay',selected.length,'modules',comparisons,'calls');

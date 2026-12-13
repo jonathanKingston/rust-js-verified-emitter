@@ -84,6 +84,57 @@ impl ClosedModule {
         })
     }
 
+    /// Only the existing live product entry authorizes by-value transfers.
+    pub fn with_products(
+        self,
+        unit: &CompilationUnit,
+        views: payloads::live::Views<'_>,
+    ) -> Result<Self, LoweringError> {
+        if views.roots.is_empty() && views.transfers.is_empty() {
+            return Err(LoweringError::UnsupportedSignature);
+        }
+        self.append(unit.profile(), |m| {
+            payloads::section(m, unit, &BTreeMap::new(), Some(views), true)
+        })
+    }
+
+    pub fn with_payloads(
+        self,
+        unit: &CompilationUnit,
+        sums: &BTreeMap<core_ir::RecordId, payloads::Sum>,
+        views: payloads::live::Views<'_>,
+    ) -> Result<Self, LoweringError> {
+        self.append(unit.profile(), |m| {
+            payloads::section(m, unit, sums, Some(views), false)
+        })
+    }
+
+    /// A checked external ABI can grant local mutation effects only. Use
+    /// the same root and capability authorization as the direct lowering.
+    pub fn with_external(
+        self,
+        unit: &CompilationUnit,
+        targets: CheckedExternalTargets<'_>,
+    ) -> Result<Self, LoweringError> {
+        if unit.host_capabilities().len() != targets.effects.len() {
+            return Err(LoweringError::InvalidExternalTargets);
+        }
+        self.append(unit.profile(), |m| {
+            unit_section(
+                Some(m),
+                unit,
+                host_imports::PrimitiveImports::Trusted(&[]),
+                &[],
+                Some(CheckedWireTargets {
+                    imports: &[],
+                    fields: &[],
+                }),
+                Some(targets),
+                ByteReads::ReuseGuard,
+            )
+        })
+    }
+
     pub fn with_vectors(
         self,
         entries: &[core_ir::word_vectors::Entry],

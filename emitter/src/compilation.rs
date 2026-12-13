@@ -11,6 +11,8 @@ mod mixed;
 pub use mixed::emit_mixed;
 pub mod named_callbacks;
 pub mod payloads;
+mod record_input;
+pub use record_input::{RecordInput, record_root};
 pub mod record_options;
 mod returned_text;
 mod string_arguments;

@@ -13,6 +13,7 @@ assert.doesNotMatch(positive,/sorryAx/);
 save(join(out,'Checked.log'),positive);
 for(const [name,from,to,theorem,goal] of [
   ['Overlap','start + width + j','start + width + j - 1','isolated','omega could not prove'],
+  ['StaleRead','=> return read t','=> let _ := t; return read s','nested_state','unsolved goals'],
   ['Rollback','f.map fun run => run s','f.map fun run => ((run s).1, s)','failed_state','unsolved goals'],
 ]){
   assert.equal(model.split(from).length,2);
@@ -23,6 +24,7 @@ for(const [name,from,to,theorem,goal] of [
   const errors=[...text.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
   assert.equal(errors.length,1,log);
   assert(errors[0][2].includes(goal),log);
+  if(name==='StaleRead') assert(text.includes('⊢ g s = g t'),log);
   if(name==='Rollback') assert(text.includes('⊢ s = t'),log);
   const before=model.split('\n').slice(0,Number(errors[0][1])).join('\n');
   assert.equal([...before.matchAll(/^theorem (\w+)/gm)].at(-1)[1],theorem,log);

@@ -2,14 +2,22 @@
 use core_ir::{Boundary, CompilationUnit, ExternalType, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
-    declarations(unit, false)
+    declarations(unit, false, "$Record")
 }
 
 pub fn record_options(checked: &core_ir::record_options::Checked<'_>) -> Result<String, String> {
-    declarations(checked.unit(), true)
+    declarations(checked.unit(), true, "$Record")
 }
 
-fn declarations(unit: &CompilationUnit, record_options: bool) -> Result<String, String> {
+pub(crate) fn external_section(unit: &CompilationUnit) -> Result<String, String> {
+    declarations(unit, false, "$External")
+}
+
+fn declarations(
+    unit: &CompilationUnit,
+    record_options: bool,
+    prefix: &str,
+) -> Result<String, String> {
     for export in unit.exports() {
         backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
     }
@@ -19,7 +27,7 @@ fn declarations(unit: &CompilationUnit, record_options: bool) -> Result<String, 
         .iter()
         .enumerate()
         .map(|(id, _)| {
-            let mut name = format!("$Record{id}");
+            let mut name = format!("{prefix}{id}");
             while used.contains(&name) {
                 name.push('$');
             }

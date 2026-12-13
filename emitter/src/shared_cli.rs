@@ -314,6 +314,9 @@ fn compile(
             .ok_or("explicit external host authority required")?;
         profiles::external_policy(bindings, &policy, hosted)?;
         let manifest = manifest(&source, bindings, public, route, evidence)?;
+        if standalone && let Some(pair) = compilation::emit_mixed(input, manifest.as_bytes())? {
+            return Ok(pair);
+        }
         let (unit, targets) = if standalone {
             compilation::compile_standalone_external(input, manifest.as_bytes())?
         } else {
@@ -324,16 +327,16 @@ fn compile(
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());
     }
     let manifest = manifest(&source, bindings, public, route, evidence)?;
-    if record_input == Some(profiles::RecordInput::Product) {
-        let live = compilation::payloads::compile_live_products(input, manifest.as_bytes())?;
-        return Ok((live.emit()?, live.declarations()?));
-    }
     if standalone
         && route == Route::Extended
         && bindings.owned_collections
         && let Some(pair) = compilation::emit_mixed(input, manifest.as_bytes())?
     {
         return Ok(pair);
+    }
+    if record_input == Some(profiles::RecordInput::Product) {
+        let live = compilation::payloads::compile_live_products(input, manifest.as_bytes())?;
+        return Ok((live.emit()?, live.declarations()?));
     }
     if standalone
         && route == Route::Extended

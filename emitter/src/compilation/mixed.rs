@@ -23,6 +23,9 @@ enum Family {
     Text,
     Results,
     RecordOptions,
+    Payloads,
+    Products,
+    External,
 }
 
 fn optional_record(source: &l::Source, ty: &l::Type) -> bool {
@@ -38,13 +41,21 @@ fn optional_record(source: &l::Source, ty: &l::Type) -> bool {
         .is_some_and(|item|item.item_meta.is_local && item.kind["Struct"].is_array()))
 }
 
+struct Plan {
+    groups: BTreeMap<Family, Vec<usize>>,
+    options: bool,
+    returns_record: bool,
+}
+
 // These hints never authorize a declaration or body. They reproduce the
 // existing receiver-first selection independently for each selected root.
-fn partition(source: &l::Source, manifest: &Manifest) -> Result<BTreeMap<Family, Vec<usize>>> {
+fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
     let vectors = vectors::Intrinsics::type_metadata(source)?;
     let text = owned_text::Intrinsics::identify(source)?;
     let result = l::result_schema::identify(source)?;
     let mut groups = BTreeMap::<Family, Vec<usize>>::new();
+    let mut options = false;
+    let mut returns_record = false;
     for (index, name) in manifest.roots.iter().enumerate() {
         let mut roots = source.translated.fun_decls.iter().flatten().filter(|d| {
             d.item_meta.is_local
@@ -57,7 +68,15 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<BTreeMap<Family,
             return Err(INVALID.into());
         }
         let sig: l::Signature = serde_json::from_value(d.signature.clone()).map_err(|_| INVALID)?;
-        let kind = if vectors.word_element(d).is_some()
+        returns_record |= super::record_input::is_local_record(source, sig.output.get());
+        // The live record receiver determines storage and loans even
+        // when a later argument also looks like an independent text root.
+        let kind = if let Some(role) = super::record_root(source, d) {
+            match role {
+                super::RecordInput::External => Family::External,
+                super::RecordInput::Product => Family::Products,
+            }
+        } else if vectors.word_element(d).is_some()
             || vectors.nested_element(d).is_some()
             || vectors.row_candidate(source, d)
         {
@@ -81,17 +100,28 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<BTreeMap<Family,
             .any(|v| optional_record(source, v.get()))
         {
             Family::RecordOptions
+        } else if result
+            .is_some_and(|r| matches!(sig.output.get(),l::Type::Adt(a) if a.id==r.def_id))
+        {
+            Family::Payloads
         } else {
+            // An outer external selection can include a primitive Option
+            // root. Its own manifest must authorize the Option boundary.
+            options |= super::scalar_option_signature(source, d);
             Family::Scalars
         };
         groups.entry(kind).or_default().push(index);
     }
-    Ok(groups)
+    Ok(Plan {
+        groups,
+        options,
+        returns_record,
+    })
 }
 
 // Root numbers in the original manifest point into the whole selection.
 // Each submanifest is dense, with the same spelling and binding for each root.
-fn spec(manifest: &Manifest, indices: &[usize]) -> Vec<u8> {
+fn spec(manifest: &Manifest, indices: &[usize], options: bool) -> Vec<u8> {
     let roots = indices
         .iter()
         .map(|&i| &manifest.roots[i])
@@ -101,30 +131,44 @@ fn spec(manifest: &Manifest, indices: &[usize]) -> Vec<u8> {
         .enumerate()
         .map(|(function, &i)| json!({"name":manifest.exports[i].name,"function":function}))
         .collect::<Vec<_>>();
-    json!({"roots":roots,"exports":exports,"boundary":"checked_rust_scalars"})
+    let boundary = if options {
+        "checked_rust_options"
+    } else {
+        "checked_rust_scalars"
+    };
+    json!({"roots":roots,"exports":exports,"boundary":boundary})
         .to_string()
         .into_bytes()
 }
 
-fn scalar(ty: Type) -> bool {
+fn scalar(ty: Type, options: bool) -> bool {
     matches!(
         ty,
         Type::Bool | Type::UInt(UInt::U32) | Type::F64 | Type::I32
-    )
+    ) || (options
+        && matches!(
+            ty,
+            Type::Option(
+                core_ir::OptionPayload::UInt(UInt::U32)
+                    | core_ir::OptionPayload::Bool
+                    | core_ir::OptionPayload::I32
+                    | core_ir::OptionPayload::F64
+            )
+        ))
 }
 
 fn scalar_section(unit: &core_ir::CompilationUnit) -> Result<()> {
     // An owned, fresh word vector can be returned by a scalar constructor.
     // No vector input, borrowed identity or record alias crosses this path.
+    let options = unit.boundary() == core_ir::Boundary::CheckedRustOptions;
     if !unit.records().is_empty()
         || unit.exports().iter().any(|e| {
             let ir = unit.functions()[e.function.0].ir();
-            !ir.parameters.iter().copied().all(scalar)
-                || !(scalar(ir.result)
-                    || matches!(
-                        ir.result,
-                        Type::Unit | Type::Vector(VectorElement::UInt(UInt::U32))
-                    ))
+            !ir.parameters.iter().copied().all(|t| scalar(t, options))
+                || !(scalar(ir.result, options)
+                    || ir.result == Type::Unit
+                    || (!options
+                        && matches!(ir.result, Type::Vector(VectorElement::UInt(UInt::U32)))))
         })
     {
         return Err("unsupported mixed scalar signature".into());
@@ -134,12 +178,33 @@ fn scalar_section(unit: &core_ir::CompilationUnit) -> Result<()> {
 
 pub fn emit_mixed(input: &[u8], selection: &[u8]) -> Result<Option<(String, String)>> {
     let manifest = checked_manifest(selection)?;
-    if manifest.roots.len() < 2 || !matches!(manifest.boundary, BoundarySpec::Scalars) {
+    if manifest.roots.len() < 2 || matches!(manifest.boundary, BoundarySpec::Text) {
         return Ok(None);
     }
     let (source, width) = checked_llbc(input, &manifest)?;
-    let groups = partition(&source, &manifest)?;
+    let Plan {
+        groups,
+        options,
+        returns_record,
+    } = partition(&source, &manifest)?;
+    // Record constructors and projections share a nominal record table
+    // with the live receivers and codecs in an external unit. Keep the
+    // complete selection under that validator, including text decoders.
+    if returns_record && groups.contains_key(&Family::External) {
+        return Ok(None);
+    }
     if groups.len() < 2 {
+        return Ok(None);
+    }
+    // Keep established product/scalar, external/scalar and payload/scalar
+    // programs in a single closed unit when the boundaries are compatible.
+    if !options
+        && groups.len() == 2
+        && groups.contains_key(&Family::Scalars)
+        && [Family::Products, Family::External, Family::Payloads]
+            .iter()
+            .any(|k| groups.contains_key(k))
+    {
         return Ok(None);
     }
     let mut names = BTreeSet::new();
@@ -162,7 +227,7 @@ pub fn emit_mixed(input: &[u8], selection: &[u8]) -> Result<Option<(String, Stri
     let mut module = backend_js::ClosedModule::new(width);
     let mut types = String::new();
     for (family, indices) in groups {
-        let selected = spec(&manifest, &indices);
+        let selected = spec(&manifest, &indices, family == Family::Scalars && options);
         module = match family {
             Family::Vectors => {
                 let roots = word_vectors::compile(input, &selected)?.ok_or(INVALID)?;
@@ -188,6 +253,45 @@ pub fn emit_mixed(input: &[u8], selection: &[u8]) -> Result<Option<(String, Stri
                 let checked = core_ir::record_options::Checked::new(&unit)?;
                 types.push_str(&declarations::record_options(&checked)?);
                 module.with_record_options(&checked)
+            }
+            Family::Products | Family::Payloads => {
+                let live = if family == Family::Products {
+                    payloads::compile_live_products(input, &selected)?
+                } else {
+                    if !payloads::uses_value_layout(&source, &selected)? {
+                        return Err(INVALID.into());
+                    }
+                    let live = payloads::compile_live(input, &selected)?;
+                    live.check_owned_results()?;
+                    live
+                };
+                types.push_str(&live.section_declarations()?);
+                module = live.append(module)?;
+                continue;
+            }
+            Family::External => {
+                let (unit, targets) = super::compile_standalone_external(input, &selected)?;
+                if !targets.imports.is_empty()
+                    || !targets.owned_imports.is_empty()
+                    || !targets.wire_imports.is_empty()
+                    || !targets.wire_fields.is_empty()
+                {
+                    return Err(INVALID.into());
+                }
+                let external = targets.external.as_ref().ok_or(INVALID)?;
+                let effects = external
+                    .capabilities
+                    .iter()
+                    .map(|e| e.id)
+                    .collect::<Vec<_>>();
+                types.push_str(&declarations::external_section(&unit)?);
+                module.with_external(
+                    &unit,
+                    backend_js::CheckedExternalTargets {
+                        roots: &external.roots,
+                        effects: &effects,
+                    },
+                )
             }
             Family::Scalars => {
                 if payloads::uses_value_layout(&source, &selected)? {

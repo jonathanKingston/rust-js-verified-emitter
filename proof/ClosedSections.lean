@@ -47,6 +47,32 @@ theorem failed_state (a b : Section σ ε α) (name : String) (f : Handler σ ε
   rw [right a b name f fresh found]
   simp [invoke, failure]
 
+-- A write through one authorized section followed by a read through
+-- another. The intermediate state includes mutations and getter traces.
+def callPair (table : Section σ ε α) (first second : String) (s : σ) :
+    Option (Except ε α × σ) := do
+  let write ← table first
+  let read ← table second
+  match write s with
+  | (.error err, t) => return (.error err, t)
+  | (.ok _, t) => return read t
+
+theorem nested_state (a b : Section σ ε α) (i j : String) (f g : Handler σ ε α)
+    (s t : σ) (x : α)
+    (first : a i = some f) (fresh : a j = none) (second : b j = some g)
+    (writes : f s = (.ok x, t)) :
+    callPair (linked a b) i j s = some (g t) := by
+  simp [callPair, left a b i f first, right a b j g fresh second, writes]
+
+theorem stopped (a b : Section σ ε α) (i j : String) (f g : Handler σ ε α)
+    (s t : σ) (e : ε)
+    (first : a i = some f) (fresh : a j = none) (second : b j = some g)
+    (failure : f s = (.error e, t)) :
+    callPair (linked a b) i j s = some (.error e, t) := by
+  simp [callPair, left a b i f first, right a b j g fresh second, failure]
+
+#print axioms nested_state
+#print axioms stopped
 #print axioms isolated
 #print axioms left
 #print axioms right

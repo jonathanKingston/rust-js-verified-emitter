@@ -45,12 +45,36 @@ impl LiveUnit {
         self.unit.declarations()
     }
 
-    pub fn emit(&self) -> Result<String> {
-        let views = Views {
+    pub(in crate::compilation) fn section_declarations(&self) -> Result<String> {
+        self.unit.named_declarations(if self.plan.products {
+            "$Product"
+        } else {
+            "$Payload"
+        })
+    }
+
+    fn views(&self) -> Views<'_> {
+        Views {
             roots: &self.plan.roots,
             transfers: &self.plan.transfers,
             operations: &self.plan.effects,
-        };
+        }
+    }
+
+    pub(in crate::compilation) fn append(
+        &self,
+        module: backend_js::ClosedModule,
+    ) -> Result<backend_js::ClosedModule> {
+        if self.plan.products {
+            module.with_products(&self.unit.core, self.views())
+        } else {
+            module.with_payloads(&self.unit.core, &self.unit.sums, self.views())
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn emit(&self) -> Result<String> {
+        let views = self.views();
         let module = if self.plan.products {
             payloads::lower_live_products(&self.unit.core, views)
         } else {
