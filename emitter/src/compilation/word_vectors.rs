@@ -130,6 +130,7 @@ impl Unit {
                 let receiver = format!("v: Array<{{ {fields} }}>");
                 let signature = match entry.action() {
                     Action::Read(_) => format!("({receiver}): {ty}"),
+                    Action::Remove(_) => format!("({receiver}): {{ {fields} }}"),
                     Action::PushBorrowed => format!("({receiver}, x: {ty}): void"),
                     _ => return Err(ROOT.into()),
                 };
@@ -312,6 +313,82 @@ mod tests {
             assert_eq!(host.steps, names[..n]);
         }
     }
+    #[test]
+    #[ignore = "requires the pinned record removal extraction"]
+    fn row_removal() {
+        use core_ir::word_vectors::{Effect, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_ROW_REMOVAL").unwrap()).unwrap();
+        let manifest = br#"{"roots":["front","second"],"exports":[{"name":"front","function":0},{"name":"second","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        struct Rows {
+            length: u64,
+            taken: Vec<Value>,
+            fail: bool,
+        }
+        impl Host for Rows {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" if args.is_empty() => Ok(size(self.length)),
+                    "word_vec_remove_row" => {
+                        assert_eq!(cap.result, core_ir::Type::Unit);
+                        self.taken.extend_from_slice(args);
+                        if self.fail {
+                            return Err(HostFailure {
+                                message: "after removal".into(),
+                            });
+                        }
+                        Ok(Value::Unit)
+                    }
+                    _ => panic!("unexpected call"),
+                }
+            }
+        }
+        for (i, entry) in roots.0.iter().enumerate() {
+            assert_eq!(entry.effects(), [Effect::Length, Effect::RemoveRow]);
+            let row = entry.row().unwrap();
+            assert_eq!(row.operation, RowOp::Remove);
+            let u = entry.core();
+            let run = |h: &mut Rows| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            let mut host = Rows {
+                length: i as u64,
+                taken: vec![],
+                fail: false,
+            };
+            assert!(matches!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            ));
+            assert!(host.taken.is_empty());
+            host.length += 1;
+            assert_eq!(run(&mut host), Ok(Value::Unit));
+            assert_eq!(host.taken, [size(i as u64)]);
+            host.fail = true;
+            assert!(
+                matches!(run(&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="after removal")
+            );
+            assert_eq!(host.taken, [size(i as u64), size(i as u64)]);
+            for (action, fields) in [
+                (Action::Read(0), row.fields.clone()),
+                (Action::PushBorrowed, row.fields.clone()),
+                (Action::Remove(u32::MAX), row.fields.clone()),
+                (Action::Remove(0), vec![]),
+                (Action::Remove(0), vec![("__proto__".into(), Element::Bool)]),
+            ] {
+                let bad = Entry::typed("bad".into(), action, Element::Bool, u.profile()).unwrap();
+                assert!(
+                    bad.with_row(Row {
+                        fields,
+                        operation: RowOp::Remove
+                    })
+                    .is_err()
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires the pinned record vector extraction"]
     fn checked_row_effects() {

@@ -83,6 +83,14 @@ fn observation(
             body.push(Stmt::return_(lengths.read(slot)));
             params.push(arg);
         }
+        Effect::RemoveRow => {
+            let slot = selected.ok_or(LoweringError::UnsupportedSignature)?;
+            let index = m.numeric_index("index")?;
+            body.push(Stmt::checked_index(&index, Expr::local(&arg), u32::MAX));
+            body.push(Stmt::assign(slot, Expr::array_remove_one(receiver, &index)));
+            body.push(Stmt::return_(Expr::unit()));
+            params.push(arg);
+        }
         Effect::Read | Effect::Remove => {
             let receiver = selected.unwrap_or(receiver);
             // Core has compared the widened index to the full live length.
@@ -226,7 +234,8 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         }
         // Keep the capture local to this invocation, including during
         // reentrant calls from getters at either level.
-        let selected = if nested {
+        let removed = root.effects().contains(&Effect::RemoveRow);
+        let selected = if nested || removed {
             let slot = m.symbol("selected")?;
             body.push(Stmt::mutable(&slot, Expr::unit()));
             Some(slot)
@@ -256,7 +265,13 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         }
         let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
         let result = Expr::call(Expr::local(&kernel), args);
-        if matches!(root.action(), Action::PushOwned | Action::ReturnOwned) {
+        if removed {
+            body.push(Stmt::expression(result));
+            let slot = selected
+                .as_ref()
+                .ok_or(LoweringError::UnsupportedSignature)?;
+            body.push(Stmt::return_(Expr::local(slot)));
+        } else if matches!(root.action(), Action::PushOwned | Action::ReturnOwned) {
             body.push(Stmt::expression(result));
             body.push(Stmt::return_(Expr::local(&receiver)));
         } else {

@@ -54,6 +54,38 @@ theorem throw_after_store (push : Nat → List A → Step S E Unit) (a : A)
     append push a slots next s = (next + 1, .error e, t) := by
   simp [append, h]
 
+-- The splice effect returns an identity and the state left by the
+-- operation. Neither success nor an exception entails another row read.
+def removeAt (splice : Nat → Step S E R) (i : Nat) (s : S) : Except E R × S :=
+  match length s with
+  | (.error e, t) => (.error e, t)
+  | (.ok n, t) =>
+    if i < n then
+      match splice i t with
+      | (.ok item, u) => (.ok item, u)
+      | (.error fault, u) => (.error fault, u)
+    else (.error bounds, t)
+
+variable (splice : Nat → Step S E R)
+
+theorem exact_removed (i n : Nat) (s t u : S) (item : R)
+    (size : length s = (.ok n, t)) (ok : i < n) (moved : splice i t = (.ok item, u)) :
+    removeAt length bounds splice i s = (.ok item, u) := by
+  simp [removeAt, size, ok, moved]
+
+theorem remove_failure (i n : Nat) (s t u : S) (fault : E)
+    (size : length s = (.ok n, t)) (ok : i < n) (failure : splice i t = (.error fault, u)) :
+    removeAt length bounds splice i s = (.error fault, u) := by
+  simp [removeAt, size, ok, failure]
+
+theorem no_removal (i n : Nat) (s t : S)
+    (size : length s = (.ok n, t)) (out : n ≤ i) :
+    removeAt length bounds splice i s = (.error bounds, t) := by
+  simp [removeAt, size, Nat.not_lt.mpr out]
+
+#print axioms exact_removed
+#print axioms remove_failure
+#print axioms no_removal
 #print axioms captured
 #print axioms empty_or_shrunk
 #print axioms failed_read

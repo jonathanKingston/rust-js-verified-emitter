@@ -92,6 +92,9 @@ pub enum Effect {
     SelectLength,
     Read,
     Remove,
+    /// The invocation takes ownership of the exact returned row. No
+    /// record reference or primitive proxy is returned to scalar SSA.
+    RemoveRow,
     Push,
 }
 
@@ -126,6 +129,7 @@ impl Effect {
             Self::SelectLength => ("word_vec_select_length", vec![SIZE], SIZE),
             Self::Read => ("word_vec_element", vec![SIZE], element.ty()),
             Self::Remove => ("word_vec_remove", vec![SIZE], element.ty()),
+            Self::RemoveRow => ("word_vec_remove_row", vec![SIZE], Type::Unit),
             Self::Push => ("word_vec_push", vec![element.ty()], Type::Unit),
         };
         HostCapability {
@@ -150,6 +154,7 @@ pub enum Init {
 pub enum RowOp {
     Field(usize),
     Append(Vec<Init>),
+    Remove,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,6 +175,11 @@ impl Row {
             return false;
         }
         match (&self.operation, action) {
+            // The element tag is the first field type, never the type of the
+            // removed value. Only a nonempty checked row has such a tag.
+            (RowOp::Remove, Action::Remove(i)) => {
+                *i < u32::MAX && self.fields.first().is_some_and(|(_, t)| *t == ty)
+            }
             (RowOp::Field(index), Action::Read(_)) => {
                 self.fields.get(*index).is_some_and(|(_, t)| *t == ty)
             }
@@ -213,6 +223,17 @@ impl Entry {
         element: Element,
         profile: PointerWidth,
     ) -> Result<Self, UnitError> {
+        Self::build(name, action, element, profile, None)
+    }
+
+    fn build(
+        name: String,
+        action: Action,
+        element: Element,
+        profile: PointerWidth,
+        row: Option<Row>,
+    ) -> Result<Self, UnitError> {
+        let remove_row = row.as_ref().is_some_and(|r| r.operation == RowOp::Remove);
         let v = ValueId;
         let call = |result, id, arguments| Instruction {
             result: v(result),
@@ -244,7 +265,7 @@ impl Entry {
                 ]);
                 Function {
                     parameters,
-                    result: element.ty(),
+                    result: if remove_row { Type::Unit } else { element.ty() },
                     blocks: vec![
                         Block {
                             parameters: inputs,
@@ -486,7 +507,9 @@ impl Entry {
                     };
                 (
                     indexed(parameters, inputs, instructions, index, 0),
-                    if matches!(action, Action::Remove(_)) {
+                    if remove_row {
+                        &[Effect::Length, Effect::RemoveRow]
+                    } else if matches!(action, Action::Remove(_)) {
                         &[Effect::Length, Effect::Remove]
                     } else {
                         &[Effect::Length, Effect::Read]
@@ -564,7 +587,7 @@ impl Entry {
             action,
             element,
             core,
-            row: None,
+            row,
             effects,
         })
     }
@@ -572,6 +595,18 @@ impl Entry {
     pub fn with_row(mut self, row: Row) -> Result<Self, String> {
         if self.row.is_some() || !row.valid(&self.action, self.element) {
             return Err("vector row disagrees with scalar observation".into());
+        }
+        if row.operation == RowOp::Remove {
+            // Revalidate the unit with a unit-valued effect. Changing just
+            // the boundary would leave a scalar-returning kernel behind.
+            return Self::build(
+                self.core.exports()[0].name.clone(),
+                self.action,
+                self.element,
+                self.core.profile(),
+                Some(row),
+            )
+            .map_err(|e| e.to_string());
         }
         self.row = Some(row);
         Ok(self)

@@ -161,14 +161,15 @@ from a borrowed string brings it to 29 of 40. A signed Result input brings
 this to 30 of 40. A live match returning another Result brings it to 31 of 40. The checked scalar Option
 to Result path brings it to 32 of 40. A conditional String move into an
 Option brings it to 33 of 40. A returned record containing a scalar
-Option brings it to 34 of 40. The
+Option brings it to 34 of 40. Removing a record from a mutable vector
+brings it to 35 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
 |---|---|
 | Three sum and aggregate cases | Use a vector in an Option, accept a Result with a record or return one with a string. |
-| Three vector cases | Build a fresh text vector, read a vector field or remove a record. |
+| Two vector cases | Build a fresh text vector or read a vector field. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
 earlier sets and compares each failing prefix with the original caller's
@@ -182,7 +183,7 @@ It keeps the exact refusal checks for both compilers in [check.mjs](check.mjs).
 | Isolated | 114 | 1,138 |
 | Extra | 129 | 1,021 |
 | Modules | 576 | 4,749 |
-| Features | 123 | 944 |
+| Features | 129 | 1,026 |
 
 The examples are witnesses for individual gaps. Their count is not a
 measure of all the programs the original compiler accepts.

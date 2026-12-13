@@ -1004,6 +1004,16 @@ covers read order, failure state and construction from typed fields.
 The LLBC matcher, Oxc printing and JavaScript host bridge are tested
 separately and remain outside the model.
 
+A mutable vector of records can also return a row by literal-index
+removal. The [checks](row_removal.mjs) cover the exact mutable reborrow,
+instantiation, index, unwind path and public field layout. The scalar
+kernel checks the current length before a unit-valued host effect. The
+host captures the result of `splice(index, 1)[0]` in an invocation-local
+slot and returns that same object without reading any fields again.
+The caller can observe both the mutation and a later exception.
+The model assumes the host splice action and checks the resulting
+identity and state on success, a bounds failure or a host exception.
+
 ### Nested vector indexing
 
 For a two-level owned vector of u32 or bool, the standalone and reviewed

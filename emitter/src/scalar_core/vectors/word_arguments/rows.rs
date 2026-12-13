@@ -1,5 +1,5 @@
 //! Reuse the scalar vector call, loan and exit witnesses. The extra
-//! evidence is an exact field projection or a fresh struct literal.
+//! evidence is an exact field projection, fresh literal or nominal removal.
 use super::*;
 use crate::scalar_core::{RecordContext, optional_drops, wire_drop};
 use core_ir::word_vectors::{Init, Row, RowOp};
@@ -53,7 +53,8 @@ impl Intrinsics {
             .is_some_and(|t| nominals::product(source, t).is_ok())
             && (kind(&d.signature["output"]).is_some()
                 || (d.signature["inputs"][0]["Untagged"]["Ref"][2] == "Mut"
-                    && kind(&d.signature["inputs"][1]).is_some()))
+                    && (kind(&d.signature["inputs"][1]).is_some()
+                        || self.row_type(d) == Some(&d.signature["output"]))))
     }
 
     pub(crate) fn row_action(
@@ -101,6 +102,11 @@ impl Intrinsics {
         };
         let steps = kinds(&body["body"])?;
         let (element, action, operation) = match args {
+            1 if &d.signature["output"] == ty => (
+                fields.first().ok_or(ROOT)?.1,
+                frame.remove(source, d, &steps, true)?,
+                RowOp::Remove,
+            ),
             1 => frame.read_row(source, d, &steps, &fields)?,
             2 => frame.push_row(source, d, &steps, &fields)?,
             _ => return Err(ROOT.into()),

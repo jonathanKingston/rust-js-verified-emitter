@@ -509,6 +509,7 @@ fn scalar_into(
                             _,
                             core_ir::word_vectors::Effect::Read
                                 | core_ir::word_vectors::Effect::Remove
+                                | core_ir::word_vectors::Effect::RemoveRow
                         )
                     )
                 }))
