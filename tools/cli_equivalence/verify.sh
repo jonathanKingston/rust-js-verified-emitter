@@ -159,6 +159,14 @@ for width in host wasm32; do
 done
 node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
 node tools/cli_equivalence/scalar_fields.mjs "$bundle" "$work" "$work/build" "$work/scalar-fields"
+node tools/cli_equivalence/numeric_fields.mjs "$bundle" "$work" "$work/build" "$work/numeric-fields"
+field_case=llbc_unit::external::word_fields::numeric_tests::checked_live_writes
+for width in host wasm32; do
+    LLBC_NUMERIC_FIELDS="$work/numeric-fields/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$field_case" -- --exact --ignored \
+        | tee "$work/numeric-fields/$width-core.log"
+    grep -Fx "test $field_case ... ok" "$work/numeric-fields/$width-core.log"
+done
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
 for width in host wasm32; do

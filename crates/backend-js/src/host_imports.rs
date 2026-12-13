@@ -409,7 +409,8 @@ pub(crate) fn bind(
                 ExternalEffect::RegisterEvent { .. } => {
                     return Err(LoweringError::InvalidHostImport(id));
                 }
-                ExternalEffect::LoadCopySource { record, field } => Target::GuardedField(
+                ExternalEffect::LoadCopySource { record, field }
+                | ExternalEffect::LoadNumeric { record, field } => Target::GuardedField(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                     declared[id.0].result,
                 ),
@@ -466,7 +467,8 @@ pub(crate) fn bind(
                 ExternalEffect::WriteU32Field { record, field } => Target::ExternalU32Write(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                 ),
-                ExternalEffect::WriteDataField { record, field } => {
+                ExternalEffect::StoreNumeric { record, field }
+                | ExternalEffect::WriteDataField { record, field } => {
                     let field = &unit.records()[record.0].fields[field];
                     Target::ExternalDataWrite {
                         field: module.admit_schema_field(&field.name),

@@ -14,6 +14,8 @@ const READ: &str = "invalid word update operand or Copy evidence";
 enum Scalar {
     Word,
     Bool,
+    Signed,
+    Float,
 }
 
 impl Scalar {
@@ -22,6 +24,10 @@ impl Scalar {
             Ok(Self::Word)
         } else if *raw == json!({"Untagged":{"Scalar":"Bool"}}) {
             Ok(Self::Bool)
+        } else if *raw == json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}) {
+            Ok(Self::Signed)
+        } else if *raw == json!({"Untagged":{"Scalar":{"Float":"F64"}}}) {
+            Ok(Self::Float)
         } else {
             Err(SLOT.into())
         }
@@ -30,12 +36,16 @@ impl Scalar {
         match self {
             Self::Word => U32,
             Self::Bool => c::Type::Bool,
+            Self::Signed => c::Type::I32,
+            Self::Float => c::Type::F64,
         }
     }
     fn copy(self, source: &l::Source) -> Result<Value> {
         match self {
             Self::Word => readonly_host_leaf::copy_u32(source),
             Self::Bool => readonly_host_leaf::copy_bool(source),
+            Self::Signed => readonly_host_leaf::copy_i32(source),
+            Self::Float => readonly_host_leaf::copy_f64(source),
         }
     }
 }
@@ -47,6 +57,7 @@ enum Op {
     Literal(u32),
     Not(usize),
     Add(usize, usize, c::Overflow),
+    FloatAdd(usize, usize),
     Unit,
 }
 
@@ -109,6 +120,9 @@ impl Plan {
                         match scalar {
                             Scalar::Word => c::ExternalEffect::LoadWord { record, field },
                             Scalar::Bool => c::ExternalEffect::LoadBool { record, field },
+                            Scalar::Signed | Scalar::Float => {
+                                c::ExternalEffect::LoadNumeric { record, field }
+                            }
                         },
                         &[root],
                         scalar.ty(),
@@ -118,7 +132,14 @@ impl Plan {
                 Op::Store(field, value, scalar) => {
                     let write = effects.add(
                         &format!("store_{id}"),
-                        c::ExternalEffect::WriteDataField { record, field },
+                        match scalar {
+                            Scalar::Signed | Scalar::Float => {
+                                c::ExternalEffect::StoreNumeric { record, field }
+                            }
+                            Scalar::Word | Scalar::Bool => {
+                                c::ExternalEffect::WriteDataField { record, field }
+                            }
+                        },
                         &[root, scalar.ty()],
                         c::Type::Unit,
                     );
@@ -127,6 +148,14 @@ impl Plan {
                 Op::Literal(n) => word(id, n),
                 Op::Unit => instruction(id, c::Operation::Literal(c::Value::Unit)),
                 Op::Not(v) => instruction(id, c::Operation::Not(c::ValueId(v))),
+                Op::FloatAdd(a, b) => instruction(
+                    id,
+                    c::Operation::Numeric(c::Numeric::Float64 {
+                        op: c::Arithmetic::Add,
+                        left: c::ValueId(a),
+                        right: c::ValueId(b),
+                    }),
+                ),
                 Op::Add(a, b, overflow) => instruction(
                     id,
                     c::Operation::Binary {
@@ -174,12 +203,12 @@ pub(in crate::llbc_unit) fn candidate(
             !fields.is_empty() && fields.iter().all(|f| Scalar::decode(&f["ty"]).is_ok())
         })
         && (rest.is_empty()
-            || matches!(rest,[v] if matches!(crate::scalar_core::ty(v.get()),Ok(U32 | c::Type::Bool)))
+            || matches!(rest,[v] if matches!(crate::scalar_core::ty(v.get()),Ok(U32 | c::Type::Bool | c::Type::I32 | c::Type::F64)))
             || matches!(rest,[v] if matches!(v.get(), l::Type::Ref(_,inner,l::Mutability::Shared)
                 if matches!(inner.get(), l::Type::Adt(other) if other.id==adt.id))))
         && matches!(
             crate::scalar_core::ty(sig.output.get()),
-            Ok(c::Type::Unit | U32 | c::Type::Bool)
+            Ok(c::Type::Unit | U32 | c::Type::Bool | c::Type::I32 | c::Type::F64)
         )
 }
 fn raw_word() -> Value {
@@ -290,12 +319,21 @@ impl Body<'_> {
             self.plan.push(Op::Not(id))
         } else {
             let op = &rhs["BinaryOp"];
-            if scalar != Scalar::Word || *rhs != json!({"BinaryOp":[{"Add":"Panic"},op[1],op[2]]}) {
+            let overflow = match scalar {
+                Scalar::Word => "Panic",
+                Scalar::Float => "Wrap",
+                _ => return Err(READ.into()),
+            };
+            if *rhs != json!({"BinaryOp":[{"Add":overflow},op[1],op[2]]}) {
                 return Err(READ.into());
             }
             let left = self.operand(&op[1], scalar)?;
             let right = self.operand(&op[2], scalar)?;
-            self.plan.push(Op::Add(left, right, c::Overflow::Checked))
+            self.plan.push(if scalar == Scalar::Float {
+                Op::FloatAdd(left, right)
+            } else {
+                Op::Add(left, right, c::Overflow::Checked)
+            })
         };
         self.store(dest, value, scalar)
     }
@@ -577,3 +615,6 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     }
     Ok(body.plan)
 }
+
+#[cfg(test)]
+mod numeric_tests;

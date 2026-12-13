@@ -81,4 +81,39 @@ theorem source_failed (read : Nat → S → S × Except E A)
 #print axioms wrapping_boundary
 #print axioms fresh_bool
 #print axioms failed_setter
+-- The numerical operation is a parameter. A setter can transform the
+-- value it stores. Its effects survive even when reading back fails.
+def updateThenRead (load : S → S × Except E A) (change : A → A)
+    (store : A → S → S × Except E Unit) (s : S) : S × Except E A :=
+  match modify load change store s with
+  | (after, .ok ()) => load after
+  | (after, .error e) => (after, .error e)
+
+theorem updated_fresh (load : S → S × Except E A) (change : A → A)
+    (store : A → S → S × Except E Unit) (s t u : S) (v : A)
+    (got : load s = (t, .ok v)) (put : store (change v) t = (u, .ok ())) :
+    updateThenRead load change store s = load u := by
+  simp [updateThenRead, modify, got, put]
+
+theorem updated_failed (load : S → S × Except E A) (change : A → A)
+    (store : A → S → S × Except E Unit) (s t u : S) (v : A) (e : E)
+    (got : load s = (t, .ok v)) (failed : store (change v) t = (u, .error e)) :
+    updateThenRead load change store s = (u, .error e) := by
+  simp [updateThenRead, modify, got, failed]
+
+theorem updated_read_throws (load : S → S × Except E A) (change : A → A)
+    (store : A → S → S × Except E Unit) (s t u w : S) (v : A) (e : E)
+    (got : load s = (t, .ok v)) (put : store (change v) t = (u, .ok ()))
+    (failed : load u = (w, .error e)) :
+    updateThenRead load change store s = (w, .error e) := by
+  rw [updated_fresh load change store s t u v got put, failed]
+
+theorem transformed_setter :
+    updateThenRead (E := Unit) (fun n : Nat => (n, .ok n)) (· + 1)
+      (fun v _ => (v * 2, .ok ())) 3 = (8, .ok 8) := by rfl
+
+#print axioms updated_fresh
+#print axioms updated_failed
+#print axioms updated_read_throws
+#print axioms transformed_setter
 end LiveScalarFields

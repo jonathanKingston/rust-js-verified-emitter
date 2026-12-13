@@ -883,6 +883,14 @@ fn scalar_into(
                         ) {
                             body.push(Stmt::check_rust_value(Expr::is_array(Expr::local(&input))));
                             Expr::local(&input)
+                        } else if matches!(ty, Type::I32 | Type::F64) {
+                            let guard = if *ty == Type::I32 {
+                                js_tooling::SchemaType::I32
+                            } else {
+                                js_tooling::SchemaType::F64
+                            };
+                            body.push(Stmt::check_rust_value(guard.predicate(&input)));
+                            Expr::local(&input)
                         } else {
                             detached::scalar(&mut body, &input, *ty)?
                         }

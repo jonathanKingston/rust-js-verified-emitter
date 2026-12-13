@@ -93,6 +93,8 @@ pub(crate) fn schemas(
                 result @ (Type::Unit
                 | Type::UInt(UInt::U32)
                 | Type::Bool
+                | Type::I32
+                | Type::F64
                 | Type::Record(_)
                 | Type::String),
             )) = unit.signature(id)
@@ -178,6 +180,8 @@ impl GuardBuilder<'_> {
     fn field(&mut self, ty: Type) -> Result<SchemaType, LoweringError> {
         Ok(match ty {
             Type::Bool => SchemaType::Bool,
+            Type::I32 => SchemaType::I32,
+            Type::F64 => SchemaType::F64,
             Type::UInt(UInt::U32) if self.live => {
                 if let Some(guard) = &self.bounds {
                     return Ok(guard.clone());

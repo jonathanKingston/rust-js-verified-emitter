@@ -763,6 +763,25 @@ The [Lean model](../../proof/LlbcLivePayloads.lean) checks fresh reads
 and exception order given the guard predicates. It leaves extraction,
 the predicates, JavaScript and IEEE arithmetic correspondence open.
 
+### Live numeric updates
+
+The opt-in standalone `owned_collections` route accepts simple updates
+on a live writable record with signed or floating fields. The
+[LLBC decoder](../../emitter/src/llbc_unit/external/word_fields.rs)
+binds each numeric load and store to its own instruction on the same
+receiver. Assignments preserve the original object. Floating addition
+uses a fresh load, and a returned field is read again after the setter.
+A getter can therefore change the result or throw after a committed
+write. Invalid late values such as null fail the use-site check even if
+the reference returns them.
+
+[Replay](numeric_fields.mjs) compares the native values, proxy history,
+exceptions and surviving state. The [Lean model](../../proof/LiveScalarFields.lean)
+takes the load, numeric transformation and store as parameters. It checks
+the post-store read and both failure paths, including a setter that changes
+the stored value. The model assumes the effect schedule and does not prove
+the LLBC decoder, floating arithmetic or the JavaScript representation.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines
