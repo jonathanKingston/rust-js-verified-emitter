@@ -15,6 +15,7 @@ python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
 python3 "$app/tools/test_closed_call_rejections.py"
 python3 "$app/tools/test_record_refusals.py"
+python3 "$app/tools/test_install_backend.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2
@@ -1133,10 +1134,17 @@ time (
         check lean -DwarningAsError=true --root="$1/proof/generated" -o "$1/AeneasScalarArtifact.olean" \
             "$1/proof/generated/AeneasScalarArtifact.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterSpec.olean" "$2/proof/CounterSpec.lean"
+        # Bind the oracle to the files it will occupy after backend selection.
+        counter_dir=dist
+        if [[ ${JS_BACKEND:-default} == shared ]]; then
+            counter_dir=dist/default
+            mkdir "$1/$counter_dir"
+            cp "$1/dist/counter.mjs" "$1/dist/scalar.mjs" "$1/$counter_dir/"
+        fi
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" CounterArtifact \
             "$1/proof/generated/CounterArtifact.lean" counter.mjs \
-            counter.mjs "$1/dist/counter.mjs" ../../dist/counter.mjs \
-            ./scalar.mjs "$1/dist/scalar.mjs" ../../dist/scalar.mjs
+            counter.mjs "$1/$counter_dir/counter.mjs" "../../$counter_dir/counter.mjs" \
+            ./scalar.mjs "$1/$counter_dir/scalar.mjs" "../../$counter_dir/scalar.mjs"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" CoreCounterArtifact \
             "$1/proof/generated/CoreCounterArtifact.lean" counter-core.mjs \
             counter-core.mjs "$1/dist/counter-core.mjs" ../../dist/counter-core.mjs
@@ -1200,39 +1208,5 @@ if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
         "$AENEAS_TODO_SHARED_BROWSER_OUTPUT" aeneas
 fi
 
-mkdir -p "$app/dist" "$app/proof/generated"
-cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
-cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/proof/generated/ScannerArtifact.lean" "$app/proof/generated/ScannerArtifact.lean"
-cp "$staged/proof/generated/CoreCounterArtifact.lean" "$app/proof/generated/CoreCounterArtifact.lean"
-cp "$staged/proof/generated/AeneasScalarArtifact.lean" "$app/proof/generated/AeneasScalarArtifact.lean"
-cp "$staged/proof/generated/AeneasCounterArtifact.lean" "$app/proof/generated/AeneasCounterArtifact.lean"
-cp "$staged/proof/generated/SharedLlbcCounterArtifact.lean" "$app/proof/generated/SharedLlbcCounterArtifact.lean"
-for artifact in "${artifacts[@]}"; do
-    cp "$staged/dist/$artifact" "$app/dist/"
-done
-
-# JS_BACKEND picks which compiler backend's TodoMVC and counter modules ship
-# in dist/. Every check above ran either way: the default emitter's modules are
-# the differential oracle (the revised app's abi/test.html compares the two).
-# With JS_BACKEND=shared the default emitter's copies stay in dist/default/.
-case ${JS_BACKEND:-default} in
-    default)
-        rm -rf -- "$app/dist/default" ;;
-    shared)
-        revised=${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}
-        rm -rf -- "$app/dist/default"
-        mkdir "$app/dist/default"
-        for artifact in todo-dom.mjs todo-dom.d.mts todo-app.mjs counter.mjs counter.d.mts; do
-            cp "$app/dist/$artifact" "$app/dist/default/"
-        done
-        for artifact in todo-dom.mjs todo-dom.d.mts todo-app.mjs; do
-            cp "$revised/dist/$artifact" "$app/dist/$artifact"
-        done
-        cp "$staged/dist/counter-shared-llbc.mjs" "$app/dist/counter.mjs"
-        cp "$staged/dist/counter-shared-llbc.d.mts" "$app/dist/counter.d.mts"
-        echo "Shipped TodoMVC and the counter from the shared Core IR -> Oxc backend" ;;
-    *)
-        echo "JS_BACKEND must be default or shared" >&2
-        exit 2 ;;
-esac
+python3 "$app/tools/install_backend.py" "${JS_BACKEND:-default}" "$app" "$staged" \
+    "${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}" "${artifacts[@]}"
