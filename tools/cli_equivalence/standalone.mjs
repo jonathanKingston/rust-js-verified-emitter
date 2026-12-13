@@ -28,7 +28,7 @@ for(let i=4;i<=7;i++) {
   refusals['todo-'+i]='add-only requires a complete unhosted module';
   refusals['todo_json_fixture-'+i]='expected crate-level public root';
 }
-const report={candidate:hash(app),paired:[],deniedHosts:[],refused:[],additional:{},controls:[]};
+const report={candidate:hash(app),paired:[],deniedHosts:[],refused:[],diagnostics:{},additional:{},controls:[]};
 function check(id,src,config,expected,reason,args=[]) {
   const output=file(id+'.mjs');
   absent(pair(output));
@@ -57,7 +57,10 @@ for(const [id,row] of Object.entries(commands.cases)) {
   const expected=id==='payload_enum'?join(plain,'payload_enum-module-live.mjs'):expand(row.shared.argv[1]);
   check(id,expand(src),expand(config),expected,reason,args);
   if(!reason) report.paired.push(id);
-  else if(row.shared.refused) report.refused.push(id);
+  else if(row.shared.refused) {
+    report.refused.push(id);
+    report.diagnostics[id]=reason;
+  }
   else report.deniedHosts.push(id);
 }
 assert.equal(report.paired.length,95);

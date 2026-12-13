@@ -29,6 +29,7 @@ node tools/cli_equivalence/scalar_dispatch.mjs "$bundle" "$work" "$work/build" "
 node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" "$work/consumed-records"
 node tools/cli_equivalence/standalone.mjs "$work" "$work/build" "$work/equivalence" "$work/plain-values" \
     "$work/owned-outputs" "$work/indexed" "$work/scalar-dispatch" "$work/consumed-records" "$work/standalone"
+node tools/cli_equivalence/reviewed.mjs "$work" "$work/build" "$work/equivalence" "$work/standalone" "$work/reviewed"
 node tools/cli_equivalence/live_products.mjs "$bundle" "$work" "$work/build" "$work/live-products"
 product_case=compilation::payloads::live::product_observations_bind_each_receiver_and_field
 for width in host wasm32; do

@@ -426,11 +426,44 @@ unused counter imports, and foreign declarations are refused even there.
 tested JS and declaration bytes for 95 pairs, including the fixed
 keyword declaration and the independently replayed **live** payload pair.
 It requires 47 ordinary refusals, including the partial export defect,
-and seven refusals of valid hosted programs. The latter still need the
-explicit command with a reviewed policy. Separately it checks 26 selected
+and seven refusals of valid hosted programs. Those inputs need either the
+explicit host policy or the reviewed executable. It also checks 26 selected
 outputs and seven malformed or unauthorized requests. The entry adds
 no Core operations, changes no recognizers and claims no new semantic
 equivalence proof.
+
+## Three-argument command with reviewed hosts
+
+The same build links a separate `llbc-emit-js-reviewed` executable. Choosing
+it opts into a closed set of host authorities. For example, the following
+commands use the original binding files with no extra switches.
+
+```sh
+"$BUILD/package/llbc-emit-js-reviewed" "$INPUTS/host.llbc" "$DIST/host.mjs" bindings.json
+"$BUILD/package/llbc-emit-js-reviewed" "$INPUTS/revised/todo-dom.llbc" "$DIST/todo-dom.mjs" "$INPUTS/revised/dom-bindings.json"
+```
+
+The [registry](../../emitter/src/shared_profiles.rs) compares imports,
+signatures and callback state with the embedded optional-text and named
+callback policies. For DOM it authenticates the entire input snapshot
+against the two independent Lean-generated SHA-256 pins. For the exact
+project map, foreign declarations require the separate embedded static
+text policy. The chosen compiler still checks the source, host contracts
+and target identities. Altering the path alone has no effect. Changed
+policy content, a mismatched source or extra CLI options fail without a
+second attempt. Unhosted commands use the standalone semantics.
+
+The [replay](reviewed.mjs) runs the 149 commands with an empty PATH.
+It requires 95 pairs from the standalone comparison and seven from the
+explicit hosted comparison. This covers all 101 valid legacy outputs
+and one repaired keyword declaration. It also checks all 47 refusals,
+strict TypeScript, repeated hosted builds from relocated inputs and 23
+negative controls. Exact JavaScript and declaration equality to the
+tested shared modules ties these results to the separate browser and
+host replays. Host implementations remain a deployment obligation.
+This packaging change adds no Core operation or general proof of CLI
+equivalence. The default driver and both other opt-in packages keep
+their existing authority rules.
 
 ## Live nominal product arguments
 
