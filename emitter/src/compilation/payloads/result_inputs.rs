@@ -34,6 +34,9 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         return Err("Result receivers require an unhosted module".into());
     }
     let mut ctx = prepare(&source, &manifest, false)?;
+    // Local to observed Results. Keep generic payload export and product
+    // admission independent of this public receiver.
+    ctx.signed_results = true;
     let mut functions = vec![];
     for i in 0..manifest.roots.len() {
         let Some(&Work::Source(id)) = ctx.queue.get(i) else {
@@ -80,7 +83,7 @@ impl Inputs {
     pub(in crate::compilation) fn declarations(&self) -> Result<String> {
         fn text(ty: Type) -> Result<&'static str> {
             match ty {
-                WORD => Ok("number"),
+                WORD | Type::I32 => Ok("number"),
                 Type::Bool => Ok("boolean"),
                 Type::Unit => Ok("undefined"),
                 _ => Err("invalid scalar Result declaration".into()),
@@ -144,6 +147,78 @@ mod tests {
                 "live_result_err" if !self.ok => self.payload.clone(),
                 _ => panic!("wrong-arm or unexpected host read"),
             })
+        }
+    }
+    #[test]
+    #[ignore = "requires signed Result extractions"]
+    fn signed_arms() {
+        let source = std::fs::read(std::env::var_os("LLBC_SIGNED_RESULTS").unwrap()).unwrap();
+        for (name, yes, no, tail) in [
+            (
+                "signed",
+                (Value::I32(-9), -9, true),
+                (word(7), -1, false),
+                false,
+            ),
+            (
+                "negative",
+                (Value::Bool(true), i32::MIN, false),
+                (Value::I32(i32::MAX), i32::MAX, true),
+                false,
+            ),
+            (
+                "both",
+                (Value::I32(i32::MIN), i32::MIN, true),
+                (Value::I32(-1), -1, true),
+                false,
+            ),
+            (
+                "fallback",
+                (Value::I32(-7), -7, true),
+                (Value::Bool(false), -2, false),
+                true,
+            ),
+        ] {
+            let spec=serde_json::to_vec(&serde_json::json!({"roots":[name],"exports":[{"name":name,"function":0}],"boundary":"checked_rust_scalars"})).unwrap();
+            assert!(super::super::compile(&source, &spec).is_err());
+            let inputs = compile(&source, &spec).unwrap().unwrap();
+            let entry = &inputs.0[0];
+            let args = if tail { vec![Value::I32(-2)] } else { vec![] };
+            let core = entry.core();
+            for (arm, (v, answer, observed)) in [(ResultArm::Ok, yes), (ResultArm::Err, no)] {
+                let mut owned = vec![Value::Result {
+                    layout: entry.layout(),
+                    arm,
+                    payload: v.clone().into(),
+                }];
+                owned.extend_from_slice(&args);
+                assert_eq!(entry.owned().execute(&owned), Ok(Value::I32(answer)));
+                assert_eq!(entry.effects().contains(&Observation::Field(arm)), observed);
+                for cut in 0..=1 + usize::from(observed) {
+                    let mut host = Script {
+                        ok: arm == ResultArm::Ok,
+                        payload: v.clone(),
+                        reads: vec![],
+                        stop: (cut != 0).then_some(cut),
+                    };
+                    let result = core.execute_with_host(
+                        FunctionId(0),
+                        &args,
+                        100,
+                        &mut core.record_storage(),
+                        &mut host,
+                    );
+                    if cut == 0 {
+                        assert_eq!(result, Ok(Value::I32(answer)));
+                        assert_eq!(host.reads.len(), 1 + usize::from(observed));
+                    } else {
+                        assert!(
+                            matches!(result,Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+                        );
+                        assert_eq!(host.reads.len(), cut);
+                    }
+                }
+            }
         }
     }
     #[test]

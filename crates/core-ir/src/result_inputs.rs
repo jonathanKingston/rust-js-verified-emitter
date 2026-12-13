@@ -24,7 +24,7 @@ pub struct Entry {
 }
 
 fn scalar(ty: Type) -> bool {
-    matches!(ty, Type::Bool | Type::UInt(UInt::U32))
+    matches!(ty, Type::Bool | Type::UInt(UInt::U32) | Type::I32)
 }
 
 impl Entry {

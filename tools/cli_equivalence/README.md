@@ -832,6 +832,22 @@ storage and cleanup mutations and throwing setters. The
 and unobservable standard String destruction. It checks guard and store
 failures under those assumptions.
 
+### Signed Result arms
+
+The opt-in scalar Result receiver supports i32 values on either arm,
+as the return type, and in trailing scalar arguments. The LLBC checker
+uses the same signed literal decoder and Copy evidence as the scalar
+path. A guarded signed arm performs four observations before the
+independent tag check. A used payload gets a fresh read. A wildcard arm
+does not. In particular a final invalid signed negative zero is rejected
+even if the original emitter returns it.
+
+[Signed Result tests](signed_results.mjs) cover changed tags, thrown
+accesses, ignored arms, minimum i32, output declarations, forged Copy
+and noncanonical literals. The [Lean model](../../proof/LiveResultInputs.lean)
+assumes typed observations and checks their ordering and termination on
+failure. The ordinary raw Result export policy is unchanged.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines

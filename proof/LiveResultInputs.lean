@@ -94,4 +94,27 @@ theorem retained_arguments (receiver : Step σ ε Unit) (args : Step σ ε γ)
 #print axioms args_before_tag
 #print axioms retained_arguments
 
+-- Four guard observations on a signed field precede the independent
+-- dispatch and optional body observation. Failed observations stop here.
+def repeatGuard (one : Step σ ε Unit) : Nat → Step σ ε Unit
+  | 0 => fun s => (.ok (), s)
+  | n+1 => bindStep one fun _ => repeatGuard one n
+
+theorem failed_guard_prefix (one : Step σ ε Unit) (n : Nat) (e : ε) (s t : σ)
+    (h : one s = (.error e, t)) :
+    repeatGuard one (n+1) s = (.error e, t) := by
+  simp [repeatGuard, bindStep, h]
+
+theorem guard_then_result (one : Step σ ε Unit) (tag : Step σ ε Bool)
+    (left right : Step σ ε Int32) (s t : σ)
+    (guard : repeatGuard one 4 s = (.ok (), t)) :
+    bindStep (repeatGuard one 4) (fun _ => choose tag left right) s = choose tag left right t := by
+  simp [bindStep, guard]
+
+theorem signed_guard_trace :
+    repeatGuard (ε := Unit) (fun n : Nat => (.ok (), n+1)) 4 0 = (.ok (), 4) := by rfl
+
+#print axioms failed_guard_prefix
+#print axioms guard_then_result
+#print axioms signed_guard_trace
 end LiveResultInputs

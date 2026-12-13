@@ -33,6 +33,7 @@ impl Context<'_> {
             l::Type::Adt(a) => self.adt(a, depth),
             l::Type::Scalar(l::Scalar::Bool) => Ok(Type::Bool),
             t if t.unsigned("U32") => Ok(WORD),
+            t if self.signed_results && scalar_core::ty(t) == Ok(Type::I32) => Ok(Type::I32),
             t if self.products && matches!(scalar_core::ty(t), Ok(Type::I32 | Type::F64)) => {
                 scalar_core::ty(t)
             }

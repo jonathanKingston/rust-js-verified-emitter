@@ -2,7 +2,7 @@
 //! against its actual local, field or constant during preflight and lowering.
 use super::{Result, c, l, ty};
 
-pub(super) fn signed(value: &l::Constant) -> Result<i32> {
+pub(crate) fn signed(value: &l::Constant) -> Result<i32> {
     let l::ConstantKind::Integer(l::IntegerConstant::Signed(width, text)) = &value.kind else {
         return Err("expected a signed i32 literal".into());
     };

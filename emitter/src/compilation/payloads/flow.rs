@@ -399,6 +399,11 @@ impl Builder<'_, '_> {
                     }
                     word_value(word)
                 }
+                l::ConstantKind::Integer(l::IntegerConstant::Signed(..))
+                    if self.ctx.signed_results =>
+                {
+                    c::Value::I32(scalar_core::numeric::signed(c)?)
+                }
                 l::ConstantKind::Bool(x) => c::Value::Bool(*x),
                 _ => return Err("unsupported payload literal".into()),
             };
