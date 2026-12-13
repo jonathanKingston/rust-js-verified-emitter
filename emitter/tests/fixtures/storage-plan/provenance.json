@@ -1,7 +1,7 @@
 [
   {
     "file": "reference-storage.json",
-    "source_path": "/Users/jonathankingston/.codex/worktrees/shared-backend-conformance-inventory/rust-js-verified-emitter/tools/conformance/evidence/reference_storage.llbc",
+    "source_path": "$REPO/tools/conformance/evidence/reference_storage.llbc",
     "full_source_bytes": 270373,
     "full_source_sha256": "1b9733a6b029ab24550e57bab7d3e94d0c402a6dffc6ca94946d9e5b072c1ab7",
     "function_ids": [
