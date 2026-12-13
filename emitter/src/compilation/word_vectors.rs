@@ -9,7 +9,7 @@ use core_ir::word_vectors::{Action, Element, Entry};
 use std::collections::BTreeSet;
 
 const ROOT: &str = "expected an unhosted word vector root";
-pub struct Unit(Vec<Entry>);
+pub struct Unit(pub(super) Vec<Entry>);
 
 pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     let manifest = checked_manifest(spec)?;
@@ -101,6 +101,10 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
 impl Unit {
     pub fn emit(&self) -> Result<(String, String), String> {
         let js = backend_js::word_vectors::lower(&self.0).map_err(|e| e.to_string())?;
+        Ok((js.source().into(), self.declarations()?))
+    }
+
+    pub(super) fn declarations(&self) -> Result<String, String> {
         let mut ts = String::new();
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
@@ -141,7 +145,7 @@ impl Unit {
             };
             ts.push_str(&format!("export function {name}{sig};\n"));
         }
-        Ok((js.source().into(), ts))
+        Ok(ts)
     }
 }
 

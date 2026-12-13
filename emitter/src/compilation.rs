@@ -7,6 +7,8 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 
 pub mod aeneas_live;
+mod mixed;
+pub use mixed::emit_mixed;
 pub mod named_callbacks;
 pub mod payloads;
 pub mod record_options;

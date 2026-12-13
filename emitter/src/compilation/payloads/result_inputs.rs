@@ -3,7 +3,7 @@
 use super::*;
 use c::{ResultArm, result_inputs::Entry};
 
-pub struct Inputs(Vec<Entry>);
+pub struct Inputs(pub(in crate::compilation) Vec<Entry>);
 
 pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
     let manifest = checked_manifest(spec)?;
@@ -72,6 +72,12 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
 
 impl Inputs {
     pub fn emit(&self) -> Result<(String, String)> {
+        let module =
+            backend_js::payloads::result_inputs::lower(&self.0).map_err(|e| e.to_string())?;
+        Ok((module.source().to_owned(), self.declarations()?))
+    }
+
+    pub(in crate::compilation) fn declarations(&self) -> Result<String> {
         fn text(ty: Type) -> Result<&'static str> {
             match ty {
                 WORD => Ok("number"),
@@ -80,8 +86,6 @@ impl Inputs {
                 _ => Err("invalid scalar Result declaration".into()),
             }
         }
-        let module =
-            backend_js::payloads::result_inputs::lower(&self.0).map_err(|e| e.to_string())?;
         let mut declarations = String::new();
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
@@ -99,7 +103,7 @@ impl Inputs {
             }
             declarations.push_str(&format!("export function {name}({args}): {result};\n"));
         }
-        Ok((module.source().to_owned(), declarations))
+        Ok(declarations)
     }
 }
 

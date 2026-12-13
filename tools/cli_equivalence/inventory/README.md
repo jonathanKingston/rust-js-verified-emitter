@@ -68,3 +68,44 @@ fingerprints and sets fixed when adding probes.
 These counts are for emission. The runner does not establish JS equivalence,
 TypeScript compatibility for arbitrary new programs, general source preservation
 or complete language coverage. The existing behavioral and proof gates still run.
+
+## Mixed unhosted modules
+
+The [LLBC selection](../../../emitter/src/compilation/mixed.rs) groups
+roots by required boundary before lowering. The same source, public
+selection and pointer width apply to all groups. Each root gets a dense
+local index paired with its original public name. The source checker for
+each group still validates its complete body and its reachable calls.
+The command stops on the first rejection. This path requires the
+standalone or reviewed package, explicit owned collections and no host
+authority. Ordinary single-family units keep their existing generators.
+
+The [assembly](../../../crates/backend-js/src/assembly.rs) moves one
+restricted symbol allocator through typed lowerings. No generated local
+is handed to another section. The sections contribute declarations,
+including the existing helpers and checked wrappers, and an export map.
+Before the only Oxc print, the assembler consumes the selected names in
+order and rejects a missing, duplicate or extra binding. Restricted AST
+validation, reparse and scope validation cover the whole result. No raw
+JavaScript, parser splice or environment import is accepted as input.
+TypeScript reuses the declaration generators. In this first combination
+only the optional-record section can introduce private type aliases and
+the CLI reserves the dollar prefix.
+
+The first extension raises the unchanged set from 22 to 45 of 51 whole
+modules. [Runtime and declaration checks](../module_link/combinations.mjs)
+exercise the 23 newly admitted pairs from the fresh comparison. A
+[separate fixture](../module_link/values.rs) interleaves all five groups.
+It checks both target widths, renamed exports, proxy reads, reentry,
+failure after mutation and refusal of a whole module for a malformed
+selected sibling. The [Lean model](../../../proof/ClosedSections.lean)
+covers nonoverlapping symbol ranges and order independence for disjoint
+name maps, including the state left by a failing handler. It assumes the
+actual name mapping, handler semantics and Oxc implementation. Mutations
+must fail at the intended theorem. Existing source and exact-byte checks
+for certified workloads remain independent.
+
+The remaining six failures involve scalar Options alongside a different
+representation, or a mix of product and writable external roots. The
+three selected-root admissions with a rejected sibling and the isolated
+extra admissions are unchanged.

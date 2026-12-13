@@ -331,6 +331,13 @@ fn compile(
     if standalone
         && route == Route::Extended
         && bindings.owned_collections
+        && let Some(pair) = compilation::emit_mixed(input, manifest.as_bytes())?
+    {
+        return Ok(pair);
+    }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
         && let Some(unit) = compilation::word_vectors::compile(input, manifest.as_bytes())?
     {
         return unit.emit();

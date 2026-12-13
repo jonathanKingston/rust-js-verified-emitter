@@ -5,7 +5,7 @@ if [[ $# != 5 ]]; then
     exit 2
 fi
 case "$1" in
-    record_options|record_vectors|nested_vectors) here="tools/cli_equivalence/$1" ;;
+    record_options|record_vectors|nested_vectors|module_link) here="tools/cli_equivalence/$1" ;;
     *) echo "unknown aggregate test" >&2; exit 2 ;;
 esac
 shift
