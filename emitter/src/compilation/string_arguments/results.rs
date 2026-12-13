@@ -1,7 +1,7 @@
 //! One borrowed str, a copied condition and an owned string success.
-//! Validate the literal error exit, transfer, and both unwind tails.
+//! Validate the literal or argument error exit, transfer, and both unwind tails.
 use super::*;
-use crate::scalar_core::readonly_host_leaf::copy_bool;
+use crate::scalar_core::readonly_host_leaf::{copy_bool, copy_u32};
 use core_ir::{
     BlockId, Edge, OptionPayload, ResultArm, ResultPayload, ResultType, UInt,
     result_packing::TextEntry,
@@ -15,9 +15,27 @@ pub struct Results(pub(in crate::compilation) Vec<TextEntry>);
 
 impl Results {
     pub(in crate::compilation) fn declarations(&self) -> String {
-        self.0.iter().map(|e|format!(
-            "export function {}(value: string, condition: boolean): {{ ok: string }} | {{ err: number }};\n",
-            e.core().exports()[0].name)).collect()
+        self.0
+            .iter()
+            .map(|e| {
+                let params = e.core().functions()[0]
+                    .ir()
+                    .parameters
+                    .iter()
+                    .map(|t| match t {
+                        Type::Str => "value: string",
+                        Type::Bool => "condition: boolean",
+                        Type::UInt(UInt::U32) => "code: number",
+                        _ => unreachable!("TextEntry validates the parameter types"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "export function {}({params}): {{ ok: string }} | {{ err: number }};\n",
+                    e.core().exports()[0].name
+                )
+            })
+            .collect()
     }
     pub fn emit(&self) -> Result<(String, String)> {
         let width = self.0.first().ok_or(SHAPE)?.core().profile();
@@ -55,7 +73,11 @@ pub fn compile_string_results(input: &[u8], spec: &[u8]) -> Result<Option<Result
     };
     if !t.fun_decls.iter().flatten().any(|d| {
         root(d)
-            && d.signature["inputs"][0]["Untagged"]["Ref"][1]["Untagged"]["Adt"]["builtin"] == "Str"
+            && d.signature["inputs"].as_array().is_some_and(|input| {
+                input
+                    .iter()
+                    .any(|ty| ty["Untagged"]["Ref"][1]["Untagged"]["Adt"]["builtin"] == "Str")
+            })
             && d.signature["output"]["Untagged"]["Adt"]["id"] == decl.def_id
     }) {
         return Ok(None);
@@ -107,34 +129,89 @@ fn lower_root(
 ) -> Result<Function> {
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(SHAPE)?;
-    if slots.len() != 6
-        || b["locals"]["arg_count"] != 2
+    let argc = match b["locals"]["arg_count"].as_u64() {
+        Some(n @ (2 | 3)) => n as usize,
+        _ => return Err(SHAPE.into()),
+    };
+    if slots.len() != 2 * argc + 2
         || b["bound_body_regions"] != 13
         || d.body.as_object().is_none_or(|m| m.len() != 1)
         || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(true))
     {
         return Err(SHAPE.into());
     }
-    let str_id = slots[1]["ty"]["Untagged"]["Ref"][1]["Untagged"]["Adt"]["id"]
+    let mut ids = optional::Ids::default();
+    let steps = ids.kinds(&b["body"])?;
+    let [_, _, _, select, yes @ ..] = steps.as_slice() else {
+        return Err(SHAPE.into());
+    };
+    let branches = &select["Switch"]["branches"];
+    let [fallthrough, no] = branches.as_array().ok_or(SHAPE)?.as_slice() else {
+        return Err(SHAPE.into());
+    };
+    if !ids.kinds(fallthrough)?.is_empty() {
+        return Err(SHAPE.into());
+    }
+    let no = ids.kinds(no)?;
+    // Charon places the true edge after the switch. Bind the success
+    // to its actual branch, then check the complete bodies of both arms.
+    let positive = yes.len() == 10 + argc;
+    let (ok, err) = if positive {
+        (yes, no.as_slice())
+    } else {
+        (no.as_slice(), yes)
+    };
+    let condition = argc + 1;
+    let owner = condition + 1 + usize::from(!positive && argc == 3);
+    let temp = owner + 1;
+    let code = if positive { temp + 1 } else { condition + 1 };
+    let [_, _, copy, invoke, _, _, release, _, rest @ ..] = ok else {
+        return Err(SHAPE.into());
+    };
+
+    let args_in = &slots[1..=argc];
+    let boolean = json!({"Untagged":{"Scalar":"Bool"}});
+    let word = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}});
+    let view_index = args_in
+        .iter()
+        .position(|p| p["ty"]["Untagged"]["Ref"].is_array())
+        .ok_or(SHAPE)?;
+    let flag_index = args_in
+        .iter()
+        .position(|p| p["ty"] == boolean)
+        .ok_or(SHAPE)?;
+    let word_index = args_in.iter().position(|p| p["ty"] == word);
+    if (argc == 3) != word_index.is_some() {
+        return Err(SHAPE.into());
+    }
+    let str_id = args_in[view_index]["ty"]["Untagged"]["Ref"][1]["Untagged"]["Adt"]["id"]
         .as_u64()
         .ok_or(FROM)? as usize;
     text.standalone_text(source, str_id)?;
     let view = json!({"Untagged":{"Adt":{"id":str_id,"generics":args(json!([])),"builtin":"Str"}}});
     let reference = |region: Value| json!({"Untagged":{"Ref":[region,view,"Shared"]}});
     let body = |n: u32| reference(json!({"Body":n}));
-    let boolean = json!({"Untagged":{"Scalar":"Bool"}});
-    let string = &slots[4]["ty"];
+    let string = &slots[owner]["ty"];
     checked_string(source, text, string)?;
-    let word = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}});
     let adt = json!({"id":result,"generics":{"regions":[],"types":[string,word],"const_generics":[],"trait_refs":[]},"builtin":null});
     let output = json!({"Untagged":{"Adt":adt}});
-    let types = [&output, &body(4), &boolean, &boolean, string, &body(5)];
-    if d.signature
-        != nominals::signature(&[&reference(json!({"Var":{"Free":0}})), &boolean], &output)
+    let mut types = vec![&word; slots.len()];
+    let arg = body(4);
+    let loan = body(5);
+    types[0] = &output;
+    types[view_index + 1] = &arg;
+    types[flag_index + 1] = &boolean;
+    types[condition] = &boolean;
+    types[owner] = string;
+    types[temp] = &loan;
+    let mut inputs = types[1..=argc].to_vec();
+    let bound = reference(json!({"Var":{"Free":0}}));
+    inputs[view_index] = &bound;
+    if d.signature != nominals::signature(&inputs, &output)
         || !slots.iter().enumerate().all(|(i, s)| {
             s["index"] == i
                 && &s["ty"] == types[i]
-                && s["mutable"] == (i == 0 || i >= 3)
+                && s["mutable"] == (i == 0 || i >= condition)
                 && s["borrowck_constraints"] == json!([])
                 && s.get("drop_flag_for") == Some(&Value::Null)
         })
@@ -145,52 +222,45 @@ fn lower_root(
     let live = |i: usize| json!({"StorageLive":i});
     let dead = |i: usize| json!({"StorageDead":i});
     let aggregate = |variant: usize, operand: Value| json!({"Assign":[local(0),{"Aggregate":[{"Adt":[adt,variant,null]},[operand]]}]});
-    let mut ids = optional::Ids::default();
-    let steps = ids.kinds(&b["body"])?;
-    let [
-        _,
-        _,
-        _,
-        select,
-        _,
-        _,
-        copy,
-        invoke,
-        _,
-        _,
-        release,
-        _,
-        _,
-        _,
-        _,
-        _,
-    ] = steps.as_slice()
-    else {
-        return Err(SHAPE.into());
-    };
-    let arms = &select["Switch"]["branches"];
-    let [yes, no] = arms.as_array().ok_or(SHAPE)?.as_slice() else {
-        return Err(SHAPE.into());
-    };
-    let early = ids.kinds(no)?;
-    if !ids.kinds(yes)?.is_empty() || early.len() != 5 {
+    let header = [
+        live(0),
+        live(condition),
+        json!({"Assign":[local(condition),{"Use":[{"Copy":[local(flag_index+1),copy_bool(source)?]},"Yes"]}]}),
+        json!({"Switch":{"data":{"scrutinee":{"Value":{"Move":local(condition)}},"branches":[[{"Untagged":{"kind":{"Bool":false},"ty":boolean}},1]],"fallback":0},"branches":branches}}),
+    ];
+    let mut tail = (1..=condition).rev().map(dead).collect::<Vec<_>>();
+    tail.push(json!("Return"));
+    if steps[..4].iter().copied().ne(header.iter()) || rest.iter().copied().ne(tail.iter()) {
         return Err(SHAPE.into());
     }
-    let n=early[0]["Assign"][1]["Aggregate"][1][0]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1]
-        .as_str().and_then(|s|s.parse::<u32>().ok()).ok_or(SHAPE)?;
-    let literal = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":word}}});
-    if early.into_iter().ne([
-        aggregate(1, literal),
-        dead(3),
-        dead(2),
-        dead(1),
-        json!("Return"),
-    ]
-    .iter())
-    {
-        return Err(SHAPE.into());
-    }
-
+    let error = if let Some(index) = word_index {
+        let prefix = [
+            live(code),
+            json!({"Assign":[local(code),{"Use":[{"Copy":[local(index+1),copy_u32(source)?]},"Yes"]}]}),
+            aggregate(1, json!({"Move":local(code)})),
+            dead(code),
+        ];
+        if err.iter().copied().ne(prefix.iter().chain(&tail)) {
+            return Err(SHAPE.into());
+        }
+        ErrorInput::Parameter(index)
+    } else {
+        let n =
+            err.first().ok_or(SHAPE)?["Assign"][1]["Aggregate"][1][0]["Const"]["Untagged"]["kind"]
+                ["Integer"]["Unsigned"][1]
+                .as_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or(SHAPE)?;
+        let literal = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":word}}});
+        if err
+            .iter()
+            .copied()
+            .ne([aggregate(1, literal)].iter().chain(&tail))
+        {
+            return Err(SHAPE.into());
+        }
+        ErrorInput::Literal(n)
+    };
     let witness = &copy["Assign"][1]["Use"][0]["Copy"][1];
     if !shared_str_copy(source, witness, &view, 13)
         || witness["Untagged"]["kind"]["TraitImpl"]["generics"]["regions"][0] != json!({"Body":8})
@@ -209,100 +279,130 @@ fn lower_root(
     }
     let glue = text.standard_destructor(source)?;
     let cleanup = &release["Drop"]["on_unwind"];
+    let unwind = (1..=argc)
+        .rev()
+        .map(dead)
+        .chain([json!("UnwindResume")])
+        .collect::<Vec<_>>();
     for block in [&call["on_unwind"], cleanup] {
-        if ids
-            .kinds(block)?
-            .into_iter()
-            .ne([dead(2), dead(1), json!("UnwindResume")].iter())
-        {
+        if ids.kinds(block)?.into_iter().ne(unwind.iter()) {
             return Err(EXIT.into());
         }
     }
     let expected = [
-        live(0),
-        live(3),
-        json!({"Assign":[local(3),{"Use":[{"Copy":[local(2),copy_bool(source)?]},"Yes"]}]}),
-        json!({"Switch":{"data":{"scrutinee":{"Value":{"Move":local(3)}},
-            "branches":[[{"Untagged":{"kind":{"Bool":false},"ty":boolean}},1]],"fallback":0},"branches":arms}}),
-        live(4),
-        live(5),
-        json!({"Assign":[local(5),{"Use":[{"Copy":[local(1),witness]},"Yes"]}]}),
+        live(owner),
+        live(temp),
+        json!({"Assign":[local(temp),{"Use":[{"Copy":[local(view_index+1),witness]},"Yes"]}]}),
         json!({"Call":{"call":{"func":{"Regular":{"kind":{"Fun":callee},"generics":args(json!([{"Body":1}]))}},
-        "args":[{"Move":local(5)}],"safety":"Inherit"},"dest":local(4),"on_unwind":call["on_unwind"]}}),
-        dead(5),
-        aggregate(0, json!({"Move":local(4)})),
-        json!({"Drop":{"place":local(4),"kind":"Conditional","fn_ptr":{"kind":{"Fun":glue},"generics":args(json!([{"Body":12}]))},"on_unwind":cleanup}}),
-        dead(4),
-        dead(3),
-        dead(2),
-        dead(1),
-        json!("Return"),
+        "args":[{"Move":local(temp)}],"safety":"Inherit"},"dest":local(owner),"on_unwind":call["on_unwind"]}}),
+        dead(temp),
+        aggregate(0, json!({"Move":local(owner)})),
+        json!({"Drop":{"place":local(owner),"kind":"Conditional","fn_ptr":{"kind":{"Fun":glue},"generics":args(json!([{"Body":12}]))},"on_unwind":cleanup}}),
+        dead(owner),
     ];
-    if steps.into_iter().ne(expected.iter()) {
+    if ok[..8].iter().copied().ne(expected.iter()) {
         return Err(SHAPE.into());
     }
-    Ok(producer(n))
+    Ok(producer(view_index, flag_index, positive, error))
 }
 
-fn producer(error: u32) -> Function {
+enum ErrorInput {
+    Literal(u32),
+    Parameter(usize),
+}
+
+fn producer(text: usize, flag: usize, positive: bool, error: ErrorInput) -> Function {
     let layout = ResultType::new(
         ResultPayload::Value(OptionPayload::String),
         ResultPayload::Value(OptionPayload::UInt(UInt::U32)),
     );
+    let word = Type::UInt(UInt::U32);
     let v = ValueId;
-    let arm = |index: usize, tag, parameters, op| Block {
-        parameters,
+    let mut params = vec![
+        word;
+        match error {
+            ErrorInput::Literal(_) => 2,
+            ErrorInput::Parameter(_) => 3,
+        }
+    ];
+    params[text] = Type::Str;
+    params[flag] = Type::Bool;
+    let n = params.len();
+    let success = Edge {
+        target: BlockId(1),
+        arguments: vec![v(text)],
+    };
+    let mut failure = Edge {
+        target: BlockId(2),
+        arguments: vec![],
+    };
+    let mut fail = Block {
+        parameters: vec![],
+        instructions: vec![],
+        terminator: Terminator::Return(v(n + 4)),
+    };
+    match error {
+        ErrorInput::Parameter(i) => {
+            failure.arguments.push(v(i));
+            fail.parameters.push((v(n + 3), word));
+        }
+        ErrorInput::Literal(value) => fail.instructions.push(Instruction {
+            result: v(n + 3),
+            operation: Operation::Literal(core_ir::Value::UInt {
+                ty: UInt::U32,
+                value: value.into(),
+            }),
+        }),
+    }
+    fail.instructions.push(Instruction {
+        result: v(n + 4),
+        operation: Operation::Result {
+            layout,
+            arm: ResultArm::Err,
+            payload: v(n + 3),
+        },
+    });
+    let (yes, no) = if positive {
+        (success, failure)
+    } else {
+        (failure, success)
+    };
+    let entry = Block {
+        parameters: params
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, ty)| (v(i), ty))
+            .collect(),
+        instructions: vec![],
+        terminator: Terminator::Branch {
+            condition: v(flag),
+            yes,
+            no,
+        },
+    };
+    let ok = Block {
+        parameters: vec![(v(n), Type::Str)],
         instructions: vec![
             Instruction {
-                result: v(index),
-                operation: op,
+                result: v(n + 1),
+                operation: Operation::StringFromStr(v(n)),
             },
             Instruction {
-                result: v(index + 1),
+                result: v(n + 2),
                 operation: Operation::Result {
                     layout,
-                    arm: tag,
-                    payload: v(index),
+                    arm: ResultArm::Ok,
+                    payload: v(n + 1),
                 },
             },
         ],
-        terminator: Terminator::Return(v(index + 1)),
+        terminator: Terminator::Return(v(n + 2)),
     };
     Function {
-        parameters: vec![Type::Str, Type::Bool],
+        parameters: params,
         result: Type::Result(layout),
-        blocks: vec![
-            Block {
-                parameters: vec![(v(0), Type::Str), (v(1), Type::Bool)],
-                instructions: vec![],
-                terminator: Terminator::Branch {
-                    condition: v(1),
-                    yes: Edge {
-                        target: BlockId(1),
-                        arguments: vec![v(0)],
-                    },
-                    no: Edge {
-                        target: BlockId(2),
-                        arguments: vec![],
-                    },
-                },
-            },
-            arm(
-                3,
-                ResultArm::Ok,
-                vec![(v(2), Type::Str)],
-                Operation::StringFromStr(v(2)),
-            ),
-            arm(
-                5,
-                ResultArm::Err,
-                vec![],
-                Operation::Literal(core_ir::Value::UInt {
-                    ty: UInt::U32,
-                    value: error.into(),
-                }),
-            ),
-        ],
+        blocks: vec![entry, ok, fail],
     }
 }
 
@@ -342,7 +442,7 @@ mod tests {
                 direct,
                 Err(c::UnitError::ResultExport(FunctionId(0)))
             ));
-            let mut other = producer(n);
+            let mut other = producer(0, 1, true, ErrorInput::Literal(n));
             other.parameters.reverse();
             assert!(TextEntry::new("other".into(), other, core.profile()).is_err());
             for s in ["", "a\0b", "é", "🎯"] {
@@ -373,6 +473,86 @@ mod tests {
                         core.execute(public, &[C::String(s.into()), C::Bool(ok)], 32)
                             .is_err()
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires LLBC_TEXT_RESULT_FLOW at host and wasm32"]
+    fn argument_order() {
+        let source = std::fs::read(std::env::var_os("LLBC_TEXT_RESULT_FLOW").unwrap()).unwrap();
+        let names = [
+            "word_last",
+            "word_middle",
+            "word_first",
+            "flag_last",
+            "flag_first",
+            "text_last",
+            "literal",
+            "swapped",
+        ];
+        let spec = json!({"roots":names,"exports": names.iter().enumerate().map(|(i,name)|json!({"name":name,"function":i})).collect::<Vec<_>>(),"boundary":"checked_rust_scalars"});
+        let entries = compile_string_results(&source, &serde_json::to_vec(&spec).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(entries.0.len(), names.len());
+        let word = |n: u32| C::UInt {
+            ty: UInt::U32,
+            value: n.into(),
+        };
+        let s = Type::Str;
+        let b = Type::Bool;
+        let n = Type::UInt(UInt::U32);
+        let orders = [
+            &[s, b, n][..],
+            &[s, n, b],
+            &[n, b, s],
+            &[n, s, b],
+            &[b, s, n],
+            &[b, n, s],
+            &[s, b],
+            &[b, s],
+        ];
+        for (i, e) in entries.0.iter().enumerate() {
+            let core = e.core();
+            let ir = core.functions()[0].ir();
+            let Type::Result(layout) = ir.result else {
+                panic!()
+            };
+            assert_eq!(ir.parameters, orders[i]);
+            for flag in [true, false] {
+                for code in [0, 17, u32::MAX] {
+                    let args = orders[i]
+                        .iter()
+                        .map(|t| match t {
+                            Type::Str => C::Str("é".into()),
+                            Type::Bool => C::Bool(flag),
+                            _ => word(code),
+                        })
+                        .collect::<Vec<_>>();
+                    let positive = matches!(i, 0 | 2 | 4 | 7);
+                    let (arm, payload) = if flag == positive {
+                        (ResultArm::Ok, C::String("é".into()))
+                    } else {
+                        (
+                            ResultArm::Err,
+                            word(match i {
+                                6 => 4,
+                                7 => 9,
+                                _ => code,
+                            }),
+                        )
+                    };
+                    assert_eq!(
+                        core.execute(FunctionId(0), &args, 32).unwrap(),
+                        C::Result {
+                            layout,
+                            arm,
+                            payload: payload.into()
+                        }
+                    );
+                    assert!(core.execute(core.exports()[0].function, &args, 32).is_ok());
                 }
             }
         }

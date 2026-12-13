@@ -311,16 +311,28 @@ pub(crate) fn text_section(
             return Err(REFUSE);
         }
         let entry = m.symbol("entry")?;
-        let text = m.symbol("text")?;
-        let flag = m.symbol("condition")?;
-        let mut body = vec![
-            Stmt::check_rust_value(Expr::well_formed_text(&text)),
-            Stmt::check_bool(&flag),
-        ];
-        let args = vec![Expr::local(&text), Expr::local(&flag)];
+        let mut params = vec![];
+        let mut body = vec![];
+        let mut args = vec![];
+        for ty in &unit.functions()[0].ir().parameters {
+            let p = m.symbol(match ty {
+                Type::Str => "text",
+                Type::Bool => "condition",
+                Type::UInt(UInt::U32) => "code",
+                _ => return Err(REFUSE),
+            })?;
+            body.push(match ty {
+                Type::Str => Stmt::check_rust_value(Expr::well_formed_text(&p)),
+                Type::Bool => Stmt::check_bool(&p),
+                Type::UInt(UInt::U32) => Stmt::check_u32(&p),
+                _ => return Err(REFUSE),
+            });
+            args.push(Expr::local(&p));
+            params.push(p);
+        }
         let result = packed_call(&mut m, unit, &mut body, &targets, args, &[])?;
         body.push(Stmt::return_(result));
-        decls.push(Stmt::function(&entry, vec![text, flag], body));
+        decls.push(Stmt::function(&entry, params, body));
         exports.push((unit.exports()[0].name.clone(), entry));
     }
     Ok(Section {

@@ -194,7 +194,11 @@ impl TextEntry {
         let Type::Result(layout) = ir.result else {
             return Err("expected text Result".into());
         };
-        if ir.parameters != [Type::Str, Type::Bool]
+        let inputs = &ir.parameters;
+        if !matches!(inputs.len(), 2 | 3)
+            || !inputs.contains(&Type::Str)
+            || !inputs.contains(&Type::Bool)
+            || (inputs.len() == 3 && !inputs.contains(&Type::UInt(c::UInt::U32)))
             || layout.payload(Success) != Type::String
             || layout.payload(Failure) != Type::UInt(c::UInt::U32)
         {

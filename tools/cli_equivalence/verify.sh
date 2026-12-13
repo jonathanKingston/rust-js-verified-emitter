@@ -77,6 +77,14 @@ for width in host wasm32; do
         | tee "$work/string-results/$width-core.log"
     grep -Fx "test $result_case ... ok" "$work/string-results/$width-core.log"
 done
+node tools/cli_equivalence/text_result_flow.mjs "$bundle" "$work" "$work/build" "$work/text-result-flow"
+result_case=compilation::string_arguments::results::tests::argument_order
+for width in host wasm32; do
+    LLBC_TEXT_RESULT_FLOW="$work/text-result-flow/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
+        | tee "$work/text-result-flow/$width-core.log"
+    grep -Fx "test $result_case ... ok" "$work/text-result-flow/$width-core.log"
+done
 node tools/cli_equivalence/fresh_vector.mjs "$bundle" "$work" "$work/build" "$work/fresh-vector"
 fresh_case=compilation::string_arguments::fresh_vector::tests::owned_singleton
 for width in host wasm32; do

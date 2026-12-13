@@ -1167,11 +1167,21 @@ source recognition, implementation of each operation and printing.
 borrow, Boolean copy and branch, standard conversion, unsigned error
 literal, transfer into the success variant and both unwind tails.
 The private Result feeds the checked two-slot packer. Only the ordinary
-one-key object crosses the public boundary. Both input guards still run
-on the literal-error path. The producer requires the opt-in extended
-collection policy and the checked `(&str, bool) -> Result<String, u32>`
-shape. Other payloads, conversion routines, drops and branch layouts
-need their own validation.
+one-key object crosses the public boundary. This producer requires the
+opt-in extended collection policy. It accepts one `&str`, one `bool` and
+an optional `u32` in source order. The error arm must use the supplied
+`u32` when present, or an unsigned literal otherwise. Either branch may
+succeed. Both arms, the copy witnesses and the cleanup order are checked
+before lowering. Other payloads, conversions and drop patterns need
+separate validation.
+
+[Parameter and branch checks](text_result_flow.mjs) exercise all six
+three-argument orders and both two-argument orders. All arguments are
+guarded in declaration order, even on the error path. The tests compare
+the first failure for simultaneous invalid inputs and observe a supplied
+`-0` with `Object.is`. The Lean model checks the first failing guard,
+selection after branch inversion and retention of the error code. Its
+negative control changes the code in the inverted case.
 
 Fresh host and wasm32 extractions cover both error endpoints, mixed
 scalar exports, ordered selections, repeated bytes, native Unicode and
