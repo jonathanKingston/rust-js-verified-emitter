@@ -471,14 +471,15 @@ fn compile(
     // These values cross the boundary only on return. Existing Oxc
     // converters allocate a fresh public object/array at each location.
     // This grants no ability to consume an input collection or alias.
+    let owned_boundary = packaged
+        && !hosted
+        && route == Route::Extended
+        && !live_options
+        && bindings.owned_collections
+        && !bindings.checked_add_only
+        && bindings.scalar_core_root.is_none();
     let owned_result = |ty| {
-        packaged
-            && !hosted
-            && route == Route::Extended
-            && !live_options
-            && bindings.owned_collections
-            && !bindings.checked_add_only
-            && bindings.scalar_core_root.is_none()
+        owned_boundary
             && matches!(
                 ty,
                 Type::String
@@ -495,6 +496,9 @@ fn compile(
                 && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
         }) || !(scalar(ir.result)
             || owned_result(ir.result)
+            // Only top-level fresh Boolean returns. This grants no
+            // authority for vectors nested in an arbitrary record.
+            || (owned_boundary && ir.result == Type::Vector(core_ir::VectorElement::Bool))
             || ir.result == Type::Unit
             || (route == Route::Options
                 && matches!(

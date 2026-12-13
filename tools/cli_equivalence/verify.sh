@@ -24,7 +24,7 @@ bash tools/cli_equivalence/aggregate.sh record_options "$bundle" "$work" "$work/
 bash tools/cli_equivalence/owned_outputs/run.sh "$bundle" "$work" "$work/build" "$work/owned-outputs"
 node tools/cli_equivalence/plain_values.mjs "$bundle" "$work" "$work/build" "$work/plain-values"
 bash tools/cli_equivalence/indexed/run.sh "$bundle" "$work" "$work/build" "$work/indexed"
-node tools/cli_equivalence/returned_vectors.mjs "$bundle" "$work" "$work/build" "$work/returned-vectors"
+node tools/cli_equivalence/returned_vectors.mjs "$bundle" "$work" "$work/build" "$work/returned-vectors" "$target/debug/scalar-unit-check"
 node tools/cli_equivalence/private_rows.mjs "$bundle" "$work" "$work/build" "$work/private-rows"
 node tools/cli_equivalence/scalar_dispatch.mjs "$bundle" "$work" "$work/build" "$work/scalar-dispatch"
 node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" "$work/consumed-records"

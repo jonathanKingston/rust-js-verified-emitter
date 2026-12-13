@@ -289,8 +289,9 @@ reconstruction or JavaScript object identity.
 ### Fresh vectors returned from scalar arguments
 
 The additional unhosted tests in `returned_vectors.rs` cover straight-line
-pushes into a new vector. The checked path copies u32 arguments and may
-assemble a fresh scalar record from moved copies. It authenticates the
+pushes into a new vector. The checked path copies u32 arguments or
+Boolean arguments of a single type. It can assemble a fresh scalar record
+from moved u32 copies. It authenticates the
 original Copy witness, the private receiver reservation, the push and
 element types, the final move, the destructor, and the exact argument
 retirements on normal and exceptional paths. The scalar-row case requires

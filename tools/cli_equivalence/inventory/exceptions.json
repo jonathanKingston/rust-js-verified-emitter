@@ -143,7 +143,6 @@
   "features/vecwordall/owned": [null, "expected a closed word vector receiver"],
   "features/vecappend/owned": [null, "expected a closed word vector receiver"],
   "features/vecwordindex/owned": [null, "expected a closed word vector receiver"],
-  "features/vecnewbool/owned": [null, "expected a private fresh Vec with ordered scalar appends"],
   "features/vecnewtext/owned": [null, "expected a closed unary text argument"],
   "features/vecgroup/owned": [null, "payload type arguments or builtin mismatch"],
   "features/vecpoprow/owned": [null, "Vec::len requires an immutable vector borrow"],
