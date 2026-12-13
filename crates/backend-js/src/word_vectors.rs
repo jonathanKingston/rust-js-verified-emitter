@@ -1,15 +1,22 @@
 //! Each checked public invocation binds just its own JS array. The Core
 //! kernel controls bounds, argument passing and ordering of host effects.
 use super::*;
-use core_ir::word_vectors::{Action, Effect, Entry};
+use core_ir::word_vectors::{Action, Effect, Element, Entry};
 use js_tooling::{ArrayLength, SchemaType};
+
+fn schema(element: Element) -> SchemaType {
+    match element {
+        Element::U32 => SchemaType::U32,
+        Element::Bool => SchemaType::Bool,
+    }
+}
 
 fn observation(
     m: &mut ModuleBuilder,
     receiver: &Symbol,
     lengths: &ArrayLength,
     kind: Effect,
-    action: Action,
+    root: &Entry,
     name: &Symbol,
 ) -> Result<Stmt, LoweringError> {
     let arg = m.symbol("operand")?;
@@ -22,7 +29,7 @@ fn observation(
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
             let item = m.symbol("observed")?;
-            body.push(if action == Action::ReadArgument {
+            body.push(if root.action() == Action::ReadArgument {
                 Stmt::checked_word_index(&index, Expr::local(&arg))
             } else {
                 Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
@@ -33,7 +40,9 @@ fn observation(
                 Expr::indexed_read(receiver, &index)
             };
             body.push(Stmt::constant(&item, observed));
-            body.push(Stmt::check_rust_value(SchemaType::U32.predicate(&item)));
+            body.push(Stmt::check_rust_value(
+                schema(root.element()).predicate(&item),
+            ));
             body.push(Stmt::return_(Expr::local(&item)));
             params.push(arg);
         }
@@ -60,8 +69,16 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         core_ir::PointerWidth::Bits32 => ArrayLength::checked32(&mut m)?,
         core_ir::PointerWidth::Bits64 => ArrayLength::checked(&mut m)?,
     };
-    let (list, guard) = SchemaType::vector_with_length(&mut m, &SchemaType::U32, &lengths)?;
-    let mut decls = vec![length_guard, guard];
+    let mut lists = BTreeMap::new();
+    let mut decls = vec![length_guard];
+    for root in roots {
+        if let std::collections::btree_map::Entry::Vacant(slot) = lists.entry(root.element()) {
+            let (list, guard) =
+                SchemaType::vector_with_length(&mut m, &schema(root.element()), &lengths)?;
+            slot.insert(list);
+            decls.push(guard);
+        }
+    }
     let mut exports = vec![];
     for root in roots {
         let unit = root.core();
@@ -78,13 +95,21 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         let receiver = m.symbol("receiver")?;
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
-        let mut body = vec![Stmt::check_rust_value(list.predicate(&receiver))];
+        let mut body = vec![Stmt::check_rust_value(
+            lists[&root.element()].predicate(&receiver),
+        )];
         if matches!(
             root.action(),
             Action::PushOwned | Action::PushBorrowed | Action::ReadArgument
         ) {
             let value = m.symbol("word")?;
-            body.push(Stmt::check_u32(&value));
+            body.push(
+                if root.action() == Action::ReadArgument || root.element() == Element::U32 {
+                    Stmt::check_u32(&value)
+                } else {
+                    Stmt::check_bool(&value)
+                },
+            );
             args.push(Expr::local(&value));
             params.push(value);
         }
@@ -96,14 +121,7 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         };
         for (i, &effect) in root.effects().iter().enumerate() {
             let op = m.symbol("observe")?;
-            body.push(observation(
-                &mut m,
-                &receiver,
-                &lengths,
-                effect,
-                root.action(),
-                &op,
-            )?);
+            body.push(observation(&mut m, &receiver, &lengths, effect, root, &op)?);
             targets
                 .entries
                 .insert(i, host_imports::Target::WordVector(op, effect));

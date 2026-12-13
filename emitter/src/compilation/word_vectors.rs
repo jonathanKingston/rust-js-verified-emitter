@@ -1,11 +1,11 @@
 //! Explicit public root selection. All selected inputs must have a closed
-//! word vector schedule. No imports or ambient host mappings participate.
+//! scalar vector schedule. No imports or ambient host mappings participate.
 use super::{BoundarySpec, checked_llbc, checked_manifest};
 use crate::{
     llbc as l,
     scalar_core::{dispatch_prefix::nominals, vectors::Intrinsics},
 };
-use core_ir::word_vectors::{Action, Entry};
+use core_ir::word_vectors::{Action, Element, Entry};
 use std::collections::BTreeSet;
 
 const ROOT: &str = "expected an unhosted word vector root";
@@ -28,7 +28,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         .fun_decls
         .iter()
         .flatten()
-        .any(|d| types.word_receiver(d) && manifest.roots.iter().any(|r| matches(d, r)))
+        .any(|d| types.word_element(d).is_some() && manifest.roots.iter().any(|r| matches(d, r)))
     {
         return Ok(None);
     }
@@ -65,7 +65,8 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         {
             return Err(ROOT.into());
         }
-        actions.push(intrinsics.word_action(&source, d)?);
+        let element = intrinsics.word_element(d).ok_or(ROOT)?;
+        actions.push((element, intrinsics.word_action(&source, d, element)?));
     }
     let mut entries = vec![];
     let mut seen = BTreeSet::new();
@@ -74,10 +75,8 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         if !backend_js::is_binding_name(&e.name) || !seen.insert(e.name.clone()) {
             return Err(ROOT.into());
         }
-        entries.push(
-            Entry::new(e.name, *actions.get(e.function).ok_or(ROOT)?, profile)
-                .map_err(|e| e.to_string())?,
-        );
+        let &(element, action) = actions.get(e.function).ok_or(ROOT)?;
+        entries.push(Entry::typed(e.name, action, element, profile).map_err(|e| e.to_string())?);
     }
     if entries.is_empty() {
         return Err(ROOT.into());
@@ -91,12 +90,16 @@ impl Unit {
         let mut ts = String::new();
         for entry in &self.0 {
             let name = &entry.core().exports()[0].name;
+            let ty = match entry.element() {
+                Element::Bool => "boolean",
+                Element::U32 => "number",
+            };
             let sig = match entry.action() {
-                Action::Read(_) | Action::Remove(_) => "(v: Array<number>): number",
-                Action::ReturnOwned => "(v: Array<number>): Array<number>",
-                Action::ReadArgument => "(v: Array<number>, i: number): number",
-                Action::PushOwned => "(v: Array<number>, x: number): Array<number>",
-                Action::PushBorrowed => "(v: Array<number>, x: number): void",
+                Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
+                Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
+                Action::ReadArgument => format!("(v: Array<{ty}>, i: number): {ty}"),
+                Action::PushOwned => format!("(v: Array<{ty}>, x: {ty}): Array<{ty}>"),
+                Action::PushBorrowed => format!("(v: Array<{ty}>, x: {ty}): void"),
             };
             ts.push_str(&format!("export function {name}{sig};\n"));
         }
@@ -365,5 +368,85 @@ mod tests {
         assert_eq!(host.trace, ["length"]);
         assert_eq!(run(1, &mut host), Ok(word(7)));
         assert!(host.items.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires the mixed scalar vector extraction"]
+    fn boolean_elements_and_word_indices() {
+        let input = std::fs::read(std::env::var_os("LLBC_BOOL_VECTORS").unwrap()).unwrap();
+        let names = ["bit", "put", "choose", "pack", "shift", "moved", "word"];
+        let exports = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| serde_json::json!({"name":n,"function":i}))
+            .collect::<Vec<_>>();
+        let manifest = serde_json::to_vec(
+            &serde_json::json!({"roots":names,"exports":exports,"boundary":"checked_rust_scalars"}),
+        )
+        .unwrap();
+        let unit = compile(&input, &manifest).unwrap().unwrap();
+        assert!(unit.0[..6].iter().all(|e| e.element() == Element::Bool));
+        assert_eq!(unit.0[6].element(), Element::U32);
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        #[derive(Default)]
+        struct Bits {
+            items: Vec<Value>,
+            calls: usize,
+        }
+        impl Host for Bits {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                self.calls += 1;
+                match (cap.name.as_str(), args) {
+                    ("word_vec_length", []) => Ok(size(self.items.len() as u64)),
+                    ("word_vec_push", [v @ Value::Bool(_)]) => {
+                        self.items.push(v.clone());
+                        Ok(Value::Unit)
+                    }
+                    (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => Ok(self.items[*value as usize].clone()),
+                    (
+                        "word_vec_remove",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => Ok(self.items.remove(*value as usize)),
+                    _ => panic!("unexpected observation"),
+                }
+            }
+        }
+        let mut bits = Bits::default();
+        let run = |i: usize, args: &[Value], bits: &mut Bits| {
+            let u = unit.0[i].core();
+            u.execute_with_host(FunctionId(0), args, 128, &mut u.record_storage(), bits)
+        };
+        assert!(run(1, &[word(0)], &mut bits).is_err());
+        assert!(run(2, &[Value::Bool(true)], &mut bits).is_err());
+        assert_eq!(bits.calls, 0);
+        assert_eq!(run(1, &[Value::Bool(false)], &mut bits), Ok(Value::Unit));
+        assert_eq!(run(3, &[Value::Bool(true)], &mut bits), Ok(Value::Unit));
+        assert_eq!(run(0, &[], &mut bits), Ok(Value::Bool(false)));
+        assert_eq!(run(2, &[word(1)], &mut bits), Ok(Value::Bool(true)));
+        assert_eq!(
+            run(2, &[word(u32::MAX.into())], &mut bits),
+            Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+        );
+        assert_eq!(run(4, &[], &mut bits), Ok(Value::Bool(false)));
+        assert_eq!(bits.items, [Value::Bool(true)]);
+        assert_eq!(bits.calls, 9);
+        assert_eq!(run(5, &[], &mut bits), Ok(Value::Unit));
+        assert_eq!(bits.calls, 9);
+        bits.items[0] = word(0);
+        assert!(run(0, &[], &mut bits).is_err());
+        assert_eq!(run(6, &[], &mut bits), Ok(word(0)));
     }
 }

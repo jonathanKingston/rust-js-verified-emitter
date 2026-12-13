@@ -1,8 +1,8 @@
-//! Source authority for one live Vec<u32> receiver. Reuse the ordinary
+//! Source authority for one live scalar vector receiver. Reuse the ordinary
 //! Index, push, Copy and drop witnesses before assigning a Core role.
 use super::{Intrinsics, Result, external_remove::canonical_unit, l, vector};
 use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf};
-use core_ir::word_vectors::Action;
+use core_ir::word_vectors::{Action, Element};
 use serde_json::{Value, json};
 
 const ROOT: &str = "expected a closed word vector receiver";
@@ -12,6 +12,12 @@ const CALL: &str = "word vector call or instantiation mismatch";
 
 fn word() -> Value {
     json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}})
+}
+fn scalar(kind: Element) -> Value {
+    match kind {
+        Element::U32 => word(),
+        Element::Bool => json!({"Untagged":{"Scalar":"Bool"}}),
+    }
 }
 fn size() -> Value {
     json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}})
@@ -89,6 +95,7 @@ fn check_layout(
 struct Frame<'a> {
     intrinsics: &'a Intrinsics,
     vector: Value,
+    element: Value,
     args: usize,
 }
 impl Frame<'_> {
@@ -180,10 +187,10 @@ impl Frame<'_> {
         let receiver = loan(v, json!({"Body":loan_region}), "Mut");
         check_layout(
             d,
-            &[word(), local.clone(), receiver.clone()],
+            &[self.element.clone(), local.clone(), receiver.clone()],
             &[true, !by_ref, true],
             regions,
-            nominals::signature(&[&arg], &word()),
+            nominals::signature(&[&arg], &self.element),
             by_ref,
         )?;
         let unit =
@@ -227,11 +234,11 @@ impl Frame<'_> {
         )?;
         let alloc = vector_allocator(self.intrinsics.global_allocator.ok_or(CALL)?);
         let func = json!({"Regular":{"kind":{"Fun":target},"generics":{"regions":[{"Body":method_region}],
-            "types":[word(),alloc],"const_generics":[],"trait_refs":[]}}});
+            "types":[self.element,alloc],"const_generics":[],"trait_refs":[]}}});
         let (index, n) = literal_index(call)?;
         if *invoke
             != json!({"Call":{"call":{"func":func,"args":[{"Move":receiver},index],"safety":"Inherit"},
-            "dest":slot(0,&word()),"on_unwind":call["on_unwind"]}})
+            "dest":slot(0,&self.element),"on_unwind":call["on_unwind"]}})
         {
             return Err(CALL.into());
         }
@@ -239,12 +246,23 @@ impl Frame<'_> {
         Ok(Action::Remove(n))
     }
 
-    fn read(&self, s: &[&Value], by_ref: bool, unit: &Value, copy: &Value) -> Result<Action> {
+    fn read(
+        &self,
+        s: &[&Value],
+        by_ref: bool,
+        unit: &Value,
+        copy: &Value,
+        source: &l::Source,
+    ) -> Result<Action> {
         let dynamic = self.args == 2;
         let first = self.args + 1;
         let item = slot(
             first,
-            &loan(&word(), json!({"Body":if by_ref {3}else{1}}), "Shared"),
+            &loan(
+                &self.element,
+                json!({"Body":if by_ref {3}else{1}}),
+                "Shared",
+            ),
         );
         let receiver = slot(
             first + 1,
@@ -265,14 +283,15 @@ impl Frame<'_> {
         if dynamic {
             // A single checked Copy of argument 2, followed by a widening
             // cast. Neither a different scalar nor a second read can enter.
-            expected.extend([live(5),live(6),copied(slot(6,&word()),slot(2,&word()),copy),
+            let index_copy = readonly_host_leaf::copy_u32(source)?;
+            expected.extend([live(5),live(6),copied(slot(6,&word()),slot(2,&word()),&index_copy),
                 json!({"Assign":[slot(5,&size()),{"UnaryOp":[{"Cast":size()["Untagged"]},{"Move":slot(6,&word())}]}]}),
                 dead(6)]);
         }
         let invoke = *s.get(expected.len()).ok_or(FLOW)?;
         expected.push(invoke.clone());
-        let source = json!({"kind":{"Projection":[item,"Deref"]},"ty":word()});
-        expected.push(copied(slot(0, &word()), source, copy));
+        let source = json!({"kind":{"Projection":[item,"Deref"]},"ty":self.element});
+        expected.push(copied(slot(0, &self.element), source, copy));
         if dynamic {
             expected.push(dead(5));
         }
@@ -296,7 +315,7 @@ impl Frame<'_> {
             .ok_or(CALL)?;
         let func = self
             .intrinsics
-            .word_index(id, &word(), if by_ref { 8 } else { 7 })?;
+            .word_index(id, &self.element, if by_ref { 8 } else { 7 })?;
         let (index, action) = if dynamic {
             (json!({"Move":slot(5,&size())}), Action::ReadArgument)
         } else {
@@ -323,9 +342,9 @@ impl Frame<'_> {
             temp,
             &loan(&self.vector, json!({"Body":if by_ref{2}else{1}}), "Mut"),
         );
-        let arg = slot(temp + 1, &word());
+        let arg = slot(temp + 1, &self.element);
         let borrow = borrowed(receiver.clone(), place, "TwoPhaseMut", unit);
-        let copy = copied(arg.clone(), slot(2, &word()), copy);
+        let copy = copied(arg.clone(), slot(2, &self.element), copy);
         let invoke = *s.get(if by_ref { 5 } else { 6 }).ok_or(FLOW)?;
         if by_ref {
             if s != [
@@ -389,15 +408,25 @@ impl Frame<'_> {
 }
 
 impl Intrinsics {
-    pub(crate) fn word_receiver(&self, d: &l::Declaration) -> bool {
+    pub(crate) fn word_element(&self, d: &l::Declaration) -> Option<Element> {
         let first = &d.signature["inputs"][0]["Untagged"];
         let ty = first.get("Ref").map_or(first, |r| &r[1]["Untagged"]);
-        self.vector
-            .is_some_and(|id| ty["Adt"]["id"] == id && ty["Adt"]["generics"]["types"][0] == word())
+        if ty["Adt"]["id"] != self.vector? {
+            return None;
+        }
+        [Element::U32, Element::Bool]
+            .into_iter()
+            .find(|&kind| ty["Adt"]["generics"]["types"][0] == scalar(kind))
     }
 
-    pub(crate) fn word_action(&self, source: &l::Source, d: &l::Declaration) -> Result<Action> {
-        let vector = vector(self.vector.ok_or(ROOT)?, word());
+    pub(crate) fn word_action(
+        &self,
+        source: &l::Source,
+        d: &l::Declaration,
+        kind: Element,
+    ) -> Result<Action> {
+        let element = scalar(kind);
+        let vector = vector(self.vector.ok_or(ROOT)?, element.clone());
         let b = &d.body["Structured"];
         let args = b["locals"]["arg_count"].as_u64().ok_or(ROOT)? as usize;
         let slots = b["locals"]["locals"].as_array().ok_or(ROOT)?;
@@ -406,12 +435,13 @@ impl Intrinsics {
         let frame = Frame {
             intrinsics: self,
             vector: vector.clone(),
+            element: element.clone(),
             args,
         };
         if args == 1 && !by_ref && d.signature["output"] == vector {
             return frame.transfer(d, &s);
         }
-        let read = d.signature["output"] == word();
+        let read = d.signature["output"] == element;
         if args == 1 && read && slots.len() == 3 {
             return frame.remove(source, d, &s, by_ref);
         }
@@ -430,7 +460,7 @@ impl Intrinsics {
                 vector.clone()
             };
             let mut types = vec![
-                word(),
+                element.clone(),
                 if by_ref {
                     loan(&vector, json!({"Body":1}), "Shared")
                 } else {
@@ -446,7 +476,7 @@ impl Intrinsics {
                 mutable.push(false);
             }
             types.extend([
-                loan(&word(), json!({"Body":if by_ref {3}else{1}}), "Shared"),
+                loan(&element, json!({"Body":if by_ref {3}else{1}}), "Shared"),
                 loan(&vector, json!({"Body":if by_ref {4}else{3}}), "Shared"),
             ]);
             if args == 2 {
@@ -457,7 +487,7 @@ impl Intrinsics {
                 types,
                 mutable,
                 if by_ref { 9 } else { 10 },
-                nominals::signature(&inputs, &word()),
+                nominals::signature(&inputs, &element),
             )
         } else if by_ref {
             let arg = loan(&vector, json!({"Var":{"Free":0}}), "Mut");
@@ -465,36 +495,39 @@ impl Intrinsics {
                 vec![
                     unit.clone(),
                     loan(&vector, json!({"Body":1}), "Mut"),
-                    word(),
+                    element.clone(),
                     loan(&vector, json!({"Body":2}), "Mut"),
-                    word(),
+                    element.clone(),
                 ],
                 vec![true, false, false, true, true],
                 7,
-                nominals::signature(&[&arg, &word()], &unit),
+                nominals::signature(&[&arg, &element], &unit),
             )
         } else {
             (
                 vec![
                     vector.clone(),
                     vector.clone(),
-                    word(),
+                    element.clone(),
                     unit.clone(),
                     loan(&vector, json!({"Body":1}), "Mut"),
-                    word(),
+                    element.clone(),
                 ],
                 vec![true, true, false, false, true, true],
                 8,
-                nominals::signature(&[&vector, &word()], &vector),
+                nominals::signature(&[&vector, &element], &vector),
             )
         };
         if !canonical_unit(source, &unit) {
             return Err(ROOT.into());
         }
         check_layout(d, &types, &mutable, regions, sig, by_ref)?;
-        let copy = readonly_host_leaf::copy_u32(source)?;
+        let copy = match kind {
+            Element::U32 => readonly_host_leaf::copy_u32(source)?,
+            Element::Bool => readonly_host_leaf::copy_bool(source)?,
+        };
         if read {
-            frame.read(&s, by_ref, &unit, &copy)
+            frame.read(&s, by_ref, &unit, &copy, source)
         } else {
             frame.push(&s, by_ref, &unit, &copy)
         }

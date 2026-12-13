@@ -25,16 +25,33 @@ pub enum Effect {
     Push,
 }
 
+/// Element authority is independent of the index type. A dynamic index
+/// remains a u32 even when the receiver stores booleans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Element {
+    U32,
+    Bool,
+}
+
+impl Element {
+    fn ty(self) -> Type {
+        match self {
+            Self::U32 => WORD,
+            Self::Bool => Type::Bool,
+        }
+    }
+}
+
 const WORD: Type = Type::UInt(UInt::U32);
 const SIZE: Type = Type::UInt(UInt::Usize);
 
 impl Effect {
-    fn contract(self) -> HostCapability {
+    fn contract(self, element: Element) -> HostCapability {
         let (name, parameters, result) = match self {
             Self::Length => ("word_vec_length", vec![], SIZE),
-            Self::Read => ("word_vec_element", vec![SIZE], WORD),
-            Self::Remove => ("word_vec_remove", vec![SIZE], WORD),
-            Self::Push => ("word_vec_push", vec![WORD], Type::Unit),
+            Self::Read => ("word_vec_element", vec![SIZE], element.ty()),
+            Self::Remove => ("word_vec_remove", vec![SIZE], element.ty()),
+            Self::Push => ("word_vec_push", vec![element.ty()], Type::Unit),
         };
         HostCapability {
             name: name.into(),
@@ -50,12 +67,22 @@ impl Effect {
 #[derive(Debug)]
 pub struct Entry {
     action: Action,
+    element: Element,
     core: CompilationUnit,
     effects: &'static [Effect],
 }
 
 impl Entry {
     pub fn new(name: String, action: Action, profile: PointerWidth) -> Result<Self, UnitError> {
+        Self::typed(name, action, Element::U32, profile)
+    }
+
+    pub fn typed(
+        name: String,
+        action: Action,
+        element: Element,
+        profile: PointerWidth,
+    ) -> Result<Self, UnitError> {
         let v = ValueId;
         let call = |result, id, arguments| Instruction {
             result: v(result),
@@ -104,7 +131,7 @@ impl Entry {
                 (
                     Function {
                         parameters,
-                        result: WORD,
+                        result: element.ty(),
                         blocks: vec![
                             Block {
                                 parameters: inputs,
@@ -157,10 +184,10 @@ impl Entry {
             }
             Action::PushOwned | Action::PushBorrowed => (
                 Function {
-                    parameters: vec![WORD],
+                    parameters: vec![element.ty()],
                     result: Type::Unit,
                     blocks: vec![Block {
-                        parameters: vec![(v(0), WORD)],
+                        parameters: vec![(v(0), element.ty())],
                         instructions: vec![call(1, 0, vec![v(0)])],
                         terminator: Terminator::Return(v(1)),
                     }],
@@ -178,13 +205,18 @@ impl Entry {
             profile,
             vec![],
             vec![],
-            effects.iter().map(|e| e.contract()).collect(),
+            effects.iter().map(|e| e.contract(element)).collect(),
         )?;
         Ok(Self {
             action,
+            element,
             core,
             effects,
         })
+    }
+
+    pub fn element(&self) -> Element {
+        self.element
     }
 
     pub fn action(&self) -> Action {
