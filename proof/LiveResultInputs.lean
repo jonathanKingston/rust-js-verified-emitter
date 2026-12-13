@@ -197,6 +197,31 @@ theorem moved_record :
 #print axioms capture_error
 #print axioms moved_record
 
+-- Guard reads may return different enclosing records. Dispatch observes
+-- the tag again. Only the selected arm captures and projects its row.
+theorem signed_record_selected (one : Step σ ε Unit) (tag : Step σ ε Bool)
+    (capture : Step σ ε ρ) (field : ρ → Step σ ε Int32) (other : Step σ ε Int32)
+    (s t u w : σ) (row : ρ)
+    (guard : repeatGuard one 4 s = (.ok (), t))
+    (select : tag t = (.ok true, u)) (captured : capture u = (.ok row, w)) :
+    bindStep (repeatGuard one 4)
+      (fun _ => choose tag (projectBound capture field) other) s = field row w := by
+  rw [guard_then_result one tag _ _ s t guard]
+  simp [choose, bindStep, select, projectBound, captured]
+
+theorem signed_field_fault (one : Step σ ε Unit) (tag : Step σ ε Bool)
+    (capture : Step σ ε ρ) (field : ρ → Step σ ε Int32) (other : Step σ ε Int32)
+    (s t u w : σ) (e : ε)
+    (guard : repeatGuard one 4 s = (.ok (), t))
+    (select : tag t = (.ok false, u)) (failed : capture u = (.error e, w)) :
+    bindStep (repeatGuard one 4)
+      (fun _ => choose tag other (projectBound capture field)) s = (.error e, w) := by
+  rw [guard_then_result one tag _ _ s t guard]
+  simp [choose, bindStep, select, projectBound, failed]
+
+#print axioms signed_record_selected
+#print axioms signed_field_fault
+
 -- String validation is observable even on the error path. Only success
 -- runs the conversion. A conversion failure prevents packing.
 def textResult (validate : Step σ δ String) (condition : Step σ δ Bool)

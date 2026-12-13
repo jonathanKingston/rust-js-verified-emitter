@@ -20,8 +20,9 @@ const source='tools/cli_equivalence/result_records.rs';
 const options=['--edition=2024','-C','overflow-checks=on'];
 success(run('rustc',[...options,'--cfg','native_oracle',source,'-o',file('native')]),'native compile');
 const rows=success(run(file('native'),[]),'native execution').trim().split('\n').map(JSON.parse);
+const signedRows=rows.splice(0,5);
 assert.equal(rows.length,12);
-const names=['point','failed'];
+const names=['point','failed','signed','signed_error'];
 const report={source:hash(source),reference:hash(old),reviewed:hash(app),standalone:hash(direct),
   pairs:{},observations:0,invalid:0,histories:0,cuts:0,refused:[]};
 // A different object on every guard read, then the body must capture
@@ -72,7 +73,64 @@ function observe(fn,i,record,flip,cut=0){
     return {log,failed:true};
   }
 }
+// Each signed field read is checked in isolation. All four guard reads
+// precede the one selected projection, even when a fresh record is returned.
+const signedStats={pairs:0,invalid:0,cuts:0,strict:0};
+function checkSigned(name,before,after){
+  const ok=name==='signed',key=ok?'ok':'err';
+  for(const [x,a,b,c,d] of signedRows){
+    for(const fn of [before,after]){
+      const p=Object.freeze({x});
+      assert.equal(fn({ok:ok?p:9}),ok?a:c);
+      assert.equal(fn({err:ok?9:p}),ok?b:d);
+    }
+    signedStats.pairs++;
+  }
+  const bad=[-0,-2147483649,2147483648,0.25,NaN,Infinity,1n,'0',null];
+  for(const x of bad){
+    for(const fn of [before,after])assert.throws(()=>fn({[key]:{x}}),{name:'TypeError',message:'Invalid Rust value'});
+    signedStats.invalid++;
+  }
+  const trace=(fn,cut=0)=>{
+    const log=[],fault={};
+    let reads=0,rows=0;
+    function step(k){log.push(k);if(log.length===cut)throw fault;}
+    const result={get [key](){
+      const row=++rows;
+      step('row '+row);
+      return {get x(){
+        step('x '+row);
+        return [-2147483648,-1,0,2147483647,-91][reads++];
+      }};
+    }};
+    try{
+      assert.equal(fn(result),-91);
+      assert.equal(cut,0);
+      assert.equal(reads,5);
+    }catch(e){
+      assert(cut);
+      assert.equal(e,fault);
+    }
+    return log;
+  };
+  const expected=trace(before);
+  assert.deepEqual(trace(after),expected);
+  for(let i=1;i<=expected.length;i++){
+    assert.deepEqual(trace(before,i),expected.slice(0,i));
+    assert.deepEqual(trace(after,i),expected.slice(0,i));
+    signedStats.cuts++;
+  }
+  // Invalid changing getters are stricter than the partial legacy tests.
+  for(let i=1;i<=5;i++){
+    let reads=0;
+    const changing={get x(){return ++reads===i?-0:1;}};
+    assert.throws(()=>after({[key]:changing}),{name:'TypeError',message:'Invalid Rust value'});
+    assert.equal(reads,i);
+    signedStats.strict++;
+  }
+}
 function check(name,before,after){
+  if(name==='signed'||name==='signed_error')return checkSigned(name,before,after);
   const i=names.indexOf(name),key=i?'err':'ok';
   for(const [x,active,a,b,c,d] of rows){
     const p=Object.freeze({x,active});
@@ -114,6 +172,9 @@ for(const width of ['host','wasm32']) {
       const p=run(bin,[input,path(side),spec],{PATH:''});
       assert.equal(success(p,prefix+' '+side),'');
       assert.equal(p.stderr,'');
+    }
+    if(selection==='signed'||selection==='signed_error'){
+      assert(!read(path('reviewed')).includes('guard_bound'));
     }
     matchPair(path('reviewed'),path('repeat'));
     matchPair(path('reviewed'),path('direct'));
@@ -163,7 +224,10 @@ for(const width of ['host','wasm32']) {
   assert.equal(hash(input),digest);
 }
 contracts.check();
-assert.equal(Object.keys(report.pairs).length,8);
+assert.equal(Object.keys(report.pairs).length,12);
+assert.deepEqual(signedStats,{pairs:60,invalid:108,cuts:168,strict:60});
+report.signed=signedStats;
+console.log('Signed field Results',signedStats);
 assert.equal(report.observations,144);
 assert.equal(report.invalid,96);
 assert.equal(report.refused.length,20);

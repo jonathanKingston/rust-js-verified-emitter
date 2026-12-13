@@ -57,16 +57,26 @@ fn guard_arm(
         body.push(check(Expr::schema_path_has_own(receiver, &[], &key)));
     }
     if let Some(layout) = root.record(arm) {
-        let (word, guard) = SchemaType::live_u32(m)?;
-        body.push(guard);
+        // Emit at most one helper per integer kind in this arm.
+        let mut word = None;
+        let mut signed = None;
+        for field in &layout.fields {
+            let (slot, (ty, guard)) = match field.ty {
+                Type::UInt(UInt::U32) if word.is_none() => (&mut word, SchemaType::live_u32(m)?),
+                Type::I32 if signed.is_none() => (&mut signed, SchemaType::live_i32(m)?),
+                _ => continue,
+            };
+            body.push(guard);
+            *slot = Some(ty);
+        }
         let fields = layout
             .fields
             .iter()
             .map(|f| {
-                let ty = if f.ty == Type::UInt(UInt::U32) {
-                    word.clone()
-                } else {
-                    schema(f.ty)?
+                let ty = match f.ty {
+                    Type::UInt(UInt::U32) => word.clone().ok_or(REFUSE)?,
+                    Type::I32 => signed.clone().ok_or(REFUSE)?,
+                    other => schema(other)?,
                 };
                 Ok((m.admit_schema_field(&f.name), ty))
             })

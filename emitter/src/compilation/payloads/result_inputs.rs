@@ -307,6 +307,64 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires extracted signed record projections"]
+    fn signed_record_arms() {
+        let source = std::fs::read(std::env::var_os("LLBC_RESULT_RECORDS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["signed","signed_error"],"exports":[{"name":"signed","function":0},{"name":"signed_error","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let live = compile(&source, manifest).unwrap().unwrap();
+        for (entry, selected) in live.0.iter().zip([ResultArm::Ok, ResultArm::Err]) {
+            let core = entry.core();
+            assert_eq!(
+                entry.effects(),
+                [Observation::IsOk, Observation::RecordField(selected, 0)]
+            );
+            let Type::Record(id) = entry.layout().payload(selected) else {
+                panic!("missing signed record")
+            };
+            let record = entry.record(selected).unwrap();
+            assert_eq!(record.fields[0].ty, Type::I32);
+            for arm in [ResultArm::Ok, ResultArm::Err] {
+                for x in [i32::MIN, -1, 0, i32::MAX] {
+                    let value = Value::I32(x);
+                    let read = arm == selected;
+                    let input = Value::Result {
+                        layout: entry.layout(),
+                        arm,
+                        payload: std::sync::Arc::new(if read {
+                            Value::record(id, vec![value.clone()])
+                        } else {
+                            word(9)
+                        }),
+                    };
+                    let expected = Value::I32(if read { x } else { 0 });
+                    assert_eq!(entry.owned().execute(&[input]), Ok(expected.clone()));
+                    let mut host = Script {
+                        ok: arm == ResultArm::Ok,
+                        payload: value,
+                        reads: vec![],
+                        stop: None,
+                    };
+                    let run = |host: &mut Script| {
+                        core.execute_with_host(
+                            FunctionId(0),
+                            &[],
+                            128,
+                            &mut core.record_storage(),
+                            host,
+                        )
+                    };
+                    assert_eq!(run(&mut host), Ok(expected));
+                    assert_eq!(host.reads.len(), 1 + usize::from(read));
+                    if read {
+                        host.payload = word(9);
+                        assert!(run(&mut host).is_err());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires extracted Result-returning matches"]
     fn private_return_slots() {
         let source = std::fs::read(std::env::var_os("LLBC_RETURNED_RESULTS").unwrap()).unwrap();

@@ -10,6 +10,7 @@ pub enum SchemaType {
     I32,
     F64,
     LiveU32(LiveU32Schema),
+    LiveI32(LiveI32Schema),
     Record(RecordSchema),
     Optional(OptionSchema),
     Enum(EnumSchema),
@@ -20,6 +21,10 @@ pub enum SchemaType {
 /// Check each u32 observation without coercing a changed getter.
 #[derive(Debug, Clone)]
 pub struct LiveU32Schema(Symbol);
+
+/// Four independent observations, each checked including the sign of zero.
+#[derive(Debug, Clone)]
+pub struct LiveI32Schema(Symbol);
 
 /// A nullable value wrapper with a module-owned `value` label.
 #[derive(Debug, Clone)]
@@ -78,6 +83,19 @@ impl SchemaType {
             ]))],
         );
         Ok((Self::LiveU32(LiveU32Schema(function)), guard))
+    }
+
+    /// A changing getter must not combine partial tests on different
+    /// invalid integers. Evaluate the usual i32 predicate on each capture.
+    pub fn live_i32(module: &mut ModuleBuilder) -> Result<(Self, Stmt), BuildError> {
+        let function = module.symbol("guard_signed")?;
+        let value = module.symbol("number")?;
+        let guard = Stmt::function(
+            &function,
+            vec![value.clone()],
+            vec![Stmt::return_(Self::I32.predicate(&value))],
+        );
+        Ok((Self::LiveI32(LiveI32Schema(function)), guard))
     }
 
     /// Construct a unary helper for a native JS array whose items satisfy the
@@ -155,6 +173,9 @@ impl SchemaType {
             ]),
             Self::LiveU32(LiveU32Schema(helper)) => {
                 checks.extend((0..3).map(|_| Expr::call(Expr::local(helper), vec![read()])));
+            }
+            Self::LiveI32(LiveI32Schema(helper)) => {
+                checks.extend((0..4).map(|_| Expr::call(Expr::local(helper), vec![read()])));
             }
             Self::Record(record) => record.append_checks(root, path, checks),
             Self::Optional(option) => {

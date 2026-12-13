@@ -43,11 +43,9 @@ impl Entry {
         crate::records::validate_layouts(records).map_err(|e| e.to_string())?;
         if records.iter().any(|r| {
             r.fields.is_empty()
-                || r.fields.iter().any(|f| {
-                    f.name.is_empty()
-                        || f.name == "__proto__"
-                        || !matches!(f.ty, Type::Bool | Type::UInt(UInt::U32))
-                })
+                || r.fields
+                    .iter()
+                    .any(|f| f.name.is_empty() || f.name == "__proto__" || !scalar(f.ty))
         }) {
             return Err(REFUSE.into());
         }
