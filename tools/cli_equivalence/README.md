@@ -288,9 +288,9 @@ reconstruction or JavaScript object identity.
 
 ### Fresh vectors returned from scalar arguments
 
-The additional unhosted tests in `returned_vectors.rs` cover straight-line
-pushes into a new vector. The checked path copies u32 arguments or
-Boolean arguments of a single type. It can assemble a fresh scalar record
+The additional unhosted tests in `returned_vectors.rs` and `fresh_numbers.rs`
+cover straight-line pushes into a new vector. The checked path copies
+arguments of one type drawn from u32, bool, i32 and f64. It can assemble a fresh scalar record
 from moved u32 copies. It authenticates the
 original Copy witness, the private receiver reservation, the push and
 element types, the final move, the destructor, and the exact argument
@@ -306,6 +306,15 @@ order of a fitting sequence of completed pushes from the empty vector.
 The theorem assumes validated items and the capacity bound. It leaves
 source admission, allocation and JavaScript representation as separate
 obligations.
+
+For i32 and f64, only the return slot and its validated private owner
+receive the new vector type. Host capabilities, input collections and
+record fields keep their existing admission rules. The numeric replay
+covers reordered and repeated copies, fresh arrays on every call and
+invalid scalar arguments. The Core interpreter and both emitters agree
+on negative zero and NaN classification. The Lean model checks that
+encoding the copied arguments commutes with the bounded build.
+NaN payload preservation across JavaScript is outside the contract.
 
 ### Private vectors returned inside a product
 

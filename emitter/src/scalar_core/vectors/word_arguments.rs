@@ -35,9 +35,9 @@ fn witness(source: &l::Source, element: Element) -> Result<Value> {
         Element::F64 => readonly_host_leaf::copy_f64(source),
     }
 }
-// This entry alone binds the additional numeric elements. Other vector
-// operations retain their original operand comparison and admission.
-fn same_element(a: &l::Type, b: &l::Type) -> bool {
+// Live scalar receivers and closed fresh returns check these two extra
+// scalar identities. Projected stores retain their own admission.
+pub(super) fn same_element(a: &l::Type, b: &l::Type) -> bool {
     use l::{
         IntegerType::Signed,
         Scalar::{Float, Integer},
