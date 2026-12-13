@@ -2,6 +2,8 @@
 //! a WireRecord, or pack one into a Core owned record. Only the public JS
 //! wrapper may pass a checked argument identity to these kernels.
 use super::*;
+mod functional;
+pub use functional::compile_live_aeneas;
 
 #[cfg(test)]
 mod tests;
@@ -301,4 +303,110 @@ fn product_observations_bind_each_receiver_and_field() {
     mixed.plan.roots.remove(&1);
     // Same nominal signature, but the body reads and constructs a new value.
     assert!(mixed.emit().is_err());
+}
+
+#[test]
+fn live_functional_branches_use_the_guarded_receiver() {
+    use tests::{Answer::*, run};
+    let source = json!({
+        "version":1, "records":[{"name":"Probe.Flags","fields":[
+            {"name":"a","ty":"bool"},{"name":"b","ty":"bool"}]}],
+        "functions":[{"name":"Probe.both","parameters":[{"record":0}],"result":"bool",
+          "body":["branch",["field",0,0,["param",0]],["ret",["field",0,1,["param",0]]],
+                  ["ret",["boolean",false]]]}]
+    });
+    let manifest = json!({"roots":["Probe.both"],"exports":[{"name":"test","function":0}],
+                          "boundary":"checked_rust_scalars"});
+    let view = |doc: &Value| {
+        compile_live_aeneas(doc.to_string().as_bytes(), manifest.to_string().as_bytes())
+    };
+    let mut live = view(&source).unwrap();
+    assert_eq!(
+        run(&live, 0, vec![(1, "first", Flag(false))]),
+        Ok(c::Value::Bool(false))
+    );
+    for b in [true, false] {
+        assert_eq!(
+            run(
+                &live,
+                0,
+                vec![(1, "first", Flag(true)), (1, "second", Flag(b))]
+            ),
+            Ok(c::Value::Bool(b))
+        );
+    }
+    for steps in [
+        vec![(1, "first", Fail)],
+        vec![(1, "first", Flag(true)), (1, "second", Fail)],
+    ] {
+        assert!(
+            matches!(run(&live,0,steps),Err(c::ExecutionError::HostFailure { error, .. }) if error.message == "original")
+        );
+    }
+    live.emit().unwrap();
+    live.plan.effects.swap(0, 1);
+    assert!(live.emit().is_err());
+    live.plan.effects.swap(0, 1);
+    live.plan.roots.insert(0, c::FunctionId(0));
+    assert!(live.emit().is_err());
+    let mut literal_guard = source.clone();
+    literal_guard["functions"][0]["body"][1] = json!(["boolean", true]);
+    assert!(view(&literal_guard).is_err());
+    let mut identity = source.clone();
+    identity["functions"][0]["result"] = json!({"record":0});
+    identity["functions"][0]["body"] = json!(["ret", ["param", 0]]);
+    assert!(view(&identity).is_err());
+    let mut direct = source.clone();
+    direct["functions"][0]["body"] = json!(["ret", ["field", 0, 1, ["param", 0]]]);
+    assert_eq!(
+        run(&view(&direct).unwrap(), 0, vec![(1, "second", Flag(true))]),
+        Ok(c::Value::Bool(true))
+    );
+}
+
+#[test]
+fn signed_fields_require_the_matching_layout_and_a_live_projection() {
+    use tests::{Answer::*, run};
+    let doc = json!({
+        "version":1,
+        "records":[{"name":"Probe.Point","fields":[
+            {"name":"x","ty":"i32"},{"name":"y","ty":"i32"}]}],
+        "functions":[{"name":"Probe.get","parameters":[{"record":0}],"result":"i32",
+          "body":["ret",["field",0,1,["param",0]]]}]
+    });
+    let manifest = json!({"roots":["Probe.get"],"exports":[{"name":"get","function":0}],
+                         "boundary":"checked_rust_scalars"})
+    .to_string();
+    let view = |doc: &Value| compile_live_aeneas(doc.to_string().as_bytes(), manifest.as_bytes());
+    assert!(
+        crate::compilation::compile("aeneas", doc.to_string().as_bytes(), manifest.as_bytes())
+            .is_err()
+    );
+    let live = view(&doc).unwrap();
+    for x in [i32::MIN, -1, 0, i32::MAX] {
+        assert_eq!(
+            run(&live, 0, vec![(1, "second", Signed(x))]),
+            Ok(c::Value::I32(x))
+        );
+    }
+    assert!(matches!(run(&live,0,vec![(1,"second",Fail)]),
+        Err(c::ExecutionError::HostFailure { error, .. }) if error.message=="original"));
+    for (path, changed) in [
+        ("/records/0/fields/1/ty", json!("u32")),
+        ("/functions/0/body/1/1", json!(1)),
+        ("/functions/0/body/1/2", json!(2)),
+        ("/functions/0/result", json!("u32")),
+        ("/functions/0/parameters/0", json!("i32")),
+        ("/functions/0/body", json!(["ret", ["literal", 1]])),
+        ("/version", json!(2)),
+    ] {
+        let mut altered = doc.clone();
+        *altered.pointer_mut(path).unwrap() = changed;
+        assert!(view(&altered).is_err(), "{path}");
+    }
+    for key in ["hosts", "source_target", "enums"] {
+        let mut altered = doc.clone();
+        altered[key] = json!([]);
+        assert!(view(&altered).is_err(), "{key}");
+    }
 }

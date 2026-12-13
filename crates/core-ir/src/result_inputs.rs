@@ -25,8 +25,12 @@ pub struct Entry {
     effects: Vec<Observation>,
 }
 
-fn scalar(ty: Type) -> bool {
+fn record_scalar(ty: Type) -> bool {
     matches!(ty, Type::Bool | Type::UInt(UInt::U32) | Type::I32)
+}
+
+fn scalar(ty: Type) -> bool {
+    record_scalar(ty) || ty == Type::F64
 }
 
 impl Entry {
@@ -45,7 +49,7 @@ impl Entry {
             r.fields.is_empty()
                 || r.fields
                     .iter()
-                    .any(|f| f.name.is_empty() || f.name == "__proto__" || !scalar(f.ty))
+                    .any(|f| f.name.is_empty() || f.name == "__proto__" || !record_scalar(f.ty))
         }) {
             return Err(REFUSE.into());
         }

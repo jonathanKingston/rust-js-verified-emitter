@@ -288,9 +288,9 @@ reconstruction or JavaScript object identity.
 
 ### Fresh vectors returned from scalar arguments
 
-The additional unhosted tests in `returned_vectors.rs` cover straight-line
-pushes into a new vector. The checked path copies u32 arguments or
-Boolean arguments of a single type. It can assemble a fresh scalar record
+The additional unhosted tests in `returned_vectors.rs` and `fresh_numbers.rs`
+cover straight-line pushes into a new vector. The checked path copies
+arguments of one type drawn from u32, bool, i32 and f64. It can assemble a fresh scalar record
 from moved u32 copies. It authenticates the
 original Copy witness, the private receiver reservation, the push and
 element types, the final move, the destructor, and the exact argument
@@ -306,6 +306,15 @@ order of a fitting sequence of completed pushes from the empty vector.
 The theorem assumes validated items and the capacity bound. It leaves
 source admission, allocation and JavaScript representation as separate
 obligations.
+
+For i32 and f64, only the return slot and its validated private owner
+receive the new vector type. Host capabilities, input collections and
+record fields keep their existing admission rules. The numeric replay
+covers reordered and repeated copies, fresh arrays on every call and
+invalid scalar arguments. The Core interpreter and both emitters agree
+on negative zero and NaN classification. The Lean model checks that
+encoding the copied arguments commutes with the bounded build.
+NaN payload preservation across JavaScript is outside the contract.
 
 ### Private vectors returned inside a product
 
@@ -975,6 +984,21 @@ to sequencing the binding and projection, including a failing binding.
 It assumes the chosen projection and host implementation. The differential
 tests cover live getters, exceptions, wrong arms and declaration parity.
 
+### Floating-point Result inputs
+
+[The numeric replay](float_results.mjs) checks a top-level f64 in either
+Result arm with a fallback argument. Guard the selected input field once,
+then check the fallback before dispatching on a fresh tag. A wildcard
+does not reread the payload. A selected field is read again and must
+still be a number. The legacy emitter can pass an invalid late value
+through. The tests record that stricter refusal separately.
+
+Core and the [model](../../proof/LiveResultInputs.lean) preserve the bits
+of the chosen value. JavaScript comparisons use number identity, including
+the sign of zero and NaN classification. They make no NaN payload promise.
+Record layouts, result packing and production selection keep their prior
+restrictions.
+
 ### Ignored text in an incoming Result
 
 [This receiver](result_text_input.mjs) takes a standard Result with one
@@ -1204,6 +1228,20 @@ read results with a supplied arithmetic operation. The product lemmas
 check the state after both reads and the 32-bit limit, including the
 last valid product and the first overflow. They assume source recognition,
 implementation of each operation and printing.
+
+[Signed and floating-point reads](numeric_pairs.mjs) use the same
+live observation order with typed arithmetic. For i32, overflow traps
+after both reads. For f64, the extracted body moves both captured values
+directly into the operation that writes the result. No integer
+temporary is live on these two unwind paths. Dynamic indices remain
+u32 on both paths. The native replay includes negative zero, infinities,
+NaNs and the signed limits. A getter that changes a validated element
+to null is rejected more strictly than by the original emitter.
+
+The polymorphic pair model preserves both failure prefixes and the
+order of operands. Its signed theorem places the range check after
+the reads. Its floating operation is a parameter over bit patterns and
+does not establish IEEE arithmetic in the JavaScript engine.
 
 [Argument-indexed reads](paired_arguments.mjs) cover a literal on either
 side of a dynamic index, the same argument twice and two arguments in

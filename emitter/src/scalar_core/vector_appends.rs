@@ -198,6 +198,22 @@ impl<'body> Sites<'body> {
         self.vacated.contains(&ptr::from_ref(statement))
     }
 
+    pub(super) fn local_ty(
+        &self,
+        records: &RecordContext<'_>,
+        id: l::Id,
+        ty: &l::Type,
+    ) -> Result<c::Type> {
+        if self
+            .returned_owner
+            .is_some_and(|owner| id == 0 || id == owner)
+        {
+            records.returned_ty(ty)
+        } else {
+            records.ty(ty)
+        }
+    }
+
     pub(crate) fn returned_call(&self, call: &l::CallStatement) -> bool {
         self.returned_cleanup.contains(&ptr::from_ref(call))
     }
@@ -237,8 +253,16 @@ impl Lower<'_> {
         let site = ptr::from_ref(call);
         let checked_capacity = self.vector_appends.checked_capacity.contains(&site);
         let by_value = checked_capacity || self.vector_appends.direct == Some(site);
-        if by_value && !self.records.vectors.validate_push_call(call)? {
-            return Err("by-value Vec call lost its checked source operation".into());
+        if by_value {
+            let vectors = &self.records.vectors;
+            let checked = if self.vector_appends.returned_call(call) {
+                vectors.validate_returned_push(call)?
+            } else {
+                vectors.validate_push_call(call)?
+            };
+            if !checked {
+                return Err("by-value Vec call lost its checked source operation".into());
+            }
         }
         self.check_unwind_storage(call)?;
         // The source plan protects the owner. The field is read at activation,

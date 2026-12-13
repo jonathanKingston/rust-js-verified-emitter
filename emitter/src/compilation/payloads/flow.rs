@@ -407,7 +407,7 @@ impl Builder<'_, '_> {
                     word_value(word)
                 }
                 l::ConstantKind::Integer(l::IntegerConstant::Signed(..))
-                    if self.ctx.products || self.ctx.signed_results =>
+                    if self.ctx.products || self.ctx.numeric_results =>
                 {
                     c::Value::I32(scalar_core::numeric::signed(c)?)
                 }

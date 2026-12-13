@@ -511,9 +511,10 @@ fn compile(
                 && !(route == Route::Options && t == Type::Option(core_ir::OptionPayload::String))
         }) || !(scalar(ir.result)
             || owned_result(ir.result)
-            // Only top-level fresh Boolean returns. This grants no
-            // authority for vectors nested in an arbitrary record.
-            || (owned_boundary && ir.result == Type::Vector(core_ir::VectorElement::Bool))
+            // Only top-level fresh returns. This grants no authority
+            // for vectors nested in an arbitrary record.
+            || (owned_boundary && matches!(ir.result, Type::Vector(
+                core_ir::VectorElement::Bool | core_ir::VectorElement::I32 | core_ir::VectorElement::F64)))
             || ir.result == Type::Unit
             || (route == Route::Options
                 && matches!(

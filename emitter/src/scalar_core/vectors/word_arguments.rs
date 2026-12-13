@@ -35,9 +35,9 @@ fn witness(source: &l::Source, element: Element) -> Result<Value> {
         Element::F64 => readonly_host_leaf::copy_f64(source),
     }
 }
-// This entry alone binds the additional numeric elements. Other vector
-// operations retain their original operand comparison and admission.
-fn same_element(a: &l::Type, b: &l::Type) -> bool {
+// Live scalar receivers and closed fresh returns check these two extra
+// scalar identities. Projected stores retain their own admission.
+pub(super) fn same_element(a: &l::Type, b: &l::Type) -> bool {
     use l::{
         IntegerType::Signed,
         Scalar::{Float, Integer},
@@ -147,7 +147,7 @@ enum IndexOperand {
     Literal,
     Paired {
         widened: Option<usize>,
-        result: usize,
+        result: Option<usize>,
     },
     Parameter,
     Offset(Offset),
@@ -486,7 +486,7 @@ impl Frame<'_> {
         // It must retire before all arguments on the unwind edge.
         let live_result = match site.operand {
             IndexOperand::Offset(_) => Some((2, 8)),
-            IndexOperand::Paired { result, .. } => Some((self.args, result)),
+            IndexOperand::Paired { result, .. } => result.map(|id| (self.args, id)),
             _ => None,
         };
         if let Some((arity, result)) = live_result {
@@ -641,12 +641,18 @@ impl Intrinsics {
             return frame.transfer(d, &s);
         }
         let read = d.signature["output"] == element;
+        // Checked integer arithmetic has a separate live result slot.
+        // A floating operation moves both captured operands into slot 0.
+        let checked = kind != Element::F64;
         if read
-            && kind == Element::U32
+            && kind != Element::Bool
             && by_ref
-            && matches!((args, slots.len()), (1, 9) | (2, 12 | 14) | (3, 15))
+            && matches!(
+                (args, slots.len().checked_sub(usize::from(checked))),
+                (1, Some(8)) | (2, Some(11 | 13)) | (3, Some(14))
+            )
         {
-            return frame.paired(source, d, &s, slots.len() - 1);
+            return frame.paired(source, d, &s, kind, checked.then_some(slots.len() - 1));
         }
         if args == 1 && read && slots.len() == 3 {
             return frame.remove(source, d, &s, by_ref);
