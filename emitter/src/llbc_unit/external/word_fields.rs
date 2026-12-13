@@ -1,8 +1,8 @@
-//! Straight-line u32 field updates. Retain the exact order of reads, checked
+//! Straight-line scalar field updates. Retain the exact order of reads, typed
 //! additions and writes. In particular, returning the word just stored still
 //! requires a fresh read of the live receiver.
 use super::{Effects, Result, U32, c, external_core, host, instruction, l, params, word};
-use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf};
+use crate::scalar_core::{dispatch_prefix::nominals, readonly_host_leaf, word_methods::Method};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -10,11 +10,42 @@ const BAD: &str = "expected a closed scalar field update";
 const SLOT: &str = "invalid word update storage or value";
 const READ: &str = "invalid word update operand or Copy evidence";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scalar {
+    Word,
+    Bool,
+}
+
+impl Scalar {
+    fn decode(raw: &Value) -> Result<Self> {
+        if *raw == raw_word() {
+            Ok(Self::Word)
+        } else if *raw == json!({"Untagged":{"Scalar":"Bool"}}) {
+            Ok(Self::Bool)
+        } else {
+            Err(SLOT.into())
+        }
+    }
+    fn ty(self) -> c::Type {
+        match self {
+            Self::Word => U32,
+            Self::Bool => c::Type::Bool,
+        }
+    }
+    fn copy(self, source: &l::Source) -> Result<Value> {
+        match self {
+            Self::Word => readonly_host_leaf::copy_u32(source),
+            Self::Bool => readonly_host_leaf::copy_bool(source),
+        }
+    }
+}
+
 enum Op {
-    Load(usize),
-    Store(usize, usize),
+    Load(usize, Scalar),
+    Store(usize, usize, Scalar),
     Literal(u32),
-    Add(usize, usize),
+    Not(usize),
+    Add(usize, usize, c::Overflow),
     Unit,
 }
 
@@ -22,18 +53,21 @@ pub(in crate::llbc_unit) struct Plan {
     pub(super) record: l::Id,
     pub(super) result: c::Type,
     pub(super) owned: bool,
-    arity: usize,
+    argument: Option<Scalar>,
     ops: Vec<Op>,
 }
 impl Plan {
+    fn arity(&self) -> usize {
+        1 + usize::from(self.argument.is_some())
+    }
     fn push(&mut self, op: Op) -> usize {
-        let id = self.arity + self.ops.len();
+        let id = self.arity() + self.ops.len();
         self.ops.push(op);
         id
     }
     pub(super) fn parameters(&self, root: c::Type) -> Vec<c::Type> {
-        let mut args = vec![U32; self.arity];
-        args[0] = root;
+        let mut args = vec![root];
+        args.extend(self.argument.map(Scalar::ty));
         args
     }
     pub(super) fn lower(&self, record: c::RecordId, effects: &mut Effects<'_>) -> c::Function {
@@ -41,41 +75,45 @@ impl Plan {
         let args = self.parameters(root);
         let mut instructions = vec![];
         for op in &self.ops {
-            let id = self.arity + instructions.len();
+            let id = self.arity() + instructions.len();
             instructions.push(match *op {
-                Op::Load(field) => {
+                Op::Load(field, scalar) => {
                     let read = effects.add(
                         &format!("load_{id}"),
-                        c::ExternalEffect::LoadWord { record, field },
+                        match scalar {
+                            Scalar::Word => c::ExternalEffect::LoadWord { record, field },
+                            Scalar::Bool => c::ExternalEffect::LoadBool { record, field },
+                        },
                         &[root],
-                        U32,
+                        scalar.ty(),
                     );
                     host(id, read, &[0])
                 }
-                Op::Store(field, value) => {
+                Op::Store(field, value, scalar) => {
                     let write = effects.add(
                         &format!("store_{id}"),
                         c::ExternalEffect::WriteDataField { record, field },
-                        &[root, U32],
+                        &[root, scalar.ty()],
                         c::Type::Unit,
                     );
                     host(id, write, &[0, value])
                 }
                 Op::Literal(n) => word(id, n),
                 Op::Unit => instruction(id, c::Operation::Literal(c::Value::Unit)),
-                Op::Add(a, b) => instruction(
+                Op::Not(v) => instruction(id, c::Operation::Not(c::ValueId(v))),
+                Op::Add(a, b, overflow) => instruction(
                     id,
                     c::Operation::Binary {
                         ty: c::UInt::U32,
                         op: c::Arithmetic::Add,
-                        overflow: c::Overflow::Checked,
+                        overflow,
                         left: c::ValueId(a),
                         right: c::ValueId(b),
                     },
                 ),
             });
         }
-        let last = c::ValueId(self.arity + instructions.len() - 1);
+        let last = c::ValueId(self.arity() + instructions.len() - 1);
         c::Function {
             parameters: args.clone(),
             result: self.result,
@@ -107,12 +145,13 @@ pub(in crate::llbc_unit) fn candidate(
     };
     ty.item_meta.is_local
         && ty.kind["Struct"].as_array().is_some_and(|fields| {
-            !fields.is_empty() && fields.iter().all(|f| f["ty"] == raw_word())
+            !fields.is_empty() && fields.iter().all(|f| Scalar::decode(&f["ty"]).is_ok())
         })
-        && (rest.is_empty() || matches!(rest,[v] if crate::scalar_core::ty(v.get())==Ok(U32)))
+        && (rest.is_empty()
+            || matches!(rest,[v] if matches!(crate::scalar_core::ty(v.get()),Ok(U32 | c::Type::Bool))))
         && matches!(
             crate::scalar_core::ty(sig.output.get()),
-            Ok(c::Type::Unit | U32)
+            Ok(c::Type::Unit | U32 | c::Type::Bool)
         )
 }
 fn raw_word() -> Value {
@@ -135,20 +174,21 @@ enum Slot {
     Moved,
     Dead,
 }
-struct Body {
+struct Body<'a> {
+    source: &'a l::Source,
     receiver: Value,
-    fields: usize,
-    copy: Value,
+    fields: &'a [Value],
+    slots: &'a [Value],
     locals: Vec<Slot>,
     plan: Plan,
 }
 
-impl Body {
+impl Body<'_> {
     fn field(&self, place: &Value) -> Result<usize> {
         let i = number(&place["kind"]["Projection"][1]["Field"][1])?;
-        if i >= self.fields
-            || *place
-                != json!({"kind":{"Projection":[self.receiver,{"Field":[null,i]}]},"ty":raw_word()})
+        let field = self.fields.get(i).ok_or(SLOT)?;
+        if *place
+            != json!({"kind":{"Projection":[self.receiver,{"Field":[null,i]}]},"ty":field["ty"]})
         {
             return Err(SLOT.into());
         }
@@ -156,7 +196,7 @@ impl Body {
     }
     fn ready(&self, place: &Value) -> Result<(usize, usize)> {
         let i = number(&place["kind"]["Local"])?;
-        if i < 2 || *place != local(i, &raw_word()) {
+        if i < 2 || *place != local(i, &self.slots.get(i).ok_or(SLOT)?["ty"]) {
             return Err(SLOT.into());
         }
         let Some(Slot::Ready(id)) = self.locals.get(i) else {
@@ -164,9 +204,9 @@ impl Body {
         };
         Ok((i, *id))
     }
-    fn operand(&mut self, v: &Value) -> Result<usize> {
+    fn operand(&mut self, v: &Value, scalar: Scalar) -> Result<usize> {
         if let Some(place) = v.get("Move") {
-            if *v != json!({"Move":place}) {
+            if *v != json!({"Move":place}) || Scalar::decode(&place["ty"])? != scalar {
                 return Err(READ.into());
             }
             let (i, id) = self.ready(place)?;
@@ -175,42 +215,56 @@ impl Body {
         }
         if let Some(value) = v["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"][1].as_str() {
             let n = value.parse::<u32>().map_err(|_| READ)?;
-            if *v
-                != json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":raw_word()}}})
+            if scalar != Scalar::Word
+                || *v
+                    != json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":raw_word()}}})
             {
                 return Err(READ.into());
             }
             return Ok(self.plan.push(Op::Literal(n)));
         }
         let place = &v["Copy"][0];
-        if *v != json!({"Copy":[place,self.copy]}) {
+        if Scalar::decode(&place["ty"])? != scalar
+            || *v != json!({"Copy":[place,scalar.copy(self.source)?]})
+        {
             return Err(READ.into());
         }
         if place["kind"].get("Local").is_some() {
             return Ok(self.ready(place)?.1);
         }
         let field = self.field(place)?;
-        Ok(self.plan.push(Op::Load(field)))
+        Ok(self.plan.push(Op::Load(field, scalar)))
     }
     fn assign(&mut self, dest: &Value, rhs: &Value) -> Result<()> {
+        let scalar = Scalar::decode(&dest["ty"])?;
         let value = if let Some(use_) = rhs.get("Use") {
             if *rhs != json!({"Use":[use_[0],"Yes"]}) {
                 return Err(READ.into());
             }
-            self.operand(&use_[0])?
-        } else {
-            let op = &rhs["BinaryOp"];
-            if *rhs != json!({"BinaryOp":[{"Add":"Panic"},op[1],op[2]]}) {
+            self.operand(&use_[0], scalar)?
+        } else if let Some(op) = rhs.get("UnaryOp") {
+            if scalar != Scalar::Bool || *rhs != json!({"UnaryOp":["Not",op[1]]}) {
                 return Err(READ.into());
             }
-            let left = self.operand(&op[1])?;
-            let right = self.operand(&op[2])?;
-            self.plan.push(Op::Add(left, right))
+            let id = self.operand(&op[1], scalar)?;
+            self.plan.push(Op::Not(id))
+        } else {
+            let op = &rhs["BinaryOp"];
+            if scalar != Scalar::Word || *rhs != json!({"BinaryOp":[{"Add":"Panic"},op[1],op[2]]}) {
+                return Err(READ.into());
+            }
+            let left = self.operand(&op[1], scalar)?;
+            let right = self.operand(&op[2], scalar)?;
+            self.plan.push(Op::Add(left, right, c::Overflow::Checked))
         };
+        self.store(dest, value, scalar)
+    }
+
+    fn store(&mut self, dest: &Value, value: usize, scalar: Scalar) -> Result<()> {
         if let Some(id) = dest["kind"].get("Local") {
             let id = number(id)?;
-            if id <= self.plan.arity
-                || *dest != local(id, &raw_word())
+            if id <= self.plan.arity()
+                || *dest != local(id, &self.slots.get(id).ok_or(SLOT)?["ty"])
                 || self.locals.get(id) != Some(&Slot::Live)
             {
                 return Err(SLOT.into());
@@ -218,9 +272,47 @@ impl Body {
             self.locals[id] = Slot::Ready(value);
         } else {
             let field = self.field(dest)?;
-            self.plan.push(Op::Store(field, value));
+            self.plan.push(Op::Store(field, value, scalar));
         }
         Ok(())
+    }
+    // Only a proven intrinsic can be erased into arithmetic. Keep its
+    // arguments in source order and account for every unwind statement.
+    fn wrapping(&mut self, raw: &Value) -> Result<()> {
+        let call: l::CallStatement = serde_json::from_value(raw.clone()).map_err(|_| READ)?;
+        let context = crate::scalar_core::RecordContext {
+            word_source: Some(&self.source.translated),
+            ..Default::default()
+        };
+        let args = &raw["call"]["args"];
+        let dest = &raw["dest"];
+        let fun = &raw["call"]["func"]["Regular"];
+        let id = number(&fun["kind"]["Fun"])?;
+        let empty = json!({"regions":[],"types":[],"const_generics":[],"trait_refs":[]});
+        if *raw
+            != json!({"call":{"func":{"Regular":{"kind":{"Fun":id},"generics":empty}},"args":args,"safety":"Inherit"},"dest":dest,"on_unwind":raw["on_unwind"]})
+            || !matches!(
+                context.word_method(&call)?,
+                Some((Method::Wrap(c::Arithmetic::Add), U32))
+            )
+            || Scalar::decode(&dest["ty"])? != Scalar::Word
+            || !dest["kind"]["Local"].is_u64()
+        {
+            return Err(READ.into());
+        }
+        let cleanup = raw["on_unwind"]["statements"].as_array().ok_or(SLOT)?;
+        let expected = (1..=self.plan.arity())
+            .rev()
+            .filter(|&i| self.locals[i] != Slot::Dead)
+            .map(|i| json!({"StorageDead":i}))
+            .chain([json!("UnwindResume")]);
+        if !cleanup.iter().map(|s| s["kind"].clone()).eq(expected) {
+            return Err(SLOT.into());
+        }
+        let left = self.operand(&args[0], Scalar::Word)?;
+        let right = self.operand(&args[1], Scalar::Word)?;
+        let value = self.plan.push(Op::Add(left, right, c::Overflow::Wrapping));
+        self.store(dest, value, Scalar::Word)
     }
     fn step(&mut self, k: &Value, result: &Value) -> Result<()> {
         if let Some(n) = k.get("StorageDead") {
@@ -255,6 +347,12 @@ impl Body {
             self.ready(read)?;
             return Ok(());
         }
+        if let Some(call) = k.get("Call") {
+            if *k != json!({"Call":call}) {
+                return Err(READ.into());
+            }
+            return self.wrapping(call);
+        }
         let dest = &k["Assign"][0];
         let rhs = &k["Assign"][1];
         if *k != json!({"Assign":[dest,rhs]}) {
@@ -266,14 +364,14 @@ impl Body {
         if !self.plan.ops.iter().any(|op| matches!(op, Op::Store(..))) {
             return Err(BAD.into());
         }
-        let id = if self.plan.result == U32 {
+        let id = if self.plan.result != c::Type::Unit {
             // No saved scalar can stand for an observation after a setter.
             let operand = &rhs["Use"][0];
-            let field = self.field(&operand["Copy"][0])?;
-            if *rhs != json!({"Use":[{"Copy":[operand["Copy"][0],self.copy]},"Yes"]}) {
+            self.field(&operand["Copy"][0])?;
+            if *rhs != json!({"Use":[operand,"Yes"]}) {
                 return Err(READ.into());
             }
-            self.plan.push(Op::Load(field))
+            self.operand(operand, Scalar::decode(result)?)?
         } else {
             if *rhs != json!({"Aggregate":[{"Adt":[result["Untagged"]["Adt"],null,null]},[]]}) {
                 return Err(BAD.into());
@@ -302,7 +400,7 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
             v["index"] == i
                 && v["borrowck_constraints"] == json!([])
                 && v["drop_flag_for"].is_null()
-                && (i < 2 || v["ty"] == raw_word())
+                && (i < 2 || Scalar::decode(&v["ty"]).is_ok())
         })
     {
         return Err(BAD.into());
@@ -317,10 +415,9 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     } else {
         json!({"Untagged":{"Ref":[{"Var":{"Free":0}},nominal,"Mut"]}})
     };
-    let word = raw_word();
     let mut args = vec![&parameter];
     if arity == 2 {
-        args.push(&word);
+        args.push(&slots[2]["ty"]);
     }
     if slots[1]["mutable"] != owned
         || slots[0]["mutable"] != true
@@ -329,14 +426,16 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
         || d.signature != nominals::signature(&args, result)
         || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(!owned))
         || fields.is_empty()
-        || fields
-            .iter()
-            .any(|f| f["ty"] != word || f["is_positional"] != false || !f["name"].is_string())
+        || fields.iter().any(|f| {
+            Scalar::decode(&f["ty"]).is_err()
+                || f["is_positional"] != false
+                || !f["name"].is_string()
+        })
     {
         return Err(BAD.into());
     }
-    let output = if *result == word {
-        U32
+    let output = if let Ok(scalar) = Scalar::decode(result) {
+        scalar.ty()
     } else {
         nominals::unit(source, result)?;
         c::Type::Unit
@@ -352,11 +451,16 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
             record: layout.def_id,
             result: output,
             owned,
-            arity,
+            argument: if arity == 2 {
+                Some(Scalar::decode(&slots[2]["ty"])?)
+            } else {
+                None
+            },
             ops: vec![],
         },
-        fields: fields.len(),
-        copy: readonly_host_leaf::copy_u32(source)?,
+        source,
+        fields,
+        slots,
         locals: vec![Slot::Unused; slots.len()],
     };
     body.locals[0] = Slot::Live;
@@ -378,7 +482,20 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     {
         return Err(BAD.into());
     }
+    let mut blocks = BTreeSet::from([number(&b["body"]["id"])?]);
     for step in work {
+        if let Some(call) = step["kind"].get("Call") {
+            let unwind = &call["on_unwind"];
+            if !blocks.insert(number(&unwind["id"])?)
+                || !unwind["statements"]
+                    .as_array()
+                    .ok_or(BAD)?
+                    .iter()
+                    .all(|s| s["id"].as_u64().is_some_and(|id| seen.insert(id)))
+            {
+                return Err(BAD.into());
+            }
+        }
         body.step(&step["kind"], result)?;
     }
     if !matches!(body.locals[0], Slot::Ready(_))

@@ -409,6 +409,10 @@ pub(crate) fn bind(
                 ExternalEffect::RegisterEvent { .. } => {
                     return Err(LoweringError::InvalidHostImport(id));
                 }
+                ExternalEffect::LoadBool { record, field } => Target::GuardedField(
+                    module.admit_schema_field(&unit.records()[record.0].fields[field].name),
+                    Type::Bool,
+                ),
                 ExternalEffect::FinishU32 { record, field }
                 | ExternalEffect::LoadWord { record, field } => Target::GuardedField(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),

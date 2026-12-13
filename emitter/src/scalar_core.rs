@@ -25,7 +25,7 @@ pub(crate) mod vectors;
 pub(crate) mod wire_drop;
 mod wire_lifetime;
 pub(crate) mod wire_views;
-mod word_methods;
+pub(crate) mod word_methods;
 mod words;
 use crate::llbc as l;
 use core_ir as c;

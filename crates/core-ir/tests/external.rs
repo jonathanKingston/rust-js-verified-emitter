@@ -1327,3 +1327,77 @@ fn setter_precedes_the_checked_fresh_load_even_if_it_fails() {
         }
     }
 }
+
+fn bool_fixture() -> Fixture {
+    let mut f = word_fixture();
+    f.records[0].fields[0].ty = Type::Bool;
+    f.hosts[0].result = Type::Bool;
+    f.hosts[1].parameters[1] = Type::Bool;
+    f.abi.capabilities[0].effect = ExternalEffect::LoadBool {
+        record: ROOT,
+        field: 0,
+    };
+    let func = &mut f.functions[0];
+    func.parameters[1] = Type::Bool;
+    func.blocks[0].parameters[1].1 = Type::Bool;
+    func.result = Type::Bool;
+    f
+}
+
+#[test]
+fn checked_bool_reads_require_a_unique_matching_receiver_and_result() {
+    let wrong = UnitError::External(ExternalAbiError::InvalidCapability(READ));
+    for mode in 0..6 {
+        let mut f = bool_fixture();
+        let block = &mut f.functions[0].blocks[0];
+        match mode {
+            0 => f.records[0].fields[0].ty = Type::UInt(UInt::U32),
+            1 => f.hosts[0].result = Type::UInt(UInt::U32),
+            2 => block.instructions[1] = host(3, READ, 1),
+            3 => block.terminator = Terminator::Return(ValueId(1)),
+            4 => block.instructions.insert(0, host(4, READ, 0)),
+            _ => {
+                f.abi.capabilities[0].effect = ExternalEffect::LoadWord {
+                    record: ROOT,
+                    field: 0,
+                }
+            }
+        }
+        assert_eq!(f.validate().unwrap_err(), wrong, "case {mode}");
+    }
+}
+
+#[test]
+fn boolean_return_observes_the_setter_and_checks_the_new_value() {
+    struct Live(Vec<String>, Value);
+    impl Host for Live {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            self.0.push(cap.name.clone());
+            assert_eq!(args[0], handle(ROOT_TYPE, 17));
+            if cap.name == "store" {
+                assert_eq!(args[1], Value::Bool(true));
+                Ok(Value::Unit)
+            } else {
+                Ok(self.1.clone())
+            }
+        }
+    }
+    let unit = bool_fixture().validate().unwrap();
+    for (value, want) in [
+        (Value::Bool(false), Ok(Value::Bool(false))),
+        (Value::Unit, Err(ExecutionError::HostResultShape(READ))),
+    ] {
+        let mut host = Live(vec![], value);
+        assert_eq!(
+            unit.execute_with_host(
+                FunctionId(0),
+                &[handle(ROOT_TYPE, 17), Value::Bool(true)],
+                100,
+                &mut unit.record_storage(),
+                &mut host
+            ),
+            want
+        );
+        assert_eq!(host.0, ["store", "load"]);
+    }
+}
