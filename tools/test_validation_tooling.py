@@ -246,7 +246,7 @@ class FocusedTests(unittest.TestCase):
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
                    "verify_dom_rust_types", "verify_todo", "verify_records", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
                    "verify_shared_todo_browser",
-                   "verify_revised_todo_browser"]
+                   "verify_revised_todo_browser", "benchmark_backends"]
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             (root / "rust-toolchain.toml").write_bytes((verify.ROOT / "rust-toolchain.toml").read_bytes())
@@ -317,6 +317,7 @@ class FocusedTests(unittest.TestCase):
                                        audit[3] / "cli", audit[3] / "compact/replay"])
         self.assertLess(commands.index(cli), commands.index(package))
         stages["verify_shared_counter_browser"].assert_called_once_with("chrome", False, audit[3])
+        stages["benchmark_backends"].assert_called_once_with("chrome", False, revised_fixture, audit[3])
         self.assertEqual(audit[4:], [root / "target/emitter/debug", root / "node_modules/typescript/bin/tsc"])
         for suffix in ("mjs", "d.mts"):
             compare = ["cmp", root / "dist" / f"counter-shared-llbc.{suffix}",

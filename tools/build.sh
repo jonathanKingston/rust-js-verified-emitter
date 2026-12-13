@@ -20,6 +20,10 @@ if [[ $# != 1 ]]; then
     exit 2
 fi
 aeneas=$(cd -- "$1" && pwd)
+if [[ ${JS_BACKEND:-default} != default && ${JS_BACKEND:-default} != shared ]]; then
+    echo "JS_BACKEND must be default or shared" >&2
+    exit 2
+fi
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$app/rust-toolchain.toml")
 lean_version=$(cat "$app/lean-toolchain")
 
@@ -1200,3 +1204,28 @@ cp "$staged/proof/generated/SharedLlbcCounterArtifact.lean" "$app/proof/generate
 for artifact in "${artifacts[@]}"; do
     cp "$staged/dist/$artifact" "$app/dist/"
 done
+
+# JS_BACKEND picks which compiler backend's TodoMVC and counter modules ship
+# in dist/. Every check above ran either way: the default emitter's modules are
+# the differential oracle (the revised app's abi/test.html compares the two).
+# With JS_BACKEND=shared the default emitter's copies stay in dist/default/.
+case ${JS_BACKEND:-default} in
+    default)
+        rm -rf -- "$app/dist/default" ;;
+    shared)
+        revised=${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}
+        rm -rf -- "$app/dist/default"
+        mkdir "$app/dist/default"
+        for artifact in todo-dom.mjs todo-dom.d.mts todo-app.mjs counter.mjs counter.d.mts; do
+            cp "$app/dist/$artifact" "$app/dist/default/"
+        done
+        for artifact in todo-dom.mjs todo-dom.d.mts todo-app.mjs; do
+            cp "$revised/dist/$artifact" "$app/dist/$artifact"
+        done
+        cp "$staged/dist/counter-shared-llbc.mjs" "$app/dist/counter.mjs"
+        cp "$staged/dist/counter-shared-llbc.d.mts" "$app/dist/counter.d.mts"
+        echo "Shipped TodoMVC and the counter from the shared Core IR -> Oxc backend" ;;
+    *)
+        echo "JS_BACKEND must be default or shared" >&2
+        exit 2 ;;
+esac

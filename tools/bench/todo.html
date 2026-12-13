@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>TodoMVC and scanner benchmark</title>
+<p id="result">WAITING</p>
+<script type="module">
+// Drives the unchanged TodoMVC page (browser/todo/index.html loading
+// dist/todo-app.mjs) through the DOM, as a user would, and times each step
+// including the style and layout it causes. tools/bench/run.mjs serves one
+// site per backend and calls window.runBench() through CDP.
+const storageKey = "todos-rust-llbc";
+const flush = doc => doc.body.offsetHeight;
+
+async function load(route = "#/") {
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:800px;height:600px";
+  const start = performance.now();
+  const loaded = new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+  frame.src = `../browser/todo/${route}`;
+  document.body.append(frame);
+  await loaded;
+  const doc = frame.contentDocument;
+  if (!doc.querySelector(".new-todo")) throw Error("TodoMVC did not mount");
+  flush(doc);
+  return { frame, doc, ms: performance.now() - start };
+}
+
+function time(doc, step) {
+  const start = performance.now();
+  step();
+  flush(doc);
+  return performance.now() - start;
+}
+
+async function todo(n) {
+  localStorage.removeItem(storageKey);
+  const out = {};
+  let { frame, doc, ms } = await load();
+  out.startup_empty = ms;
+  const $ = s => doc.querySelector(s);
+  const $$ = s => doc.querySelectorAll(s);
+  out[`add_${n}`] = time(doc, () => {
+    for (let i = 0; i < n; i++) {
+      $(".new-todo").value = `Task ${i} <b>&amp;</b>`;
+      $("form").requestSubmit();
+    }
+  });
+  if ($$(".todo-list li").length !== n) throw Error("add failed");
+  out[`toggle_each_${n}`] = time(doc, () => {
+    for (let i = 0; i < n; i++) $$(".todo-list .toggle")[i].click();
+  });
+  if ($(".todo-count").textContent !== "0 items left") throw Error("toggle failed");
+  const route = async hash => {
+    const changed = new Promise(resolve =>
+      frame.contentWindow.addEventListener("hashchange", resolve, { once: true }));
+    $(`a[href="${hash}"]`).click();
+    await changed;
+    flush(doc);
+  };
+  let start = performance.now();
+  for (let i = 0; i < 10; i++) {
+    await route("#/active");
+    await route("#/completed");
+    await route("#/");
+  }
+  out.filter_30_routes = performance.now() - start;
+  out.toggle_all_twice = time(doc, () => { $(".toggle-all").click(); $(".toggle-all").click(); });
+  frame.remove();
+  // Reload from storage: parse the saved JSON and render every row.
+  ({ frame, doc, ms } = await load());
+  if (doc.querySelectorAll(".todo-list li").length !== n) throw Error("reload failed");
+  out[`startup_${n}_saved`] = ms;
+  out.clear_completed = time(doc, () => doc.querySelector(".clear-completed").click());
+  if (doc.querySelectorAll(".todo-list li").length !== 0) throw Error("clear failed");
+  frame.remove();
+  localStorage.removeItem(storageKey);
+  return out;
+}
+
+// A deterministic Markdown-like document with a heading every few lines.
+function corpus(size) {
+  const bytes = new Uint8Array(size);
+  let seed = 1, at = 0;
+  const words = ["# Heading", "plain text line", "## sub", "#notheading", "  # indented", "x"];
+  while (at < size) {
+    seed = (seed * 1103515245 + 12345) >>> 0;
+    const line = words[seed % words.length] + "\n";
+    for (let i = 0; i < line.length && at < size; i++) bytes[at++] = line.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function scanner(modulePath) {
+  const { scan } = await import(modulePath);
+  const data = corpus(1 << 20), chunk = 1 << 16;
+  const pass = () => {
+    let phase = 0, headings = 0;
+    for (let at = 0; at < data.length; at += chunk) {
+      ({ phase, headings } = scan(data.subarray(at, at + chunk), phase, headings));
+    }
+    return headings;
+  };
+  const expected = pass();
+  for (let i = 0; i < 3; i++) pass();
+  const passes = 20, start = performance.now();
+  for (let i = 0; i < passes; i++) if (pass() !== expected) throw Error("scanner disagrees");
+  const ms = performance.now() - start;
+  return { scanner_mib_per_s: passes / (ms / 1000), scanner_headings: expected };
+}
+
+window.runBench = async ({ n = 100, scannerModule } = {}) => {
+  const out = await todo(n);
+  if (scannerModule) Object.assign(out, await scanner(scannerModule));
+  return out;
+};
+document.querySelector("#result").textContent = "READY";
+</script>
