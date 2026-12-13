@@ -1160,3 +1160,23 @@ the [package and type checks](indexed_checks.mjs) with offset reads.
 The [Lean model](../../proof/LiveWordVectors.lean) composes the two
 read results with a supplied arithmetic operation. It assumes the
 source recognition, implementation of each operation and printing.
+
+### Conditional text results
+
+[The text Result comparison](string_results.mjs) checks the exact shared
+borrow, Boolean copy and branch, standard conversion, unsigned error
+literal, transfer into the success variant and both unwind tails.
+The private Result feeds the checked two-slot packer. Only the ordinary
+one-key object crosses the public boundary. Both input guards still run
+on the literal-error path. The producer requires the opt-in extended
+collection policy and the checked `(&str, bool) -> Result<String, u32>`
+shape. Other payloads, conversion routines, drops and branch layouts
+need their own validation.
+
+Fresh host and wasm32 extractions cover both error endpoints, mixed
+scalar exports, ordered selections, repeated bytes, native Unicode and
+NUL values, throwing input guards, malformed LLBC and strict TypeScript.
+The scoped Lean model checks guard failure, selected conversion and
+error packing. Its mutation charges an extra copy to the error path.
+It assumes the input and conversion steps and does not certify the
+JavaScript printer or the translation from LLBC.

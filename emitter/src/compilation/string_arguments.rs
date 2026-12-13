@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 mod choice;
 mod optional;
+pub(super) mod results;
 mod returns;
 
 type Result<T> = std::result::Result<T, String>;

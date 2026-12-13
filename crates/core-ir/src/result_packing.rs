@@ -184,3 +184,26 @@ impl OptionEntry {
         &self.0
     }
 }
+
+/// Closed borrowed text and condition with an owned success. A raw
+/// Result cannot be an export, including under the text boundary.
+#[derive(Debug)]
+pub struct TextEntry(c::CompilationUnit);
+impl TextEntry {
+    pub fn new(name: String, ir: c::Function, profile: c::PointerWidth) -> Result<Self, String> {
+        let Type::Result(layout) = ir.result else {
+            return Err("expected text Result".into());
+        };
+        if ir.parameters != [Type::Str, Type::Bool]
+            || layout.payload(Success) != Type::String
+            || layout.payload(Failure) != Type::UInt(c::UInt::U32)
+        {
+            return Err("unsupported text Result layout".into());
+        }
+        ir.clone().validate(profile).map_err(|e| e.to_string())?;
+        packed_unit(name, ir, profile, c::Boundary::CheckedRustStrings, vec![]).map(Self)
+    }
+    pub fn core(&self) -> &c::CompilationUnit {
+        &self.0
+    }
+}

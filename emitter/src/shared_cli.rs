@@ -348,6 +348,13 @@ fn compile(
     if standalone
         && route == Route::Extended
         && bindings.owned_collections
+        && let Some(results) = compilation::compile_string_results(input, manifest.as_bytes())?
+    {
+        return results.emit();
+    }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
         && let Some(unit) = compilation::compile_string_arguments(input, manifest.as_bytes())?
     {
         return unit_output::emit(unit, HostTargets::default(), false).map_err(|e| e.to_string());

@@ -196,4 +196,39 @@ theorem moved_record :
 #print axioms adjacent_projection
 #print axioms capture_error
 #print axioms moved_record
+
+-- String validation is observable even on the error path. Only success
+-- runs the conversion. A conversion failure prevents packing.
+def textResult (validate : Step σ δ String) (condition : Step σ δ Bool)
+    (copy : String → Step σ δ String) (err : UInt32) : Step σ δ (Option String × Option UInt32) :=
+  bindStep validate fun text => choose condition
+    (bindStep (copy text) fun value s => (.ok (slots (.ok value)), s))
+    (fun s => (.ok (slots (.error err)), s))
+
+theorem text_result_guard (v : Step σ δ String) (b : Step σ δ Bool)
+    (copy : String → Step σ δ String) (n : UInt32) (s t : σ) (e : δ)
+    (failure : v s = (.error e, t)) : textResult v b copy n s = (.error e, t) := by
+  simp [textResult, bindStep, failure]
+
+theorem text_result_error (v : Step σ δ String) (b : Step σ δ Bool)
+    (copy : String → Step σ δ String) (n : UInt32) (s t u : σ) (x : String)
+    (valid : v s = (.ok x, t)) (no : b t = (.ok false, u)) :
+    textResult v b copy n s = (.ok (none, some n), u) := by
+  simp [textResult, choose, bindStep, valid, no, slots]
+
+theorem text_result_success (v : Step σ δ String) (b : Step σ δ Bool)
+    (copy : String → Step σ δ String) (n : UInt32) (s t u w : σ) (x : String)
+    (valid : v s = (.ok x, t)) (yes : b t = (.ok true, u)) (moved : copy x u = (.ok x, w)) :
+    textResult v b copy n s = (.ok (some x, none), w) := by
+  simp [textResult, choose, bindStep, valid, yes, moved, slots]
+
+theorem text_result_not_copied :
+    textResult (δ := Unit) (fun s : Nat => (.ok "", s+1))
+      (fun s => (.ok false, s+1)) (fun _ s => (.error (), s+1)) 17 0 =
+        (.ok (none, some 17), 2) := by rfl
+
+#print axioms text_result_guard
+#print axioms text_result_error
+#print axioms text_result_success
+#print axioms text_result_not_copied
 end LiveResultInputs

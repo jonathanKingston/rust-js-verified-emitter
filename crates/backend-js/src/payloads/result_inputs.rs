@@ -291,3 +291,41 @@ pub fn lower_option_results(
     }
     .finish()
 }
+
+pub(crate) fn text_section(
+    mut m: ModuleBuilder,
+    roots: &[core_ir::result_packing::TextEntry],
+) -> Result<Section> {
+    let profile = roots.first().ok_or(REFUSE)?.core().profile();
+    let mut decls = vec![];
+    let mut exports = vec![];
+    let targets = host_imports::Targets {
+        entries: BTreeMap::new(),
+        wire: false,
+        external: false,
+        lengths: Default::default(),
+    };
+    for root in roots {
+        let unit = root.core();
+        if unit.profile() != profile {
+            return Err(REFUSE);
+        }
+        let entry = m.symbol("entry")?;
+        let text = m.symbol("text")?;
+        let flag = m.symbol("condition")?;
+        let mut body = vec![
+            Stmt::check_rust_value(Expr::well_formed_text(&text)),
+            Stmt::check_bool(&flag),
+        ];
+        let args = vec![Expr::local(&text), Expr::local(&flag)];
+        let result = packed_call(&mut m, unit, &mut body, &targets, args, &[])?;
+        body.push(Stmt::return_(result));
+        decls.push(Stmt::function(&entry, vec![text, flag], body));
+        exports.push((unit.exports()[0].name.clone(), entry));
+    }
+    Ok(Section {
+        builder: m,
+        body: vec![Stmt::function_group(decls)],
+        exports,
+    })
+}

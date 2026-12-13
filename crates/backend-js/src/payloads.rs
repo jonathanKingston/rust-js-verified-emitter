@@ -198,6 +198,11 @@ impl Codecs<'_> {
                     (Sum::Result, Type::Option(OptionPayload::Unit)) => {
                         Expr::object(vec![(f.name.clone(), value)])?
                     }
+                    (Sum::Result, Type::Option(OptionPayload::String))
+                        if self.unit.boundary() == core_ir::Boundary::CheckedRustStrings =>
+                    {
+                        Expr::object(vec![(f.name.clone(), value)])?
+                    }
                     (Sum::Result, Type::Option(payload)) => {
                         Expr::object(vec![(f.name.clone(), self.output(payload.ty(), value)?)])?
                     }

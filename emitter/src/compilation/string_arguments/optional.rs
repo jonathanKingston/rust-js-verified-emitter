@@ -11,12 +11,12 @@ const RELEASE: &str = "invalid conditional String cleanup";
 // Check all blocks, including the unwind-only double-drop edge, with
 // distinct Charon identities. Spans and local debug names are immaterial.
 #[derive(Default)]
-struct Ids {
+pub(super) struct Ids {
     steps: BTreeSet<u64>,
     blocks: BTreeSet<u64>,
 }
 impl Ids {
-    fn kinds<'a>(&mut self, block: &'a Value) -> Result<Vec<&'a Value>> {
+    pub(super) fn kinds<'a>(&mut self, block: &'a Value) -> Result<Vec<&'a Value>> {
         if !block["id"].as_u64().is_some_and(|i| self.blocks.insert(i)) {
             return Err(SHAPE.into());
         }

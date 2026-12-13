@@ -212,13 +212,16 @@ const log=requireLeanRejection(run('lean',['-j1','-M2048','-DElab.async=false',
 save(file('Missing.log'),log);
 const errors=[...log.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
 // The original unit proof must still fail once. Changing the shared
-// constructor also invalidates both swapped arms and the false payload.
+// constructor also invalidates both swapped arms, the false payload
+// and the checked text success.
 const failures=errors.map(([,line,message])=>{
-  assert(message.startsWith('Tactic `rfl` failed'));
   const prefix=model.split('\n').slice(0,Number(line)).join('\n');
-  return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
+  const lemma=[...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
+  if(lemma==='text_result_success')assert.equal(message,'unsolved goals');
+  else assert(message.startsWith('Tactic `rfl` failed'));
+  return lemma;
 });
-assert.deepEqual(failures,['unit_success','opposite_slots','opposite_slots','retain_false']);
+assert.deepEqual(failures,['unit_success','opposite_slots','opposite_slots','retain_false','text_result_success']);
 assert.equal(report.native,1152);
 assert.equal(report.refused.length,26);
 assert.equal(Object.keys(report.pairs).length,22);

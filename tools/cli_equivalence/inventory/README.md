@@ -165,13 +165,13 @@ Option brings it to 34 of 40. Removing a record from a mutable vector
 brings it to 35 of 40. Reading a vector through a shared record borrow
 brings it to 36 of 40. A match on an optional word vector with an indexed
 present arm brings it to 37 of 40. A direct record projection in a Result
-arm brings it to 38 of 40. The
+arm brings it to 38 of 40. A conditional String success or u32 error
+brings it to 39 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
 | Open reference-positive cases | Smallest remaining examples |
 |---|---|
-| One Result case | Return a Result with a string. |
 | One vector case | Build a fresh text vector. |
 
 [The property replay](observations.mjs) adds proxy traces to the four
