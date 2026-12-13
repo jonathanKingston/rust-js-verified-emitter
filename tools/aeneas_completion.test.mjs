@@ -63,3 +63,59 @@ test('single-root requires exactly the two named declarations and their immediat
  assert.throws(()=>requireSingleCompletion(singleGood,singleCertificate+'theorem unexpected : True := by trivial\n'));
  assert.throws(()=>requireSingleCompletion({...singleGood,stdout:singleStdout+"'AeneasScalarArtifact.extra' does not depend on any axioms\n"},singleCertificate));
 });
+
+// These processes exercise the actual CLI and output pipes. Their text is
+// synthetic and makes no claim about a Lean theorem.
+import {spawnSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+test('positive checker preserves both process streams and requires successful completion',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'positive-check-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const proof=join(dir,'Test.lean'),unit=join(dir,'unit.json');
+ writeFileSync(unit,JSON.stringify({functions:[{}]}));
+ writeFileSync(join(dir,'lean'),`#!/usr/bin/env node
+const {mode,ledger}=process.env;
+require('node:assert/strict').deepEqual(process.argv.slice(2,-1),['-j1','-M4096','-DElab.async=false','-DwarningAsError=true']);
+if(mode==='signal')process.kill(process.pid,'SIGTERM');
+else if(mode==='exit1'){
+ process.stdout.write('proof details\\n'+'x'.repeat(1100000)+'\\nfinal diagnostic π\\n');
+ process.stderr.write('Lean stderr\\n');
+ process.exitCode=1;
+}else {
+ process.stdout.write(mode==='incomplete'?'':ledger);
+ if(mode==='resource')process.stderr.write('excessive memory consumption\\n');
+}
+`,{mode:0o700});
+ function check(mode,single){
+  writeFileSync(proof,single?singleCertificate:certificate);
+  const cli=fileURLToPath(new URL('./aeneas_completion.mjs',import.meta.url));
+  const result=spawnSync(process.execPath,[cli,single?'--single':unit,proof],{
+   encoding:'utf8',maxBuffer:4*1024*1024,timeout:30000,
+   env:{...process.env,PATH:mode==='missing'?dir+'/missing':dir+':'+process.env.PATH,
+     mode,ledger:single?singleStdout:stdout}
+  });
+  assert.equal(result.error,undefined);assert.equal(result.signal,null);
+  assert.equal(result.status,mode==='ok'?0:1,result.stderr.slice(-500));
+  if(mode==='ok'){
+   assert.equal(result.stderr,'');assert.equal(result.stdout,single?singleStdout:stdout);
+   return;
+  }
+  assert(result.stderr.includes('Lean positive check failed'));
+  assert(result.stderr.includes(JSON.stringify(proof)));
+  if(mode==='exit1'){
+   assert.equal(result.stdout,'proof details\n'+'x'.repeat(1100000)+'\nfinal diagnostic π\n');
+   assert.match(result.stderr,/Lean stderr\n/);
+   assert.match(result.stderr,/"status":1,"signal":null,"error":null/);
+   assert.match(result.stderr,/expected normal successful exit0/);
+  }else if(mode==='resource'){
+   assert.match(result.stderr,/excessive memory consumption/);
+   assert.match(result.stderr,/process\/resource failure is not proof success/);
+  }else if(mode==='incomplete')assert.match(result.stderr,/final completion ledger missing/);
+  else if(mode==='signal')assert.match(result.stderr,/"status":null,"signal":"SIGTERM"/);
+  else assert.match(result.stderr,/spawn lean ENOENT/);
+ }
+ for(const single of [true,false])for(const mode of ['ok','exit1','signal','missing','resource','incomplete'])check(mode,single);
+});
