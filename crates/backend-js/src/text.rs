@@ -161,12 +161,18 @@ pub(crate) fn replace_helper(
 
 mod scalar_pushes;
 
+#[derive(Debug, PartialEq)]
+enum Item {
+    Argument(usize),
+    Row(Vec<(String, usize)>),
+}
+
 /// Ordered formal indices, recovered from Core's checked SSA values.
 /// Each append must consume the preceding result. Neither that result nor
 /// any intermediate receiver may be used in another operation.
 pub(super) struct Fresh {
     arity: usize,
-    appends: Vec<usize>,
+    appends: Vec<Item>,
     formal_name: &'static str,
 }
 
@@ -195,7 +201,7 @@ fn plan(ir: &core_ir::Function) -> Option<Fresh> {
         ([], []) => {}
         ([(arg, Type::String)], [push]) if matches!(push.operation,Operation::VectorAppend{vector,value} if vector==receiver && value==*arg) =>
         {
-            appends.push(0);
+            appends.push(Item::Argument(0));
             receiver = push.result;
         }
         (args, steps)
@@ -213,7 +219,7 @@ fn plan(ir: &core_ir::Function) -> Option<Fresh> {
                 {
                     return None;
                 }
-                appends.push(index);
+                appends.push(Item::Argument(index));
                 receiver = pair[1].result;
             }
         }
@@ -270,7 +276,7 @@ pub(super) fn vector_exports(
         let id = export.function.0;
         let ir = unit.functions()[id].ir();
         if primitive {
-            if let Some(producer) = scalar_pushes::plan(ir) {
+            if let Some(producer) = scalar_pushes::plan(ir, unit.records()) {
                 fresh.insert(id, VectorReturn::Fresh(producer));
             }
         } else if let Some(producer) = plan(ir) {
@@ -322,11 +328,21 @@ pub(super) fn vector_return(
     let array = module.symbol("array")?;
     let mut body = vec![Stmt::constant(&array, Expr::record(vec![]))];
     // A getter or an earlier push may have changed the next method.
-    for &index in &producer.appends {
-        body.push(Stmt::expression(Expr::array_push_one(
-            &array,
-            Expr::local(&inputs[index]),
-        )));
+    for item in &producer.appends {
+        let value = match item {
+            Item::Argument(index) => Expr::local(&inputs[*index]),
+            Item::Row(fields) => {
+                // Construct the public object before its observable method lookup.
+                let row = module.symbol("row")?;
+                let fields = fields
+                    .iter()
+                    .map(|(name, index)| (name.clone(), Expr::local(&inputs[*index])))
+                    .collect();
+                body.push(Stmt::constant(&row, Expr::object(fields)?));
+                Expr::local(&row)
+            }
+        };
+        body.push(Stmt::expression(Expr::array_push_one(&array, value)));
     }
     body.push(Stmt::return_(Expr::local(&array)));
     Ok(Stmt::function(entry, inputs, body))
@@ -450,7 +466,10 @@ mod fresh_tests {
             },
         ]);
         b.terminator = Terminator::Return(ValueId(19));
-        assert_eq!(super::plan(&f).unwrap().appends, [0, 1]);
+        assert_eq!(
+            super::plan(&f).unwrap().appends,
+            [super::Item::Argument(0), super::Item::Argument(1)]
+        );
         for (receiver, value) in [(9, 17), (13, 12)] {
             f.blocks[0].instructions[4].operation = Operation::VectorAppend {
                 vector: ValueId(receiver),

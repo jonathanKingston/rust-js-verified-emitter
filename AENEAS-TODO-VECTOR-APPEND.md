@@ -41,13 +41,13 @@ scalar-unit-check --fresh-vectors aeneas unit.json selection.json
   standalone public mutable Todo model. Unflagged compiler selection is
   unchanged.
 
-For public fresh primitive producers the backend recovers the parameter
+For public fresh primitive and flat-record producers the backend recovers the parameter
 indices of a linear append sequence. It follows direct copies and simultaneous
 edge arguments. Only closed exports with no internal caller qualify. A fresh
 array must consult its current push method at each call, discard the method
 return value and return the receiver. The browser and Node controls cover
-receiver identity and errors. The record path uses the existing owned record
-codec and has no equivalent method-observation claim.
+receiver identity and errors. Each flat row must be built from validated scalar formals and consumed once.
+The public row object passed to the push method retains its identity.
 
 The [fresh vector check](tools/aeneas_vector_append.mjs) runs during the full
 build with the staged Lean modules and existing compiler binaries. The

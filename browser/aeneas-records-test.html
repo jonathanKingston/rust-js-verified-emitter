@@ -12,12 +12,12 @@ import * as signed from '../target/browser-fixtures/aeneas-records/products/sign
 import * as oldSigned from '../target/browser-fixtures/aeneas-records/products/old-signed.mjs';
 import {checkLiveProducts, checkSignedProducts} from '../tools/aeneas_live_product_checks.mjs';
 import * as fresh from '../target/browser-fixtures/aeneas-records/fresh/vector.mjs';
-import * as primitive from '../target/browser-fixtures/aeneas-records/fresh/primitive.mjs';
+import * as appendLlbc from '../target/browser-fixtures/aeneas-records/fresh/append-llbc.mjs';
 import * as words from '../target/browser-fixtures/aeneas-records/fresh/words.mjs';
-import {checkFreshPrimitives, checkFreshVectors, checkFreshText} from '../tools/aeneas_fresh_vector_checks.mjs';
+import {checkFreshVectors, checkFreshText} from '../tools/aeneas_fresh_vector_checks.mjs';
 try {
   checkFreshVectors(fresh);
-  checkFreshPrimitives(primitive);
+  checkFreshVectors(appendLlbc);
   checkFreshText(words);
   checkRecords(aeneas,llbc);
   checkLiveProducts(legacy,live);

@@ -189,25 +189,54 @@ if (integrated) {
   const {checkFreshVectors} = await import('./aeneas_fresh_vector_checks.mjs');
   receipt.invalidCalls = checkFreshVectors(functions);
   const {observe} = await import('./cli_equivalence/push_observer.mjs');
-  const primitives = names.slice(0, 2);
-  const llbcManifest = join(out, 'primitive.json');
-  writeFileSync(llbcManifest, JSON.stringify({roots:primitives, boundary:'checked_rust_scalars',
-    exports:primitives.map((name,i) => ({name,function:i}))}));
-  const llbcJS = join(out, 'primitive.mjs');
-  run('fresh-llbc', emitter, ['llbc',join(out, 'Append.llbc'),llbcManifest,llbcJS]);
+  const llbcManifest = join(out, 'append-llbc.json');
+  writeFileSync(llbcManifest, JSON.stringify({roots:names, boundary:'checked_rust_scalars',
+    exports:names.map((name,i) => ({name,function:i}))}));
+  const llbcJS = join(out, 'append-llbc.mjs'), input = join(out, 'Append.llbc');
+  run('fresh-llbc', emitter, ['llbc',input,llbcManifest,llbcJS]);
   const llbc = await import(pathToFileURL(llbcJS));
+  assert.equal(sha(llbcJS),sha(module));
+  assert.equal(sha(join(out, 'append-llbc.d.mts')),sha(declarations));
+  assert.deepEqual(rows.map(([id, ...args]) => llbc[names[id]](...args)), nativeRows);
+  assert.equal(checkFreshVectors(llbc),receipt.invalidCalls);
   let histories = 0, cuts = 0;
-  for (const [name, args] of [['append_two',[0xffffffff,2]],['append_flag',[false]]]) {
+  for (const [name, args, expected] of [
+    ['append_two',[0xffffffff,2],[0xffffffff,2]],
+    ['append_flag',[false],[false]],
+    ['append_record',[5,true],[{id:5,active:true}]],
+  ]) {
     for (const mode of ['normal','skip','replace','reenter']) {
-      assert.deepEqual(observe(functions[name], args, args, mode), observe(llbc[name], args, args, mode));
+      assert.deepEqual(observe(functions[name], args, expected, mode), observe(llbc[name], args, expected, mode));
       histories++;
     }
-    for (let i=0; i<2*args.length; i++) {
-      assert.deepEqual(observe(functions[name], args, args, 'replace', i), observe(llbc[name], args, args, 'replace', i));
+    for (let i=0; i<2*expected.length; i++) {
+      assert.deepEqual(observe(functions[name], args, expected, 'replace', i), observe(llbc[name], args, expected, 'replace', i));
       cuts++;
     }
   }
-  receipt.primitive = {histories,cuts,llbc:sha(llbcJS)};
+  const raw = readFileSync(input,'utf8');
+  const badRow = [
+    ['bool-copy', (a,b) => { b[1] = a[1]; }],
+    ['word-copy', (a,b) => { a[1] = b[1]; }],
+    ['forged-formal', (a,b) => { b[0].kind.Local = a[0].kind.Local; }],
+    ['forged-type', (a,b) => { b[0].ty = a[0].ty; }],
+    ['duplicate-move', (_a,_b,fields) => { fields[1] = fields[0]; }],
+  ];
+  for (const [id, change] of badRow) {
+    const data = JSON.parse(raw);
+    const decl = data.translated.fun_decls.find(f=>f?.item_meta.name.at(-1).Ident?.[0]==='append_record');
+    const assignments = decl.body.Structured.body.statements.map(s=>s.kind.Assign?.[1]).filter(Boolean);
+    const copies = assignments.map(x=>x.Use?.[0].Copy).filter(Boolean);
+    assert.equal(copies.length,2);
+    assert.notDeepEqual(copies[0][1],copies[1][1]);
+    change(...copies,assignments.find(x=>x.Aggregate).Aggregate[1]);
+    assert.notDeepEqual(data,JSON.parse(raw));
+    const source = join(out,id+'.llbc');
+    writeFileSync(source, JSON.stringify(data));
+    refused(invoke(id,emitter,['llbc',source,llbcManifest,join(out,id+'.mjs')]),
+      'expected a private fresh Vec with ordered scalar appends',cliRefusal,id,['.mjs','.d.mts']);
+  }
+  receipt.observed = {histories,cuts,llbc:sha(llbcJS),rowRefusals:badRow.length};
   const {checkTextSequence} = await import('./aeneas_fresh_text.mjs');
   receipt.text = await checkTextSequence({root, out, kernel, lean, emitter, checker,
     run, invoke, refused, exportArgs, extract, sha});

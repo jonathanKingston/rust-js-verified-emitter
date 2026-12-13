@@ -1,6 +1,6 @@
 // Shared Node/Chromium controls for the actual three source exports.
 const ensure = (test, msg) => { if (!test) throw new Error(msg); };
-export function checkFreshPrimitives(api) {
+function checkFreshPrimitives(api) {
   for (const [a, b] of [[0, 0], [0xffffffff, 3], [3, 0xffffffff], [77, 77]]) {
     const xs = api.append_two(a, b);
     ensure(Array.isArray(xs) && xs.length === 2 && xs[0] === a && xs[1] === b, 'append order');
@@ -35,6 +35,18 @@ export function checkFreshVectors(api) {
     const again = api.append_record(0xffffffff, flag);
     ensure(again.length === 1 && again[0] !== rows[0] && again[0].active === flag, 'escaped row');
   }
+  const method = Object.getOwnPropertyDescriptor(Array.prototype, 'push');
+  let receiver, item, result;
+  try {
+    Object.defineProperty(Array.prototype, 'push', {configurable:true, value(row) {
+      receiver = this;
+      item = row;
+      row.active = !row.active;
+      return method.value.call(this, row);
+    }});
+    result = api.append_record(7, false);
+  } finally { Object.defineProperty(Array.prototype, 'push', method); }
+  ensure(result === receiver && result[0] === item && item.id === 7 && item.active, 'public row identity');
   let invalid = 0;
   const opaque = new Proxy({}, {get() { throw new Error('unexpected coercion'); }});
   for (const [call, kind] of [
