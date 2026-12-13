@@ -39,6 +39,8 @@ fn observe(
     let ty = root.layout().payload(arm);
     body.push(check(if ty == Type::Unit {
         equal(Expr::local(&value), Expr::unit())
+    } else if ty == Type::String {
+        Expr::well_formed_text(&value)
     } else {
         schema(ty)?.predicate(&value)
     }));
@@ -87,7 +89,7 @@ fn guard_arm(
         return Ok(body);
     }
     let times = match root.layout().payload(arm) {
-        Type::Bool | Type::Unit => 1,
+        Type::Bool | Type::Unit | Type::String => 1,
         Type::UInt(UInt::U32) => 3,
         // Integer, lower bound, upper bound and the signed-zero test.
         Type::I32 => 4,

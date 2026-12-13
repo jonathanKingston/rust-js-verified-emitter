@@ -65,7 +65,10 @@ pub(super) fn lower_observed_result(
     ctx: &mut Context,
     decl: &l::Declaration,
 ) -> Result<c::Function> {
-    lower_using(ctx, decl, None, true)
+    ctx.text_receiver = result_inputs::text_receiver::identify(ctx, decl)?;
+    let result = lower_using(ctx, decl, None, true);
+    ctx.text_receiver = None;
+    result
 }
 
 fn lower_using(
@@ -164,7 +167,11 @@ fn lower_using(
             .values
             .insert(root(i + 1), ValueRef { id, ty: *ty });
     }
-    let mut todo = vec![(entry, body.body.statements.iter().collect::<Vec<_>>())];
+    let steps = match &b.ctx.text_receiver {
+        Some(receiver) => receiver.steps(&body)?,
+        None => body.body.statements.iter().collect(),
+    };
+    let mut todo = vec![(entry, steps)];
     while let Some((block, steps)) = todo.pop() {
         b.run(block, &steps, &mut todo)?;
     }

@@ -975,6 +975,23 @@ to sequencing the binding and projection, including a failing binding.
 It assumes the chosen projection and host implementation. The differential
 tests cover live getters, exceptions, wrong arms and declaration parity.
 
+### Ignored text in an incoming Result
+
+[This receiver](result_text_input.mjs) takes a standard Result with one
+String and one u32 payload, in either order. The text arm must ignore
+the allocation. Only u32 constants and copies may reach the result.
+The original object is validated before reading the tag again. A selected
+integer field is read from the live object. A malformed late integer is
+rejected even if it previously passed the guard.
+
+The extraction supplies the generic Result destructor, its type arguments
+and closing conditional release. It need not supply separate String drop
+glue. The checker joins the standard nominal types and destructor metadata,
+then checks the receiver, storage end and unwind-to-resume path. The
+[Lean model](../../proof/LiveResultInputs.lean) shows when the release
+can be omitted under an explicit silence assumption. Moving the String,
+a different cleanup, or a user-defined destructor is outside this rule.
+
 ### Unit results and trailing scalar arguments
 
 The [live Result boundary](../../crates/core-ir/src/result_inputs.rs)

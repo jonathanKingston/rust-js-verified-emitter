@@ -126,7 +126,7 @@ fn slot(id: usize, decl: &Value) -> Value {
     json!({"kind":{"Local":id},"ty":decl["ty"]})
 }
 
-fn checked_string(source: &l::Source, text: &Intrinsics, ty: &Value) -> Result<()> {
+pub(super) fn checked_string(source: &l::Source, text: &Intrinsics, ty: &Value) -> Result<()> {
     let parsed: l::Untagged<l::Type> = serde_json::from_value(ty.clone()).map_err(|_| BAD)?;
     let l::Type::Adt(a) = parsed.get() else {
         return Err(BAD.into());

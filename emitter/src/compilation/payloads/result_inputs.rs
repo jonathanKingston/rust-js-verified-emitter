@@ -3,6 +3,8 @@
 use super::*;
 use c::{ResultArm, result_inputs::Entry};
 
+pub(super) mod text_receiver;
+
 pub struct Inputs(pub(in crate::compilation) Vec<Entry>);
 
 pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
@@ -142,6 +144,8 @@ impl Inputs {
                         })
                         .collect::<Result<Vec<_>>>()?;
                     Ok(format!("{{ {} }}", fields.join("; ")))
+                } else if entry.layout().payload(arm) == Type::String {
+                    Ok("string".into())
                 } else {
                     Ok(text(entry.layout().payload(arm))?.into())
                 }
@@ -303,6 +307,77 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires extracted standard text Result receiver matches"]
+    fn text_receiver_arms() {
+        let source = std::fs::read(std::env::var_os("LLBC_RESULT_TEXT").unwrap()).unwrap();
+        let manifest=br#"{"roots":["present","missing"],"exports":[{"name":"present","function":0},{"name":"missing","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let live = compile(&source, manifest).unwrap().unwrap();
+        assert_eq!(live.0.len(), 2);
+        for (entry, text_arm, otherwise) in [
+            (&live.0[0], ResultArm::Ok, 1),
+            (&live.0[1], ResultArm::Err, 42),
+        ] {
+            let core = entry.core();
+            assert_eq!(entry.layout().payload(text_arm), Type::String);
+            let projection = if text_arm == ResultArm::Ok {
+                ResultArm::Err
+            } else {
+                ResultArm::Ok
+            };
+            assert_eq!(
+                entry.effects(),
+                [Observation::IsOk, Observation::Field(projection)]
+            );
+            for (arm, payload, expected) in [
+                (text_arm, Value::String("🦀".into()), word(otherwise)),
+                (projection, word(0), word(0)),
+                (projection, word(u32::MAX.into()), word(u32::MAX.into())),
+            ] {
+                let arg = Value::Result {
+                    arm,
+                    layout: entry.layout(),
+                    payload: payload.clone().into(),
+                };
+                assert_eq!(entry.owned().execute(&[arg]), Ok(expected.clone()));
+                let mut script = Script {
+                    ok: arm == ResultArm::Ok,
+                    payload,
+                    reads: vec![],
+                    stop: None,
+                };
+                let run = |host: &mut Script| {
+                    core.execute_with_host(
+                        FunctionId(0),
+                        &[],
+                        128,
+                        &mut core.record_storage(),
+                        host,
+                    )
+                };
+                assert_eq!(run(&mut script), Ok(expected));
+                let steps = script.reads.clone();
+                assert_eq!(steps.len(), 1 + usize::from(arm == projection));
+                for i in 1..=steps.len() {
+                    script.reads.clear();
+                    script.stop = Some(i);
+                    assert!(
+                        matches!(run(&mut script),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+                    );
+                    assert_eq!(script.reads, steps[..i]);
+                }
+            }
+            let mut forged = entry.owned().ir().clone();
+            let body = &mut forged.blocks[if text_arm == ResultArm::Ok { 1 } else { 2 }];
+            let receiver = body.parameters[0].0;
+            body.instructions.push(c::Instruction {
+                result: Id(901),
+                operation: Op::Copy(receiver),
+            });
+            assert!(Entry::new("read_text".into(), forged, core.profile()).is_err());
         }
     }
 

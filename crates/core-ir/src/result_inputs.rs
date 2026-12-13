@@ -64,6 +64,15 @@ impl Entry {
             return Err(REFUSE.into());
         };
         let layout = *layout;
+        // No text read or transfer is licensed by an ignored payload.
+        // The checked scalar match only observes its tag and the u32 arm.
+        let word = Type::UInt(UInt::U32);
+        let arms = [ResultArm::Ok, ResultArm::Err].map(|arm| layout.payload(arm));
+        if arms.contains(&Type::String)
+            && (!arms.contains(&word) || ir.result != word || !tail.is_empty())
+        {
+            return Err(REFUSE.into());
+        }
         let returned = match ir.result {
             Type::Result(out)
                 if [ResultArm::Ok, ResultArm::Err]
@@ -78,7 +87,10 @@ impl Entry {
         if !tail.iter().copied().all(scalar)
             || ![ResultArm::Ok, ResultArm::Err].into_iter().all(|arm| {
                 scalar(layout.payload(arm))
-                    || matches!(layout.payload(arm), Type::Unit | Type::Record(_))
+                    || matches!(
+                        layout.payload(arm),
+                        Type::Unit | Type::Record(_) | Type::String
+                    )
             })
         {
             return Err(REFUSE.into());
@@ -164,6 +176,9 @@ impl Entry {
             let mut capability = None;
             for instr in &mut block.instructions {
                 if matches!(instr.operation,Operation::Copy(id) if id==*payload) {
+                    if *ty == Type::String {
+                        return Err(REFUSE.into());
+                    }
                     let i = capability.get_or_insert_with(|| {
                         effects.push(Observation::Field(arm));
                         effects.len() - 1

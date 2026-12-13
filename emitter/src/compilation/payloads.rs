@@ -33,6 +33,7 @@ pub struct Unit {
 struct Context<'s> {
     products: bool,
     signed_results: bool,
+    text_receiver: Option<result_inputs::text_receiver::Checked>,
     source: &'s l::Source,
     records: Vec<c::RecordLayout>,
     sums: BTreeMap<c::RecordId, Sum>,
@@ -191,6 +192,7 @@ fn prepare<'a>(
     let mut ctx = Context {
         products,
         signed_results: false,
+        text_receiver: None,
         conversions,
         enums: scalar_core::fieldless_enums::Enums::identify(source),
         result: l::result_schema::identify(source)?,

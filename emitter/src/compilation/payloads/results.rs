@@ -33,6 +33,12 @@ impl Context<'_> {
     }
 
     pub(super) fn result_type(&mut self, a: &l::Adt, depth: usize) -> Result<ResultType> {
+        if depth == 0
+            && let Some(receiver) = &self.text_receiver
+            && receiver.source == *a
+        {
+            return Ok(receiver.layout);
+        }
         let decl = self.result.ok_or("missing standard Result")?;
         let [ok, err] = l::result_schema::payloads(decl, a)?.ok_or("invalid standard Result")?;
         let mut side = |index: usize, t: &l::Type| -> Result<c::ResultPayload> {

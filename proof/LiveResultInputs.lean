@@ -256,4 +256,51 @@ theorem text_result_not_copied :
 #print axioms text_result_error
 #print axioms text_result_success
 #print axioms text_result_not_copied
+
+-- The only release below is the checked parent Result destructor. The
+-- model assumes freeing a standard allocation has no observable effects.
+-- It never applies to a user destructor or an observable cleanup.
+def afterRelease (body : Step σ ε UInt32) (release : Step σ ε Unit) : Step σ ε UInt32 :=
+  bindStep body fun n => bindStep release fun _ s => (.ok n, s)
+
+theorem silent_release (body : Step σ ε UInt32) (release : Step σ ε Unit)
+    (silent : ∀ s, release s = (.ok (), s)) : afterRelease body release = body := by
+  funext s
+  rcases h : body s with ⟨_ | _, u⟩ <;> simp [afterRelease, bindStep, h, silent]
+
+theorem release_failure (body : Step σ ε UInt32) (release : Step σ ε Unit)
+    (s t u : σ) (n : UInt32) (e : ε)
+    (done : body s = (.ok n, t)) (failed : release t = (.error e, u)) :
+    afterRelease body release s = (.error e, u) := by
+  simp [afterRelease, bindStep, done, failed]
+
+-- Structural validation is observable even though the text arm is a
+-- wildcard. Only a fresh scalar selection can request the integer field.
+def textReceiver (guard : Step σ ε Unit) (tag : Step σ ε Bool)
+    (textSide : Bool) (fallback : UInt32) (read : Step σ ε UInt32) : Step σ ε UInt32 :=
+  bindStep guard fun _ => bindStep tag fun b =>
+    if b = textSide then (fun s => (.ok fallback, s)) else read
+
+theorem text_wildcard (guard : Step σ ε Unit) (tag : Step σ ε Bool)
+    (side : Bool) (n : UInt32) (read : Step σ ε UInt32) (s t u : σ)
+    (valid : guard s = (.ok (), t)) (selected : tag t = (.ok side, u)) :
+    textReceiver guard tag side n read s = (.ok n, u) := by
+  simp [textReceiver, bindStep, valid, selected]
+
+theorem text_scalar (guard : Step σ ε Unit) (tag : Step σ ε Bool)
+    (side : Bool) (n : UInt32) (read : Step σ ε UInt32) (s t u : σ)
+    (valid : guard s = (.ok (), t)) (selected : tag t = (.ok (!side), u)) :
+    textReceiver guard tag side n read s = read u := by
+  cases side <;> simp [textReceiver, bindStep, valid, selected]
+
+theorem wildcard_trace :
+    textReceiver (ε := Unit) (fun s : Nat => (.ok (), s+1))
+      (fun s => (.ok true, s+1)) true 23 (fun s => (.error (), s+1)) 0 =
+        (.ok 23, 2) := by rfl
+
+#print axioms silent_release
+#print axioms release_failure
+#print axioms text_wildcard
+#print axioms text_scalar
+#print axioms wildcard_trace
 end LiveResultInputs
