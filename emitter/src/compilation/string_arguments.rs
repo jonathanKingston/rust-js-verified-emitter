@@ -158,13 +158,11 @@ struct Leaves {
 }
 
 impl Leaves {
-    fn predicate(
-        &mut self,
+    fn check_target(
         source: &l::Source,
         caller: &l::Declaration,
         callee: &l::Declaration,
-        text: &mut Intrinsics,
-    ) -> Result<core_ir::FunctionId> {
+    ) -> Result<()> {
         let t = &source.translated;
         if !nominals::closed_local(callee)
             || callee.src != "Normal"
@@ -190,8 +188,19 @@ impl Leaves {
                 .count()
                 != 1
         {
-            return Err(PRIVATE.into());
+            return Err("expected an exact private text target".into());
         }
+        Ok(())
+    }
+
+    fn predicate(
+        &mut self,
+        source: &l::Source,
+        caller: &l::Declaration,
+        callee: &l::Declaration,
+        text: &mut Intrinsics,
+    ) -> Result<core_ir::FunctionId> {
+        Self::check_target(source, caller, callee).map_err(|_| PRIVATE)?;
         let i = if let Some(i) = self
             .bindings
             .iter()
@@ -210,6 +219,28 @@ impl Leaves {
         };
         Ok(core_ir::FunctionId(self.base + i))
     }
+}
+
+fn checked_exit(b: &Value, steps: &[Value], cleanup: &Value) -> Result<()> {
+    let unwind = cleanup["statements"].as_array().ok_or(BAD)?;
+    let mut seen = BTreeSet::new();
+    if !steps
+        .iter()
+        .chain(unwind)
+        .all(|s| s["id"].as_u64().is_some_and(|id| seen.insert(id)))
+        || steps[0]["kind"] != json!({"StorageLive":0})
+        || steps[steps.len() - 2]["kind"] != json!({"StorageDead":1})
+        || steps[steps.len() - 1]["kind"] != "Return"
+        || unwind.len() != 2
+        || unwind[0]["kind"] != json!({"StorageDead":1})
+        || unwind[1]["kind"] != "UnwindResume"
+        || b["body"]["id"].as_u64().is_none()
+        || cleanup["id"].as_u64().is_none()
+        || cleanup["id"] == b["body"]["id"]
+    {
+        return Err(BAD.into());
+    }
+    Ok(())
 }
 
 fn lower(
@@ -325,10 +356,36 @@ fn lower(
             {
                 return Err(LOAN.into());
             }
+            let checked_call = |base: usize, extent: usize, region: usize| -> Result<()> {
+                let target = json!({"Regular":{
+                    "kind":{"Fun":callee}, "generics":args(json!([{"Body":region}]))
+                }});
+                let checked = json!({
+                    "call":{"func":target,"args":[{"Move":slot(2,tmp)}],"safety":"Inherit"},
+                    "dest":slot(0,ret),"on_unwind":cleanup
+                });
+                if b["bound_body_regions"] != extent
+                    || arg["ty"] != reference(json!({"Body":base}))
+                    || tmp["ty"] != reference(json!({"Body":base+1}))
+                    || *invoke != checked
+                {
+                    return Err(LOAN.into());
+                }
+                Ok(())
+            };
             // These are the two pinned Charon loan schedules. The unmodified
             // argument supplies both the pointer and length of a reborrow.
-            let (base, extent, region, result, operation) = if output
-                == &json!({"Untagged":{"Scalar":"Bool"}})
+            let forwards = leaves.is_some()
+                && resolved.item_meta.is_local
+                && if let Ok(ty) = serde_json::from_value::<l::Untagged<l::Type>>(output.clone()) {
+                    crate::scalar_core::vectors::Intrinsics::type_metadata(source)?
+                        .element(ty.get())?
+                        .is_some_and(|t| text.is_string(t.get()))
+                } else {
+                    false
+                };
+            let (base, extent, region, result, operation) = if forwards
+                || output == &json!({"Untagged":{"Scalar":"Bool"}})
             {
                 let size = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"Usize"}}}});
                 let borrowed = json!({"Ref":{
@@ -338,6 +395,21 @@ fn lower(
                 }});
                 if value != &borrowed {
                     return Err(LOAN.into());
+                }
+                if forwards {
+                    Leaves::check_target(source, d, resolved)?;
+                    checked_call(1, 7, 6)?;
+                    checked_exit(b, steps, cleanup)?;
+                    // Direct shared reborrow and return only. This is a
+                    // validated substitution. No private Core caller can
+                    // inspect or reuse the freshly returned receiver.
+                    let leaf = fresh_vector::lower(source, resolved, text)?;
+                    if leaf.parameters != [Type::Str]
+                        || leaf.result != Type::Vector(core_ir::VectorElement::String)
+                    {
+                        return Err(LOAN.into());
+                    }
+                    return Ok(leaf);
                 }
                 let op = if resolved.item_meta.is_local {
                     let function = leaves
@@ -369,42 +441,12 @@ fn lower(
                 }
                 (4, 12, 1, Type::String, Operation::StringFromStr(input))
             };
-            let target = json!({"Regular":{
-                "kind":{"Fun":callee}, "generics":args(json!([{"Body":region}]))
-            }});
-            let checked = json!({
-                "call":{"func":target,"args":[{"Move":slot(2,tmp)}],"safety":"Inherit"},
-                "dest":slot(0,ret),"on_unwind":cleanup
-            });
-            if b["bound_body_regions"] != extent
-                || arg["ty"] != reference(json!({"Body":base}))
-                || tmp["ty"] != reference(json!({"Body":base+1}))
-                || *invoke != checked
-            {
-                return Err(LOAN.into());
-            }
+            checked_call(base, extent, region)?;
             (Type::Str, result, Some(operation), cleanup)
         }
         _ => return Err(BAD.into()),
     };
-    let unwind = cleanup["statements"].as_array().ok_or(BAD)?;
-    let mut seen = BTreeSet::new();
-    if !steps
-        .iter()
-        .chain(unwind)
-        .all(|s| s["id"].as_u64().is_some_and(|id| seen.insert(id)))
-        || steps[0]["kind"] != json!({"StorageLive":0})
-        || steps[steps.len() - 2]["kind"] != json!({"StorageDead":1})
-        || steps[steps.len() - 1]["kind"] != "Return"
-        || unwind.len() != 2
-        || unwind[0]["kind"] != json!({"StorageDead":1})
-        || unwind[1]["kind"] != "UnwindResume"
-        || b["body"]["id"].as_u64().is_none()
-        || cleanup["id"].as_u64().is_none()
-        || cleanup["id"] == b["body"]["id"]
-    {
-        return Err(BAD.into());
-    }
+    checked_exit(b, steps, cleanup)?;
     let exit = if op.is_some() { ValueId(1) } else { input };
     Ok(Function {
         parameters: vec![ty],
@@ -428,6 +470,41 @@ mod tests {
     use super::*;
     use core_ir::{FunctionId, Value as Runtime};
 
+    #[test]
+    #[ignore = "requires LLBC_TEXT_FORWARD extracted on the selected target"]
+    fn checked_tail_return() {
+        use core_ir::VectorElement;
+        let source = std::fs::read(std::env::var_os("LLBC_TEXT_FORWARD").unwrap()).unwrap();
+        let spec=br#"{"roots":["single","again","twice"],"exports":[{"name":"single","function":0},{"name":"again","function":1},{"name":"twice","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile_string_arguments(&source, spec).unwrap().unwrap();
+        assert_eq!(unit.boundary(), Boundary::CheckedRustStrings);
+        assert_eq!(unit.functions().len(), 3);
+        assert!(unit.host_capabilities().is_empty());
+        for (id, count) in [1usize, 1, 2].into_iter().enumerate() {
+            let root = FunctionId(id);
+            let block = &unit.functions()[id].ir().blocks[0];
+            assert!(
+                !block
+                    .instructions
+                    .iter()
+                    .any(|step| matches!(step.operation, Operation::Call { .. }))
+            );
+            for value in ["", "a\0b", "💚"] {
+                assert_eq!(
+                    unit.execute(root, &[Runtime::Str(value.into())], 32)
+                        .unwrap(),
+                    Runtime::vector(
+                        VectorElement::String,
+                        vec![Runtime::String(value.into()); count]
+                    )
+                );
+                assert!(
+                    unit.execute(root, &[Runtime::String(value.into())], 32)
+                        .is_err()
+                );
+            }
+        }
+    }
     #[test]
     #[ignore = "requires the pinned standalone text extraction"]
     fn unary_text_calls_and_move() {

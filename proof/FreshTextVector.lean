@@ -120,4 +120,27 @@ theorem changed_method :
 #print axioms ordinary_sequence
 #print axioms changed_method
 
+-- A checked direct reborrow has no independent effects. The only
+-- continuation retires the borrow and passes success or failure on.
+def forward (guard : Step σ ε String) (leaf : String → Step σ ε ρ) :
+    Step σ ε ρ :=
+  bind guard fun x => bind (leaf x) fun r s => (.ok r,s)
+
+theorem tail_return (guard : Step σ ε String) (leaf : String → Step σ ε ρ)
+    (s : σ) : forward guard leaf s = bind guard leaf s := by
+  cases h : guard s with
+  | mk result t =>
+    cases result with
+    | error => simp [forward, bind, h]
+    | ok x =>
+      cases g : leaf x t with
+      | mk answer u => cases answer <;> simp [forward, bind, h, g]
+
+theorem forwarded_counter :
+    forward (ε:=Unit) (fun (s : Nat) => (.ok "a",s+1))
+      (fun _ s => (.ok s,s+1)) 1 = (.ok 2,3) := by rfl
+
+#print axioms tail_return
+#print axioms forwarded_counter
+
 end FreshTextVector
