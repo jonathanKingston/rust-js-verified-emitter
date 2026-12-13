@@ -1,0 +1,55 @@
+import Std
+
+/-! A model of regrouping closed public roots. The same local handler must
+remain attached to its original external name. State includes any observable
+writes, getter traces and exceptions. Neither the LLBC recognizer nor the
+Oxc printer is formalized here. -/
+namespace ClosedSections
+
+variable {α σ ε : Type}
+
+abbrev Handler (σ ε α : Type) := σ → Except ε α × σ
+abbrev Section (σ ε α : Type) := String → Option (Handler σ ε α)
+
+def linked (a b : Section σ ε α) (name : String) : Option (Handler σ ε α) :=
+  match a name with
+  | some f => some f
+  | none => b name
+
+theorem isolated (i start width j : Nat) (inside : i < width) :
+    start + i ≠ start + width + j := by omega
+
+theorem left (a b : Section σ ε α) (name : String) (f : Handler σ ε α)
+    (found : a name = some f) :
+    linked a b name = some f := by
+  simp [linked, found]
+
+theorem right (a b : Section σ ε α) (name : String) (f : Handler σ ε α)
+    (fresh : a name = none) (found : b name = some f) :
+    linked a b name = some f := by
+  simp [linked, fresh, found]
+
+theorem reorder (a b : Section σ ε α)
+    (unique : ∀ n, a n = none ∨ b n = none) :
+    linked a b = linked b a := by
+  funext n
+  rcases unique n with h | h
+  · cases hb : b n <;> simp [linked, h, hb]
+  · cases ha : a n <;> simp [linked, h, ha]
+
+def invoke (f : Option (Handler σ ε α)) (s : σ) : Option (Except ε α × σ) :=
+  f.map fun run => run s
+
+theorem failed_state (a b : Section σ ε α) (name : String) (f : Handler σ ε α)
+    (s t : σ) (e : ε) (fresh : a name = none) (found : b name = some f)
+    (failure : f s = (.error e, t)) :
+    invoke (linked a b name) s = some (.error e, t) := by
+  rw [right a b name f fresh found]
+  simp [invoke, failure]
+
+#print axioms isolated
+#print axioms left
+#print axioms right
+#print axioms reorder
+#print axioms failed_state
+end ClosedSections

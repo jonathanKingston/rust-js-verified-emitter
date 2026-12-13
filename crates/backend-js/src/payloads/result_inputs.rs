@@ -67,8 +67,11 @@ fn guard_arm(
 }
 
 pub fn lower(roots: &[Entry]) -> Result<GeneratedModule> {
+    section(ModuleBuilder::new(), roots)?.finish()
+}
+
+pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section> {
     let profile = roots.first().ok_or(REFUSE)?.core().profile();
-    let mut m = ModuleBuilder::new();
     let mut decls = vec![];
     let mut exports = vec![];
     let ok = m.admit_schema_field("ok");
@@ -125,5 +128,9 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule> {
         decls.push(Stmt::function(&entry, parameters, body));
         exports.push((unit.exports()[0].name.clone(), entry));
     }
-    Ok(m.finish(vec![Stmt::function_group(decls)], exports)?)
+    Ok(Section {
+        builder: m,
+        body: vec![Stmt::function_group(decls)],
+        exports,
+    })
 }

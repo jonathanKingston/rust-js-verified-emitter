@@ -101,8 +101,14 @@ fn construct(
 }
 
 pub fn lower(checked: &Checked<'_>) -> Result<GeneratedModule, LoweringError> {
+    section(ModuleBuilder::new(), checked)?.finish()
+}
+
+pub(crate) fn section(
+    mut m: ModuleBuilder,
+    checked: &Checked<'_>,
+) -> Result<Section, LoweringError> {
     let unit = checked.unit();
-    let mut m = ModuleBuilder::new();
     let mut decls = vec![];
     let mut exports = vec![];
     for export in unit.exports() {
@@ -149,5 +155,9 @@ pub fn lower(checked: &Checked<'_>) -> Result<GeneratedModule, LoweringError> {
         decls.push(wrapper);
         exports.push((export.name.clone(), entry));
     }
-    Ok(m.finish(decls, exports)?)
+    Ok(Section {
+        builder: m,
+        body: decls,
+        exports,
+    })
 }

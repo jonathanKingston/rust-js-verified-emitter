@@ -102,6 +102,7 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveWordVectors.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveRecordVectors.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/NestedVectorRead.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ClosedSections.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveResultInputs.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcPublicRoots.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcOptionalEffects.lean

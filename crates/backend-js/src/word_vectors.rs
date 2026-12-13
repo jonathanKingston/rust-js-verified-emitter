@@ -127,12 +127,15 @@ fn observation(
 }
 
 pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
+    section(ModuleBuilder::new(), roots)?.finish()
+}
+
+pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, LoweringError> {
     let profile = roots
         .first()
         .ok_or(LoweringError::UnsupportedSignature)?
         .core()
         .profile();
-    let mut m = ModuleBuilder::new();
     let (lengths, length_guard) = match profile {
         core_ir::PointerWidth::Bits32 => ArrayLength::checked32(&mut m)?,
         core_ir::PointerWidth::Bits64 => ArrayLength::checked(&mut m)?,
@@ -242,5 +245,9 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         decls.push(Stmt::function(&entry, params, body));
         exports.push((unit.exports()[0].name.clone(), entry));
     }
-    Ok(m.finish(vec![Stmt::function_group(decls)], exports)?)
+    Ok(Section {
+        builder: m,
+        body: vec![Stmt::function_group(decls)],
+        exports,
+    })
 }

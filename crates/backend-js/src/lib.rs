@@ -2,6 +2,9 @@
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
 mod arrays;
+mod assembly;
+pub use assembly::ClosedModule;
+use assembly::Section;
 mod byte_bounds;
 mod dispatch;
 mod external;
@@ -1542,6 +1545,27 @@ fn lower_unit_with_targets(
     external: Option<CheckedExternalTargets<'_>>,
     byte_reads: ByteReads,
 ) -> Result<GeneratedModule, LoweringError> {
+    unit_section(
+        None,
+        unit,
+        imports,
+        owned_imports,
+        wire,
+        external,
+        byte_reads,
+    )?
+    .finish()
+}
+
+fn unit_section(
+    builder: Option<ModuleBuilder>,
+    unit: &core_ir::CompilationUnit,
+    imports: host_imports::PrimitiveImports<'_>,
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
+    external: Option<CheckedExternalTargets<'_>>,
+    byte_reads: ByteReads,
+) -> Result<Section, LoweringError> {
     let external = external::authorize(unit, external)?;
     let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
     let accepts_options = unit.boundary() == core_ir::Boundary::CheckedRustOptions;
@@ -1587,11 +1611,13 @@ fn lower_unit_with_targets(
         .functions()
         .iter()
         .any(|f| structured::header(f).is_some());
-    let mut m = if structured {
-        ModuleBuilder::with_short_names()
-    } else {
-        ModuleBuilder::new()
-    };
+    let mut m = builder.unwrap_or_else(|| {
+        if structured {
+            ModuleBuilder::with_short_names()
+        } else {
+            ModuleBuilder::new()
+        }
+    });
     let mut decls = vec![];
     let host_symbols = host_imports::bind(
         &mut m,
@@ -1995,5 +2021,9 @@ fn lower_unit_with_targets(
     } else {
         decls
     };
-    Ok(m.finish(body, exports)?)
+    Ok(Section {
+        builder: m,
+        body,
+        exports,
+    })
 }
