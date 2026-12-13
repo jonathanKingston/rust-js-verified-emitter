@@ -33,6 +33,10 @@ impl RecordContext<'_> {
             c::Type::Option(c::OptionPayload::OptionalString) => {
                 Err("nested Option is not a Result payload".to_owned())
             }
+            // Adding a scalar Option carrier gives no new Result authority.
+            c::Type::F64 | c::Type::Option(c::OptionPayload::F64) => {
+                Err("Result payload is outside the checked value types".to_owned())
+            }
             c::Type::Option(payload) if payload != c::OptionPayload::Str => {
                 Ok(c::ResultPayload::Optional(payload))
             }

@@ -56,6 +56,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                             core_ir::OptionPayload::String
                                 | core_ir::OptionPayload::Bool
                                 | core_ir::OptionPayload::I32
+                                | core_ir::OptionPayload::F64
                                 | core_ir::OptionPayload::UInt(UInt::U32)
                         )
                     )

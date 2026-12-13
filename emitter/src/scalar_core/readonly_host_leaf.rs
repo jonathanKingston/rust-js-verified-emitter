@@ -235,6 +235,37 @@ pub(crate) fn copy_bool(source: &l::Source) -> Result<Value> {
     primitive_copy(source, json!({"Untagged":{"Scalar":"Bool"}}), "bool")
 }
 
+/// The typed LLBC operand drops trait witnesses. Check the original
+/// payload projection and all later f64 copies before lowering options.
+pub(super) fn check_option_float_copies(source: &l::Source, body: &Value) -> Result<()> {
+    let mut pending = vec![body];
+    let mut expected = None;
+    let ty = json!({"Untagged":{"Scalar":{"Float":"F64"}}});
+    while let Some(node) = pending.pop() {
+        match node {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(fields) => {
+                if let Some(copy) = fields.get("Copy")
+                    && copy[0]["ty"]["Untagged"]["Scalar"]["Float"] == "F64"
+                {
+                    if expected.is_none() {
+                        expected = Some(primitive_copy(source, ty.clone(), "f64")?);
+                    }
+                    if copy[0]["ty"] != ty
+                        || copy.as_array().is_none_or(|pair| pair.len() != 2)
+                        || expected.as_ref() != Some(&copy[1])
+                    {
+                        return Err("invalid f64 Copy witness".into());
+                    }
+                }
+                pending.extend(fields.values());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn primitive_copy(source: &l::Source, ty: Value, name: &str) -> Result<Value> {
     let wrong = || format!("readonly leaf requires exact primitive {name} Copy provenance");
     let mut traits = source

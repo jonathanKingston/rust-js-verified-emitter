@@ -90,6 +90,7 @@ pub fn scalar_option_signature(source: &llbc::Source, decl: &llbc::Declaration) 
         };
         match payload.get() {
             Type::Scalar(Scalar::Bool) => true,
+            Type::Scalar(Scalar::Float(w)) => w == "F64",
             Type::Scalar(Scalar::Integer(IntegerType::Signed(w))) => w == "I32",
             other => other.unsigned("U32"),
         }

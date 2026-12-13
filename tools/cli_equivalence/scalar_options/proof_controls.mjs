@@ -9,6 +9,8 @@ assert.equal(process.argv.length,3);
 const out=resolve(process.argv[2]);
 const model=read(join(root,'proof/ScalarOptionReads.lean'));
 for(const [name,from,to,theorem,reason,goal] of [
+  ['Sentinel','| some bits => bits','| some bits => let _ := bits; fallback',
+    'all_bit_patterns','Tactic `rfl` failed','floatOr fallback (some bits)'],
   ['Stale','let (last, vs) := run read rest next','let (last, vs) := let _ := next; run read rest s',
     'two_matches','Tactic `rfl` failed','(5, Except.ok [4, 5])'],
   ['Unchecked','if valid v then .ok v else .error bad','if valid v then .ok v else let _ := bad; .ok v',

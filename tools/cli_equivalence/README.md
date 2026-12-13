@@ -327,14 +327,23 @@ metadata, heap behavior and target generation remain separate obligations.
 ## Scalar Option arguments and results
 
 For an unhosted program with `owned_collections` and a public
-`Option<u32>`, `Option<i32>` or `Option<bool>`, the package uses the
+`Option<u32>`, `Option<i32>`, `Option<bool>` or `Option<f64>`, the package uses the
 checked Option boundary. Each public wrapper is `null` or an object with
 an own `value` property. On typed inputs the boundary preserves the reference
-validation reads (three for a u32, four for an i32, one for a bool).
+validation reads (three for a u32, four for an i32, one for a bool or f64).
 An ignored payload adds no reads. Each binding observes the live object
 again, after the preceding argument checks and operations. A second match
 or two aliases can therefore see a new value. Each successful owned Some
 result uses a fresh wrapper.
+
+The [floating-point comparison](scalar_options/float.mjs) treats both zeros,
+subnormal numbers, infinities and NaNs as present numeric values. Absence
+uses null. Core retains the original binary64 bits. JavaScript tests check
+the sign of zero and NaN classification without requiring bitwise NaN
+payload preservation. The checked Option path validates the primitive
+Copy implementation and trait arguments on both the float payload
+projection and later float copies. A getter returning text after
+successful validation is rejected even if the reference returns that text.
 
 Functions with live Option arguments can use scalar operations and return
 a freshly constructed scalar Option. Each returning block must define its

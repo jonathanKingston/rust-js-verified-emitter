@@ -116,4 +116,26 @@ theorem constructor_trap (f : V → Except E W) (slot : Nat) (s next : S) (v : V
 #print axioms getter_exception
 #print axioms late_invalid
 #print axioms two_matches
+-- The typed model observes raw Core bits. There is no numeric
+-- sentinel for None. JavaScript NaN payload equality is not assumed.
+def floatOr (fallback : UInt64) (x : Option UInt64) : UInt64 :=
+  match x with
+  | none => fallback
+  | some bits => bits
+
+theorem all_bit_patterns (fallback bits : UInt64) :
+    floatOr fallback (some bits) = bits := by rfl
+
+theorem float_absent (fallback : UInt64) :
+    floatOr fallback none = fallback := by rfl
+
+theorem float_sign_read :
+    let changing : Read Bool Unit UInt64 :=
+      fun b => (true, .ok (if b then 0x8000000000000000 else 0))
+    run changing [.validate,.tag,.bindValue] false =
+        (true, .ok [0x8000000000000000]) := by rfl
+
+#print axioms all_bit_patterns
+#print axioms float_absent
+#print axioms float_sign_read
 end ScalarOptionReads

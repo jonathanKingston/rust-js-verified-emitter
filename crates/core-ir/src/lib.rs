@@ -67,6 +67,7 @@ pub enum OptionPayload {
     OptionalString,
     Unit,
     I32,
+    F64,
     Bool,
     UInt(UInt),
     Str,
@@ -79,6 +80,7 @@ impl OptionPayload {
         match self {
             Self::OptionalString => Type::Option(Self::String),
             Self::I32 => Type::I32,
+            Self::F64 => Type::F64,
             Self::Unit => Type::Unit,
             Self::Bool => Type::Bool,
             Self::UInt(width) => Type::UInt(width),
@@ -93,6 +95,7 @@ impl OptionPayload {
         Some(match ty {
             Type::Option(Self::String) => Self::OptionalString,
             Type::I32 => Self::I32,
+            Type::F64 => Self::F64,
             Type::Unit => Self::Unit,
             Type::Bool => Self::Bool,
             Type::UInt(width) => Self::UInt(width),
@@ -988,7 +991,10 @@ fn operation_type(
             if !matches!(
                 lookup(local, id)?,
                 Type::Option(
-                    OptionPayload::UInt(UInt::U32) | OptionPayload::I32 | OptionPayload::Bool
+                    OptionPayload::UInt(UInt::U32)
+                        | OptionPayload::I32
+                        | OptionPayload::Bool
+                        | OptionPayload::F64
                 )
             ) {
                 return Err(ValidationError::OptionPayload(id));

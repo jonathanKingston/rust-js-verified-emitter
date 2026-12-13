@@ -435,6 +435,7 @@ fn compile(
                         core_ir::OptionPayload::UInt(UInt::U32)
                             | core_ir::OptionPayload::Bool
                             | core_ir::OptionPayload::I32
+                            | core_ir::OptionPayload::F64
                     )
                 ))
     };

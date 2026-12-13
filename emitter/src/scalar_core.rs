@@ -431,6 +431,12 @@ pub(crate) fn lower_with_arrays(
     else {
         return Err("scalar Core requires structured body".into());
     };
+    if records.checked_options {
+        readonly_host_leaf::check_option_float_copies(
+            records.pattern_source.ok_or("missing Option source")?,
+            &decl.body,
+        )?;
+    }
     let arrays = if let Some(source) = array_source {
         if storage_plan.is_some() || records.shared_profile.is_none() {
             return Err("local array requires private scalar storage".into());
@@ -2480,6 +2486,7 @@ impl Lower<'_> {
                                 option_type,
                                 c::Type::Option(
                                     c::OptionPayload::I32
+                                        | c::OptionPayload::F64
                                         | c::OptionPayload::UInt(c::UInt::U32)
                                         | c::OptionPayload::Bool
                                 )

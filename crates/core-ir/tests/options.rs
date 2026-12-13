@@ -478,6 +478,43 @@ fn nested_option_requires_exactly_one_inner_owned_text_option() {
 }
 
 #[test]
+fn optional_float_preserves_its_core_bits_and_never_uses_a_numeric_sentinel() {
+    let unit = unit(vec![unwrap_or(Type::F64)]).unwrap();
+    let fallback = Value::F64(0.5f64.to_bits());
+    for bits in [
+        0,
+        1,
+        (-0.0f64).to_bits(),
+        f64::MAX.to_bits(),
+        f64::NEG_INFINITY.to_bits(),
+        f64::INFINITY.to_bits(),
+        0x7ff8_0000_0000_002a,
+    ] {
+        let value = Value::F64(bits);
+        assert_eq!(
+            unit.execute(FunctionId(0), &[some(value.clone()), fallback.clone()], 12),
+            Ok(value)
+        );
+    }
+    assert_eq!(
+        unit.execute(
+            FunctionId(0),
+            &[none(OptionPayload::F64), fallback.clone()],
+            12
+        ),
+        Ok(fallback.clone())
+    );
+    let malformed = Value::Option {
+        payload: OptionPayload::F64,
+        value: Some(Arc::new(Value::Bool(false))),
+    };
+    assert_eq!(
+        unit.execute(FunctionId(0), &[malformed, fallback], 12),
+        Err(ExecutionError::ArgumentShape { index: 0 })
+    );
+}
+
+#[test]
 fn discriminant_only_requires_a_scalar_option() {
     let test = |ty| Function {
         parameters: vec![ty],
@@ -491,7 +528,12 @@ fn discriminant_only_requires_a_scalar_option() {
             terminator: Terminator::Return(ValueId(1)),
         }],
     };
-    for value in [Value::Bool(false), Value::I32(i32::MIN), u32v(0)] {
+    for value in [
+        Value::Bool(false),
+        Value::I32(i32::MIN),
+        u32v(0),
+        Value::F64(f64::NAN.to_bits()),
+    ] {
         let payload = OptionPayload::of(value.ty()).unwrap();
         let unit = unit(vec![test(Type::Option(payload))]).unwrap();
         assert_eq!(

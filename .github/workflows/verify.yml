@@ -145,6 +145,7 @@ jobs:
             target/retirement-*/cli/build/package/package.json
             target/retirement-*/cli/equivalence/report.json
             target/retirement-*/cli/scalar-options/report.json
+            target/retirement-*/cli/scalar-options/float/float-report.json
             target/retirement-*/cli/owned-outputs/report.json
             target/retirement-*/cli/package-proof/report.json
             target/retirement-*/cli/plain-values/report.json

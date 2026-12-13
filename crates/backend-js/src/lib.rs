@@ -1368,6 +1368,7 @@ fn option_payload(payload: OptionPayload, records: usize, enums: usize) -> bool 
         OptionPayload::Enum(id) => id.0 < enums,
         OptionPayload::Unit
         | OptionPayload::I32
+        | OptionPayload::F64
         | OptionPayload::Bool
         | OptionPayload::UInt(_)
         | OptionPayload::Str
@@ -1659,7 +1660,7 @@ fn lower_unit_with_targets(
                 | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
-            || matches!(ty, Type::Option(payload) if !matches!(payload,OptionPayload::Str|OptionPayload::I32|OptionPayload::OptionalString)
+            || matches!(ty, Type::Option(payload) if !matches!(payload,OptionPayload::Str|OptionPayload::I32|OptionPayload::F64|OptionPayload::OptionalString)
                 && option_payload(payload, unit.records().len(), unit.enums().len()))
     };
     if unit
@@ -1865,7 +1866,9 @@ fn lower_unit_with_targets(
         ) || (!accepts_options
             && matches!(
                 ir.result,
-                Type::Option(OptionPayload::I32 | OptionPayload::OptionalString)
+                Type::Option(
+                    OptionPayload::I32 | OptionPayload::F64 | OptionPayload::OptionalString
+                )
             ))
         {
             return Err(LoweringError::UnsupportedSignature);
