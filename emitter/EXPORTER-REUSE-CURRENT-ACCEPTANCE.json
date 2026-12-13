@@ -257,10 +257,10 @@
   "freshAcceptanceReceiptSha256": "0bb9c0d88492103d55d774263097ac556280b9746791671518b589e6b16ed28f",
   "verifiedArchive": {
     "verified": true,
-    "archive": "/Users/jonathankingston/proof-evidence/compiled-reuse-b158-acceptance-01/acceptance.tar.gz",
+    "archive": "$HOME/proof-evidence/compiled-reuse-b158-acceptance-01/acceptance.tar.gz",
     "bytes": 24309606,
     "sha256": "33f1374c999fb6e30cd09b17eb3bb7b715521c4037863ac7b50b700c98709f5c",
-    "manifest": "/Users/jonathankingston/proof-evidence/compiled-reuse-b158-acceptance-01/manifest.json",
+    "manifest": "$HOME/proof-evidence/compiled-reuse-b158-acceptance-01/manifest.json",
     "manifestSha256": "1c1845c1fba527d3b856ba76bd50add0d87774494ece8b772a9d65adbc767d97",
     "verifiedRegularFiles": 1638,
     "symlinks": 2,

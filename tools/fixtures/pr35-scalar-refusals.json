@@ -200,7 +200,7 @@
       "version": "0.1.336 (e24d723784bbaf54f33165d3b50ef1fe056de168)"
     },
     "rustc": {
-      "path": "/Users/jonathankingston/.rustup/toolchains/nightly-2026-11-25-aarch64-apple-darwin/bin/rustc",
+      "path": "$HOME/.rustup/toolchains/nightly-2026-11-25-aarch64-apple-darwin/bin/rustc",
       "sha256": "a6c2f8943d43e40b4951255b83b59cae0926a9b1bc29ded351549385b11601ec",
       "version": "rustc 1.102.0-nightly (739adecd4 2026-11-24)"
     }
