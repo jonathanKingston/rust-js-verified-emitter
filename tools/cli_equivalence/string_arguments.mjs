@@ -107,7 +107,9 @@ for(const width of ['host','wasm32']) {
       ['empty','lifetime',loan,d=>{d.generics.regions[0].late_bound=false;}],
       ['empty','alias',loan,(d,s)=>{s[2].Assign[1].Ref.kind='Mut';}],
       ['empty','meta',loan,(d,s)=>{s[2].Assign[1].Ref.ptr_metadata.Read.kind.Projection[0].kind.Local=2;}],
-      ['empty','callee',loan,(d,s)=>{s[3].Call.call.func.Regular.kind.Fun=d.def_id;}],
+      // The forged self-call is local. The private predicate resolver
+      // must reject it before resolving any standard string operation.
+      ['empty','callee','expected a closed private text predicate',(d,s)=>{s[3].Call.call.func.Regular.kind.Fun=d.def_id;}],
       ['empty','scope',loan,(d,s)=>{s[3].Call.call.func.Regular.generics.regions[0].Body=7;}],
       ['copy','witness',loan,(d,s)=>{s[2].Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id=9999;}],
       ['copy','ref',loan,(d,s)=>{s[2].Assign[1].Use[0].Copy[0].kind.Local=0;}],
