@@ -135,13 +135,13 @@ theorem transfer_failed_first (read : Nat → S → S × Except E A)
     (s t u : S) (e : E) (got : read src s = (t, .ok v))
     (failed : write dst v t = (u, .error e)) :
     transfer read write dst src reset s = (u, .error e) := by
-  simp [transfer, copyField, modify, got, failed]
+  simp [transfer, copyField, modify, *]
 
 theorem transfer_second (read : Nat → S → S × Except E A)
     (write : Nat → A → S → S × Except E Unit) (dst src : Nat) (reset v : A)
     (s t u : S) (got : read src s = (t, .ok v)) (stored : write dst v t = (u, .ok ())) :
     transfer read write dst src reset s = write src reset u := by
-  simp [transfer, copyField, modify, got, stored]
+  simp [transfer, copyField, modify, *]
 
 theorem transfer_alias_trace :
     transfer (E := Unit) (fun _ (s : List Nat) => (s, .ok 23))
