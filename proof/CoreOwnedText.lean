@@ -58,6 +58,41 @@ theorem reborrow_empty (s : String) :
 #print axioms initialized_result
 #print axioms reborrow_empty
 
+/- A reborrow in the direct-return fragment reads both fields from one
+   immutable view. Trim and replacement are parameters. Their JS and Rust
+   implementations, extraction and lifetime validation are outside this model. -/
+structure Slice where
+  data : String
+  bytes : Nat
+
+def borrow (x : String) : Slice := ⟨x, x.utf8ByteSize⟩
+
+def materialize (s : Slice) : Option Owned :=
+  if s.bytes = s.data.utf8ByteSize then some (fromStr s.data) else none
+
+theorem returned_view (x : String) :
+    materialize (borrow x) = some (fromStr x) := by simp [materialize, borrow]
+
+theorem wrong_length (s : Slice) (h : s.bytes ≠ s.data.utf8ByteSize) :
+    materialize s = none := by simp [materialize, h]
+
+theorem returned_trim (trim : String → String) (x : String) :
+    materialize (borrow (trim (borrow x).data)) = some (fromStr (trim x)) :=
+  returned_view (trim x)
+
+/- The replacement is evaluated first, but is the final argument. -/
+def invokeReplace (op : String → String → String → String)
+    (receiver replacement pattern : Slice) : Owned :=
+  fromStr (op receiver.data pattern.data replacement.data)
+
+theorem argument_order (op : String → String → String → String) (x p r : String) :
+    asStr (invokeReplace op (borrow x) (borrow r) (borrow p)) = op x p r := by rfl
+
+#print axioms returned_view
+#print axioms wrong_length
+#print axioms returned_trim
+#print axioms argument_order
+
 end CoreOwnedText
 #print axioms CoreOwnedText.borrow_constructed
 #print axioms CoreOwnedText.own_borrowed

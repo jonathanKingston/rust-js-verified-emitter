@@ -79,6 +79,14 @@ for width in host wasm32; do
         | tee "$work/text-arguments/$width-core.log"
     grep -Fx "test $text_case ... ok" "$work/text-arguments/$width-core.log"
 done
+node tools/cli_equivalence/returned_views.mjs "$bundle" "$work" "$work/build" "$work/returned-views"
+text_case=compilation::string_arguments::tests::immutable_return_and_literal_order
+for width in host wasm32; do
+    LLBC_RETURNED_VIEWS="$work/returned-views/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/returned-views/$width-core.log"
+    grep -Fx "test $text_case ... ok" "$work/returned-views/$width-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

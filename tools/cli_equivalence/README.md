@@ -641,3 +641,22 @@ repeat builds and malformed inputs with neither file written. The
 order, exception prefixes and agreement on stable inputs. The stale-state
 mutation must be rejected at the ignored-error claim. These checks leave
 the connection to source decoding and the generated JavaScript open.
+
+### Returning text content
+
+With `owned_collections`, the unhosted and reviewed CLI packages accept
+unary shared text roots that return the input view, return its trim, or
+return an owned literal replacement. The [LLBC check](../../emitter/src/compilation/string_arguments/returns.rs)
+requires the same late binder on borrowed inputs and outputs, the exact
+receiver and metadata projections, and the original releases. Move-only
+replacement checks both promoted strings, their UTF-8 byte lengths, the
+Pattern implementation and the instantiated call. It cannot authorize
+a copied loan in the general pattern planner.
+
+The public JavaScript result is immutable string content. No reference,
+raw borrowed return, arbitrary string chain or general lifetime proof is
+exposed. The [Lean model](../../proof/CoreOwnedText.lean) checks the
+content, length and operand order given the text operations. The
+[replay](returned_views.mjs) separately compares the actual two-width
+extractions, native results, JavaScript and strict TypeScript surfaces,
+and checks changed LLBC and a swapped-operand proof mutation.
