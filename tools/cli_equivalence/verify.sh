@@ -37,6 +37,7 @@ for width in host wasm32; do
         | tee "$work/live-products/$width-core.log"
     grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
 done
+node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
 for width in host wasm32; do

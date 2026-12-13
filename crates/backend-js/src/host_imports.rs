@@ -407,7 +407,8 @@ pub(crate) fn bind(
                 ExternalEffect::RegisterEvent { .. } => {
                     return Err(LoweringError::InvalidHostImport(id));
                 }
-                ExternalEffect::FinishU32 { record, field } => Target::GuardedField(
+                ExternalEffect::FinishU32 { record, field }
+                | ExternalEffect::LoadWord { record, field } => Target::GuardedField(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                     Type::UInt(UInt::U32),
                 ),

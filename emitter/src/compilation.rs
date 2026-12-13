@@ -182,7 +182,22 @@ pub fn compile_hosted_llbc_external(
     compile_hosted(input, manifest, authorized, HostedMode::External)
 }
 
+/// Standalone external roots cannot import capabilities. The unhosted
+/// compiler selects this entry before lowering. No binding file opts in.
+pub fn compile_standalone_external(
+    input: &[u8],
+    manifest: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_hosted(
+        input,
+        manifest,
+        br#"{"imports":{},"host_signatures":{}}"#,
+        HostedMode::Standalone,
+    )
+}
+
 enum HostedMode {
+    Standalone,
     Primitive,
     Wire,
     External,
@@ -206,7 +221,18 @@ fn compile_hosted(
             return Err("checked Option inputs require primitive host authority".into());
         }
         llbc_unit::lower_options(&source, &manifest.roots, profile, &resolved)?
-    } else if matches!(mode, HostedMode::External) {
+    } else if matches!(mode, HostedMode::External | HostedMode::Standalone) {
+        if matches!(mode, HostedMode::Standalone)
+            && (!resolved.is_empty()
+                || source
+                    .translated
+                    .fun_decls
+                    .iter()
+                    .flatten()
+                    .any(|d| d.item_meta.is_extern))
+        {
+            return Err("standalone updates require an unhosted source".into());
+        }
         let exported = manifest.exports.iter().map(|e| e.function).collect();
         llbc_unit::lower_hosted_external(
             &source,
@@ -215,6 +241,7 @@ fn compile_hosted(
             &resolved,
             &exported,
             authorized,
+            matches!(mode, HostedMode::Standalone),
         )?
     } else {
         llbc_unit::lower_hosted(

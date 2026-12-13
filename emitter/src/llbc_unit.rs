@@ -133,13 +133,18 @@ pub(crate) fn lower_hosted_external(
     witnesses: &[ResolvedCapability],
     exported: &BTreeSet<usize>,
     bindings: &[u8],
+    standalone: bool,
 ) -> Result<(Program, Vec<c::HostCapability>, HostTargets)> {
     lower_selected(
         source,
         roots,
         profile,
         witnesses,
-        InputMode::Wire,
+        if standalone {
+            InputMode::Standalone
+        } else {
+            InputMode::Wire
+        },
         Some(ExternalSelection {
             exported,
             bindings: Some(bindings),
@@ -297,6 +302,7 @@ struct ExternalSelection<'a> {
 
 #[derive(PartialEq, Eq)]
 enum InputMode {
+    Standalone,
     Primitive,
     Wire,
     Options,
@@ -364,7 +370,7 @@ fn lower_selected<'source>(
         .iter()
         .map(|witness| (witness.declaration, witness))
         .collect();
-    let wire = mode == InputMode::Wire;
+    let wire = matches!(mode, InputMode::Wire | InputMode::Standalone);
     let mut records = source_records(source, profile, witnesses, wire)?;
     records.checked_options = mode == InputMode::Options;
     records.returned_text_fields = mode == InputMode::ReturnedText;
@@ -466,6 +472,14 @@ fn lower_selected<'source>(
             }
             let signature: l::Signature = serde_json::from_value(declaration.signature.clone())
                 .map_err(|error| error.to_string())?;
+            if mode == InputMode::Standalone
+                && external::word_fields::candidate(source, declaration, &signature)
+            {
+                external::empty_policy(bindings)?;
+                let words = external::word_fields::check(source, declaration)?;
+                external.insert(*id, external::WritableRoot::Words(words));
+                continue;
+            }
             if witnesses.is_empty()
                 && matches!(signature.inputs.as_slice(),
                 [input] if matches!(input.get(),l::Type::Adt(adt) if adt.builtin.is_none()))

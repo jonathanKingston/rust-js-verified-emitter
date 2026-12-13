@@ -307,8 +307,11 @@ fn compile(
             .ok_or("explicit external host authority required")?;
         profiles::external_policy(bindings, &policy, hosted)?;
         let manifest = manifest(&source, bindings, public, route, evidence)?;
-        let (unit, targets) =
-            compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?;
+        let (unit, targets) = if standalone {
+            compilation::compile_standalone_external(input, manifest.as_bytes())?
+        } else {
+            compilation::compile_hosted_llbc_external(input, manifest.as_bytes(), &policy)?
+        };
         // Only an independently checked policy or the fixed empty one can reach this point.
         bindings.imports.clear();
         return unit_output::emit(unit, targets, true).map_err(|e| e.to_string());

@@ -1154,3 +1154,176 @@ fn terminal_scalar_has_one_capture_and_a_checked_fresh_result() {
         assert_eq!(host.0, [17, 42]);
     }
 }
+
+fn word_fixture() -> Fixture {
+    let mut f = fixture();
+    let word = Type::UInt(UInt::U32);
+    f.records[0].fields[0].ty = word;
+    f.hosts = vec![
+        HostCapability {
+            name: "load".into(),
+            parameters: vec![ROOT_TYPE],
+            result: word,
+        },
+        HostCapability {
+            name: "store".into(),
+            parameters: vec![ROOT_TYPE, word],
+            result: Type::Unit,
+        },
+    ];
+    f.abi.capabilities = vec![
+        ExternalCapability {
+            id: READ,
+            effect: ExternalEffect::LoadWord {
+                record: ROOT,
+                field: 0,
+            },
+        },
+        ExternalCapability {
+            id: POSITIVE,
+            effect: ExternalEffect::WriteDataField {
+                record: ROOT,
+                field: 0,
+            },
+        },
+    ];
+    f.functions[0] = Function {
+        parameters: vec![ROOT_TYPE, word],
+        result: word,
+        blocks: vec![Block {
+            parameters: vec![(ValueId(0), ROOT_TYPE), (ValueId(1), word)],
+            instructions: vec![
+                Instruction {
+                    result: ValueId(2),
+                    operation: Operation::HostCall {
+                        capability: POSITIVE,
+                        arguments: vec![ValueId(0), ValueId(1)],
+                    },
+                },
+                host(3, READ, 0),
+            ],
+            terminator: Terminator::Return(ValueId(3)),
+        }],
+    };
+    f
+}
+
+#[test]
+fn word_exit_must_load_after_a_write_on_the_original_receiver() {
+    let invalid = UnitError::External(ExternalAbiError::InvalidRoot(FunctionId(0)));
+    for mode in 0..5 {
+        let mut f = word_fixture();
+        let b = &mut f.functions[0].blocks[0];
+        match mode {
+            0 => {
+                b.instructions.remove(0);
+            }
+            1 => b.terminator = Terminator::Return(ValueId(1)),
+            2 => b.instructions.reverse(),
+            3 => b.instructions[1] = host(3, READ, 1),
+            _ => {
+                f.abi.capabilities[0].effect = ExternalEffect::ReadU32Field {
+                    record: ROOT,
+                    field: 0,
+                    access: RW,
+                }
+            }
+        }
+        assert_eq!(f.validate().unwrap_err(), invalid);
+    }
+    let wrong = UnitError::External(ExternalAbiError::InvalidCapability(READ));
+    let mut f = word_fixture();
+    f.abi.capabilities[0].effect = ExternalEffect::LoadWord {
+        record: ROOT,
+        field: usize::MAX,
+    };
+    assert_eq!(f.validate().unwrap_err(), wrong);
+    let mut f = word_fixture();
+    f.functions.push(f.functions[0].clone());
+    assert_eq!(f.validate().unwrap_err(), wrong);
+    let mut f = word_fixture();
+    f.functions[0].blocks[0]
+        .instructions
+        .insert(0, host(4, READ, 0));
+    assert_eq!(f.validate().unwrap_err(), wrong);
+}
+
+#[test]
+fn setter_precedes_the_checked_fresh_load_even_if_it_fails() {
+    struct Calls(Vec<String>, Result<Value, HostFailure>, bool);
+    impl Host for Calls {
+        fn call(
+            &mut self,
+            capability: &HostCapability,
+            args: &[Value],
+        ) -> Result<Value, HostFailure> {
+            assert_eq!(args[0], handle(ROOT_TYPE, 17));
+            self.0.push(capability.name.clone());
+            if capability.name == "store" {
+                assert_eq!(args[1], word(7));
+                if self.2 {
+                    return Err(HostFailure {
+                        message: "setter".into(),
+                    });
+                }
+                Ok(Value::Unit)
+            } else {
+                self.1.clone()
+            }
+        }
+    }
+    fn word(n: u64) -> Value {
+        Value::UInt {
+            ty: UInt::U32,
+            value: n,
+        }
+    }
+    let unit = word_fixture().validate().unwrap();
+    for (throws, observed, expected) in [
+        (false, Ok(word(13)), Ok(word(13))),
+        (
+            false,
+            Ok(Value::Bool(false)),
+            Err(ExecutionError::HostResultShape(READ)),
+        ),
+        (
+            false,
+            Err(HostFailure {
+                message: "getter".into(),
+            }),
+            Err(ExecutionError::HostFailure {
+                capability: READ,
+                error: HostFailure {
+                    message: "getter".into(),
+                },
+            }),
+        ),
+        (
+            true,
+            Ok(word(13)),
+            Err(ExecutionError::HostFailure {
+                capability: POSITIVE,
+                error: HostFailure {
+                    message: "setter".into(),
+                },
+            }),
+        ),
+    ] {
+        let mut host = Calls(vec![], observed, throws);
+        assert_eq!(
+            unit.execute_with_host(
+                FunctionId(0),
+                &[handle(ROOT_TYPE, 17), word(7)],
+                100,
+                &mut unit.record_storage(),
+                &mut host
+            ),
+            expected
+        );
+        if throws {
+            assert_eq!(host.0, ["store"]);
+        } else {
+            assert_eq!(host.0, ["store", "load"]);
+        }
+    }
+}

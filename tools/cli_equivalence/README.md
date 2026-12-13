@@ -476,6 +476,24 @@ module bytes and the original profile refusals. The CoreOwnedText model tracks
 content and cleanup of the moved slot. It assumes a valid source witness and
 does not establish correct lowering, allocation behavior or JavaScript output.
 
+## Live scalar field updates
+
+The unhosted standalone command accepts straight-line writes to a nominal
+record of u32 fields with at most one additional u32 parameter. It checks
+the receiver, Copy witnesses, local lifetimes, field types, order and
+checked addition. Returning a word requires a fresh field load after a
+write. The guarded load belongs to exactly one instruction in a public
+update. It cannot recast a value from the opaque observation interface.
+
+The reference mutates the caller's object even for a record taken by value.
+This is a JavaScript compatibility decision. The [comparison](word_fields.mjs)
+checks the mutation separately from the [native Rust results](word_fields.rs).
+Changing getters and setters, failure prefixes and a setter followed by
+overflow are observable. An invalid late u32 observation receives a stricter
+refusal. The LiveWordFields Lean model assumes the source schedule and
+checks the order of state and errors. It does not certify the LLBC loader
+or generated JavaScript.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including

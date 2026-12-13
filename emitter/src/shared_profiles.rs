@@ -240,6 +240,12 @@ pub(super) fn record_input(source: &llbc::Source, bindings: &Bindings) -> Option
             }
             return Some(RecordInput::External);
         }
+        if local_record(first.get())
+            && d.body["Structured"]["locals"]["locals"][1]["mutable"] == true
+            && matches!(sig.inputs.as_slice(), [_] | [_, _])
+        {
+            return Some(RecordInput::External);
+        }
         if sig.inputs.len() == 1
             && local_record(first.get())
             && d.body["Structured"]["body"]["statements"]
