@@ -45,6 +45,14 @@ for width in host wasm32; do
         | tee "$work/live-products/$width-core.log"
     grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
 done
+node tools/cli_equivalence/numeric_products.mjs "$bundle" "$work" "$work/build" "$work/numeric-products"
+product_case=compilation::payloads::live::tests::numeric_fields
+for width in host wasm32; do
+    LLBC_NUMERIC_PRODUCTS="$work/numeric-products/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$product_case" -- --exact --ignored \
+        | tee "$work/numeric-products/$width-core.log"
+    grep -Fx "test $product_case ... ok" "$work/numeric-products/$width-core.log"
+done
 node tools/cli_equivalence/result_inputs.mjs "$bundle" "$work" "$work/build" "$work/result-inputs"
 result_case=compilation::payloads::result_inputs::tests::owned_and_live
 for width in host wasm32; do

@@ -24,6 +24,8 @@ pub(super) fn word(n: u64) -> c::Value {
 
 pub(super) enum Answer {
     Number(u64),
+    Signed(i32),
+    Float(u64),
     Record(u64),
     Flag(bool),
     Fail,
@@ -61,6 +63,8 @@ impl c::Host for Script<'_> {
                 Ok(c::Value::WireRecord { record, token })
             }
             Answer::Number(n) => Ok(word(n)),
+            Answer::Signed(n) => Ok(c::Value::I32(n)),
+            Answer::Float(bits) => Ok(c::Value::F64(bits)),
             Answer::Flag(v) => Ok(c::Value::Bool(v)),
             Answer::Fail => Err(c::HostFailure {
                 message: "original".into(),
@@ -178,4 +182,64 @@ fn exact_roles_and_private_entry_witness_are_required() {
     view.emit().unwrap();
     view.plan.roots.remove(&0);
     assert!(view.emit().is_err());
+}
+
+#[test]
+#[ignore = "requires the extracted numeric products"]
+fn numeric_fields() {
+    use Answer::*;
+    let source = std::fs::read(std::env::var_os("LLBC_NUMERIC_PRODUCTS").unwrap()).unwrap();
+    let roots = ["read", "floating", "point", "difference", "double"];
+    let exports = roots
+        .iter()
+        .enumerate()
+        .map(|(i, n)| json!({"name":n,"function":i}))
+        .collect::<Vec<_>>();
+    let manifest = serde_json::to_vec(
+        &json!({"roots":roots,"exports":exports,"boundary":"checked_rust_scalars"}),
+    )
+    .unwrap();
+    let view = compile_live_products(&source, &manifest).unwrap();
+    // Other boundaries remain separate even for the same input.
+    assert!(compile_live(&source, &manifest).is_err());
+    assert!(compile(&source, &manifest).is_err());
+    for x in [-0.0_f64, 0.0, f64::NAN, f64::MAX, f64::INFINITY, -1.75] {
+        for y in [i32::MIN, -7, 0, 42, i32::MAX] {
+            let f = || (1, "first", Float(x.to_bits()));
+            let n = || (1, "second", Signed(y));
+            assert_eq!(run(&view, 0, vec![n()]), Ok(c::Value::I32(y)));
+            assert_eq!(run(&view, 1, vec![f()]), Ok(c::Value::F64(x.to_bits())));
+            for (id, inputs, expected) in [
+                (2, vec![f(), n()], x + f64::from(y)),
+                (3, vec![n(), f()], f64::from(y) - x),
+            ] {
+                let c::Value::F64(bits) = run(&view, id, inputs).unwrap() else {
+                    panic!()
+                };
+                assert!(
+                    bits == expected.to_bits()
+                        || (f64::from_bits(bits).is_nan() && expected.is_nan())
+                );
+            }
+        }
+    }
+    assert_eq!(
+        run(
+            &view,
+            4,
+            vec![(1, "second", Signed(2)), (1, "second", Signed(11))]
+        ),
+        Ok(c::Value::I32(13))
+    );
+    assert!(
+        run(
+            &view,
+            4,
+            vec![(1, "second", Signed(i32::MAX)), (1, "second", Signed(1))]
+        )
+        .is_err()
+    );
+    assert!(run(&view, 0, vec![(1, "second", Number(1))]).is_err());
+    assert!(run(&view, 1, vec![(1, "first", Signed(1))]).is_err());
+    assert!(run(&view, 2, vec![(1, "first", Fail)]).is_err());
 }

@@ -745,6 +745,24 @@ flag positions, reversed inputs and repeated use of one input. It also
 checks invalid values, malformed LLBC and an inverted branch in the model.
 Lifetime checking and the link to the JavaScript output remain separate.
 
+### Signed and floating fields of live products
+
+In the live product route a read-only or by-value record may contain
+i32 and f64 fields. The [LLBC checker](../../emitter/src/compilation/payloads/flow.rs)
+checks each field, Copy witness, move and cast before using the existing
+Core numeric operations. The [Oxc boundary](../../crates/backend-js/src/payloads/live.rs)
+preserves the original four i32 guard reads and the separate use in the
+body. It checks signed bounds and excludes negative zero for i32. A valid
+f64 may be negative zero, infinite or NaN. A late getter that supplies
+negative zero for i32 still fails the body check even when the original
+emitter returns that invalid value.
+
+The [replay](numeric_products.mjs) compares native Rust and the frozen
+emitter, including changing values and a throw at each observable step.
+The [Lean model](../../proof/LlbcLivePayloads.lean) checks fresh reads
+and exception order given the guard predicates. It leaves extraction,
+the predicates, JavaScript and IEEE arithmetic correspondence open.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines

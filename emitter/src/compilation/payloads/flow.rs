@@ -432,7 +432,8 @@ impl Builder<'_, '_> {
             b.env.moved.push(path);
         } else if !matches!(
             v.ty,
-            Ty::Owned(WORD | Type::Bool | Type::Unit) | Ty::Residual(WORD | Type::Bool)
+            Ty::Owned(WORD | Type::Bool | Type::I32 | Type::F64 | Type::Unit)
+                | Ty::Residual(WORD | Type::Bool)
         ) {
             return Err("copy of non-Copy payload".into());
         }
@@ -591,10 +592,38 @@ impl Builder<'_, '_> {
                     ty: Ty::Shared(v.ty.owned()?),
                 })
             }
+            R::UnaryOp(l::UnaryOp::Cast(target), x) if self.ctx.products => {
+                let arg = self.operand(b, x)?;
+                let target = self.ctx.value(target, 0)?;
+                if arg.ty != Ty::Owned(Type::I32) || target != Type::F64 {
+                    return Err("expected an exact signed product widening".into());
+                }
+                Ok(ValueRef {
+                    id: self.push(
+                        b,
+                        Op::Numeric(c::Numeric::Cast {
+                            value: arg.id,
+                            target,
+                        }),
+                    ),
+                    ty: Ty::Owned(target),
+                })
+            }
             R::BinaryOp(op, x, y) => {
                 use l::BinaryOp::*;
                 let left = self.operand(b, x)?;
                 let right = self.operand(b, y)?;
+                if self.ctx.products
+                    && matches!(left.ty, Ty::Owned(Type::I32 | Type::F64))
+                    && right.ty == left.ty
+                {
+                    let kind = scalar_core::numeric::binary(op, x, y)
+                        .ok_or("unsupported numeric product operation")?;
+                    return Ok(ValueRef {
+                        id: self.push(b, Op::Numeric(kind.operation(left.id, right.id))),
+                        ty: left.ty,
+                    });
+                }
                 if left.ty != Ty::Owned(WORD) || right.ty != left.ty {
                     return Err("payload requires u32 operands".into());
                 }

@@ -7,7 +7,7 @@ pub(crate) mod fresh_host_records;
 pub(crate) mod host_calls;
 pub(crate) mod literal_panic;
 mod moved_vectors;
-mod numeric;
+pub(crate) mod numeric;
 pub(crate) mod optional_drops;
 pub(crate) mod optional_records;
 pub(crate) mod owned_text;

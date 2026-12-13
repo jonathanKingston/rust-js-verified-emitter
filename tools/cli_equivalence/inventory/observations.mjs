@@ -97,7 +97,7 @@ for(const [id,row] of Object.entries(report.cases)) {
 // Scenarios and runtime already check ordinary calls on the earlier
 // cohorts. Keep each set's own history and failure-prefix counts fixed.
 assert.deepEqual(summary,{
-  features:{additionalCalls:132,histories:66,cuts:497},
+  features:{additionalCalls:144,histories:78,cuts:599},
   audit:{additionalCalls:0,histories:324,cuts:4444},
   isolated:{additionalCalls:0,histories:114,cuts:1138},
   extra:{additionalCalls:0,histories:129,cuts:1021},
