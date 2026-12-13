@@ -24,10 +24,16 @@ test('byte-only mode retains every constructor observation while excluding sourc
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {requireAeneasExporterRejection,requireLeanRejection} from './lean_rejection.mjs';
-const captured=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals-private-decoders.json',import.meta.url)));
+const priorCapture=fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals-private-decoders.json',import.meta.url));
+const captured=JSON.parse(priorCapture);
+const signed=JSON.parse(fs.readFileSync(new URL('./fixtures/signed-fields-enum-replay.json',import.meta.url)));
 test('actual enum admission captures bind their exact fixture and exporter',()=>{
  const hash=p=>createHash('sha256').update(fs.readFileSync(p)).digest('hex');
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),captured.loadedReplay.exporterSha256);
+ assert.equal(signed.previousSha256,'d45cd0ceaac7765a87e6daaac09ba694f240bb69ca7f7a19ec8cb57ea8075a76');
+ assert.equal(createHash('sha256').update(priorCapture).digest('hex'),signed.previousSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),signed.exporterSha256);
+ assert.equal(signed.generatedSourceSha256,captured.loadedReplay.generatedSourceSha256);
+ assert.deepEqual(signed.cases,captured.loadedReplay.cases);
  assert.equal(hash(new URL('./fixtures/aeneas-enum-constructor.rs',import.meta.url)),captured.fixtureSha256);
  const original=JSON.parse(fs.readFileSync(new URL('./fixtures/aeneas-enum-refusals.json',import.meta.url)));
  assert.equal(captured.loadedReplay.generatedSourceSha256,original.generatedSourceSha256);
