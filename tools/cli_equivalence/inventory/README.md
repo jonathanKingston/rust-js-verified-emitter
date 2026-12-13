@@ -166,13 +166,14 @@ brings it to 35 of 40. Reading a vector through a shared record borrow
 brings it to 36 of 40. A match on an optional word vector with an indexed
 present arm brings it to 37 of 40. A direct record projection in a Result
 arm brings it to 38 of 40. A conditional String success or u32 error
-brings it to 39 of 40. The
+brings it to 39 of 40. A fresh returned text vector brings it to 40 of 40. The
 [current exceptions](exceptions.json) retain every other diagnostic. Both sides reject five. A byte cast emits only in the
 shared package. The other cohorts and reference hashes stay unchanged.
 
-| Open reference-positive cases | Smallest remaining examples |
-|---|---|
-| One vector case | Build a fresh text vector. |
+All 40 positive rows in this fixed feature set now emit with the reviewed
+opt-in package. This count does not measure all accepted source shapes,
+host behavior, declarations outside the corpus, or standalone Aeneas.
+It leaves the original refusals and the additional byte cast visible.
 
 [The property replay](observations.mjs) adds proxy traces to the four
 earlier sets and compares each failing prefix with the original caller's

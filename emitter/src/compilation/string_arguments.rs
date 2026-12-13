@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod choice;
+mod fresh_vector;
 mod optional;
 pub(super) mod results;
 mod returns;
@@ -205,6 +206,17 @@ fn lower(
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
+    if leaves.is_some()
+        && b["locals"]["arg_count"] == 1
+        && (slots.len(), steps.len()) == (7, 21)
+        && let Ok(output) =
+            serde_json::from_value::<l::Untagged<l::Type>>(d.signature["output"].clone())
+        && crate::scalar_core::vectors::Intrinsics::type_metadata(source)?
+            .element(output.get())?
+            .is_some()
+    {
+        return fresh_vector::lower(source, d, text);
+    }
     if b["locals"]["arg_count"] == 2
         && (slots.len(), steps.len()) == (5, 9)
         && slots[0]["ty"]["Untagged"]["Adt"]["id"]

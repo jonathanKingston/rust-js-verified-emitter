@@ -1711,6 +1711,7 @@ fn unit_section(
         .iter()
         .map(|_| m.symbol("recordObject"))
         .collect::<Result<Vec<_>, _>>()?;
+    let fresh = text::fresh_text_exports(unit);
     let mut vector_types = vec![];
     for ty in unit
         .records()
@@ -1719,6 +1720,7 @@ fn unit_section(
         .chain(
             unit.exports()
                 .iter()
+                .filter(|e| !fresh.contains(&e.function.0))
                 .map(|export| unit.functions()[export.function.0].ir().result),
         )
     {
@@ -1860,6 +1862,10 @@ fn unit_section(
             .map(|_| m.symbol("kernel"))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, function) in unit.functions().iter().enumerate() {
+            if fresh.contains(&index) {
+                decls.push(text::singleton(&mut m, &entries[index])?);
+                continue;
+            }
             scalar_into(
                 &mut m,
                 function,
@@ -1874,8 +1880,14 @@ fn unit_section(
         entries
     } else {
         let mut entries = vec![];
-        for function in unit.functions() {
-            entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+        for (index, function) in unit.functions().iter().enumerate() {
+            if fresh.contains(&index) {
+                let kernel = m.symbol("kernel")?;
+                decls.push(text::singleton(&mut m, &kernel)?);
+                entries.push(kernel);
+            } else {
+                entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+            }
         }
         entries
     };
@@ -2014,13 +2026,17 @@ fn unit_section(
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = return_expression(
-            ir.result,
-            result,
-            &conversions,
-            &vector_codecs,
-            &option_codecs,
-        );
+        let result = if fresh.contains(&export.function.0) {
+            result
+        } else {
+            return_expression(
+                ir.result,
+                result,
+                &conversions,
+                &vector_codecs,
+                &option_codecs,
+            )
+        };
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

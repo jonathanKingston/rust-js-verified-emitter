@@ -1180,3 +1180,23 @@ The scoped Lean model checks guard failure, selected conversion and
 error packing. Its mutation charges an extra copy to the error path.
 It assumes the input and conversion steps and does not certify the
 JavaScript printer or the translation from LLBC.
+
+### Fresh returned string vectors
+
+[The fixture](fresh_vector.rs) accepts a borrowed string, constructs an empty
+vector, reserves a two-phase mutable loan, converts the string, pushes once
+and moves the receiver to its caller. The LLBC matcher checks the standard
+declarations, allocator, types, Copy witness, loans, moves and nested
+cleanup. Other constructors and arbitrary push sequences stay outside
+this rule.
+
+Core uses its ordinary value operations for an empty vector, owned text
+and append. The Oxc lowering recognizes just that straight-line data flow
+on an unhosted checked text export with no internal caller. It guards the
+argument before looking up the receiver's ordinary push method and returns
+that same array. A second output conversion would lose observable identity.
+[The comparison](fresh_vector.mjs) covers native values, mixed selections,
+two target widths, strict types, invalid inputs, fresh returns, replaced
+methods, reentry and writes before exceptions. [The step model](../../proof/FreshTextVector.lean)
+covers the checked guard, lookup, ignored method result and retained state.
+It assumes the host steps and does not prove the LLBC matcher or printer.

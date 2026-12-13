@@ -158,3 +158,147 @@ pub(crate) fn replace_helper(
     ));
     Ok(function)
 }
+
+// Only a closed public producer can give its native receiver to JS. No
+// private caller may ever see a value changed by a user-supplied push.
+pub(super) fn fresh_text_exports(
+    unit: &core_ir::CompilationUnit,
+) -> std::collections::BTreeSet<usize> {
+    use core_ir::{Boundary, Operation, Terminator, Type, VectorElement};
+    let mut fresh = std::collections::BTreeSet::new();
+    if unit.boundary() != Boundary::CheckedRustStrings || !unit.host_capabilities().is_empty() {
+        return fresh;
+    }
+    for export in unit.exports() {
+        let id = export.function.0;
+        let ir = unit.functions()[id].ir();
+        let [block] = ir.blocks.as_slice() else {
+            continue;
+        };
+        let [(arg, Type::Str)] = block.parameters.as_slice() else {
+            continue;
+        };
+        let [empty, copy, push] = block.instructions.as_slice() else {
+            continue;
+        };
+        if ir.parameters == [Type::Str]
+            && ir.result == Type::Vector(VectorElement::String)
+            && matches!(
+                empty.operation,
+                Operation::VectorEmpty(VectorElement::String)
+            )
+            && matches!(copy.operation,Operation::StringFromStr(x) if x==*arg)
+            && matches!(push.operation,Operation::VectorAppend{vector,value} if vector==empty.result && value==copy.result)
+            && matches!(block.terminator,Terminator::Return(x) if x==push.result)
+        {
+            fresh.insert(id);
+        }
+    }
+    if !fresh.is_empty() {
+        for f in unit.functions() {
+            for b in &f.ir().blocks {
+                for step in &b.instructions {
+                    if let Operation::Call { function, .. } = step.operation {
+                        fresh.remove(&function.0);
+                    }
+                }
+            }
+        }
+    }
+    fresh
+}
+
+/// The normal string guard has already run. Conversion from a validated
+/// borrowed string is identity here. Preserve method lookup, receiver,
+/// ignored return value, throws and any mutations the call made.
+pub(super) fn singleton(module: &mut ModuleBuilder, entry: &Symbol) -> Result<Stmt, BuildError> {
+    let input = module.symbol("text")?;
+    let array = module.symbol("array")?;
+    Ok(Stmt::function(
+        entry,
+        vec![input.clone()],
+        vec![
+            Stmt::constant(&array, Expr::record(vec![])),
+            Stmt::expression(Expr::array_push_one(&array, Expr::local(&input))),
+            Stmt::return_(Expr::local(&array)),
+        ],
+    ))
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use super::fresh_text_exports;
+    use core_ir::{
+        Block, Boundary, CompilationUnit, Export, Function, FunctionId, Instruction, Operation,
+        PointerWidth, Terminator, Type, ValueId, VectorElement,
+    };
+
+    fn producer() -> Function {
+        let v = ValueId;
+        Function {
+            parameters: vec![Type::Str],
+            result: Type::Vector(VectorElement::String),
+            blocks: vec![Block {
+                parameters: vec![(v(5), Type::Str)],
+                instructions: vec![
+                    Instruction {
+                        result: v(9),
+                        operation: Operation::VectorEmpty(VectorElement::String),
+                    },
+                    Instruction {
+                        result: v(12),
+                        operation: Operation::StringFromStr(v(5)),
+                    },
+                    Instruction {
+                        result: v(13),
+                        operation: Operation::VectorAppend {
+                            vector: v(9),
+                            value: v(12),
+                        },
+                    },
+                ],
+                terminator: Terminator::Return(v(13)),
+            }],
+        }
+    }
+
+    #[test]
+    fn requires_the_only_append_and_no_internal_caller() {
+        let export = Export {
+            name: "singleton".into(),
+            function: FunctionId(0),
+        };
+        let classify = |functions| {
+            let unit = CompilationUnit::validate(
+                functions,
+                vec![export.clone()],
+                Boundary::CheckedRustStrings,
+                PointerWidth::Bits64,
+            )
+            .unwrap();
+            fresh_text_exports(&unit)
+        };
+        assert_eq!(
+            classify(vec![producer()]).into_iter().collect::<Vec<_>>(),
+            [0]
+        );
+        let mut empty = producer();
+        empty.blocks[0].terminator = Terminator::Return(ValueId(9));
+        assert!(classify(vec![empty]).is_empty());
+        let mut extra = producer();
+        extra.blocks[0].instructions.push(Instruction {
+            result: ValueId(14),
+            operation: Operation::StringFromStr(ValueId(5)),
+        });
+        assert!(classify(vec![extra]).is_empty());
+        let mut caller = producer();
+        caller.blocks[0].instructions = vec![Instruction {
+            result: ValueId(13),
+            operation: Operation::Call {
+                function: FunctionId(0),
+                arguments: vec![ValueId(5)],
+            },
+        }];
+        assert!(classify(vec![producer(), caller]).is_empty());
+    }
+}
