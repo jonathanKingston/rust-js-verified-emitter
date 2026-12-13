@@ -1,5 +1,6 @@
-//! A closed fresh text vector, possibly with one push. No other
-//! operation can observe the reserved receiver before that push.
+//! A direct empty return, a single move, or a sequence of conversions
+//! from shared str formals. The same fresh receiver must flow through
+//! every push to the return, without intermediate reads or aliases.
 use super::*;
 use crate::scalar_core::vectors;
 use core_ir::VectorElement;
@@ -9,6 +10,49 @@ const LOAN: &str = "expected the original two-phase vector loan";
 const CALL: &str = "expected standard Vec and text operations";
 const CLEAN: &str = "expected exact text vector drop and unwind";
 
+#[derive(Clone, Copy)]
+pub(super) enum Layout {
+    Empty,
+    Move,
+    Copies { arity: usize, count: usize },
+}
+
+// The pinned extraction emits four temporary locals and twelve statements
+// per conversion/push. Derive sizes from actual arrays before indexing or
+// allocating anything based on input metadata.
+pub(super) fn layout(b: &Value, slots: usize, steps: usize) -> Option<Layout> {
+    let arity = usize::try_from(b["locals"]["arg_count"].as_u64()?).ok()?;
+    match (arity, slots, steps) {
+        (0, 1, 3) => Some(Layout::Empty),
+        (1, 6, 19) => Some(Layout::Move),
+        _ if arity > 0 && arity < slots => {
+            let span = (slots - arity).checked_sub(2)?;
+            let count = span / 4;
+            (count > 0 && span.is_multiple_of(4) && steps == 8 + arity + 12 * count)
+                .then_some(Layout::Copies { arity, count })
+        }
+        _ => None,
+    }
+}
+
+impl Layout {
+    fn binders(self) -> Value {
+        let mut result = nominals::binders(false);
+        if let Self::Copies { arity, .. } = self {
+            let mut binder = nominals::binders(true)["regions"][0].clone();
+            result["regions"] = Value::Array(
+                (0..arity)
+                    .map(|i| {
+                        binder["index"] = json!(i);
+                        binder.clone()
+                    })
+                    .collect(),
+            );
+        }
+        result
+    }
+}
+
 pub(super) fn lower(
     source: &l::Source,
     d: &l::Declaration,
@@ -17,20 +61,17 @@ pub(super) fn lower(
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(SHAPE)?;
 
-    let borrowed = match slots.len() {
-        1 | 6 => false,
-        7 => true,
-        _ => return Err(SHAPE.into()),
+    let mut ids = optional::Ids::default();
+    let steps = ids.kinds(&b["body"])?;
+    let shape = layout(b, slots.len(), steps.len()).ok_or(SHAPE)?;
+    let (arity, count, bound) = match shape {
+        Layout::Empty => (0, 0, 0),
+        Layout::Move => (1, 1, 11),
+        Layout::Copies { arity, count } => (arity, count, 14 * count + arity + 6),
     };
-    if b["locals"]["arg_count"] != usize::from(slots.len() != 1)
-        || b["bound_body_regions"]
-            != match slots.len() {
-                1 => 0,
-                6 => 11,
-                _ => 21,
-            }
+    if b["bound_body_regions"] != bound
         || d.body.as_object().is_none_or(|m| m.len() != 1)
-        || serde_json::to_value(&d.generics).ok() != Some(nominals::binders(borrowed))
+        || serde_json::to_value(&d.generics).ok() != Some(shape.binders())
     {
         return Err(SHAPE.into());
     }
@@ -46,21 +87,22 @@ pub(super) fn lower(
         return Err(SHAPE.into());
     }
 
-    let mut ids = optional::Ids::default();
-    let steps = ids.kinds(&b["body"])?;
     let local = |i: usize| slot(i, &slots[i]);
     let live = |i: usize| json!({"StorageLive":i});
     let dead = |i: usize| json!({"StorageDead":i});
-    let slots_match = |types: &[&Value]| {
-        slots.len() == types.len()
-            && slots.iter().enumerate().all(|(i, s)| {
-                s["index"] == i
-                    && &s["ty"] == types[i]
-                    && s["mutable"] == !matches!(i, 1 | 3)
-                    && s["borrowck_constraints"] == json!([])
-                    && s.get("drop_flag_for") == Some(&Value::Null)
-            })
+    let check_slot = |i: usize, ty: &Value, mutable: bool| -> Result<()> {
+        let s = &slots[i];
+        if s["index"] != i
+            || &s["ty"] != ty
+            || s["mutable"] != mutable
+            || s["borrowck_constraints"] != json!([])
+            || s.get("drop_flag_for") != Some(&Value::Null)
+        {
+            return Err(SHAPE.into());
+        }
+        Ok(())
     };
+    check_slot(0, vector, true)?;
     // Check the resolved declaration, instantiation and every argument
     // place. The caller, rather than the intrinsic, owns unwind validation.
     let call = |step: &Value,
@@ -87,8 +129,7 @@ pub(super) fn lower(
         let [start, new, ret] = steps.as_slice() else {
             return Err(SHAPE.into());
         };
-        if !slots_match(&[vector])
-            || d.signature != nominals::signature(&[], vector)
+        if d.signature != nominals::signature(&[], vector)
             || **start != live(0)
             || **ret != "Return"
         {
@@ -104,106 +145,159 @@ pub(super) fn lower(
         {
             return Err(CLEAN.into());
         }
-        return Ok(producer(None));
+        return Ok(producer(vec![], &[]));
     }
 
-    let unit = &slots[3]["ty"];
+    let receiver = arity + 1;
+    check_slot(receiver, vector, true)?;
+    let unit = &slots[receiver + 1]["ty"];
     nominals::unit(source, unit)?;
-    let (push, exit) = match (borrowed, steps.len()) {
-        (true, 21) => (steps[12], steps[17]),
-        (false, 19) => (steps[9], steps[14]),
-        _ => return Err(SHAPE.into()),
-    };
     let new = steps[2];
-    let borrow = steps[6];
-    let region = if borrowed { 6 } else { 1 };
-    let loan = json!({"Untagged":{"Ref":[{"Body":region},vector,"Mut"]}});
-    let meta = json!({"Const":{"Untagged":{"kind":{"Adt":[null,[]]},"ty":unit}}});
-    if *borrow
-        != json!({"Assign":[local(4),{"Ref":{"place":local(2),"kind":"TwoPhaseMut","ptr_metadata":meta}}]})
-    {
-        return Err(LOAN.into());
+    if !vecs.matches_new_call(&call(new, json!([]), receiver, json!([]))?)? {
+        return Err(CALL.into());
     }
     let mut expected = vec![
         live(0),
-        live(2),
+        live(receiver),
         new.clone(),
-        json!({"Borrowck":{"FakeRead":local(2)}}),
-        live(3),
-        live(4),
-        borrow.clone(),
-        live(5),
+        json!({"Borrowck":{"FakeRead":local(receiver)}}),
     ];
-    if !vecs.matches_new_call(&call(new, json!([]), 2, json!([]))?)? {
-        return Err(CALL.into());
-    }
-    let input = if borrowed {
+    let copied = matches!(shape, Layout::Copies { .. });
+    let view = if copied {
         let id = slots[1]["ty"]["Untagged"]["Ref"][1]["Untagged"]["Adt"]["id"]
             .as_u64()
             .ok_or(LOAN)? as usize;
         text.standalone_text(source, id)?;
-        let view = json!({"Untagged":{"Adt":{"id":id,"generics":args(json!([])),"builtin":"Str"}}});
-        let reference = |region: Value| json!({"Untagged":{"Ref":[region,view,"Shared"]}});
-
-        if d.signature != nominals::signature(&[&reference(json!({"Var":{"Free":0}}))], vector)
-            || !slots_match(&[
-                vector,
-                &reference(json!({"Body":4})),
-                vector,
-                unit,
-                &loan,
-                string,
-                &reference(json!({"Body":7})),
-            ])
-        {
+        json!({"Untagged":{"Adt":{"id":id,"generics":args(json!([])),"builtin":"Str"}}})
+    } else {
+        Value::Null
+    };
+    let reference = |region: Value| json!({"Untagged":{"Ref":[region,view,"Shared"]}});
+    if copied {
+        let mut params = Vec::new();
+        for i in 0..arity {
+            params.push(reference(json!({"Var":{"Free":i}})));
+            check_slot(i + 1, &reference(json!({"Body":3*count+1+i})), false)?;
+        }
+        if d.signature != nominals::signature(&params.iter().collect::<Vec<_>>(), vector) {
             return Err(SHAPE.into());
         }
-        let copy = steps[9];
-        let convert = steps[10];
-        let witness = &copy["Assign"][1]["Use"][0]["Copy"][1];
-        if !shared_str_copy(source, witness, &view, 21)
-            || witness["Untagged"]["kind"]["TraitImpl"]["generics"]["regions"][0]
-                != json!({"Body":10})
-            || witness["Untagged"]["trait_decl_ref"]["generics"]["types"][0]
-                != reference(json!({"Body":9}))
+    } else {
+        check_slot(1, string, false)?;
+        if d.signature != nominals::signature(&[string], vector) {
+            return Err(SHAPE.into());
+        }
+    }
+    let meta = json!({"Const":{"Untagged":{"kind":{"Adt":[null,[]]},"ty":unit}}});
+    let mut operands = Vec::new();
+    // Charon assigns regions to the call-site substitutions and locals
+    // before the inferred Copy, release and receiver regions. The first
+    // push introduces the receiver's shared unwind destructor.
+    let inferred_base = 5 * count + arity + 3;
+    let mut unwinds = Vec::new();
+    for i in 0..count {
+        let dest = receiver + 1 + 4 * i;
+        let loan = dest + 1;
+        let item = dest + 2;
+        let start = 4 + 12 * i;
+        let borrow = steps[start + 2];
+        let region = if copied {
+            3 * count + arity + 2 + 2 * i
+        } else {
+            1
+        };
+        check_slot(dest, unit, false)?;
+        check_slot(
+            loan,
+            &json!({"Untagged":{"Ref":[{"Body":region},vector,"Mut"]}}),
+            true,
+        )?;
+        check_slot(item, string, true)?;
+        if *borrow
+            != json!({"Assign":[local(loan),{"Ref":{"place":local(receiver),"kind":"TwoPhaseMut","ptr_metadata":meta}}]})
         {
             return Err(LOAN.into());
         }
-
-        let from = call(convert, json!([{"Move":local(6)}]), 5, json!([{"Body":1}]))?;
-        if !text.validate_from_str_call(&from, true)? {
+        expected.extend([live(dest), live(loan), borrow.clone(), live(item)]);
+        let (push, push_region) = if copied {
+            let temp = dest + 3;
+            check_slot(temp, &reference(json!({"Body":region+1})), true)?;
+            let copy = &steps[start + 5]["Assign"][1]["Use"][0]["Copy"];
+            let arg = copy[0]["kind"]["Local"]
+                .as_u64()
+                .and_then(|id| usize::try_from(id).ok())
+                .filter(|n| (1..=arity).contains(n))
+                .ok_or(LOAN)?;
+            let witness = &copy[1];
+            let inferred = inferred_base + 9 * i + if i == 0 { 0 } else { 3 };
+            if !shared_str_copy(source, witness, &view, bound as u64)
+                || witness["Untagged"]["kind"]["TraitImpl"]["generics"]["regions"][0]
+                    != json!({"Body":inferred+1})
+                || witness["Untagged"]["trait_decl_ref"]["generics"]["types"][0]
+                    != reference(json!({"Body":inferred}))
+            {
+                return Err(LOAN.into());
+            }
+            let convert = steps[start + 6];
+            let from = call(
+                convert,
+                json!([{"Move":local(temp)}]),
+                item,
+                json!([{"Body":3*i+1}]),
+            )?;
+            if !text.validate_from_str_call(&from, true)? {
+                return Err(CALL.into());
+            }
+            expected.extend([
+                live(temp),
+                json!({"Assign":[local(temp),{"Use":[{"Copy":[local(arg),witness]},"Yes"]}]}),
+                convert.clone(),
+                dead(temp),
+            ]);
+            operands.push(arg - 1);
+            unwinds.push((
+                &convert["Call"]["on_unwind"],
+                vec![(receiver, inferred_base + 5)],
+            ));
+            (steps[start + 8], inferred_base + 9 * (i + 1))
+        } else {
+            expected.push(json!({"Assign":[local(item),{"Use":[{"Move":local(1)},"Yes"]}]}));
+            operands.push(0);
+            (steps[start + 5], 6)
+        };
+        let append = call(
+            push,
+            json!([{"Move":local(loan)},{"Move":local(item)}]),
+            dest,
+            json!([{"Body":push_region}]),
+        )?;
+        if !vecs.validate_push_call(&append)? {
             return Err(CALL.into());
         }
-        expected.extend([
-            live(6),
-            json!({"Assign":[local(6),{"Use":[{"Copy":[local(1),witness]},"Yes"]}]}),
-            convert.clone(),
-            dead(6),
-        ]);
-        Type::Str
-    } else {
-        if d.signature != nominals::signature(&[string], vector)
-            || !slots_match(&[vector, string, vector, unit, &loan, string])
-        {
-            return Err(SHAPE.into());
-        }
-        expected.push(json!({"Assign":[local(5),{"Use":[{"Move":local(1)},"Yes"]}]}));
-        Type::String
-    };
-    let push_region = if borrowed { 18 } else { 6 };
-    let append = call(
-        push,
-        json!([{"Move":local(4)},{"Move":local(5)}]),
-        3,
-        json!([{"Body":push_region}]),
-    )?;
-    if !vecs.validate_push_call(&append)? {
-        return Err(CALL.into());
+        expected.extend([push.clone(), dead(item), dead(loan), dead(dest)]);
+        unwinds.push((
+            &push["Call"]["on_unwind"],
+            if copied {
+                vec![(item, push_region + 1), (receiver, inferred_base + 5)]
+            } else {
+                vec![(item, 7), (receiver, 9), (1, 2)]
+            },
+        ));
     }
+    let exit = steps[expected.len() + 1];
+    expected.extend([
+        json!({"Assign":[local(0),{"Use":[{"Move":local(receiver)},"Yes"]}]}),
+        exit.clone(),
+        dead(receiver),
+    ]);
     let panic = l::generated_destruct::panic_in_cleanup(source)?.ok_or(CLEAN)?;
     let terminate =
         json!({"UnwindTerminate":["InCleanup",{"id":panic,"generics":args(json!([]))}]});
-    let resume = [dead(1), json!("UnwindResume")];
+    let release_args = || (1..=arity).rev().map(dead);
+    let resume = release_args()
+        .chain([json!("UnwindResume")])
+        .collect::<Vec<_>>();
+    let terminate = release_args().chain([terminate]).collect::<Vec<_>>();
     let glue = text.standard_destructor(source)?;
     let destructor = |step: &Value, index: usize, region: usize| -> Result<()> {
         let drop = &step["Drop"];
@@ -217,7 +311,7 @@ pub(super) fn lower(
         {
             return Err(CLEAN.into());
         }
-        if index == 5 || index == 1 {
+        if index != receiver {
             if *fp != json!({"kind":{"Fun":glue},"generics":args(regions)}) {
                 return Err(CLEAN.into());
             }
@@ -232,7 +326,7 @@ pub(super) fn lower(
 
     let mut unwind = |body: &Value, releases: &[(usize, usize)]| -> Result<()> {
         let cleanup = ids.kinds(body)?;
-        if cleanup.len() != releases.len() + 2
+        if cleanup.len() != releases.len() + resume.len()
             || cleanup[releases.len()..].iter().copied().ne(resume.iter())
         {
             return Err(CLEAN.into());
@@ -240,35 +334,24 @@ pub(super) fn lower(
         for (release, &(index, region)) in cleanup.into_iter().zip(releases) {
             destructor(release, index, region)?;
             let tail = &release["Drop"]["on_unwind"];
-            if ids
-                .kinds(tail)?
-                .into_iter()
-                .ne([dead(1), terminate.clone()].iter())
-            {
+            if ids.kinds(tail)?.into_iter().ne(terminate.iter()) {
                 return Err(CLEAN.into());
             }
         }
 
         Ok(())
     };
-    expected.extend([
-        push.clone(),
-        dead(5),
-        dead(4),
-        dead(3),
-        json!({"Assign":[local(0),{"Use":[{"Move":local(2)},"Yes"]}]}),
-        exit.clone(),
-        dead(2),
-    ]);
-    if borrowed {
-        unwind(&new["Call"]["on_unwind"], &[])?;
-        unwind(&steps[10]["Call"]["on_unwind"], &[(2, 14)])?;
-        unwind(&push["Call"]["on_unwind"], &[(5, 19), (2, 14)])?;
-        destructor(exit, 2, 20)?;
+    unwind(
+        &new["Call"]["on_unwind"],
+        if copied { &[] } else { &[(1, 2)] },
+    )?;
+    for (body, releases) in unwinds {
+        unwind(body, &releases)?;
+    }
+    if copied {
+        destructor(exit, receiver, bound - 1)?;
         unwind(&exit["Drop"]["on_unwind"], &[])?;
     } else {
-        unwind(&new["Call"]["on_unwind"], &[(1, 2)])?;
-        unwind(&push["Call"]["on_unwind"], &[(5, 7), (2, 9), (1, 2)])?;
         destructor(exit, 2, 8)?;
         unwind(&exit["Drop"]["on_unwind"], &[(1, 2)])?;
         let release = steps[16];
@@ -276,45 +359,55 @@ pub(super) fn lower(
         unwind(&release["Drop"]["on_unwind"], &[])?;
         expected.push(release.clone());
     }
-    expected.extend([dead(1), json!("Return")]);
+    expected.extend(release_args());
+    expected.push(json!("Return"));
     if steps.into_iter().ne(expected.iter()) {
         return Err(SHAPE.into());
     }
-    Ok(producer(Some(input)))
+    let ty = if copied { Type::Str } else { Type::String };
+    Ok(producer(vec![ty; arity], &operands))
 }
 
-fn producer(input: Option<Type>) -> Function {
+fn producer(parameters: Vec<Type>, operands: &[usize]) -> Function {
     let v = ValueId;
+    let n = parameters.len();
+    let mut receiver = v(n);
     let mut instructions = vec![Instruction {
-        result: v(usize::from(input.is_some())),
+        result: receiver,
         operation: Operation::VectorEmpty(VectorElement::String),
     }];
-    if let Some(ty) = &input {
-        let value = if *ty == Type::Str {
+    for &arg in operands {
+        let mut value = v(arg);
+        if parameters[arg] == Type::Str {
+            let result = v(n + instructions.len());
             instructions.push(Instruction {
-                result: v(2),
-                operation: Operation::StringFromStr(v(0)),
+                result,
+                operation: Operation::StringFromStr(value),
             });
-            v(2)
-        } else {
-            v(0)
-        };
+            value = result;
+        }
+        let result = v(n + instructions.len());
         instructions.push(Instruction {
-            result: v(instructions.len() + 1),
+            result,
             operation: Operation::VectorAppend {
-                vector: v(1),
+                vector: receiver,
                 value,
             },
         });
+        receiver = result;
     }
-    let result = instructions.last().unwrap().result;
+    let formals = parameters
+        .iter()
+        .enumerate()
+        .map(|(i, ty)| (v(i), *ty))
+        .collect();
     Function {
-        parameters: input.into_iter().collect(),
+        parameters,
         result: Type::Vector(VectorElement::String),
         blocks: vec![Block {
-            parameters: input.into_iter().map(|t| (v(0), t)).collect(),
+            parameters: formals,
             instructions,
-            terminator: Terminator::Return(result),
+            terminator: Terminator::Return(receiver),
         }],
     }
 }
@@ -323,6 +416,39 @@ fn producer(input: Option<Type>) -> Function {
 mod tests {
     use super::*;
     use core_ir::{FunctionId, Value as C};
+
+    #[test]
+    #[ignore = "requires LLBC_TEXT_SEQUENCE extracted on the selected target"]
+    fn ordered_copies() {
+        let source = std::fs::read(std::env::var_os("LLBC_TEXT_SEQUENCE").unwrap()).unwrap();
+        let spec=br#"{"roots":["pair","repeat","reordered"],"exports":[{"name":"pair","function":0},{"name":"repeat","function":1},{"name":"reordered","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile_string_arguments(&source, spec).unwrap().unwrap();
+        assert_eq!(unit.boundary(), Boundary::CheckedRustStrings);
+        assert!(unit.host_capabilities().is_empty());
+        for words in [["", "a", "b"], ["🌳", "\0", "é"], ["a", "a", "a"]] {
+            for (id, arity, expected) in [
+                (0, 2, &[0, 1][..]),
+                (1, 1, &[0, 0][..]),
+                (2, 3, &[1, 0, 2, 1][..]),
+            ] {
+                let args = words[..arity]
+                    .iter()
+                    .map(|s| C::Str((*s).into()))
+                    .collect::<Vec<_>>();
+                let value = expected
+                    .iter()
+                    .map(|&index: &usize| C::String(words[index].into()))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    unit.execute(FunctionId(id), &args, 32).unwrap(),
+                    C::vector(VectorElement::String, value)
+                );
+                let mut wrong = args;
+                wrong[0] = C::String(words[0].into());
+                assert!(unit.execute(FunctionId(id), &wrong, 32).is_err());
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires LLBC_OWNED_TEXT_VECTOR extracted on the selected target"]

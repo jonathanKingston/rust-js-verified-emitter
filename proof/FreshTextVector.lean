@@ -75,4 +75,49 @@ theorem move_agrees (s : σ) (x : String) :
 #print axioms receiver
 #print axioms ordinary_agrees
 #print axioms changed_before_throw
+-- For a borrowed sequence the binding is fixed but the receiver's
+-- next method may have changed. A failing lookup or call retains its
+-- state and ends the sequence, including effects of earlier calls.
+def pushes (lookup : ρ → Step σ ε μ) (push : μ → ρ → String → Step σ ε α)
+    (r : ρ) : List String → Step σ ε ρ
+  | [] => fun s => (.ok r,s)
+  | x :: xs => bind (lookup r) fun m => bind (push m r x) fun _ =>
+      pushes lookup push r xs
+
+theorem prefix_error (r : ρ) (xs ys : List String) (s t : σ) (e : ε)
+    (stop : pushes lookup push r xs s = (.error e,t)) :
+    pushes lookup push r (xs ++ ys) s = (.error e,t) := by
+  induction xs generalizing s with
+  | nil => simp [pushes] at stop
+  | cons x xs ih =>
+    simp only [List.cons_append, pushes, bind] at stop ⊢
+    cases h : lookup r s with
+    | mk result u =>
+      cases result with
+      | error err => simpa [h] using stop
+      | ok m =>
+        cases k : push m r x u with
+        | mk res v =>
+          cases res with
+          | error err => simpa [h,k] using stop
+          | ok a =>
+            simp [h,k] at stop ⊢
+            exact ih v stop
+
+theorem ordinary_sequence (xs acc : List String) :
+    pushes (ε:=Unit) (fun _ s => (.ok (),s))
+      (fun _ _ v s => (.ok (),s ++ [v])) 7 xs acc = (.ok 7,acc ++ xs) := by
+  induction xs generalizing acc with
+  | nil => simp [pushes]
+  | cons x xs ih => simp [pushes,bind,ih,List.append_assoc]
+
+theorem changed_method :
+    pushes (ε:=Nat) (α:=Unit) (fun _ (s : Nat) => (.ok s,s))
+        (fun m _ _ s => if m = 0 then (.ok (),s+1) else (.error m,s+1))
+        7 ["a","b","c"] 0 = (.error 1,2) := by rfl
+
+#print axioms prefix_error
+#print axioms ordinary_sequence
+#print axioms changed_method
+
 end FreshTextVector

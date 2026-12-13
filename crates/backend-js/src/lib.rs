@@ -1720,7 +1720,7 @@ fn unit_section(
         .chain(
             unit.exports()
                 .iter()
-                .filter(|e| !fresh.contains(&e.function.0))
+                .filter(|e| !fresh.contains_key(&e.function.0))
                 .map(|export| unit.functions()[export.function.0].ir().result),
         )
     {
@@ -1862,8 +1862,8 @@ fn unit_section(
             .map(|_| m.symbol("kernel"))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, function) in unit.functions().iter().enumerate() {
-            if fresh.contains(&index) {
-                decls.push(text::fresh_vector(&mut m, &entries[index], function.ir())?);
+            if let Some(producer) = fresh.get(&index) {
+                decls.push(text::fresh_vector(&mut m, &entries[index], producer)?);
                 continue;
             }
             scalar_into(
@@ -1881,9 +1881,9 @@ fn unit_section(
     } else {
         let mut entries = vec![];
         for (index, function) in unit.functions().iter().enumerate() {
-            if fresh.contains(&index) {
+            if let Some(producer) = fresh.get(&index) {
                 let kernel = m.symbol("kernel")?;
-                decls.push(text::fresh_vector(&mut m, &kernel, function.ir())?);
+                decls.push(text::fresh_vector(&mut m, &kernel, producer)?);
                 entries.push(kernel);
             } else {
                 entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
@@ -2026,7 +2026,7 @@ fn unit_section(
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = if fresh.contains(&export.function.0) {
+        let result = if fresh.contains_key(&export.function.0) {
             result
         } else {
             return_expression(

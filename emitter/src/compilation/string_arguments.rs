@@ -222,7 +222,7 @@ fn lower(
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
     if leaves.is_some()
-        && matches!((slots.len(), steps.len()), (1, 3) | (6, 19) | (7, 21))
+        && fresh_vector::layout(b, slots.len(), steps.len()).is_some()
         && let Ok(output) =
             serde_json::from_value::<l::Untagged<l::Type>>(d.signature["output"].clone())
         && crate::scalar_core::vectors::Intrinsics::type_metadata(source)?

@@ -1238,14 +1238,23 @@ cleanup. [Two more producers](owned_text_vector.rs) return a fresh empty
 vector or move an owned string into a single push. The first requires
 a direct Vec::new into the return place. The second checks conditional
 releases of the argument, temporary and receiver on their distinct
-success and unwind paths. Other constructors and arbitrary push sequences
-stay outside this rule.
+success and unwind paths. For [borrowed string sequences](text_sequence.rs) the matcher also accepts
+straight-line repetitions of the same conversion and push. Each copy must
+come directly from a checked shared str formal. Reuse and reordering follow
+the original LLBC places. Statement and local counts alone never authorize
+a call. The same receiver must reach the result and its cleanup must match
+on every failure path. Branches, intermediate vector reads and internal
+callers remain outside this fast path.
 
 Core uses its ordinary value operations for an empty vector, owned text
 and append. The Oxc lowering recognizes just that straight-line data flow
 on an unhosted checked text export with no internal caller. It guards the
 argument before looking up the receiver's ordinary push method and returns
 that same array. A second output conversion would lose observable identity.
+[Sequence checks](text_sequence.mjs) replace the method after the first
+push and inject a throw at each lookup and call. The backend re-reads the
+method each time, preserving writes and exception identity. The Lean
+model checks ordinary append order and failure after any prefix.
 An empty result allocates a distinct array on every call and never reads
 the push property.
 [The comparison](fresh_vector.mjs) covers native values, mixed selections,
