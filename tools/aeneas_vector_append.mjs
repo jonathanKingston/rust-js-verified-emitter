@@ -1,16 +1,14 @@
 // Reuse the historical overlay's checks for the integrated opt-in command.
 // Only the historical mode consumes a separate candidate binary and receipt.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { functionalFixture } from './aeneas_functional_fixture.mjs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { bindBorrowedText } from './aeneas_borrowed_text_externals.mjs';
 import { mutateProgramCertificate, withoutSourceProofs } from './aeneas_certificate.mjs';
 import { requireClosedCompletion } from './aeneas_completion.mjs';
-import { requireKernelFalseClaim, requireLeanRejection, requireProcessSuccess } from './lean_rejection.mjs';
+import { requireKernelFalseClaim } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
 const integrated = args.at(-1) === '--fresh-vectors';
@@ -27,73 +25,8 @@ const out = integrated ? join(root, 'target/browser-fixtures/aeneas-records/fres
   : mkdtempSync(join(tmpdir(), 'aeneas-vector-append-check-'));
 if (integrated) mkdirSync(out);
 console.log(out);
-const lake = join(bundle, 'backends/lean/.lake');
-const packages = readdirSync(join(lake, 'packages')).sort()
-  .map(name => join(lake, 'packages', name, '.lake/build/lib/lean')).filter(existsSync);
-const env = {
-  ...process.env,
-  LEAN_PATH: [out, stage, join(lake, 'build/lib/lean'), ...packages, process.env.LEAN_PATH].filter(Boolean).join(':'),
-};
-const kernel = ['-j1', '-M4096', '-DElab.async=false', '-DwarningAsError=true', '--root=' + out];
-const exporter = ['-DwarningAsError=true', '--run', join(root, 'proof/RunAeneasScalar.lean')];
-const receipt = { complete: false, commands: [] };
-const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
-const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(receipt, null, 2) + '\n');
-
-function invoke(label, command, argv, input, cwd = out) {
-  const result = spawnSync(command, argv, {
-    cwd, env, input, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
-  });
-  for (const stream of ['stdout', 'stderr'])
-    writeFileSync(join(out, label + '.' + stream), result[stream] ?? '');
-  receipt.commands.push({ label, command, argv, status: result.status, signal: result.signal, error: result.error?.message });
-  save();
-  if (integrated && command === lean) {
-    process.stdout.write(result.stdout ?? '');
-    process.stderr.write(result.stderr ?? '');
-  }
-  return result;
-}
-function run(...args) {
-  const result = invoke(...args);
-  requireProcessSuccess(result, args[0]);
-  return result.stdout;
-}
-function extract(module, namespace, source, split = false) {
-  const llbc = join(out, module + '.llbc');
-  const dest = split ? join(out, module) : out;
-  if (split) mkdirSync(dest);
-  run(module + '-charon', join(bundle, 'charon'), [
-    'rustc', '--preset=aeneas', '--sysroot=default', '--no-dedup-serialized-ast',
-    '--dest-file=' + llbc, '--', '--crate-name=' + module.toLowerCase(), '--crate-type=lib',
-    '--edition=2024', '-C', 'overflow-checks=on', source,
-  ]);
-  run(module + '-aeneas', join(bundle, 'aeneas'), [
-    '-backend', 'lean', llbc, '-dest', dest, '-namespace', namespace, ...(split ? ['-split-files'] : []),
-  ]);
-  const result = { rust: sha(source), llbc: sha(llbc) };
-  if (split) {
-    const template = join(dest, 'FunsExternal_Template.lean');
-    writeFileSync(join(dest, 'FunsExternal.lean'), bindBorrowedText(readFileSync(template, 'utf8')));
-    result.template = sha(template);
-  }
-  for (const section of split ? ['Types', 'FunsExternal', 'Funs'] : [module]) {
-    const file = join(dest, section + '.lean');
-    run(module + '-' + section + '-kernel', lean, [...kernel, '-o', join(dest, section + '.olean'), file]);
-    result[section] = sha(file);
-  }
-  return result;
-}
-function exportArgs(module, names, stem, modes) {
-  return [...exporter, module, names.join(','), join(out, stem + '.json'), join(out, stem + '.lean'),
-    stem + '.json', '--closed-calls', ...modes];
-}
-function refused(result, diagnostic, marker, stem, suffixes) {
-  assert.equal(result.stderr, marker + diagnostic + '\n');
-  requireLeanRejection({ ...result, stderr: result.stderr.slice(marker.length) }, stem, diagnostic);
-  assert.equal(result.stdout, '');
-  for (const suffix of suffixes) assert(!existsSync(join(out, stem + suffix)));
-}
+const {kernel, receipt, sha, save, invoke, run, extract, exportArgs, refused} =
+  functionalFixture({root, stage, bundle, lean, out, integrated});
 
 receipt.revision = run('commit', 'git', ['-C', root, 'rev-parse', 'HEAD']).trim();
 if (integrated) {
