@@ -62,6 +62,12 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
  if(single)assert.equal(args.length,2,'usage: aeneas_completion.mjs --single CERTIFICATE');
  const [json,certificate]=single?[undefined,args[1]]:args;
  const result=spawnSync('lean',['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',certificate],{encoding:'utf8'});
+ // Surface Lean's own diagnostic before the completion assertions run, so a
+ // failed check never reports only "expected normal successful exit0".
+ if(result.status!==0||result.signal!==null){
+  process.stderr.write(`lean exited status=${result.status} signal=${result.signal} error=${result.error?.message??''}\n`);
+  process.stdout.write(result.stdout??'');process.stderr.write(result.stderr??'');
+ }
  if(single)requireSingleCompletion(result,readFileSync(certificate,'utf8'));
  else requireClosedCompletion(result,readFileSync(certificate,'utf8'),'Whole closed compilation unit',JSON.parse(readFileSync(json,'utf8')).functions.length);
  process.stdout.write(result.stdout);process.stderr.write(result.stderr);
