@@ -1939,7 +1939,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2022,6 +2022,19 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if stringChoices then
+    -- The public projection copies immutable contents. Neither branch may
+    -- compute a new slice, call a helper or escape an intermediate borrow.
+    let refuse := IO.userError "expected a closed choice between borrowed text parameters"
+    unless borrowedText && entries.length == roots.length && hosted.isEmpty &&
+        records.isEmpty && enums.isEmpty do throw refuse
+    for entry in entries do
+      let .branch (.atom (.param flag)) (.ret (.param yes)) (.ret (.param no)) := entry.tree
+        | throw refuse
+      let ps := entry.parameters
+      unless entry.result == .str && entry.loopInfo.isNone && ps.length == 3 &&
+          ps.count .str == 2 && ps[flag]? == some .bool &&
+          ps[yes]? == some .str && ps[no]? == some .str do throw refuse
   if signedFields then
     let refuse := IO.userError "expected a direct signed field on a flat record"
     unless entries.length == roots.length && hosted.isEmpty && enums.isEmpty do throw refuse
@@ -2046,7 +2059,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     if entry.parameters.contains .usize || entry.result == .usize || entry.result == .bytes then
       throw (IO.userError "public Aeneas usize/slice results are outside current admission")
   for entry in entries.take roots.length do
-    if entry.result == .str then
+    if !stringChoices && entry.result == .str then
       throw (IO.userError "public borrowed string results are outside current admission")
   for record in records do
     if record.fields.any (fun field => match field.ty with | .optionalRecord _ => true | _ => false) then
@@ -2253,6 +2266,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--string-choices"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
+      (borrowedText := true) (stringChoices := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-fields"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedFields := true)
   let hostFile := match args.reverse with
