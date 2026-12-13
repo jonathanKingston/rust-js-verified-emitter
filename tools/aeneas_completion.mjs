@@ -61,7 +61,11 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
  const single=args[0]==='--single';
  if(single)assert.equal(args.length,2,'usage: aeneas_completion.mjs --single CERTIFICATE');
  const [json,certificate]=single?[undefined,args[1]]:args;
- const result=spawnSync('lean',['-j1','-M4096','-DElab.async=false','-DwarningAsError=true',certificate],{encoding:'utf8'});
+ // 8 GiB matches the whole-document and shared-LLBC budgets. The -M limit
+ // depends on the runner (it appears to count mapped imported .olean pages):
+ // the exact-bytes rfl for nested_matches crossed 4 GiB on the larger
+ // public runners while passing on the old ones.
+ const result=spawnSync('lean',['-j1','-M8192','-DElab.async=false','-DwarningAsError=true',certificate],{encoding:'utf8'});
  // Surface Lean's own diagnostic before the completion assertions run, so a
  // failed check never reports only "expected normal successful exit0".
  if(result.status!==0||result.signal!==null){
