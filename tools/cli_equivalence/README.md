@@ -470,7 +470,10 @@ their existing authority rules.
 The three-argument standalone entry accepts named records containing u32,
 bool and other admitted products under `owned_collections`. A single
 shared record reference may supply a scalar result when its declaration
-and body have the matching late-bound region. Mutable operations and
+and body have the matching late-bound region. It can be followed by
+u32 and bool parameters. All public argument guards run in source order
+before a private field read. A failing scalar guard retains the effects
+of checking the record and prevents the body from reading it again. Mutable operations and
 allocation-only release remain under separate source checks.
 
 The guard checks own fields in source order. It permits unrelated keys

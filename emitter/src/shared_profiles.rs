@@ -268,7 +268,13 @@ pub(super) fn record_input(source: &llbc::Source, bindings: &Bindings) -> Option
             && local_record(inner.get())
         {
             if matches!(mode, llbc::Mutability::Shared)
-                && sig.inputs.len() == 1
+                && sig.inputs[1..].iter().all(|arg| match arg.get() {
+                    llbc::Type::Scalar(llbc::Scalar::Bool) => true,
+                    llbc::Type::Scalar(llbc::Scalar::Integer(llbc::IntegerType::Unsigned(
+                        width,
+                    ))) => width == "U32",
+                    _ => false,
+                })
                 && matches!(sig.output.get(), llbc::Type::Scalar(_))
             {
                 hint = Some(RecordInput::Product);

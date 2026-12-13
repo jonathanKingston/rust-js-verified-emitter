@@ -219,7 +219,8 @@ fn prepare<'a>(
             let (params, result) = ctx.signature(d)?;
             let body = &d.body["Structured"];
             let actual = &body["locals"]["locals"][1]["ty"]["Untagged"]["Ref"];
-            if !matches!(params.as_slice(), [Ty::Shared(Type::Record(_))])
+            if !matches!(params.as_slice(), [Ty::Shared(Type::Record(_)), scalars @ ..]
+                if scalars.iter().all(|t|matches!(t, Ty::Owned(WORD | Type::Bool))))
                 || !matches!(result, Ty::Owned(WORD | Type::Bool))
                 || body["bound_body_regions"] != 2
                 || actual[0] != json!({"Body":1})

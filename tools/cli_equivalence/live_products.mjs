@@ -22,7 +22,7 @@ success(run('rustc',[...options,'--cfg','native_oracle',source,'-o',file('native
 const native=success(run(file('native'),[]),'native').trim().split('\n').map(JSON.parse);
 assert.equal(native.length,20);
 const report={source:hash(source),oracle:hash(old),candidate:hash(app),pairs:{},histories:0,cuts:0,refused:[]};
-const names=['first','borrowed','sum','choose','nested','fresh','across'];
+const names=['first','borrowed','sum','choose','nested','fresh','across','axis','offset'];
 const moves=['transfer','pass_group'];
 const pixel=(x,y)=>({x,y,extra:23});
 const invalid={name:'TypeError',message:'Invalid Rust value'};
@@ -34,11 +34,11 @@ function check(api,name) {
       assert.equal(api[name](input),input);
       continue;
     }
-    const args={first:[p],borrowed:[p],sum:[p],choose:[p,true],fresh:[p],nested:[{a:p,b:q}],across:[p,p]}[name];
-    const expected={first:a,borrowed:a,choose:b,sum,nested:sum,across:sum,fresh:{x:i,y:j}}[name];
+    const args={first:[p],borrowed:[p],axis:[p,true],offset:[p,y],sum:[p],choose:[p,true],fresh:[p],nested:[{a:p,b:q}],across:[p,p]}[name];
+    const expected={first:a,borrowed:a,axis:b,offset:sum,choose:b,sum,nested:sum,across:sum,fresh:{x:i,y:j}}[name];
     if(expected===null) assert.throws(()=>api[name](...args),{name:'Error',message:'Rust panic'});
     else assert.deepEqual(api[name](...args),expected);
-    if(name==='choose') assert.equal(api[name](p,false),c);
+    if(name==='choose'||name==='axis') assert.equal(api[name](p,false),c);
     if(name==='fresh') {
       const value=api[name](p);
       assert.notEqual(value,p);
@@ -76,7 +76,7 @@ function history(api,name,mode,stop) {
   const b=watch('right',{get x(){state+=2;return state;},get y(){return state++;}});
   let reads=0;
   const group=watch('parent',{get a(){return ++reads%2===0?b:a;},b:a});
-  const args=name==='nested'||name==='pass_group'?[group]:name==='across'?[a,mode?a:b]:name==='choose'?[a,mode]:[a];
+  const args=name==='nested'||name==='pass_group'?[group]:name==='across'?[a,mode?a:b]:name==='offset'?[a,11]:name==='choose'||name==='axis'?[a,mode]:[a];
   let value;
   try {value=api[name](...args);}
   catch(e) {assert.equal(e,fault);value='injected';}
@@ -111,6 +111,10 @@ for(const width of ['host','wasm32']) {
     const config=save(file(id+'.json'),{owned_collections:true,...(selection==='mixed'?{}:{export_only:selected})});
     const legacy=emit(old,input,config,path('old'));
     const shared=emit(app,input,config,path('shared'));
+    if(selected.some(n=>n==='axis'||n==='offset')) {
+      emit(join(build,'package/llbc-emit-js-reviewed'),input,config,path('reviewed'));
+      matchPair(path('shared'),path('reviewed'));
+    }
     emit(app,input,config,path('again'));
     matchPair(path('shared'),path('again'));
     contracts.compare(await contracts.surface(path('old'),selected),await contracts.surface(path('shared'),selected),
@@ -118,7 +122,7 @@ for(const width of ['host','wasm32']) {
     const a=await moduleAt(path('old')),b=await moduleAt(path('shared'));
     for(const name of selected) {
       check(a,name);check(b,name);
-      for(const mode of name==='choose'||name==='across'?[false,true]:[false]){
+      for(const mode of name==='choose'||name==='axis'||name==='across'?[false,true]:[false]){
         const expected=history(a,name,mode);
         assert.deepEqual(history(b,name,mode),expected);
         report.histories++;
@@ -129,6 +133,37 @@ for(const width of ['host','wasm32']) {
       }
     }
     report.pairs[id]={input:digest,legacy,shared};
+  }
+  for(const name of ['axis','offset']){
+    const reason=name==='axis'?{name:'TypeError',message:'Expected a Rust bool'}:
+      {name:'RangeError',message:'Expected a Rust u32'};
+    for(const side of ['old','shared']) {
+      const api=await moduleAt(file(width+'-'+name+'-'+side+'.mjs'));
+      const order=[];
+      const point={get x(){order.push('x');return 1;},get y(){order.push('y');return 2;}};
+      assert.throws(()=>api[name](point,-1),reason);
+      // A bad scalar must not suppress receiver validation or enter the body.
+      assert.deepEqual(order,['x','x','x','y','y','y']);
+      assert.throws(()=>api[name]({},-1),invalid);
+    }
+    const scope=file(width+'-'+name+'.json');
+    reject(width+'-'+name+'-strict',input,scope,
+      'storage plan refuses public or returned references',strict);
+    const forged=load(input);
+    const d=forged.translated.fun_decls.find(f=>f?.item_meta.name.at(-1).Ident?.[0]===name);
+    const scalar=type=>({Untagged:{Scalar:type}});
+    d.body.Structured.locals.locals[2].ty=scalar(name==='axis'?{Integer:{Unsigned:'U32'}}:'Bool');
+    reject(width+'-'+name+'-forged',save(file(width+'-'+name+'-forged.llbc'),forged),scope,
+      'payload function '+d.def_id+': payload local annotation mismatch');
+    const original=d.signature.inputs[1];
+    d.signature.inputs[1]=d.body.Structured.locals.locals[2].ty;
+    d.body.Structured.locals.locals[2].ty=original;
+    reject(width+'-'+name+'-signature',save(file(width+'-'+name+'-signature.llbc'),forged),scope,
+      'payload function '+d.def_id+': payload body signature mismatch');
+    d.signature.inputs[1]=original;
+    d.body.Structured.locals.locals[1].ty.Untagged.Ref[0].Body=0;
+    reject(width+'-'+name+'-scope',save(file(width+'-'+name+'-scope.llbc'),forged),scope,
+      'live product requires one scoped readonly receiver');
   }
   const config=file(width+'-first.json');
   const before=await moduleAt(file(width+'-first-old.mjs')),after=await moduleAt(file(width+'-first-shared.mjs'));
@@ -205,8 +240,22 @@ assert.deepEqual(failures.map(e=>{
   return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
 }),['transfer_after_check','transfer_alias']);
 assert(log.includes('⊢ s = t') && log.includes('⊢ next original s = next original t'));
-assert.equal(Object.keys(report.pairs).length,22);
-assert.equal(report.refused.length,30);
+const guard='bindStep receiver fun _ => bindStep scalars fun _ => body';
+assert.equal(model.split(guard).length,2);
+const reversed=save(file('Reversed.lean'),model.replace(guard,
+  'bindStep scalars fun _ => bindStep receiver fun _ => body'));
+const outOfOrder=requireLeanRejection(run('lean',['-j1','-M2048','-DElab.async=false',
+  '-DwarningAsError=true','--root='+out,reversed]),'scalar before receiver');
+save(file('Reversed.log'),outOfOrder);
+const rejected=[...outOfOrder.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
+assert.deepEqual(rejected.map(e=>{
+  assert.equal(e[2],'unsolved goals');
+  const prefix=model.split('\n').slice(0,Number(e[1])).join('\n');
+  return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
+}),['receiver_before_scalar','fresh_after_scalars']);
+assert.equal(outOfOrder.split('⊢ (match scalars s with').length,3);
+assert.equal(Object.keys(report.pairs).length,26);
+assert.equal(report.refused.length,46);
 save(file('report.json'),report);
 console.log('Live products',report.histories,'ordered histories,',report.cuts,'exception cuts,',
   report.refused.length,'exact refusals and',native.length,'native rows');
