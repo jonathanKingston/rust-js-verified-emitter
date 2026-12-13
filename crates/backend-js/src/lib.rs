@@ -22,6 +22,7 @@ mod record_storage;
 mod structured;
 mod text;
 mod unsigned;
+pub mod word_vectors;
 mod words;
 
 use core_ir::{
@@ -470,7 +471,16 @@ fn scalar_into(
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
             }
         }
-        if matches!(b.terminator, Terminator::Trap(trap) if trap != core_ir::Trap::Explicit) {
+        if let Terminator::Trap(trap) = b.terminator
+            && trap != core_ir::Trap::Explicit
+            && !(trap == core_ir::Trap::IndexOutOfBounds
+                && host_symbols.entries.values().any(|target| {
+                    matches!(
+                        target,
+                        host_imports::Target::WordVector(_, core_ir::word_vectors::Effect::Read)
+                    )
+                }))
+        {
             return Err(LoweringError::UnsupportedControlFlow);
         }
     }
@@ -790,7 +800,8 @@ fn scalar_into(
                         vec![Expr::call(Expr::local(host), vec![Expr::local(handler)])],
                     ),
                     host_imports::Target::Import(symbol)
-                    | host_imports::Target::LivePayload(symbol) => Expr::call(
+                    | host_imports::Target::LivePayload(symbol)
+                    | host_imports::Target::WordVector(symbol, _) => Expr::call(
                         Expr::local(symbol),
                         arguments
                             .iter()
@@ -1254,7 +1265,9 @@ fn scalar_into(
                     transfer(ok, Some(*result))?,
                     transfer(err, Some(*result))?,
                 )),
-                Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
+                Terminator::Trap(core_ir::Trap::Explicit | core_ir::Trap::IndexOutOfBounds) => {
+                    body.push(Stmt::rust_panic())
+                }
                 _ => unreachable!("unsupported trap refused"),
             }
             dispatch_body.push(Stmt::if_else(
@@ -1296,7 +1309,9 @@ fn scalar_into(
                 edge(ok, Some(*result)),
                 edge(err, Some(*result)),
             )),
-            Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
+            Terminator::Trap(core_ir::Trap::Explicit | core_ir::Trap::IndexOutOfBounds) => {
+                body.push(Stmt::rust_panic())
+            }
             _ => unreachable!("unsupported trap refused"),
         }
         if plan.inline(index) {

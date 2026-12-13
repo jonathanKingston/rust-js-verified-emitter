@@ -3,6 +3,7 @@
 #![doc = include_str!("../README.md")]
 
 mod numeric;
+pub mod word_vectors;
 pub use numeric::Numeric;
 mod result_value;
 pub use result_value::{ResultArm, ResultPayload, ResultType};

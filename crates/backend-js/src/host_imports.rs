@@ -59,6 +59,8 @@ pub(crate) enum Target {
     Import(Symbol),
     /// Module-private checked operation on a borrowed payload identity.
     LivePayload(Symbol),
+    /// Per-invocation closure over one guarded word vector.
+    WordVector(Symbol, core_ir::word_vectors::Effect),
     CheckedResultImport {
         host: Symbol,
         decode: Symbol,
