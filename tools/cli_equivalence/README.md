@@ -523,11 +523,15 @@ does not establish correct lowering, allocation behavior or JavaScript output.
 ## Live scalar field updates
 
 The unhosted standalone command accepts straight-line writes to a nominal
-record of u32 fields with at most one additional u32 parameter. It checks
-the receiver, Copy witnesses, local lifetimes, field types, order and
-checked addition. Returning a word requires a fresh field load after a
-write. The guarded load belongs to exactly one instruction in a public
-update. It cannot recast a value from the opaque observation interface.
+record with u32 and bool fields and at most one additional u32 or bool
+parameter. It checks the receiver, Copy witnesses, local lifetimes, field
+types and order. Supported expressions include boolean negation, checked
+addition and the inherent u32 wrapping_add method. The method must satisfy
+the shared integer method witness and its cleanup must discard only the
+remaining input slots in reverse order before resuming unwind. Returning
+a scalar requires a fresh field load after a write. The guarded load belongs
+to exactly one instruction in a public update. It cannot recast a value
+from the opaque observation interface.
 
 The reference mutates the caller's object even for a record taken by value.
 This is a JavaScript compatibility decision. The [comparison](word_fields.mjs)
@@ -537,6 +541,16 @@ overflow are observable. An invalid late u32 observation receives a stricter
 refusal. The LiveWordFields Lean model assumes the source schedule and
 checks the order of state and errors. It does not certify the LLBC loader
 or generated JavaScript.
+
+The [mixed-field replay](scalar_fields.mjs) compares both packaged
+commands with the same legacy and [native](scalar_fields.rs) inputs. A
+setter may commit a different boolean, or commit and then throw. Both
+effects are observable. A getter that changes from a valid boolean to a
+number after the entry guard receives a stricter TypeError in the shared
+package. The [state model](../../proof/LiveScalarFields.lean) covers
+negation, wrapping at the upper bound and abrupt completion. The replay
+checks that stale reads and incorrect arithmetic fail in the intended
+theorems. Source witness validation and Oxc output are tested separately.
 
 ## Remaining decisions for integration
 

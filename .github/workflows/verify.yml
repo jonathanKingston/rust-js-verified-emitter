@@ -163,6 +163,7 @@ jobs:
             target/retirement-*/cli/bool-vectors/report.json
             target/retirement-*/cli/word-removal/report.json
             target/retirement-*/cli/word-fields/report.json
+            target/retirement-*/cli/scalar-fields/report.json
             target/retirement-*/cli/text-arguments/report.json
             target/retirement-*/cli/returned-views/report.json
             target/retirement-*/historical-scanner/proof/generated/ScannerArtifact.lean

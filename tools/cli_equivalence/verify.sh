@@ -87,6 +87,7 @@ for width in host wasm32; do
     grep -Fx "test $vector_case ... ok" "$work/word-removal/$width-core.log"
 done
 node tools/cli_equivalence/word_fields.mjs "$bundle" "$work" "$work/build" "$work/word-fields"
+node tools/cli_equivalence/scalar_fields.mjs "$bundle" "$work" "$work/build" "$work/scalar-fields"
 node tools/cli_equivalence/string_arguments.mjs "$bundle" "$work" "$work/build" "$work/text-arguments"
 text_case=compilation::string_arguments::tests::unary_text_calls_and_move
 for width in host wasm32; do
