@@ -149,3 +149,10 @@ the correspondence to the Rust pass and JS printing open. The
 properties and thrown identities. A functional value does not certify the
 source borrowing mode or any writeback. This path supplies no mutable
 reference, returned alias, host or callback authority.
+
+### Aeneas fresh vector results
+
+The [explicit fresh-vector mode](../AENEAS-TODO-VECTOR-APPEND.md) joins
+closed push sequences to shared Core and Oxc. Tests include nominal record
+construction, repeated borrowed text, changing methods and a mutated second
+operand. Arbitrary vector inputs and mutable aliases remain out of scope.

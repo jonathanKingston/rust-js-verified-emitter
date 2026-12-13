@@ -1,6 +1,6 @@
 // Shared Node/Chromium controls for the actual three source exports.
-export function checkFreshVectors(api) {
-  const ensure = (test, msg) => { if (!test) throw new Error(msg); };
+const ensure = (test, msg) => { if (!test) throw new Error(msg); };
+export function checkFreshPrimitives(api) {
   for (const [a, b] of [[0, 0], [0xffffffff, 3], [3, 0xffffffff], [77, 77]]) {
     const xs = api.append_two(a, b);
     ensure(Array.isArray(xs) && xs.length === 2 && xs[0] === a && xs[1] === b, 'append order');
@@ -10,13 +10,6 @@ export function checkFreshVectors(api) {
   for (const flag of [false, true]) {
     const flags = api.append_flag(flag);
     ensure(Array.isArray(flags) && flags.length === 1 && flags[0] === flag, 'flag');
-    const rows = api.append_record(0xffffffff, flag);
-    ensure(Array.isArray(rows) && rows.length === 1 && rows[0].id === 0xffffffff
-      && rows[0].active === flag, 'nominal row');
-    rows[0].active = !flag;
-    rows.push(rows[0]);
-    const again = api.append_record(0xffffffff, flag);
-    ensure(again.length === 1 && again[0] !== rows[0] && again[0].active === flag, 'escaped row');
   }
   const method = Object.getOwnPropertyDescriptor(Array.prototype, 'push');
   let receiver, result, reads = 0;
@@ -29,6 +22,19 @@ export function checkFreshVectors(api) {
     result = api.append_two(3, 5);
   } finally { Object.defineProperty(Array.prototype, 'push', method); }
   ensure(reads === 2 && result === receiver, 'method lookup and returned receiver');
+}
+
+export function checkFreshVectors(api) {
+  checkFreshPrimitives(api);
+  for (const flag of [false, true]) {
+    const rows = api.append_record(0xffffffff, flag);
+    ensure(Array.isArray(rows) && rows.length === 1 && rows[0].id === 0xffffffff
+      && rows[0].active === flag, 'nominal row');
+    rows[0].active = !flag;
+    rows.push(rows[0]);
+    const again = api.append_record(0xffffffff, flag);
+    ensure(again.length === 1 && again[0] !== rows[0] && again[0].active === flag, 'escaped row');
+  }
   let invalid = 0;
   const opaque = new Proxy({}, {get() { throw new Error('unexpected coercion'); }});
   for (const [call, kind] of [
