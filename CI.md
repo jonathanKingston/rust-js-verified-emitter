@@ -1,14 +1,45 @@
 # Reproducible verification
 
-`.github/workflows/verify.yml` runs the entire existing suite on pull requests to
-`main`, pushes to `main`, and manual dispatch. It starts from a clean Ubuntu 24.04
-x86-64 checkout without pre-generated `dist/` files. CI caches dependency downloads,
-not compiler build outputs or successful verification results.
-The workflow uses read-only repository permissions and immutable action SHAs.
+`.github/workflows/verify.yml` runs in two tiers (see "CI tiers" below): quick
+checks on every pull request and push to `main`, and the entire existing suite
+(the pinned full gate) on pull requests to `main` that are ready for review,
+labelled pull requests, manual dispatch and a nightly run. The full gate starts
+from a clean Ubuntu 24.04 x86-64 checkout without pre-generated `dist/` files.
+CI caches dependency downloads, not compiler build outputs or successful
+verification results. The workflow uses read-only repository permissions and
+immutable action SHAs.
 
 Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
 Opt-in scalar units, closed calls and immutable nominal records additionally pass
 through validated Core IR and restricted Oxc builders; default output is unchanged.
+
+## CI tiers
+
+The full gate takes about 85 minutes, so it no longer runs on every push.
+
+| Job | When it runs | What it checks |
+| --- | --- | --- |
+| `Classify changes` | Every run | Decides which tiers run (`tools/ci_classify.sh`) |
+| `Quick checks` (~10-15 min) | Every pull request, whatever its base (stacked PRs included), and every push to `main` | `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
+| `Pinned Linux verification` (~85 min) | Non-draft pull requests to `main`, any pull request labelled `full-ci`, manual dispatch, and nightly at 03:17 UTC when `main` changed in the last day | Everything below |
+
+- **Drafts and stacked PRs** get only quick checks. Mark a PR to `main` ready
+  for review to run the full gate; later pushes to it run the full gate again.
+- **`full-ci` label**: adding it dispatches the full gate on the PR branch
+  (`.github/workflows/full-ci-label.yml`), and later pushes to that PR run it too.
+  Use it sparingly on stacked branches; normally run local checks there and one
+  full gate on the combined PR to `main`.
+- **Docs-only changes** skip both tiers. A change counts as docs-only when every
+  changed file is `*.md`, `*.png`, `*.jpg` or `*.svg` outside `crates/` (crate
+  READMEs are compiled into rustdoc, so they run doctests). Pull requests are
+  classified on their whole diff against the base, not the last push.
+- **Pushes to `main`** run quick checks only: every merged PR already passed the
+  full gate, and the nightly run catches interactions between merges.
+- The full gate waits for quick checks, so a broken lint or unit test costs
+  minutes, not 85. If quick checks or classification fail, the full gate job
+  still starts and fails at once. It is only ever *skipped* (which GitHub counts
+  as passing a required check) for drafts, PRs to other branches and docs-only
+  changes, so it stays safe to require `Pinned Linux verification` on `main`.
 
 ## Pinned inputs
 

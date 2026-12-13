@@ -1,0 +1,28 @@
+name: Full gate on label
+
+# Adding the `full-ci` label to a pull request dispatches the full pinned gate
+# (verify.yml) on its head branch, for example on a stacked PR whose base is not
+# main. Later pushes to a labelled PR run the full gate from verify.yml itself.
+# This lives in its own workflow so that other label events never create a
+# skipped "Pinned Linux verification" check that could hide a real failure.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    name: Dispatch full gate
+    if: github.event.label.name == 'full-ci' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Start the full gate on the PR branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: gh workflow run verify.yml --repo "$REPO" --ref "$HEAD_REF"
