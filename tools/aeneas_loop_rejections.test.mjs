@@ -19,7 +19,9 @@ const optionText=readFileSync(new URL('./fixtures/option-loop-result-adapter-ref
 const optionVariant=JSON.parse(optionText);
 const actionText=readFileSync(new URL('./fixtures/action-result-loop-result-adapter-refusals.json',import.meta.url),'utf8');
 const actionVariant=JSON.parse(actionText);
-const current=JSON.parse(readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url)));
+const combinedText=readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url),'utf8');
+const current=JSON.parse(combinedText);
+const replay=JSON.parse(readFileSync(new URL('./fixtures/large-encoding-loop-replay.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -60,7 +62,27 @@ test('prior slice-aware captures remain immutable and strictly checked',()=>{ass
 
 test('combined Option captures bind current model and positive source bytes',()=>{
  assert.deepEqual(Object.keys(current.models).sort(),['AeneasBorrowedText','AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
- for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
+ // The extracted loop adapters and diagnostics are unchanged. Keep their original
+ // capture immutable and bind the fresh replay to the recompiled encoding model.
+ assert.equal(hash(combinedText),'6387f871aeb60736f02ecb0db51b2957e3551b438c11dce1e4edc2ebc5e1d4cb');
+ assert.equal(replay.receiptSha256,hash(combinedText));
+ assert.deepEqual(replay.kernelFlags,current.kernelFlags);
+ assert.deepEqual(Object.keys(replay.models).sort(),Object.keys(current.models).sort());
+ for(const [model,row] of Object.entries(replay.models)){
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256,model);
+  if(model!=='AeneasEncoding')assert.equal(row.sourceSha256,current.models[model].sourceSha256,model);
+ }
+ assert.deepEqual(Object.keys(replay.refusals).sort(),['decoder','result','swap','unused-effect']);
+ for(const [suite,capture] of [['AeneasLoopStateTests',current.stateReplay],['AeneasLoopResultTests',current]]){
+  for(const [kind,row] of Object.entries(capture.cases)){
+   assert.deepEqual(replay.positives[suite],row.positive);
+   assert.deepEqual(replay.refusals[kind],{
+    inputSha256:hash(row.mutatedSource),status:row.status,
+    stdoutSha256:hash(row.rawStreams.stdout.replaceAll(row.argv.at(-1),'/fresh/Negative.lean')),
+    stderrSha256:hash(row.rawStreams.stderr),
+   });
+  }
+ }
  assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
  checkResultCapture(current);
 });
