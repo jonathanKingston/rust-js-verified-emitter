@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub mod aeneas_live;
 pub mod named_callbacks;
 pub mod payloads;
+pub mod record_options;
 mod returned_text;
 mod string_arguments;
 pub mod word_vectors;

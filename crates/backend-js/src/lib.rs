@@ -18,6 +18,7 @@ pub use host_imports::{
 };
 mod numeric;
 mod option_boundary;
+pub mod record_options;
 mod record_storage;
 mod structured;
 mod text;

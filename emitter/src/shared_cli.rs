@@ -422,6 +422,25 @@ fn compile(
     if bindings.checked_add_only {
         profiles::add_only(&unit)?;
     }
+    if standalone
+        && route == Route::Extended
+        && bindings.owned_collections
+        && unit.exports().iter().any(|e| {
+            let ir = unit.functions()[e.function.0].ir();
+            ir.parameters
+                .iter()
+                .chain([&ir.result])
+                .any(|t| matches!(t, Type::OptionalRecord(_)))
+        })
+    {
+        compilation::record_options::check(&source, manifest.as_bytes())?;
+        let checked = core_ir::record_options::Checked::new(&unit)?;
+        let module = backend_js::record_options::lower(&checked).map_err(|e| e.to_string())?;
+        return Ok((
+            module.source().to_owned(),
+            llbc_emit_js::declarations::record_options(&checked)?,
+        ));
+    }
     // Keep the opt-in surface inside the existing declaration intersection.
     let live_options =
         route == Route::Extended && unit.boundary() == core_ir::Boundary::CheckedRustOptions;

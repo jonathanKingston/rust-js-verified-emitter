@@ -758,3 +758,23 @@ guard order and argument forwarding. A changed success slot must break
 the presence theorem. Interpreter and JavaScript controls separately
 check same-typed argument swaps, field observations, exceptions, native
 results and declarations.
+
+### Optional records in the standalone and reviewed commands
+
+An explicit unhosted `owned_collections` request can expose a flat nominal
+record with u32 and bool fields as `null | { value: Record }`. LLBC checks
+the original Option and source identities and the primitive Copy evidence.
+The [Core checker](../../crates/core-ir/src/record_options.rs) admits two
+schedules. A consuming match returns one projected field or a constant.
+A constructor takes only scalar inputs and builds private records before
+the wrapper allocates a new public object. The default module boundary
+continues to refuse optional records.
+
+The [comparison](record_options/check.mjs) checks the full validation
+order including own-property probes. A getter can change the row before
+the final binding. Only the requested field is read from that binding.
+A late value of the wrong type is rejected even if the reference returns
+it. The [Lean model](../../proof/OptionalRecordBoundary.lean) covers the
+state after validation, projection failures, a typed final check and
+freshness of the two allocations. The exact LLBC extraction, schema
+predicate and emitted Oxc bytes remain outside this model.
