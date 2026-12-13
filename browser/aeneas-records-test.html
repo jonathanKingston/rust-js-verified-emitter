@@ -15,7 +15,11 @@ import * as fresh from '../target/browser-fixtures/aeneas-records/fresh/vector.m
 import * as appendLlbc from '../target/browser-fixtures/aeneas-records/fresh/append-llbc.mjs';
 import * as words from '../target/browser-fixtures/aeneas-records/fresh/words.mjs';
 import {checkFreshVectors, checkFreshText} from '../tools/aeneas_fresh_vector_checks.mjs';
+import * as choices from '../target/browser-fixtures/aeneas-records/text/choices.mjs';
+import * as linked from '../target/browser-fixtures/aeneas-records/text/linked.mjs';
+import {checkTextValues} from '../tools/aeneas_text_value_checks.mjs';
 try {
+  checkTextValues(choices, linked);
   checkFreshVectors(fresh);
   checkFreshVectors(appendLlbc);
   checkFreshText(words);

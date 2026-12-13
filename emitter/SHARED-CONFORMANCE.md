@@ -156,3 +156,28 @@ The [explicit fresh-vector mode](../AENEAS-TODO-VECTOR-APPEND.md) joins
 closed push sequences to shared Core and Oxc. Tests include nominal record
 construction, repeated borrowed text, changing methods and a mutated second
 operand. Arbitrary vector inputs and mutable aliases remain out of scope.
+
+### Aeneas text at the public value boundary
+
+Use `--closed-calls --borrowed-text` with the checked external definitions
+for trim, string conversion and empty checks. Add `--string-choices` for
+a separate group of functions that select between two shared string
+parameters using one Boolean parameter. The [exporter](../proof/ExportAeneasScalar.lean)
+checks this form before writing either artifact. The ordinary exporter
+continues to reject public borrowed results.
+
+For both groups select `checked_rust_text` in the manifest and invoke
+`scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs --text-values` or
+`scalar-unit-check --text-values aeneas INPUT MANIFEST`. This opts into
+the same string validation and diagnostics as the production interface.
+The [shared projection](src/compilation/string_arguments/choice.rs)
+materializes the chosen contents. Both string arguments are still checked
+in order. No lifetime, mutable alias or host call crosses the boundary.
+
+The [replay](../tools/aeneas_text_values.mjs) checks source, callee and
+exact document claims separately from the Rust decoder and Oxc. The
+[model](../proof/AeneasBorrowedText.lean) proves content and byte agreement
+for valid decoded strings. These claims do not certify the JS printer.
+The linked tests cover the three string programs in their own fixture.
+Extraction of the larger `returned_views.rs` with replacement operations
+still stops at the upstream Rust Pattern interface.
