@@ -238,10 +238,23 @@ impl Row {
     }
 }
 
+/// A typed, source-checked result when the optional vector is absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Absent {
+    Word(u32),
+    Flag(bool),
+}
+
+impl From<u32> for Absent {
+    fn from(n: u32) -> Self {
+        Self::Word(n)
+    }
+}
+
 #[derive(Debug)]
 enum Projection {
     Field(String),
-    Optional { absent: u32 },
+    Optional { absent: Absent },
 }
 
 /// Keep the public return convention, private kernel and allowed host
@@ -681,9 +694,12 @@ impl Entry {
 
     /// Null returns a source-checked literal without invoking the vector
     /// kernel. A present wrapper binds exactly one fresh payload read.
-    pub fn with_optional_vector(mut self, absent: u32) -> Result<Self, String> {
-        if self.element != Element::U32
-            || self.projection.is_some()
+    pub fn with_optional_vector(mut self, absent: impl Into<Absent>) -> Result<Self, String> {
+        let absent = absent.into();
+        if !matches!(
+            (self.element, absent),
+            (Element::Bool, Absent::Flag(_)) | (Element::U32, Absent::Word(_))
+        ) || self.projection.is_some()
             || self.row.is_some()
             || !matches!(self.action, Action::Read(i) if i < u32::MAX)
         {
@@ -693,7 +709,7 @@ impl Entry {
         Ok(self)
     }
 
-    pub fn absent_value(&self) -> Option<u32> {
+    pub fn absent_value(&self) -> Option<Absent> {
         match self.projection {
             Some(Projection::Optional { absent }) => Some(absent),
             _ => None,

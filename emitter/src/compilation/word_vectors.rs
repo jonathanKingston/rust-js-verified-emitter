@@ -5,7 +5,7 @@ use crate::{
     llbc as l,
     scalar_core::{dispatch_prefix::nominals, vectors::Intrinsics},
 };
-use core_ir::word_vectors::{Action, Element, Entry};
+use core_ir::word_vectors::{Absent, Action, Element, Entry};
 use std::collections::BTreeSet;
 
 const ROOT: &str = "expected an unhosted word vector root";
@@ -30,7 +30,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
             || types.nested_element(d).is_some()
             || types.row_candidate(&source, d)
             || types.vector_field(&source, d).is_some()
-            || types.optional_word(d, option))
+            || types.optional_element(d, option).is_some())
             && manifest.roots.iter().any(|r| matches(d, r))
     }) {
         return Ok(None);
@@ -60,7 +60,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         Direct,
         Row(core_ir::word_vectors::Row),
         Field(String),
-        Optional(u32),
+        Optional(Absent),
     }
     let mut actions = vec![];
     for name in &manifest.roots {
@@ -86,9 +86,9 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
                 intrinsics.nested_action(&source, d, element)?,
                 Shape::Direct,
             )
-        } else if intrinsics.optional_word(d, option) {
-            let (action, absent) = intrinsics.optional_read(&source, d)?;
-            (Element::U32, action, Shape::Optional(absent))
+        } else if intrinsics.optional_element(d, option).is_some() {
+            let (kind, action, absent) = intrinsics.optional_read(&source, d)?;
+            (kind, action, Shape::Optional(absent))
         } else if let Some(element) = intrinsics.vector_field(&source, d) {
             let (action, name) = intrinsics.field_action(&source, d, element)?;
             (element, action, Shape::Field(name))
@@ -136,7 +136,7 @@ impl Unit {
             };
             if entry.absent_value().is_some() {
                 ts.push_str(&format!(
-                    "export function {name}(v: null | {{ value: Array<number> }}): number;\n"
+                    "export function {name}(v: null | {{ value: Array<{ty}> }}): {ty};\n"
                 ));
                 continue;
             }
@@ -354,6 +354,67 @@ mod tests {
             assert_eq!(host.steps, names[..n]);
         }
     }
+    struct OptionalElements {
+        length: u64,
+        value: Value,
+        seen: Vec<Value>,
+    }
+    impl Host for OptionalElements {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            match cap.name.as_str() {
+                "word_vec_length" if args.is_empty() => Ok(size(self.length)),
+                "word_vec_element" => {
+                    self.seen.extend_from_slice(args);
+                    Ok(self.value.clone())
+                }
+                _ => panic!("unexpected vector effect"),
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires the optional Boolean vector extraction"]
+    fn optional_bool_vector() {
+        use core_ir::word_vectors::Effect;
+        let input = std::fs::read(std::env::var_os("LLBC_OPTIONAL_BOOL_VECTOR").unwrap()).unwrap();
+        let manifest=br#"{"roots":["first","next"],"exports":[{"name":"first","function":0},{"name":"next","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        for (i, fallback) in [false, true].into_iter().enumerate() {
+            let entry = &roots.0[i];
+            assert_eq!(entry.absent_value(), Some(Absent::Flag(fallback)));
+            assert_eq!(entry.action(), Action::Read(i as u32));
+            assert_eq!(entry.effects(), [Effect::Length, Effect::Read]);
+            let u = entry.core();
+            assert!(
+                Entry::new("n".into(), Action::Read(0), u.profile())
+                    .unwrap()
+                    .with_optional_vector(Absent::Flag(fallback))
+                    .is_err()
+            );
+            let mut host = OptionalElements {
+                length: i as u64,
+                value: Value::Bool(!fallback),
+                seen: vec![],
+            };
+            let run = |h: &mut OptionalElements| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert!(host.seen.is_empty());
+            host.length += 1;
+            assert_eq!(run(&mut host), Ok(Value::Bool(!fallback)));
+            assert_eq!(host.seen, [size(i as u64)]);
+            host.value = word(1);
+            assert!(matches!(
+                run(&mut host),
+                Err(ExecutionError::HostResultShape(_))
+            ));
+        }
+    }
+
     #[test]
     #[ignore = "requires the optional word vector extraction"]
     fn optional_vector() {
@@ -362,37 +423,28 @@ mod tests {
         let manifest=br#"{"roots":["first","next"],"exports":[{"name":"first","function":0},{"name":"next","function":1}],"boundary":"checked_rust_scalars"}"#;
         let roots = compile(&input, manifest).unwrap().unwrap();
         assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
-        struct Words(u64, Vec<Value>);
-        impl Host for Words {
-            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
-                match cap.name.as_str() {
-                    "word_vec_length" if args.is_empty() => Ok(size(self.0)),
-                    "word_vec_element" => {
-                        self.1.extend_from_slice(args);
-                        Ok(word(71))
-                    }
-                    _ => panic!("unexpected vector effect"),
-                }
-            }
-        }
         for (i, n) in [0, u32::MAX].into_iter().enumerate() {
             let entry = &roots.0[i];
-            assert_eq!(entry.absent_value(), Some(n));
+            assert_eq!(entry.absent_value(), Some(Absent::Word(n)));
             assert_eq!(entry.action(), Action::Read(i as u32));
             assert_eq!(entry.effects(), [Effect::Length, Effect::Read]);
             let u = entry.core();
-            let run = |h: &mut Words| {
+            let run = |h: &mut OptionalElements| {
                 u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
             };
-            let mut host = Words(i as u64, vec![]);
+            let mut host = OptionalElements {
+                length: i as u64,
+                value: word(71),
+                seen: vec![],
+            };
             assert_eq!(
                 run(&mut host),
                 Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
             );
-            assert!(host.1.is_empty());
-            host.0 += 1;
+            assert!(host.seen.is_empty());
+            host.length += 1;
             assert_eq!(run(&mut host), Ok(word(71)));
-            assert_eq!(host.1, [size(i as u64)]);
+            assert_eq!(host.seen, [size(i as u64)]);
             let make = |action| Entry::new("item".into(), action, u.profile()).unwrap();
             for bad in [
                 Action::Remove(0),

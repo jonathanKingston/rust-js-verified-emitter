@@ -1,40 +1,45 @@
-//! Checked match on an owned Option<Vec<u32>>. The absent arm returns a
+//! Checked match on an owned Option<Vec<u32>> or Option<Vec<bool>>. The absent arm returns a
 //! literal. The present arm moves the sole payload and copies one element.
 use super::*;
 use crate::scalar_core::optional_drops;
+use core_ir::word_vectors::Absent;
 
 impl Intrinsics {
-    pub(crate) fn optional_word(&self, d: &l::Declaration, option: Option<l::Id>) -> bool {
-        let (Some(vec_id), Some(id)) = (self.vector, option) else {
-            return false;
-        };
-        let payload = vector(vec_id, word());
+    pub(crate) fn optional_element(
+        &self,
+        d: &l::Declaration,
+        option: Option<l::Id>,
+    ) -> Option<Element> {
+        let vec_id = self.vector?;
+        let id = option?;
+        let kind = [Element::U32, Element::Bool]
+            .into_iter()
+            .find(|&kind| d.signature["output"] == scalar(kind))?;
+        let payload = vector(vec_id, scalar(kind));
         let adt = json!({"Untagged":{"Adt":{"id":id,"generics":super::super::args(payload),"builtin":null}}});
-        d.signature["inputs"] == json!([adt]) && d.signature["output"] == word()
+        (d.signature["inputs"] == json!([adt])).then_some(kind)
     }
 
     pub(crate) fn optional_read(
         &self,
         source: &l::Source,
         d: &l::Declaration,
-    ) -> Result<(Action, u32)> {
+    ) -> Result<(Element, Action, Absent)> {
         let id = l::option_schema::identify(source)?;
-        if !self.optional_word(d, id) {
-            return Err(ROOT.into());
-        }
+        let kind = self.optional_element(d, id).ok_or(ROOT)?;
         let ty = &d.signature["inputs"][0];
         let l::Untagged::Untagged(l::Type::Adt(option)) =
             serde_json::from_value(ty.clone()).map_err(|_| ROOT)?
         else {
             return Err(ROOT.into());
         };
-        let vec_ty = vector(self.vector.ok_or(ROOT)?, word());
-        let item_ty = loan(&word(), json!({"Body":1}), "Shared");
+        let vec_ty = vector(self.vector.ok_or(ROOT)?, scalar(kind));
+        let item_ty = loan(&scalar(kind), json!({"Body":1}), "Shared");
         let loan_ty = loan(&vec_ty, json!({"Body":3}), "Shared");
         check_layout(
             d,
             &[
-                word(),
+                scalar(kind),
                 ty.clone(),
                 vec_ty.clone(),
                 item_ty.clone(),
@@ -42,7 +47,7 @@ impl Intrinsics {
             ],
             &[true, false, false, true, true],
             12,
-            nominals::signature(&[ty], &word()),
+            nominals::signature(&[ty], &scalar(kind)),
             false,
         )?;
         let b = &d.body["Structured"];
@@ -75,13 +80,26 @@ impl Intrinsics {
         let [literal] = absent.as_slice() else {
             return Err(FLOW.into());
         };
-        let n = literal["Assign"][1]["Use"][0]["Const"]["Untagged"]["kind"]["Integer"]["Unsigned"]
-            [1]
-        .as_str()
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or(FLOW)?;
-        let value = json!({"Const":{"Untagged":{"kind":{"Integer":{"Unsigned":["U32",n.to_string()]}},"ty":word()}}});
-        if **literal != json!({"Assign":[slot(0,&word()),{"Use":[value,"Yes"]}]}) {
+        let raw = &literal["Assign"][1]["Use"][0]["Const"]["Untagged"]["kind"];
+        let (absent, constant) = match kind {
+            Element::U32 => {
+                let n = raw["Integer"]["Unsigned"][1]
+                    .as_str()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .ok_or(FLOW)?;
+                (
+                    Absent::Word(n),
+                    json!({"Integer":{"Unsigned":["U32",n.to_string()]}}),
+                )
+            }
+            Element::Bool => {
+                let b = raw["Bool"].as_bool().ok_or(FLOW)?;
+                (Absent::Flag(b), json!({"Bool":b}))
+            }
+            _ => return Err(ROOT.into()),
+        };
+        let value = json!({"Const":{"Untagged":{"kind":constant,"ty":scalar(kind)}}});
+        if **literal != json!({"Assign":[slot(0,&scalar(kind)),{"Use":[value,"Yes"]}]}) {
             return Err(FLOW.into());
         }
 
@@ -97,7 +115,7 @@ impl Intrinsics {
         let moved = json!({"kind":{"Projection":[owner,{"Field":[1,0]}]},"ty":vec_ty});
         let item = slot(3, &item_ty);
         let receiver = slot(4, &loan_ty);
-        let result = json!({"kind":{"Projection":[item,"Deref"]},"ty":word()});
+        let result = json!({"kind":{"Projection":[item,"Deref"]},"ty":scalar(kind)});
         let expected = [
             live(2),
             json!({"Assign":[vector_slot,{"Use":[{"Move":moved},"Yes"]}]}),
@@ -105,7 +123,7 @@ impl Intrinsics {
             live(4),
             borrowed(receiver.clone(), vector_slot.clone(), "Shared", unit),
             (*invoke).clone(),
-            copied(slot(0, &word()), result, &witness(source, Element::U32)?),
+            copied(slot(0, &scalar(kind)), result, &witness(source, kind)?),
             dead(4),
             dead(3),
             (*drop_vec).clone(),
@@ -118,7 +136,7 @@ impl Intrinsics {
         let frame = Frame {
             intrinsics: self,
             vector: vec_ty,
-            element: word(),
+            element: scalar(kind),
             args: 1,
         };
         let action = frame.index_invocation(
@@ -168,7 +186,7 @@ impl Intrinsics {
         check_vec(inner, 9)?;
         frame.check_exit(&inner["Drop"]["on_unwind"], true)?;
         resume(tail)?;
-        Ok((action, n))
+        Ok((kind, action, absent))
     }
 }
 

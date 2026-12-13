@@ -1,7 +1,7 @@
 //! Each checked public invocation binds just its own JS array. The Core
 //! kernel controls bounds, argument passing and ordering of host effects.
 use super::*;
-use core_ir::word_vectors::{Action, Effect, Element, Entry, Init, Row, RowOp};
+use core_ir::word_vectors::{Absent, Action, Effect, Element, Entry, Init, Row, RowOp};
 use js_tooling::{ArrayLength, SchemaType};
 
 fn schema(element: Element) -> SchemaType {
@@ -218,7 +218,10 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         let field = if let Some(absent) = root.absent_value() {
             body.push(Stmt::if_then(
                 Expr::is_null(&receiver),
-                vec![Stmt::return_(Expr::number(u64::from(absent))?)],
+                vec![Stmt::return_(match absent {
+                    Absent::Word(n) => Expr::number(u64::from(n))?,
+                    Absent::Flag(b) => Expr::boolean(b),
+                })],
             ));
             Some(m.admit_schema_field("value"))
         } else {

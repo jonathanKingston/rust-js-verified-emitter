@@ -137,6 +137,20 @@ theorem optional_failure (a : A) (access : Step S E A) (s t : S) (e : E)
     optionalIndex true a access s = (.error e, t) := by
   simp [optionalIndex, failed]
 
+
+-- In particular a present Boolean is never replaced by the default.
+theorem optional_flag (fallback : Bool) (access : Step S E Bool) (s t : S)
+    (value : Bool) (got : access s = (.ok value, t)) :
+    optionalIndex true fallback access s = (.ok value, t) := by
+  simp [optionalIndex, got]
+
+theorem false_is_present :
+    optionalIndex true true (fun n : Nat => ((Except.ok false : Except Bool Bool), n + 1)) 0 =
+      (.ok false, 1) := by rfl
+
+#print axioms optional_flag
+#print axioms false_is_present
+
 #print axioms absent_skips
 #print axioms present_uses_borrow
 #print axioms optional_failure

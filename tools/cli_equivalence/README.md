@@ -1053,14 +1053,18 @@ array is used for the bounds check and read. The model assumes the
 post-guard state, with the read order and getter failures also tested
 against the original JavaScript. This grants no mutable record access.
 
-A [match on an optional word vector](optional_vector.mjs) can return
-a literal u32 for None and one copied element for Some. The closed Core
-boundary carries the literal and admits only constant reads. Validation
+A [match on an optional primitive vector](optional_vector.mjs) can return
+a literal u32 or Boolean for None and one copied element for Some. The
+closed Core boundary requires the literal type to match the element and
+admits only constant reads. Validation
 of the present wrapper and the move of its vector each observe the payload
 once. The resulting array supplies both length and data. LLBC must witness
 the two discriminants, the move and the exact normal and unwind releases.
 The null arm cannot issue a vector operation. The model covers this
 choice and delegates the present path to the checked indexing rule.
+The [Boolean fixture](optional_bool_vector.rs) checks both defaults,
+including a present false that must survive a true default. Its Lean
+mutation substitutes the default for that observed false.
 
 ### Nested vector indexing
 

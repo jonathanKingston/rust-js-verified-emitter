@@ -1,11 +1,14 @@
-// Check optional word vectors using native Rust and the frozen CLI.
+// Check optional primitive vectors using native Rust and the frozen CLI.
+import {requireKernelFalseClaim} from '../lean_rejection.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
-import {absent,artifacts,Contracts,hash,load,matchPair,moduleAt,pair,refusal,run,save,success}
+import {absent,artifacts,Contracts,hash,load,matchPair,moduleAt,pair,read,refusal,root,run,save,success}
   from '../cli_parity/checks.mjs';
 
-const [bundle,work,build,out]=process.argv.slice(2).map(s=>resolve(s));
+const [bundle,work,build,out]=process.argv.slice(2,6).map(s=>resolve(s));
+const flags=process.argv[6]==='--bool';
+assert.equal(process.argv.length,flags?7:6);
 mkdirSync(out);
 const file=n=>join(out,n);
 const old=join(work,'target-reference/debug/llbc-emit-js');
@@ -15,11 +18,11 @@ const packageInfo=load(join(build,'package/package.json'));
 assert.equal(hash(app),packageInfo.reviewed);
 assert.equal(hash(direct),packageInfo.standalone);
 const contracts=new Contracts(out);
-const source='tools/cli_equivalence/optional_vector.rs';
+const source=flags?'tools/cli_equivalence/optional_bool_vector.rs':'tools/cli_equivalence/optional_vector.rs';
 const options=['--edition=2024','-C','overflow-checks=on'];
 success(run('rustc',[...options,'--cfg','native_oracle',source,'-o',file('native')]),'native compile');
 const rows=success(run(file('native'),[]),'native execution').trim().split('\n').map(JSON.parse);
-assert.equal(rows.length,12);
+assert.equal(rows.length,flags?4:12);
 const names=['first','next'];
 const report={source:hash(source),reference:hash(old),reviewed:hash(app),standalone:hash(direct),
   pairs:{},observations:0,invalid:0,histories:0,cuts:0,refused:[]};
@@ -33,14 +36,16 @@ function observe(fn,i,empty,cut=0){
     get(a,k){
       step(label+' '+k);
       if(k==='length'&&label==='borrow'){
-        assert.equal(fn({[key]:[17,18]}),17+i);
+        const nested=flags?[false,true]:[17,18];
+        assert.equal(fn({[key]:nested}),nested[i]);
         step('reentered');
       }
       return Reflect.get(a,k);
     },
   });
-  const previous=wrapped([12,13],'before');
-  const next=wrapped(empty?[]:[89,90],'borrow');
+  const previous=wrapped(flags?[false,true]:[12,13],'before');
+  const observed=flags?[true,false]:[89,90];
+  const next=wrapped(empty?[]:observed,'borrow');
   let reads=0;
   const obj=new Proxy({[key]:previous},{
     getOwnPropertyDescriptor(t,k){step('own '+k);return Reflect.getOwnPropertyDescriptor(t,k);},
@@ -55,7 +60,7 @@ function observe(fn,i,empty,cut=0){
     const value=fn(obj);
     assert(!cut&&!empty);
     assert.equal(reads,2);
-    assert.equal(value,89+i);
+    assert.equal(value,observed[i]);
     return {log,value};
   }catch(e){
     if(cut)assert.equal(e,fault);
@@ -77,7 +82,7 @@ function check(name,before,after){
     }
     report.observations++;
   }
-  for(const bad of [undefined,{},[],{[key]:null},{[key]:{}},{[key]:[1,-1]},Object.create({[key]:[]})]){
+  for(const bad of [undefined,{},[],{[key]:null},{[key]:{}},{[key]:flags?[true,0]:[1,-1]},Object.create({[key]:[]})]){
     for(const fn of [before,after])assert.throws(()=>fn(bad),{name:'TypeError',message:'Invalid Rust value'});
     report.invalid++;
   }
@@ -136,7 +141,11 @@ for(const width of ['host','wasm32']) {
   for(const [tag,reason,edit] of [
     ['discriminant',flow,(_,d)=>{d.branches[1][1]=0;}],
     ['fallback',flow,(_,d)=>{d.fallback=0;}],
-    ['literal',flow,(_,__,n)=>{n.Assign[1].Use[0].Const.Untagged.kind.Integer.Unsigned[1]='00';}],
+    ['literal',flow,(_,__,n)=>{
+      const kind=n.Assign[1].Use[0].Const.Untagged.kind;
+      if(flags)kind.Bool=0;
+      else kind.Integer.Unsigned[1]='00';
+    }],
     ['move',flow,s=>{s[1].Assign[1].Use[0].Move.kind.Projection[1].Field[0]=0;}],
     ['borrow',flow,s=>{s[4].Assign[1].Ref.kind='Mut';}],
     ['copy',flow,s=>{s[6].Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id=99999;}],
@@ -159,6 +168,7 @@ for(const width of ['host','wasm32']) {
     const steps=f.body.Structured.body.statements.map(x=>x.kind);
     const sw=steps[1].Switch;
     edit(sw.branches[1].statements.map(x=>x.kind),sw.data,sw.branches[0].statements[0].kind,steps[2].Drop);
+    assert.notDeepEqual(doc,load(input));
     const id=width+'-'+tag,js=file(id+'.mjs');
     absent(pair(js));
     refusal(run(app,[save(file(id+'.llbc'),doc),js,config],{PATH:''}),id,'LLBC emission failed: '+reason,pair(js));
@@ -168,11 +178,24 @@ for(const width of ['host','wasm32']) {
 }
 contracts.check();
 assert.equal(Object.keys(report.pairs).length,8);
-assert.equal(report.observations,144);
+assert.equal(report.observations,flags?48:144);
 assert.equal(report.invalid,84);
 assert.equal(report.refused.length,38);
 assert.equal(report.histories,24);
 assert.equal(report.cuts,252);
+if(flags){
+  const model=read(join(root,'proof/LiveRecordVectors.lean'));
+  const expected='(.ok false, 1) := by rfl';
+  assert.equal(model.split(expected).length,2);
+  const source=save(file('LostFlag.lean'),model.replace(expected,'(.ok true, 1) := by rfl'));
+  const result=run('lean',['-j1','-M2048','-DElab.async=false','-DwarningAsError=true','--root='+out,source]);
+  const log=requireKernelFalseClaim(result,'lost false payload');
+  save(file('LostFlag.log'),log);
+  const errors=[...log.matchAll(/LostFlag\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
+  assert.equal(errors.length,1);
+  assert.match(errors[0][2],/Tactic .rfl. failed/);
+  assert.equal([...model.split('\n').slice(0,Number(errors[0][1])).join('\n').matchAll(/^theorem (\w+)/gm)].at(-1)[1],'false_is_present');
+}
 save(file('report.json'),report);
 console.log('Optional vectors',report.observations,'native input pairs (present and absent),',report.invalid,'invalid calls,',
   report.histories,'proxy histories,',report.cuts,'exception prefixes and',report.refused.length,'refusals');
