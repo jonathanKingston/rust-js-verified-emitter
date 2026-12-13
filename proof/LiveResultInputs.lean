@@ -303,4 +303,33 @@ theorem wildcard_trace :
 #print axioms text_wildcard
 #print axioms text_scalar
 #print axioms wildcard_trace
+
+-- Model a floating observation by its raw bits. No conversion, comparison
+-- or zero normalization occurs on either branch. Actual JS number
+-- representation is outside this model, including the choice of NaN bits.
+def floatArm (receiver : Step σ ε Unit) (arg : Step σ ε UInt64)
+    (selected : Step σ ε Bool) (read : Step σ ε UInt64) : Step σ ε UInt64 :=
+  bindStep receiver fun _ => bindStep arg fun fallback =>
+    bindStep selected fun take => if take then read else fun s => (.ok fallback, s)
+
+theorem float_selected (v : Step σ ε Unit) (arg : Step σ ε UInt64)
+    (tag : Step σ ε Bool) (read : Step σ ε UInt64) (s t u w : σ) (bits : UInt64)
+    (valid : v s = (.ok (), t)) (tailArg : arg t = (.ok bits, u))
+    (fresh : tag u = (.ok true, w)) : floatArm v arg tag read s = read w := by
+  simp [floatArm, bindStep, valid, tailArg, fresh]
+
+theorem float_fallback (v : Step σ ε Unit) (arg : Step σ ε UInt64)
+    (tag : Step σ ε Bool) (read : Step σ ε UInt64) (s t u w : σ) (bits : UInt64)
+    (valid : v s = (.ok (), t)) (tailArg : arg t = (.ok bits, u))
+    (fresh : tag u = (.ok false, w)) : floatArm v arg tag read s = (.ok bits, w) := by
+  simp [floatArm, bindStep, valid, tailArg, fresh]
+
+theorem float_negative_zero :
+    floatArm (ε := Unit) (fun s : Nat => (.ok (), s+1))
+      (fun s => (.ok 0x8000000000000000, s+1)) (fun s => (.ok false, s+1))
+      (fun s => (.error (), s+1)) 0 = (.ok 0x8000000000000000, 3) := by rfl
+
+#print axioms float_selected
+#print axioms float_fallback
+#print axioms float_negative_zero
 end LiveResultInputs

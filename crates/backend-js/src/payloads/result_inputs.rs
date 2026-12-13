@@ -12,6 +12,7 @@ fn schema(ty: Type) -> Result<SchemaType> {
     match ty {
         Type::Bool => Ok(SchemaType::Bool),
         Type::I32 => Ok(SchemaType::I32),
+        Type::F64 => Ok(SchemaType::F64),
         Type::UInt(UInt::U32) => Ok(SchemaType::U32),
         _ => Err(REFUSE),
     }
@@ -89,7 +90,7 @@ fn guard_arm(
         return Ok(body);
     }
     let times = match root.layout().payload(arm) {
-        Type::Bool | Type::Unit | Type::String => 1,
+        Type::Bool | Type::Unit | Type::String | Type::F64 => 1,
         Type::UInt(UInt::U32) => 3,
         // Integer, lower bound, upper bound and the signed-zero test.
         Type::I32 => 4,
@@ -194,6 +195,7 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section> 
             body.push(match ty {
                 Type::Bool => Stmt::check_bool(&value),
                 Type::I32 => Stmt::check_i32(&value),
+                Type::F64 => Stmt::check_f64(&value),
                 Type::UInt(UInt::U32) => Stmt::check_u32(&value),
                 _ => return Err(REFUSE),
             });

@@ -975,6 +975,21 @@ to sequencing the binding and projection, including a failing binding.
 It assumes the chosen projection and host implementation. The differential
 tests cover live getters, exceptions, wrong arms and declaration parity.
 
+### Floating-point Result inputs
+
+[The numeric replay](float_results.mjs) checks a top-level f64 in either
+Result arm with a fallback argument. Guard the selected input field once,
+then check the fallback before dispatching on a fresh tag. A wildcard
+does not reread the payload. A selected field is read again and must
+still be a number. The legacy emitter can pass an invalid late value
+through. The tests record that stricter refusal separately.
+
+Core and the [model](../../proof/LiveResultInputs.lean) preserve the bits
+of the chosen value. JavaScript comparisons use number identity, including
+the sign of zero and NaN classification. They make no NaN payload promise.
+Record layouts, result packing and production selection keep their prior
+restrictions.
+
 ### Ignored text in an incoming Result
 
 [This receiver](result_text_input.mjs) takes a standard Result with one

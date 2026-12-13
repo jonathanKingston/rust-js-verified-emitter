@@ -38,7 +38,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
     let mut ctx = prepare(&source, &manifest, false)?;
     // Local to observed Results. Keep generic payload export and product
     // admission independent of this public receiver.
-    ctx.signed_results = true;
+    ctx.numeric_results = true;
     let mut functions = vec![];
     for i in 0..manifest.roots.len() {
         let Some(&Work::Source(id)) = ctx.queue.get(i) else {
@@ -101,7 +101,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
 
 pub(super) fn text(ty: Type) -> Result<&'static str> {
     match ty {
-        WORD | Type::I32 => Ok("number"),
+        WORD | Type::I32 | Type::F64 => Ok("number"),
         Type::Bool => Ok("boolean"),
         Type::Unit => Ok("undefined"),
         _ => Err("invalid scalar Result declaration".into()),
@@ -532,6 +532,77 @@ mod tests {
                     matches!(run(&mut script),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
                 );
                 assert_eq!(script.reads.len(), i);
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires extracted f64 Result payloads"]
+    fn float_arms() {
+        let source = std::fs::read(std::env::var_os("LLBC_FLOAT_RESULTS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["select","recover"],"exports":[{"name":"select","function":0},{"name":"recover","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let live = compile(&source, manifest).unwrap().unwrap();
+        assert_eq!(live.0.len(), 2);
+        for (entry, selected) in [(&live.0[0], ResultArm::Ok), (&live.0[1], ResultArm::Err)] {
+            let core = entry.core();
+            assert_eq!(
+                entry.effects(),
+                [Observation::IsOk, Observation::Field(selected)]
+            );
+            for bits in [
+                0,
+                (-0.0f64).to_bits(),
+                1,
+                (-7.5f64).to_bits(),
+                f64::MAX.to_bits(),
+                f64::INFINITY.to_bits(),
+                f64::NEG_INFINITY.to_bits(),
+                0x7ff8_0000_0000_0042,
+            ] {
+                for arm in [ResultArm::Ok, ResultArm::Err] {
+                    let read = selected == arm;
+                    let field = if read { Value::F64(bits) } else { word(7) };
+                    let fallback = Value::F64(if read { 42.0f64.to_bits() } else { bits });
+                    let expected = Value::F64(bits);
+                    let input = Value::Result {
+                        layout: entry.layout(),
+                        arm,
+                        payload: field.clone().into(),
+                    };
+                    assert_eq!(
+                        entry.owned().execute(&[input, fallback.clone()]),
+                        Ok(expected.clone())
+                    );
+                    let mut host = Script {
+                        ok: arm == ResultArm::Ok,
+                        payload: field,
+                        reads: vec![],
+                        stop: None,
+                    };
+                    let run = |host: &mut Script| {
+                        core.execute_with_host(
+                            FunctionId(0),
+                            std::slice::from_ref(&fallback),
+                            128,
+                            &mut core.record_storage(),
+                            host,
+                        )
+                    };
+                    assert_eq!(run(&mut host), Ok(expected));
+                    let reads = host.reads.clone();
+                    assert_eq!(reads.len(), 1 + usize::from(read));
+                    if read {
+                        host.payload = word(0);
+                        assert!(run(&mut host).is_err());
+                    }
+                    for stop in 1..=reads.len() {
+                        host.reads.clear();
+                        host.stop = Some(stop);
+                        assert!(
+                            matches!(run(&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="token")
+                        );
+                        assert_eq!(host.reads, reads[..stop]);
+                    }
+                }
             }
         }
     }
