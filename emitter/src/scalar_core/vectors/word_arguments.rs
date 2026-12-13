@@ -1,5 +1,6 @@
 //! Source authority for one live scalar vector receiver. Reuse the ordinary
 //! Index, push, Copy and drop witnesses before assigning a Core role.
+mod field;
 mod nested;
 mod paired;
 mod rows;

@@ -12,6 +12,10 @@ const positive=success(check('Checked'),'live vector projection model');
 assert.doesNotMatch(positive,/sorryAx/);
 save(join(out,'Checked.log'),positive);
 for(const [name,from,to,theorem,reason,goal] of [
+  ['FieldStale','then read v i u else','then read v i t else',
+    'fresh_array','unsolved goals','⊢ read v i t = read v i u'],
+  ['FieldRollback','else (.error bounds, u)','else (.error bounds, t)',
+    'changed_length','unsolved goals','⊢ t = u'],
   ['RemoveRollback','=> (.error fault, u)','=> let _ := u; (.error fault, t)',
     'remove_failure','unsolved goals','⊢ t = u'],
   ['RemoveStale','=> (.ok item, u)','=> let _ := u; (.ok item, t)',

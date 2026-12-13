@@ -195,7 +195,11 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
         let mut params = vec![receiver.clone()];
         let mut args = vec![];
         let nested = matches!(root.action(), Action::Nested { .. });
-        let valid = if nested {
+        let field = root.vector_field().map(|name| m.admit_schema_field(name));
+        let valid = if let Some(label) = &field {
+            js_tooling::RecordSchema::new(vec![(label.clone(), lists[&root.element()].clone())])?
+                .predicate(&receiver)
+        } else if nested {
             let (outer, guard) =
                 SchemaType::vector_with_length(&mut m, &lists[&root.element()], &lengths)?;
             decls.push(guard);
@@ -206,6 +210,18 @@ pub(crate) fn section(mut m: ModuleBuilder, roots: &[Entry]) -> Result<Section, 
             lists[&root.element()].predicate(&receiver)
         };
         let mut body = vec![Stmt::check_rust_value(valid)];
+        // A getter may replace the array between validation and the
+        // actual borrow. The subsequent length and read use the same array.
+        let receiver = if let Some(label) = field {
+            let vector = m.symbol("vector")?;
+            body.push(Stmt::constant(
+                &vector,
+                Expr::schema_field_read(&receiver, &label),
+            ));
+            vector
+        } else {
+            receiver
+        };
         // Validate all scalar arguments before the first effect.
         let count = match root.action() {
             Action::PushSeries(series) => series.arity(),

@@ -209,6 +209,7 @@ pub struct Entry {
     element: Element,
     core: CompilationUnit,
     row: Option<Row>,
+    field: Option<String>,
     effects: &'static [Effect],
 }
 
@@ -588,12 +589,32 @@ impl Entry {
             element,
             core,
             row,
+            field: None,
             effects,
         })
     }
 
+    /// Validate through the record, then bind a fresh observation of the
+    /// declared vector for the length and indexed read. No field writes.
+    pub fn with_vector_field(mut self, field: String) -> Result<Self, String> {
+        if !matches!(self.action, Action::Read(i) if i < u32::MAX)
+            || !matches!(self.element, Element::U32 | Element::Bool)
+            || self.field.is_some()
+            || self.row.is_some()
+            || field.is_empty()
+            || field == "__proto__"
+        {
+            return Err("expected one borrowed vector field read".into());
+        }
+        self.field = Some(field);
+        Ok(self)
+    }
+    pub fn vector_field(&self) -> Option<&str> {
+        self.field.as_deref()
+    }
+
     pub fn with_row(mut self, row: Row) -> Result<Self, String> {
-        if self.row.is_some() || !row.valid(&self.action, self.element) {
+        if self.field.is_some() || self.row.is_some() || !row.valid(&self.action, self.element) {
             return Err("vector row disagrees with scalar observation".into());
         }
         if row.operation == RowOp::Remove {

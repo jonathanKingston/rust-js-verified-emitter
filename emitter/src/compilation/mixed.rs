@@ -79,6 +79,7 @@ fn partition(source: &l::Source, manifest: &Manifest) -> Result<Plan> {
         } else if vectors.word_element(d).is_some()
             || vectors.nested_element(d).is_some()
             || vectors.row_candidate(source, d)
+            || vectors.vector_field(source, d).is_some()
         {
             Family::Vectors
         } else if sig

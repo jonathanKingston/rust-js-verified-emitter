@@ -1014,6 +1014,15 @@ The caller can observe both the mutation and a later exception.
 The model assumes the host splice action and checks the resulting
 identity and state on success, a bounds failure or a host exception.
 
+For [one borrowed vector field](vector_field.mjs) the enclosing public
+record must have one named field of type `Vec<u32>` or `Vec<bool>`.
+The checker requires the exact shared field borrow, a constant index,
+the corresponding Index and Copy witnesses and the unwind sequence.
+The body observes the field after the input guard. Only that second
+array is used for the bounds check and read. The model assumes the
+post-guard state, with the read order and getter failures also tested
+against the original JavaScript. This grants no mutable record access.
+
 ### Nested vector indexing
 
 For a two-level owned vector of u32 or bool, the standalone and reviewed

@@ -129,7 +129,6 @@
   "features/result_text/owned": [null, "expected an exact returned text view"],
   "features/result_record/owned": [null, "Result inputs require closed scalar bodies"],
   "features/vecnewtext/owned": [null, "expected a closed unary text argument"],
-  "features/vecgroup/owned": [null, "payload type arguments or builtin mismatch"],
   "features/concat_text/owned": ["put: only local structs are supported", "expected a closed unary text argument"],
   "features/text_field/owned": ["read: foreign Rust call \"is_empty\"", "payload requires transparent local nominal identity"],
   "features/widthbyte/owned": ["byte: unsupported rvalue: UnaryOp", null],

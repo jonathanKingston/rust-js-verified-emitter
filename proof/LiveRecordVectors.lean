@@ -86,6 +86,38 @@ theorem no_removal (i n : Nat) (s t : S)
 #print axioms exact_removed
 #print axioms remove_failure
 #print axioms no_removal
+-- The array used by Index is a fresh field observation *after* the
+-- schema guard. Keep the new array across its length check and read.
+variable {V : Type}
+variable (getVec : Step S E V) (len : V → Step S E Nat) (read : V → Nat → Step S E A)
+
+def fieldIndex (i : Nat) (s : S) : Except E A × S :=
+  match getVec s with
+  | (.error e, t) => (.error e, t)
+  | (.ok v, t) =>
+    match len v t with
+    | (.error e, u) => (.error e, u)
+    | (.ok n, u) =>
+      if i < n then read v i u else (.error bounds, u)
+
+theorem fresh_array (i n : Nat) (s t u : S) (v : V)
+    (got : getVec s = (.ok v, t)) (size : len v t = (.ok n, u)) (ok : i < n) :
+    fieldIndex bounds getVec len read i s = read v i u := by
+  simp [fieldIndex, got, size, ok]
+
+theorem changed_length (i n : Nat) (s t u : S) (v : V)
+    (got : getVec s = (.ok v, t)) (size : len v t = (.ok n, u)) (out : n ≤ i) :
+    fieldIndex bounds getVec len read i s = (.error bounds, u) := by
+  simp [fieldIndex, got, size, Nat.not_lt.mpr out]
+
+theorem projection_exception (i : Nat) (s t : S) (e : E)
+    (failed : getVec s = (.error e, t)) :
+    fieldIndex bounds getVec len read i s = (.error e, t) := by
+  simp [fieldIndex, failed]
+
+#print axioms fresh_array
+#print axioms changed_length
+#print axioms projection_exception
 #print axioms captured
 #print axioms empty_or_shrunk
 #print axioms failed_read

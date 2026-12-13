@@ -27,7 +27,8 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     if !t.fun_decls.iter().flatten().any(|d| {
         (types.word_element(d).is_some()
             || types.nested_element(d).is_some()
-            || types.row_candidate(&source, d))
+            || types.row_candidate(&source, d)
+            || types.vector_field(&source, d).is_some())
             && manifest.roots.iter().any(|r| matches(d, r))
     }) {
         return Ok(None);
@@ -53,6 +54,11 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         return Err(ROOT.into());
     }
     let intrinsics = Intrinsics::identify(&source)?;
+    enum Shape {
+        Direct,
+        Row(core_ir::word_vectors::Row),
+        Field(String),
+    }
     let mut actions = vec![];
     for name in &manifest.roots {
         let mut candidates = t.fun_decls.iter().flatten().filter(|d| matches(d, name));
@@ -66,16 +72,23 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
             return Err(ROOT.into());
         }
         actions.push(if let Some(element) = intrinsics.word_element(d) {
-            (element, intrinsics.word_action(&source, d, element)?, None)
+            (
+                element,
+                intrinsics.word_action(&source, d, element)?,
+                Shape::Direct,
+            )
         } else if let Some(element) = intrinsics.nested_element(d) {
             (
                 element,
                 intrinsics.nested_action(&source, d, element)?,
-                None,
+                Shape::Direct,
             )
+        } else if let Some(element) = intrinsics.vector_field(&source, d) {
+            let (action, name) = intrinsics.field_action(&source, d, element)?;
+            (element, action, Shape::Field(name))
         } else {
             let (element, action, row) = intrinsics.row_action(&source, d)?;
-            (element, action, Some(row))
+            (element, action, Shape::Row(row))
         });
     }
     let mut entries = vec![];
@@ -85,12 +98,13 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         if !backend_js::is_binding_name(&e.name) || !seen.insert(e.name.clone()) {
             return Err(ROOT.into());
         }
-        let (element, action, row) = actions.get(e.function).ok_or(ROOT)?;
+        let (element, action, shape) = actions.get(e.function).ok_or(ROOT)?;
         let entry =
             Entry::typed(e.name, action.clone(), *element, profile).map_err(|e| e.to_string())?;
-        entries.push(match row {
-            Some(row) => entry.with_row(row.clone())?,
-            None => entry,
+        entries.push(match shape {
+            Shape::Row(row) => entry.with_row(row.clone())?,
+            Shape::Field(field) => entry.with_vector_field(field.clone())?,
+            Shape::Direct => entry,
         });
     }
     if entries.is_empty() {
@@ -113,6 +127,13 @@ impl Unit {
                 Element::Bool => "boolean",
                 Element::U32 | Element::I32 | Element::F64 => "number",
             };
+            if let Some(field) = entry.vector_field() {
+                let label = serde_json::Value::String(field.to_owned());
+                ts.push_str(&format!(
+                    "export function {name}(v: {{ {label}: Array<{ty}> }}): {ty};\n"
+                ));
+                continue;
+            }
             if let Some(row) = entry.row() {
                 let fields = row
                     .fields
@@ -313,6 +334,79 @@ mod tests {
             assert_eq!(host.steps, names[..n]);
         }
     }
+    #[test]
+    #[ignore = "requires the checked vector field extraction"]
+    fn borrowed_vector_field() {
+        use core_ir::word_vectors::{Effect, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_VECTOR_FIELD").unwrap()).unwrap();
+        let manifest=br#"{"roots":["head","enabled"],"exports":[{"name":"head","function":0},{"name":"enabled","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        struct Field(Vec<Value>, u64);
+        impl Host for Field {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" if args.is_empty() => Ok(size(self.1)),
+                    "word_vec_element" => {
+                        self.0.extend_from_slice(args);
+                        if args == [size(0)] {
+                            Ok(word(14))
+                        } else {
+                            Ok(Value::Bool(true))
+                        }
+                    }
+                    _ => panic!("unexpected field effect"),
+                }
+            }
+        }
+        for (i, (key, want)) in [("numbers", word(14)), ("bits", Value::Bool(true))]
+            .into_iter()
+            .enumerate()
+        {
+            let root = &roots.0[i];
+            assert_eq!(root.vector_field(), Some(key));
+            assert_eq!(root.effects(), [Effect::Length, Effect::Read]);
+            let u = root.core();
+            let mut host = Field(vec![], i as u64);
+            let run = |h: &mut Field| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert!(host.0.is_empty());
+            host.1 += 1;
+            assert_eq!(run(&mut host), Ok(want));
+            assert_eq!(host.0, [size(i as u64)]);
+            let make = |action| Entry::new("item".into(), action, u.profile()).unwrap();
+            for bad in [
+                Action::Remove(0),
+                Action::ReturnOwned,
+                Action::PushBorrowed,
+                Action::Read(u32::MAX),
+            ] {
+                assert!(make(bad).with_vector_field(key.into()).is_err());
+            }
+            let read = || make(Action::Read(0));
+            assert!(read().with_vector_field("__proto__".into()).is_err());
+            let field = || read().with_vector_field(key.into()).unwrap();
+            assert!(field().with_vector_field(key.into()).is_err());
+            let row = || Row {
+                fields: vec![("x".into(), Element::U32)],
+                operation: RowOp::Field(0),
+            };
+            assert!(field().with_row(row()).is_err());
+            assert!(
+                read()
+                    .with_row(row())
+                    .unwrap()
+                    .with_vector_field(key.into())
+                    .is_err()
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires the pinned record removal extraction"]
     fn row_removal() {
