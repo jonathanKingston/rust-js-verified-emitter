@@ -336,7 +336,11 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || (complete_unit && matches!(t, Type::I32 | Type::F64))
+        ) || (complete_unit
+            && matches!(
+                t,
+                Type::I32 | Type::F64 | Type::Vector(VectorElement::I32 | VectorElement::F64)
+            ))
             || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())

@@ -25,6 +25,7 @@ bash tools/cli_equivalence/owned_outputs/run.sh "$bundle" "$work" "$work/build" 
 node tools/cli_equivalence/plain_values.mjs "$bundle" "$work" "$work/build" "$work/plain-values"
 bash tools/cli_equivalence/indexed/run.sh "$bundle" "$work" "$work/build" "$work/indexed"
 node tools/cli_equivalence/returned_vectors.mjs "$bundle" "$work" "$work/build" "$work/returned-vectors" "$target/debug/scalar-unit-check"
+node tools/cli_equivalence/fresh_numbers.mjs "$bundle" "$work" "$work/build" "$work/fresh-numbers" "$target/debug/scalar-unit-check"
 node tools/cli_equivalence/private_rows.mjs "$bundle" "$work" "$work/build" "$work/private-rows"
 node tools/cli_equivalence/scalar_dispatch.mjs "$bundle" "$work" "$work/build" "$work/scalar-dispatch"
 node tools/cli_equivalence/consumed_records.mjs "$bundle" "$work" "$work/build" "$work/consumed-records"
@@ -91,6 +92,14 @@ for width in host wasm32; do
         --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
         | tee "$work/result-text-input/$width-core.log"
     grep -Fx "test $result_case ... ok" "$work/result-text-input/$width-core.log"
+done
+node tools/cli_equivalence/float_results.mjs "$bundle" "$work" "$work/build" "$work/float-results"
+result_case=compilation::payloads::result_inputs::tests::float_arms
+for width in host wasm32; do
+    LLBC_FLOAT_RESULTS="$work/float-results/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
+        | tee "$work/float-results/$width-core.log"
+    grep -Fx "test $result_case ... ok" "$work/float-results/$width-core.log"
 done
 node tools/cli_equivalence/string_results.mjs "$bundle" "$work" "$work/build" "$work/string-results"
 result_case=compilation::string_arguments::results::tests::text_arms
@@ -235,6 +244,14 @@ for width in host wasm32; do
         --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
         | tee "$work/paired-reads/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/paired-reads/$width-core.log"
+done
+node tools/cli_equivalence/numeric_pairs.mjs "$bundle" "$work" "$work/build" "$work/numeric-pairs"
+vector_case=compilation::word_vectors::tests::numeric_pairs
+for width in host wasm32; do
+    LLBC_NUMERIC_PAIRS="$work/numeric-pairs/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/numeric-pairs/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/numeric-pairs/$width-core.log"
 done
 node tools/cli_equivalence/paired_arguments.mjs "$bundle" "$work" "$work/build" "$work/paired-arguments"
 vector_case=compilation::word_vectors::tests::paired_arguments

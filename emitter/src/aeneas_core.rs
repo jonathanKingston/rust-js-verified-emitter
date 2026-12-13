@@ -4,6 +4,7 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod host_calls;
+pub(crate) mod products;
 pub(crate) mod render_replay;
 mod source_provenance;
 mod wire_shapes;
@@ -15,6 +16,8 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Primitive {
+    #[serde(skip)]
+    I32,
     Unit,
     U32,
     U8,
@@ -31,6 +34,7 @@ impl Primitive {
     fn core(self) -> c::Type {
         match self {
             Self::Unit => c::Type::Unit,
+            Self::I32 => c::Type::I32,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::U8 => c::Type::UInt(c::UInt::U8),
             Self::Usize => c::Type::UInt(c::UInt::Usize),
@@ -114,15 +118,15 @@ impl Scalar {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Field {
+struct Field<T = Scalar> {
     name: String,
-    ty: Scalar,
+    ty: T,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+struct Record<T = Scalar> {
     name: String,
-    fields: Vec<Field>,
+    fields: Vec<Field<T>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,10 +136,10 @@ struct Enumeration {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Declaration {
+struct Declaration<T = Scalar> {
     name: String,
     parameters: Vec<Scalar>,
-    result: Scalar,
+    result: T,
     body: Value,
 }
 #[derive(Deserialize)]

@@ -1304,6 +1304,100 @@ mod tests {
             }
         }
     }
+    #[test]
+    #[ignore = "requires exact numeric paired LLBC"]
+    fn numeric_pairs() {
+        let input = std::fs::read(std::env::var_os("LLBC_NUMERIC_PAIRS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["isum","idiff","iprod","fsum","fdiff","fprod"],"exports":[{"name":"isum","function":0},{"name":"idiff","function":1},{"name":"iprod","function":2},{"name":"fsum","function":3},{"name":"fdiff","function":4},{"name":"fprod","function":5}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.0.len(), 6);
+        struct Script {
+            replies: [Value; 4],
+            seen: Vec<Option<Value>>,
+            stop: usize,
+        }
+        impl Host for Script {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                let i = self.seen.len();
+                match (cap.name.as_str(), args) {
+                    ("word_vec_length", [])
+                    | (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize, ..
+                            },
+                        ],
+                    ) => {}
+                    _ => panic!("unexpected numeric observation"),
+                }
+                self.seen.push(args.first().cloned());
+                if self.stop == i + 1 {
+                    return Err(HostFailure {
+                        message: "numeric".into(),
+                    });
+                }
+                Ok(self.replies[i].clone())
+            }
+        }
+        let double = |v: f64| Value::F64(v.to_bits());
+        for (i, entry) in unit.0.iter().enumerate() {
+            let u = entry.core();
+            let (args, left, right) = match i % 3 {
+                0 => (vec![], 0, 1),
+                1 => (vec![word(0), word(2)], 2, 0),
+                _ => (vec![word(1)], 1, 1),
+            };
+            let trace = [None, Some(size(left)), None, Some(size(right))];
+            let check = |a, b, l, r, stop, n| {
+                let mut script = Script {
+                    replies: [size(l), a, size(r), b],
+                    seen: vec![],
+                    stop,
+                };
+                let result = u.execute_with_host(
+                    FunctionId(0),
+                    &args,
+                    100,
+                    &mut u.record_storage(),
+                    &mut script,
+                );
+                assert_eq!(script.seen, trace[..n]);
+                result
+            };
+            let v = |n: i32| {
+                if i < 3 {
+                    Value::I32(n)
+                } else {
+                    double(n.into())
+                }
+            };
+            assert_eq!(check(v(-7), v(3), 3, 3, 0, 4), Ok(v([-4, -10, -21][i % 3])));
+            for stop in 1..=4 {
+                assert!(
+                    matches!(check(v(1),v(2),3,3,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="numeric")
+                );
+            }
+            for (l, r, n) in [(left, 3, 1), (3, right, 3)] {
+                assert_eq!(
+                    check(v(1), v(2), l, r, 0, n),
+                    Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+                );
+            }
+            assert!(check(word(1), v(3), 3, 3, 0, 2).is_err());
+            if i < 3 {
+                let (a, b) = [(i32::MAX, 1), (i32::MIN, 1), (i32::MIN, -1)][i];
+                assert_eq!(
+                    check(v(a), v(b), 3, 3, 0, 4),
+                    Err(ExecutionError::Trap(Trap::Overflow))
+                );
+            } else {
+                let b = [-0.0, 0.0, 1.0][i - 3];
+                assert_eq!(check(double(-0.0), double(b), 3, 3, 0, 4), Ok(double(-0.0)));
+            }
+        }
+    }
+
     struct PairHistory {
         replies: [u64; 4],
         seen: Vec<Option<Value>>,

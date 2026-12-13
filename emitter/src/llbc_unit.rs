@@ -1517,7 +1517,7 @@ fn lower_selected<'source>(
                         records.storage_plans.get(id),
                         &records,
                     )?,
-                    result: records.ty(signature.output.get())?,
+                    result: records.returned_ty(signature.output.get())?,
                 },
             ))
         })
