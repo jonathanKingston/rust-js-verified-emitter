@@ -52,7 +52,8 @@ impl Scalar {
 
 enum Op {
     Load(usize, Scalar),
-    LoadShared(usize, Scalar),
+    LoadSource(usize, Scalar),
+    ResetSource(usize, usize),
     Store(usize, usize, Scalar),
     Literal(u32),
     Not(usize),
@@ -65,6 +66,7 @@ enum Op {
 enum Argument {
     Scalar(Scalar),
     Shared,
+    Transfer,
 }
 
 fn readonly(record: c::RecordId) -> c::Type {
@@ -95,6 +97,7 @@ impl Plan {
         args.extend(self.argument.map(|arg| match arg {
             Argument::Scalar(scalar) => scalar.ty(),
             Argument::Shared => readonly(record),
+            Argument::Transfer => external_core::drain_root_type(record),
         }));
         args
     }
@@ -105,13 +108,22 @@ impl Plan {
         for op in &self.ops {
             let id = self.arity() + instructions.len();
             instructions.push(match *op {
-                Op::LoadShared(field, scalar) => {
-                    let read = effects.add(
-                        &format!("source_{id}"),
-                        c::ExternalEffect::LoadCopySource { record, field },
-                        &[readonly(record)],
-                        scalar.ty(),
+                Op::ResetSource(field, value) => {
+                    let write = effects.add(
+                        &format!("reset_{id}"),
+                        c::ExternalEffect::WriteDataField { record, field },
+                        &[root, U32],
+                        c::Type::Unit,
                     );
+                    host(id, write, &[1, value])
+                }
+                Op::LoadSource(field, scalar) => {
+                    let role = if matches!(self.argument, Some(Argument::Transfer)) {
+                        c::ExternalEffect::LoadTransferSource { record, field }
+                    } else {
+                        c::ExternalEffect::LoadCopySource { record, field }
+                    };
+                    let read = effects.add(&format!("source_{id}"), role, &[args[1]], scalar.ty());
                     host(id, read, &[1])
                 }
                 Op::Load(field, scalar) => {
@@ -204,7 +216,7 @@ pub(in crate::llbc_unit) fn candidate(
         })
         && (rest.is_empty()
             || matches!(rest,[v] if matches!(crate::scalar_core::ty(v.get()),Ok(U32 | c::Type::Bool | c::Type::I32 | c::Type::F64)))
-            || matches!(rest,[v] if matches!(v.get(), l::Type::Ref(_,inner,l::Mutability::Shared)
+            || matches!(rest,[v] if matches!(v.get(), l::Type::Ref(_,inner,l::Mutability::Shared | l::Mutability::Mut)
                 if matches!(inner.get(), l::Type::Adt(other) if other.id==adt.id))))
         && matches!(
             crate::scalar_core::ty(sig.output.get()),
@@ -234,7 +246,7 @@ enum Slot {
 struct Body<'a> {
     source: &'a l::Source,
     receiver: Value,
-    shared: Option<Value>,
+    source_place: Option<Value>,
     fields: &'a [Value],
     slots: &'a [Value],
     locals: Vec<Slot>,
@@ -256,7 +268,7 @@ impl Body<'_> {
     fn ready(&self, place: &Value) -> Result<(usize, usize)> {
         let i = number(&place["kind"]["Local"])?;
         if i < 2
-            || (i == 2 && self.shared.is_some())
+            || (i == 2 && self.source_place.is_some())
             || *place != local(i, &self.slots.get(i).ok_or(SLOT)?["ty"])
         {
             return Err(SLOT.into());
@@ -294,12 +306,12 @@ impl Body<'_> {
         if place["kind"].get("Local").is_some() {
             return Ok(self.ready(place)?.1);
         }
-        if let Some(shared) = &self.shared {
+        if let Some(source) = &self.source_place {
             if self.locals[2] != Slot::Ready(1) {
                 return Err(SLOT.into());
             }
-            let field = self.field_of(place, shared)?;
-            return Ok(self.plan.push(Op::LoadShared(field, scalar)));
+            let field = self.field_of(place, source)?;
+            return Ok(self.plan.push(Op::LoadSource(field, scalar)));
         }
         let field = self.field(place)?;
         Ok(self.plan.push(Op::Load(field, scalar)))
@@ -348,6 +360,14 @@ impl Body<'_> {
                 return Err(SLOT.into());
             }
             self.locals[id] = Slot::Ready(value);
+        } else if let Some(source) = &self.source_place
+            && matches!(self.plan.argument, Some(Argument::Transfer))
+            && let Ok(field) = self.field_of(dest, source)
+        {
+            if self.locals[2] != Slot::Ready(1) || scalar != Scalar::Word {
+                return Err(SLOT.into());
+            }
+            self.plan.push(Op::ResetSource(field, value));
         } else {
             let field = self.field(dest)?;
             self.plan.push(Op::Store(field, value, scalar));
@@ -465,7 +485,7 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let arity = number(&b["locals"]["arg_count"])?;
-    let from_shared = arity == 2
+    let has_source = arity == 2
         && slots
             .get(2)
             .is_some_and(|v| v["ty"]["Untagged"].get("Ref").is_some());
@@ -482,7 +502,7 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
             v["index"] == i
                 && v["borrowck_constraints"] == json!([])
                 && v["drop_flag_for"].is_null()
-                && (i < 2 || (i == 2 && from_shared) || Scalar::decode(&v["ty"]).is_ok())
+                && (i < 2 || (i == 2 && has_source) || Scalar::decode(&v["ty"]).is_ok())
         })
     {
         return Err(BAD.into());
@@ -500,26 +520,32 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     let mut args = vec![&parameter];
     let mut binders = nominals::binders(!owned);
     let mut regions = if owned { 0 } else { 2 };
-    let mut shared = None;
+    let mut source_place = None;
     let source_param;
-    let argument = if from_shared {
-        // Distinct late-bound regions authorize a read on argument two
-        // and a write on argument one. They imply no JS identity test.
+    let argument = if has_source {
+        // Shared borrows have a further region from the reborrow.
+        // A writable source uses body region 2 and has no reborrow.
         let other = &slots[2]["ty"];
+        let transfer = other["Untagged"]["Ref"][2] == "Mut";
+        let (borrow, region) = if transfer { ("Mut", 2) } else { ("Shared", 3) };
         if owned
             || slots[2]["mutable"] != false
-            || *other != json!({"Untagged":{"Ref":[{"Body":3},nominal,"Shared"]}})
+            || *other != json!({"Untagged":{"Ref":[{"Body":region},nominal,borrow]}})
         {
             return Err(BAD.into());
         }
         let mut second = binders["regions"][0].clone();
         second["index"] = json!(1);
         binders["regions"].as_array_mut().ok_or(BAD)?.push(second);
-        regions = 4;
-        source_param = json!({"Untagged":{"Ref":[{"Var":{"Free":1}},nominal,"Shared"]}});
+        regions = region + 1;
+        source_param = json!({"Untagged":{"Ref":[{"Var":{"Free":1}},nominal,borrow]}});
         args.push(&source_param);
-        shared = Some(json!({"kind":{"Projection":[local(2,other),"Deref"]},"ty":nominal}));
-        Some(Argument::Shared)
+        source_place = Some(json!({"kind":{"Projection":[local(2,other),"Deref"]},"ty":nominal}));
+        Some(if transfer {
+            Argument::Transfer
+        } else {
+            Argument::Shared
+        })
     } else if arity == 2 {
         args.push(&slots[2]["ty"]);
         Some(Argument::Scalar(Scalar::decode(&slots[2]["ty"])?))
@@ -562,7 +588,7 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
             ops: vec![],
         },
         source,
-        shared,
+        source_place,
         fields,
         slots,
         locals: vec![Slot::Unused; slots.len()],
@@ -607,10 +633,15 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
     {
         return Err(SLOT.into());
     }
-    if from_shared
-        && !matches!(body.plan.ops.as_slice(),
-        [Op::LoadShared(_,ty), Op::Store(_,2,other), Op::Unit] if ty==other)
-    {
+    let exact = match argument {
+        Some(Argument::Shared) => matches!(body.plan.ops.as_slice(),
+            [Op::LoadSource(_,ty), Op::Store(_,2,other), Op::Unit] if ty==other),
+        Some(Argument::Transfer) => matches!(body.plan.ops.as_slice(),
+            [Op::LoadSource(a,Scalar::Word), Op::Store(_,2,Scalar::Word),
+             Op::Literal(_), Op::ResetSource(b,4), Op::Unit] if a==b),
+        _ => true,
+    };
+    if !exact {
         return Err(BAD.into());
     }
     Ok(body.plan)
@@ -618,3 +649,6 @@ pub(in crate::llbc_unit) fn check(source: &l::Source, d: &l::Declaration) -> Res
 
 #[cfg(test)]
 mod numeric_tests;
+
+#[cfg(test)]
+mod transfer_tests;

@@ -134,6 +134,12 @@ pub enum ExternalEffect {
         record: RecordId,
         field: usize,
     },
+    /// Read a word on receiver two in a checked transfer. Its two
+    /// subsequent stores target receiver one and then receiver two.
+    LoadTransferSource {
+        record: RecordId,
+        field: usize,
+    },
     /// Observe the second, readonly record in a checked scalar field copy.
     /// The result is checked where it is read, after both argument guards.
     LoadCopySource {
@@ -469,6 +475,58 @@ impl ExternalAbi {
 
     // Both JS arguments use the same nominal guard. They may name the
     // same object. Read only from the second, then write only to the first.
+    /// The public JS arguments may alias. Bind *positions*, not merely
+    /// types, and retain both writes even when the caller supplied one object.
+    fn field_transfer(&self, f: &Function) -> bool {
+        let [b] = f.blocks.as_slice() else {
+            return false;
+        };
+        let [(dest, ty), (source, other)] = b.parameters.as_slice() else {
+            return false;
+        };
+        let Type::External(ExternalType::Record {
+            record,
+            access: RecordAccess::ReadWrite,
+        }) = ty
+        else {
+            return false;
+        };
+        let [load, first, literal, last, unit] = b.instructions.as_slice() else {
+            return false;
+        };
+        let Operation::HostCall {
+            capability,
+            arguments,
+        } = &load.operation
+        else {
+            return false;
+        };
+        let Some(ExternalEffect::LoadTransferSource { record: r, field }) =
+            self.effect(*capability)
+        else {
+            return false;
+        };
+        let store = |op: &Operation, args: [crate::ValueId; 2], same: bool| {
+            matches!(op, Operation::HostCall { capability, arguments }
+                if arguments.as_slice() == args
+                && matches!(self.effect(*capability),
+                    Some(ExternalEffect::WriteDataField {record: dst, field: index})
+                    if dst==r && (!same || index==field)))
+        };
+        ty == other
+            && *record == r
+            && f.result == Type::Unit
+            && arguments.as_slice() == [*source]
+            && store(&first.operation, [*dest, load.result], false)
+            && matches!(
+                literal.operation,
+                Operation::Literal(crate::Value::UInt { ty: UInt::U32, .. })
+            )
+            && store(&last.operation, [*source, literal.result], true)
+            && matches!(unit.operation, Operation::Literal(crate::Value::Unit))
+            && matches!(b.terminator, crate::Terminator::Return(v) if v==unit.result)
+    }
+
     fn field_copy(&self, f: &Function) -> bool {
         let [b] = f.blocks.as_slice() else {
             return false;
@@ -621,6 +679,8 @@ impl ExternalAbi {
                             && self.word_update(function))
                         || (matches!(scalars,[Type::External(ExternalType::Record{record:r,access:RecordAccess::ReadOnly})] if r==record)
                             && self.field_copy(function))
+                        || (matches!(scalars,[Type::External(ExternalType::Record{record:r,access:RecordAccess::ReadWrite})] if r==record)
+                            && self.field_transfer(function))
                 }
                 (RecordAccess::ReadWrite, Type::Bool) if scalars == [Type::UInt(UInt::U32)] => {
                     forwards_indexed_update(function, functions, exports)
@@ -909,6 +969,10 @@ impl ExternalAbi {
                     record: parent,
                     field,
                 }
+                | ExternalEffect::LoadTransferSource {
+                    record: parent,
+                    field,
+                }
                 | ExternalEffect::LoadCopySource {
                     record: parent,
                     field,
@@ -945,6 +1009,11 @@ impl ExternalAbi {
                             {
                                 let valid = if from_shared {
                                     self.field_copy(f)
+                                } else if matches!(
+                                    entry.effect,
+                                    ExternalEffect::LoadTransferSource { .. }
+                                ) {
+                                    self.field_transfer(f)
                                 } else {
                                     self.word_update(f)
                                 };

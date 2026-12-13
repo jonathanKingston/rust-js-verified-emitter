@@ -419,6 +419,7 @@ pub(crate) fn bind(
                     Type::Bool,
                 ),
                 ExternalEffect::FinishU32 { record, field }
+                | ExternalEffect::LoadTransferSource { record, field }
                 | ExternalEffect::LoadWord { record, field } => Target::GuardedField(
                     module.admit_schema_field(&unit.records()[record.0].fields[field].name),
                     Type::UInt(UInt::U32),

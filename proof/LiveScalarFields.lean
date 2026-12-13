@@ -116,4 +116,39 @@ theorem transformed_setter :
 #print axioms updated_failed
 #print axioms updated_read_throws
 #print axioms transformed_setter
+-- The second store is observable even when both arguments refer to the
+-- same JS object. This is an observation model, not a Rust aliasing rule.
+def transfer (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat) (reset : A) (s : S) :=
+  match copyField read write dst src s with
+  | (next, .ok ()) => write src reset next
+  | (next, .error e) => (next, .error e)
+
+theorem transfer_failed_read (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat) (reset : A)
+    (s t : S) (e : E) (failed : read src s = (t, .error e)) :
+    transfer read write dst src reset s = (t, .error e) := by
+  simp [transfer, source_failed read write dst src s t e failed]
+
+theorem transfer_failed_first (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat) (reset v : A)
+    (s t u : S) (e : E) (got : read src s = (t, .ok v))
+    (failed : write dst v t = (u, .error e)) :
+    transfer read write dst src reset s = (u, .error e) := by
+  simp [transfer, copyField, modify, got, failed]
+
+theorem transfer_second (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat) (reset v : A)
+    (s t u : S) (got : read src s = (t, .ok v)) (stored : write dst v t = (u, .ok ())) :
+    transfer read write dst src reset s = write src reset u := by
+  simp [transfer, copyField, modify, got, stored]
+
+theorem transfer_alias_trace :
+    transfer (E := Unit) (fun _ (s : List Nat) => (s, .ok 23))
+      (fun _ n s => (s ++ [n], .ok ())) 3 3 7 [] = ([23, 7], .ok ()) := by rfl
+
+#print axioms transfer_failed_read
+#print axioms transfer_failed_first
+#print axioms transfer_second
+#print axioms transfer_alias_trace
 end LiveScalarFields

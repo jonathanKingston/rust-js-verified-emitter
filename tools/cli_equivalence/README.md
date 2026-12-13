@@ -782,6 +782,24 @@ the post-store read and both failure paths, including a setter that changes
 the stored value. The model assumes the effect schedule and does not prove
 the LLBC decoder, floating arithmetic or the JavaScript representation.
 
+### Transfer between two writable records
+
+The opt-in live field path supports a checked u32 copy into the first
+argument followed by a literal replacement of the source field on the
+second. Both arguments must have the same nominal type and the exact
+mutable regions and body places. Core checks the two positions, the load
+result, the literal and the order of the stores. Both JavaScript arguments
+are validated and stay live even if the caller supplies one object twice.
+A throwing second setter leaves the effects of the first setter intact.
+
+[These tests](paired_fields.mjs) compare native Rust on distinct inputs,
+then exercise both distinct and aliased JavaScript objects, changing
+getters and every exception prefix. An invalid value at the body load
+causes a range error before either store. The reference can propagate
+such a value. The [model](../../proof/LiveScalarFields.lean) checks the
+ordered observations assuming typed effects. Aliasing here concerns
+JavaScript callers only.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines
