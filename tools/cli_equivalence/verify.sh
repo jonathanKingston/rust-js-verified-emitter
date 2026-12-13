@@ -37,6 +37,14 @@ for width in host wasm32; do
         | tee "$work/live-products/$width-core.log"
     grep -Fx "test $product_case ... ok" "$work/live-products/$width-core.log"
 done
+node tools/cli_equivalence/result_inputs.mjs "$bundle" "$work" "$work/build" "$work/result-inputs"
+result_case=compilation::payloads::result_inputs::tests::owned_and_live
+for width in host wasm32; do
+    LLBC_RESULT_INPUTS="$work/result-inputs/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$result_case" -- --exact --ignored \
+        | tee "$work/result-inputs/$width-core.log"
+    grep -Fx "test $result_case ... ok" "$work/result-inputs/$width-core.log"
+done
 node tools/cli_equivalence/word_vectors.mjs "$bundle" "$work" "$work/build" "$work/word-vectors"
 vector_case=compilation::word_vectors::tests::live_vector_operations
 for width in host wasm32; do

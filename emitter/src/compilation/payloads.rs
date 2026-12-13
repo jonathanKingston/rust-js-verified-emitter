@@ -7,6 +7,7 @@ mod flow;
 mod live;
 pub use live::{LiveUnit, compile_live, compile_live_products};
 mod question;
+pub mod result_inputs;
 mod results;
 mod schema;
 
@@ -121,12 +122,11 @@ pub fn compile(input: &[u8], manifest: &[u8]) -> Result<Unit> {
     compile_using(input, manifest, None)
 }
 
-fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) -> Result<Unit> {
-    let manifest = checked_manifest(manifest)?;
-    if matches!(manifest.boundary, super::BoundarySpec::Options) {
-        return Err("payloads and primitive Option boundaries are separate".into());
-    }
-    let (source, profile) = checked_llbc(input, &manifest)?;
+fn prepare<'a>(
+    source: &'a l::Source,
+    manifest: &super::Manifest,
+    products: bool,
+) -> Result<Context<'a>> {
     let t = &source.translated;
     if t.fun_decls
         .iter()
@@ -174,7 +174,7 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             return Err("payload refuses explicit drop".into());
         }
         if entry["item_meta"]["is_local"] != false {
-            conversions.insert(conversion::local(&source, entry)?);
+            conversions.insert(conversion::local(source, entry)?);
         }
     }
     for d in t.trait_decls.iter().flatten() {
@@ -187,16 +187,15 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
     }
     let mut ctx = Context {
         conversions,
-        enums: scalar_core::fieldless_enums::Enums::identify(&source),
-        result: l::result_schema::identify(&source)?,
-        source: &source,
+        enums: scalar_core::fieldless_enums::Enums::identify(source),
+        result: l::result_schema::identify(source)?,
+        source,
         records: vec![],
         sums: BTreeMap::new(),
         nominal: BTreeMap::new(),
         tuples: vec![],
         queue: vec![],
     };
-    let products = views.as_ref().is_some_and(|v| v.products);
     for root in &manifest.roots {
         let mut found = t.fun_decls.iter().flatten().filter(|d| {
             d.src == "Normal"
@@ -208,7 +207,7 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
             || !d.item_meta.attr_info.public
             // Visibility of ancestors is not reconstructed for nested items.
             || d.item_meta.name.len() != 2
-            || local_name(&source, &d.item_meta)? != root
+            || local_name(source, &d.item_meta)? != root
             || (!products && !d.generics.values().all(Vec::is_empty))
         {
             return Err("expected a unique public monomorphic payload root".into());
@@ -232,6 +231,17 @@ fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) 
         }
         ctx.register(d.def_id)?;
     }
+    Ok(ctx)
+}
+
+fn compile_using(input: &[u8], manifest: &[u8], views: Option<&mut live::Plan>) -> Result<Unit> {
+    let manifest = checked_manifest(manifest)?;
+    if matches!(manifest.boundary, super::BoundarySpec::Options) {
+        return Err("payloads and primitive Option boundaries are separate".into());
+    }
+    let (source, profile) = checked_llbc(input, &manifest)?;
+    let products = views.as_ref().is_some_and(|v| v.products);
+    let mut ctx = prepare(&source, &manifest, products)?;
     let mut functions = vec![];
     while let Some(&work) = ctx.queue.get(functions.len()) {
         let function = match work {

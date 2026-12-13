@@ -100,6 +100,7 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcObservableViews.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcLivePayloads.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveWordVectors.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveResultInputs.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcPublicRoots.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcOptionalEffects.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedByteRead.lean

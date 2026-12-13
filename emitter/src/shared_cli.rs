@@ -348,6 +348,14 @@ fn compile(
         && authority.is_none()
         && bindings.imports.is_empty()
         && compilation::payloads::uses_value_layout(&source, manifest.as_bytes())?;
+    if standalone
+        && plain_values
+        && bindings.owned_collections
+        && let Some(unit) =
+            compilation::payloads::result_inputs::compile(input, manifest.as_bytes())?
+    {
+        return unit.emit();
+    }
     if route == Route::Live || plain_values {
         if hosted || !bindings.imports.is_empty() {
             return Err("live payloads require an unhosted module".into());

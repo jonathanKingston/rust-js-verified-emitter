@@ -558,3 +558,30 @@ explicit refusals and malformed source inputs without output files.
 after a push or an exception. Reusing pre-push state must fail both
 success lemmas. These results leave source decoding, host behavior and
 printing as separate verification obligations.
+
+## Live scalar Result arguments
+
+With `owned_collections`, the standalone command can match a single
+`Result<T, E>` argument. Both payloads and the return must be `bool` or
+`u32`. Each selected function must be a direct two-arm match with closed
+scalar branches. [LLBC lowering](../../emitter/src/compilation/payloads/result_inputs.rs)
+requires the standard Result definition and marks each source projection.
+[Core](../../crates/core-ir/src/result_inputs.rs) validates the owned
+match, replaces the tag and marked projections with ordered observations
+and validates the resulting kernel again. Ordinary raw Result exports
+remain forbidden.
+
+The [Oxc wrapper](../../crates/backend-js/src/payloads/result_inputs.rs)
+checks the original object, rechecks the tag when dispatching and reads
+the selected field only for an actual projection. Ignoring a payload
+skips the projection, including any exception it would have raised.
+Getters can change between validation and dispatch. Invalid values
+returned by late getters may fail more strictly than in the reference.
+
+The [two-width replay](result_inputs.mjs) covers stable native results,
+changes of tag, exceptions at individual reads, strict declarations,
+repeat builds and malformed inputs with neither file written. The
+[Lean model](../../proof/LiveResultInputs.lean) checks the observation
+order, exception prefixes and agreement on stable inputs. The stale-state
+mutation must be rejected at the ignored-error claim. These checks leave
+the connection to source decoding and the generated JavaScript open.
