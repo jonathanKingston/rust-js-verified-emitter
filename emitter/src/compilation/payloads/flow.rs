@@ -400,7 +400,7 @@ impl Builder<'_, '_> {
                     word_value(word)
                 }
                 l::ConstantKind::Integer(l::IntegerConstant::Signed(..))
-                    if self.ctx.signed_results =>
+                    if self.ctx.products || self.ctx.signed_results =>
                 {
                     c::Value::I32(scalar_core::numeric::signed(c)?)
                 }
@@ -595,6 +595,16 @@ impl Builder<'_, '_> {
                 Ok(ValueRef {
                     id: v.id,
                     ty: Ty::Shared(v.ty.owned()?),
+                })
+            }
+            R::UnaryOp(l::UnaryOp::Not, x) if self.ctx.products => {
+                let arg = self.operand(b, x)?;
+                if arg.ty != Ty::Owned(Type::Bool) {
+                    return Err("expected a Boolean product operand".into());
+                }
+                Ok(ValueRef {
+                    id: self.push(b, Op::Not(arg.id)),
+                    ty: arg.ty,
                 })
             }
             R::UnaryOp(l::UnaryOp::Cast(target), x) if self.ctx.products => {

@@ -105,6 +105,7 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ClosedSections.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveResultInputs.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/TextResultFlow.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ProductOperators.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/FreshTextVector.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcPublicRoots.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcOptionalEffects.lean

@@ -243,3 +243,54 @@ fn numeric_fields() {
     assert!(run(&view, 1, vec![(1, "first", Signed(1))]).is_err());
     assert!(run(&view, 2, vec![(1, "first", Fail)]).is_err());
 }
+
+#[test]
+#[ignore = "requires the extracted product operators"]
+fn product_operators() {
+    use Answer::*;
+    let source = std::fs::read(std::env::var_os("LLBC_PRODUCT_OPERATORS").unwrap()).unwrap();
+    let roots = ["scale", "reverse", "increment", "invert"];
+    let exports = roots
+        .iter()
+        .enumerate()
+        .map(|(i, name)| json!({"name":name, "function":i}))
+        .collect::<Vec<_>>();
+    let manifest = serde_json::to_vec(
+        &json!({"roots":roots, "exports":exports, "boundary":"checked_rust_scalars"}),
+    )
+    .unwrap();
+    let view = compile_live_products(&source, &manifest).unwrap();
+    assert!(compile_live(&source, &manifest).is_err());
+    assert!(compile(&source, &manifest).is_err());
+    for x in [
+        i32::MIN,
+        -1073741824,
+        -7,
+        0,
+        715827882,
+        715827883,
+        1073741824,
+        i32::MAX,
+    ] {
+        for (i, expected) in [x.checked_mul(2), x.checked_mul(-3), x.checked_add(1)]
+            .into_iter()
+            .enumerate()
+        {
+            let actual = run(&view, i, vec![(1, "first", Signed(x))]);
+            if let Some(v) = expected {
+                assert_eq!(actual, Ok(c::Value::I32(v)));
+            } else {
+                assert_eq!(actual, Err(c::ExecutionError::Trap(c::Trap::Overflow)));
+            }
+        }
+    }
+    for flag in [true, false] {
+        assert_eq!(
+            run(&view, 3, vec![(1, "second", Flag(flag))]),
+            Ok(c::Value::Bool(!flag))
+        );
+    }
+    assert!(run(&view, 0, vec![(1, "first", Flag(false))]).is_err());
+    assert!(run(&view, 3, vec![(1, "second", Signed(1))]).is_err());
+    assert!(run(&view, 3, vec![(1, "second", Fail)]).is_err());
+}

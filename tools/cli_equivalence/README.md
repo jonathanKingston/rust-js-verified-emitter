@@ -763,6 +763,21 @@ The [Lean model](../../proof/LlbcLivePayloads.lean) checks fresh reads
 and exception order given the guard predicates. It leaves extraction,
 the predicates, JavaScript and IEEE arithmetic correspondence open.
 
+[Record operators](product_operators.mjs) also exercise signed integer literals
+on either side of a checked operation and Boolean negation after a live
+read. The product path checks the signed width, range and canonical decimal
+form. It admits logical negation only for a Boolean. Native checked
+arithmetic distinguishes expected overflow from a failed test process.
+Both converted outputs must panic on overflow and preserve the identity
+of an exception thrown by the receiver. A late getter that changes from
+a Boolean to numeric zero triggers a type error in the shared path. The
+reference applies JavaScript negation to that invalid input.
+
+[The operator model](../../proof/ProductOperators.lean) checks the signed
+bounds for two literal factors and the result of negating a typed
+observation, including propagation of a read error. It assumes exact
+integer multiplication and the typed observation.
+
 ### Live numeric updates
 
 The opt-in standalone `owned_collections` route accepts simple updates
