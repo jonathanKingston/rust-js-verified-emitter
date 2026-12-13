@@ -16,12 +16,14 @@ const packageInfo=load(join(build,'package/package.json'));
 assert.equal(hash(app),packageInfo.reviewed);
 assert.equal(hash(direct),packageInfo.standalone);
 const contracts=new Contracts(out);
-const source='tools/cli_equivalence/fresh_vector.rs';
+const owned=process.argv[6]==='--owned';
+assert.deepEqual(process.argv.slice(6),owned?['--owned']:[]);
+const source=owned?'tools/cli_equivalence/owned_text_vector.rs':'tools/cli_equivalence/fresh_vector.rs';
 const options=['--edition=2024','-C','overflow-checks=on'];
 success(run('rustc',[...options,'--cfg','native_oracle',source,'-o',file('native')]),'native compile');
 const rows=success(run(file('native'),[]),'native execution').trim().split('\n').map(JSON.parse);
 assert.equal(rows.length,8);
-const names=['collect_word'];
+const names=owned?['empty_words','move_word']:['collect_word'];
 const report={source:hash(source),reference:hash(old),reviewed:hash(app),standalone:hash(direct),
   pairs:{},observations:0,invalid:0,histories:0,refused:[]};
 const decode=bytes=>new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(bytes));
@@ -74,7 +76,28 @@ function observe(fn,mode){
   return {reads,calls,receiver,argument,nested,threw:fault===token};
 }
 function check(name,before,after){
-  assert.equal(name,'collect_word');
+  if(name==='empty_words'){
+    for(const fn of [before,after]){
+      const original=Object.getOwnPropertyDescriptor(Array.prototype,'push');
+      let first,second,reads=0;
+      try{
+        Object.defineProperty(Array.prototype,'push',{configurable:true,get(){
+          reads++;
+          throw new Error('empty vector touched push');
+        }});
+        first=fn();
+        first[0]='touched';
+        second=fn();
+      }finally{Object.defineProperty(Array.prototype,'push',original);}
+      assert.equal(reads,0);
+      assert.deepEqual(first,['touched']);
+      assert.deepEqual(second,[]);
+      assert.notEqual(first,second);
+    }
+    report.empty=(report.empty??0)+1;
+    return;
+  }
+  assert.equal(name,owned?'move_word':'collect_word');
   for(const [bytes,n,item] of rows){
     const input=decode(bytes);
     const expected=[decode(item)];
@@ -127,13 +150,15 @@ for(const width of ['host','wasm32']) {
     }
     report.pairs[prefix]={input:digest,reference:artifacts(path('old')),candidate:artifacts(path('reviewed'))};
   }
-  const config=file(width+'-collect_word.json');
+  const config=file(width+'-'+(owned?'move_word':'collect_word')+'.json');
   const strict=join(build,'package/llbc-emit-js-shared');
-  for(const [name,bin,policy,reason] of [
-    ['plain',direct,{export_only:names},'fresh Vec requires a scalar row with no destructor'],
-    ['strict',strict,{owned_collections:true,export_only:names},'fresh Vec requires a scalar row with no destructor'],
+  for(const fn of names)for(const [name,bin,policy] of [
+    ['plain',direct,{export_only:[fn]}],
+    ['strict',strict,{owned_collections:true,export_only:[fn]}],
   ]){
-    const id=width+'-'+name,js=file(id+'.mjs');
+    const reason=fn==='empty_words'?'unsupported shared public signature':
+      fn==='move_word'?'scalar Core refuses call unwind effects':'fresh Vec requires a scalar row with no destructor';
+    const id=width+'-'+name+(owned?'-'+fn:''),js=file(id+'.mjs');
     absent(pair(js));
     refusal(run(bin,[input,js,save(file(id+'.json'),policy)],{PATH:''}),id,
       'LLBC emission failed: '+reason,pair(js));
@@ -143,7 +168,31 @@ for(const width of ['host','wasm32']) {
   const call='expected standard Vec and text operations',cleanup='expected exact text vector drop and unwind';
   const release=(s,i,j)=>s[i].Call.on_unwind.statements[j].kind.Drop;
   const change=(s,i,f)=>{s[i].Call.call.func.Regular.kind.Fun=f.def_id;};
-  for(const [label,reason,edit] of [
+  const ownedMutations=[
+    ['empty-region',shape,(_,f)=>{f.body.Structured.bound_body_regions=1;}],
+    ['empty-live',shape,s=>{s[0].StorageLive=1;}],
+    ['empty-call',call,(s,f)=>change(s,1,f)],
+    ['empty-dest',call,s=>{s[1].Call.dest.kind.Local=1;}],
+    ['empty-tail',cleanup,s=>{s[1].Call.on_unwind.statements[0].kind='Return';}],
+    ['empty-return',shape,(_,f)=>{f.body.Structured.body.statements[2].kind={StorageDead:0};}],
+    ['allocate',call,(s,f)=>change(s,2,f)],
+    ['push',call,(s,f)=>change(s,9,f)],
+    ['region',shape,(_,f)=>{f.body.Structured.bound_body_regions=10;}],
+    ['loan',loan,s=>{s[6].Assign[1].Ref.place.kind.Local=0;}],
+    ['shared',loan,s=>{s[6].Assign[1].Ref.kind='Shared';}],
+    ['move',shape,s=>{s[8].Assign[1].Use[0].Move.kind.Local=5;}],
+    ['push-item',call,s=>{s[9].Call.call.args[1].Move.kind.Local=1;}],
+    ['push-region',call,s=>{s[9].Call.call.func.Regular.generics.regions[0].Body=7;}],
+    ['result',shape,s=>{s[13].Assign[1].Use[0].Move.kind.Local=5;}],
+    ['new-drop',cleanup,s=>{release(s,2,0).place.kind.Local=5;}],
+    ['swapped',cleanup,s=>{const a=s[9].Call.on_unwind.statements;[a[0],a[2]]=[a[2],a[0]];}],
+    ['double',cleanup,s=>{release(s,9,1).on_unwind.statements[1].kind.UnwindTerminate[1].id=9999;}],
+    ['drop',cleanup,s=>{s[14].Drop.fn_ptr.generics.regions[0].Body=9;}],
+    ['exit-tail',cleanup,s=>{s[14].Drop.on_unwind.statements[0].kind.Drop.place.kind.Local=5;}],
+    ['moved',cleanup,s=>{s[16].Drop.fn_ptr.generics.regions[0].Body=2;}],
+    ['tail',shape,s=>{s[17].StorageDead=2;}],
+  ];
+  for(const [label,reason,edit] of owned?ownedMutations:[
     ['region',shape,(_,f)=>{f.body.Structured.bound_body_regions=20;}],
     ['allocate',call,(s,f)=>change(s,2,f)],
     ['convert',call,(s,f)=>change(s,10,f)],
@@ -167,33 +216,36 @@ for(const width of ['host','wasm32']) {
     ['tail',shape,s=>{s[19].StorageDead=2;}],
   ]){
     const doc=load(input);
-    const f=doc.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]==='collect_word');
+    const empty=label.startsWith('empty-');
+    const name=owned?(empty?'empty_words':'move_word'):'collect_word';
+    const f=doc.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]===name);
     edit(f.body.Structured.body.statements.map(x=>x.kind),f);
     assert.notDeepEqual(doc,load(input));
     const id=width+'-'+label,js=file(id+'.mjs');
     absent(pair(js));
-    refusal(run(app,[save(file(id+'.llbc'),doc),js,config],{PATH:''}),id,'LLBC emission failed: '+reason,pair(js));
+    refusal(run(app,[save(file(id+'.llbc'),doc),js,empty?file(width+'-empty_words.json'):config],{PATH:''}),id,'LLBC emission failed: '+reason,pair(js));
     report.refused.push(id);
   }
   assert.equal(hash(input),digest);
 }
 contracts.check();
-assert.equal(Object.keys(report.pairs).length,6);
+if(owned)assert.equal(report.empty,6);
+assert.equal(Object.keys(report.pairs).length,owned?8:6);
 assert.equal(report.observations,48);
 assert.equal(report.invalid,42);
 assert.equal(report.histories,36);
-assert.equal(report.refused.length,46);
+assert.equal(report.refused.length,owned?52:46);
 const sourceProof=read(join(root,'proof/FreshTextVector.lean'));
-const condition='(.error 19, 2) := by rfl';
+const condition=owned?'= (.ok 8, 9) := by rfl':'(.error 19, 2) := by rfl';
 assert.equal(sourceProof.split(condition).length,2);
-const wrong=save(file('LostMutation.lean'),sourceProof.replace(condition,'(.error 19, 1) := by rfl'));
+const wrong=save(file('LostMutation.lean'),sourceProof.replace(condition,owned?'= (.ok 8, 8) := by rfl':'(.error 19, 1) := by rfl'));
 const checked=run('lean',['-j1','-M2048','-DElab.async=false','-DwarningAsError=true','--root='+out,wrong]);
 const diagnostic=requireKernelFalseClaim(checked,'lost mutation before throw');
 save(file('LostMutation.log'),diagnostic);
 const errors=[...diagnostic.matchAll(/LostMutation\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
 assert.equal(errors.length,1);
 const pos=read(wrong).split('\n').slice(0,Number(errors[0][1])).join('\n');
-assert.equal([...pos.matchAll(/^theorem (\w+)/gm)].at(-1)[1],'changed_before_throw');
+assert.equal([...pos.matchAll(/^theorem (\w+)/gm)].at(-1)[1],owned?'advances_freshness':'changed_before_throw');
 assert.match(errors[0][2],/Tactic .rfl. failed/);
 save(file('report.json'),report);
 console.log('Fresh vectors',report.observations,'native pairs,',report.invalid,'invalid calls,',

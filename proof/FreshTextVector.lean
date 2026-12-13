@@ -50,6 +50,26 @@ theorem changed_before_throw :
       (fun s => (.ok 7, s)) (fun _ s => (.ok (), s+1))
       (fun _ _ _ s => (.error 19, s+1)) 0 = (.error 19, 2) := by rfl
 
+-- A parameterless producer only allocates. The counter models a
+-- fresh receiver identity independent of any prototype observation.
+def alloc : Step Nat Unit Nat := fun s => (.ok s, s+1)
+
+theorem independent (s : Nat) :
+    bind alloc (fun a => bind alloc (fun b t => (.ok (a,b), t))) s =
+      (.ok (s,s+1), s+2) := by rfl
+
+theorem advances_freshness : bind alloc (fun _ => alloc) 7 = (.ok 8, 9) := by rfl
+
+-- Moving an already validated string and copying a borrowed str have
+-- identical contents at the push. No second validation or host call.
+theorem move_agrees (s : σ) (x : String) :
+    emit (fun t => (.ok x,t)) fresh lookup push s =
+      bind fresh (fun r => bind (lookup r) (fun m =>
+        bind (push m r x) (fun _ t => (.ok r,t)))) s := by rfl
+
+#print axioms independent
+#print axioms advances_freshness
+#print axioms move_agrees
 #print axioms invalid
 #print axioms lookup_throw
 #print axioms receiver

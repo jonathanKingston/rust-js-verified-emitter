@@ -101,6 +101,14 @@ for width in host wasm32; do
         | tee "$work/fresh-vector/$width-core.log"
     grep -Fx "test $fresh_case ... ok" "$work/fresh-vector/$width-core.log"
 done
+node tools/cli_equivalence/fresh_vector.mjs "$bundle" "$work" "$work/build" "$work/owned-text-vector" --owned
+fresh_case=compilation::string_arguments::fresh_vector::tests::direct_producers
+for width in host wasm32; do
+    LLBC_OWNED_TEXT_VECTOR="$work/owned-text-vector/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$fresh_case" -- --exact --ignored \
+        | tee "$work/owned-text-vector/$width-core.log"
+    grep -Fx "test $fresh_case ... ok" "$work/owned-text-vector/$width-core.log"
+done
 node tools/cli_equivalence/signed_results.mjs "$bundle" "$work" "$work/build" "$work/signed-results"
 result_case=compilation::payloads::result_inputs::tests::signed_arms
 for width in host wasm32; do

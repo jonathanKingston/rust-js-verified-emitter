@@ -175,22 +175,31 @@ pub(super) fn fresh_text_exports(
         let [block] = ir.blocks.as_slice() else {
             continue;
         };
-        let [(arg, Type::Str)] = block.parameters.as_slice() else {
+        let Some((empty, rest)) = block.instructions.split_first() else {
             continue;
         };
-        let [empty, copy, push] = block.instructions.as_slice() else {
-            continue;
-        };
-        if ir.parameters == [Type::Str]
-            && ir.result == Type::Vector(VectorElement::String)
-            && matches!(
+        if ir.result != Type::Vector(VectorElement::String)
+            || !matches!(
                 empty.operation,
                 Operation::VectorEmpty(VectorElement::String)
             )
-            && matches!(copy.operation,Operation::StringFromStr(x) if x==*arg)
-            && matches!(push.operation,Operation::VectorAppend{vector,value} if vector==empty.result && value==copy.result)
-            && matches!(block.terminator,Terminator::Return(x) if x==push.result)
         {
+            continue;
+        }
+        let result = match (ir.parameters.as_slice(), block.parameters.as_slice(), rest) {
+            ([], [], []) => empty.result,
+            ([Type::String], [(arg, Type::String)], [push]) if matches!(push.operation,Operation::VectorAppend{vector,value} if vector==empty.result && value==*arg) => {
+                push.result
+            }
+            ([Type::Str], [(arg, Type::Str)], [copy, push])
+                if matches!(copy.operation,Operation::StringFromStr(x) if x==*arg)
+                    && matches!(push.operation,Operation::VectorAppend{vector,value} if vector==empty.result && value==copy.result) =>
+            {
+                push.result
+            }
+            _ => continue,
+        };
+        if matches!(block.terminator,Terminator::Return(x) if x==result) {
             fresh.insert(id);
         }
     }
@@ -211,7 +220,18 @@ pub(super) fn fresh_text_exports(
 /// The normal string guard has already run. Conversion from a validated
 /// borrowed string is identity here. Preserve method lookup, receiver,
 /// ignored return value, throws and any mutations the call made.
-pub(super) fn singleton(module: &mut ModuleBuilder, entry: &Symbol) -> Result<Stmt, BuildError> {
+pub(super) fn fresh_vector(
+    module: &mut ModuleBuilder,
+    entry: &Symbol,
+    ir: &core_ir::Function,
+) -> Result<Stmt, BuildError> {
+    if ir.parameters.is_empty() {
+        return Ok(Stmt::function(
+            entry,
+            vec![],
+            vec![Stmt::return_(Expr::record(vec![]))],
+        ));
+    }
     let input = module.symbol("text")?;
     let array = module.symbol("array")?;
     Ok(Stmt::function(
@@ -282,6 +302,23 @@ mod fresh_tests {
             classify(vec![producer()]).into_iter().collect::<Vec<_>>(),
             [0]
         );
+        let mut direct = producer();
+        direct.parameters = vec![Type::String];
+        direct.blocks[0].parameters[0].1 = Type::String;
+        direct.blocks[0].instructions.remove(1);
+        direct.blocks[0].instructions[1].operation = Operation::VectorAppend {
+            vector: ValueId(9),
+            value: ValueId(5),
+        };
+        assert!(classify(vec![direct.clone()]).contains(&0));
+        direct.blocks[0].terminator = Terminator::Return(ValueId(9));
+        assert!(classify(vec![direct.clone()]).is_empty());
+        direct.blocks[0].instructions.truncate(1);
+        assert!(classify(vec![direct.clone()]).is_empty());
+        direct.parameters.clear();
+        direct.blocks[0].parameters.clear();
+        assert!(classify(vec![direct]).contains(&0));
+
         let mut empty = producer();
         empty.blocks[0].terminator = Terminator::Return(ValueId(9));
         assert!(classify(vec![empty]).is_empty());

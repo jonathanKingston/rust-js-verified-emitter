@@ -26,6 +26,19 @@ const BAD: &str = "expected a closed unary text argument";
 const MOVE: &str = "expected a String move before the generated conditional release";
 const LOAN: &str = "expected a scoped shared str argument and its original call";
 
+pub(super) fn empty_text_producer(
+    sig: &l::Signature,
+    vectors: &crate::scalar_core::vectors::Intrinsics,
+    text: &Intrinsics,
+) -> bool {
+    sig.inputs.is_empty()
+        && vectors
+            .element(sig.output.get())
+            .ok()
+            .flatten()
+            .is_some_and(|ty| text.is_string(ty.get()))
+}
+
 /// None selects the ordinary route. A failed text check never falls back.
 pub fn compile_string_arguments(input: &[u8], spec: &[u8]) -> Result<Option<CompilationUnit>> {
     let manifest = checked_manifest(spec)?;
@@ -35,6 +48,7 @@ pub fn compile_string_arguments(input: &[u8], spec: &[u8]) -> Result<Option<Comp
     let (source, profile) = checked_llbc(input, &manifest)?;
     let mut text = Intrinsics::identify(&source)?;
     let t = &source.translated;
+    let vectors = crate::scalar_core::vectors::Intrinsics::type_metadata(&source)?;
     let candidate = |d: &l::Declaration| {
         let Ok(sig) = serde_json::from_value::<l::Signature>(d.signature.clone()) else {
             return false;
@@ -42,6 +56,7 @@ pub fn compile_string_arguments(input: &[u8], spec: &[u8]) -> Result<Option<Comp
         sig.inputs
             .iter()
             .any(|v| promoted_str::shared_ref(v.get()) || text.is_string(v.get()))
+            || empty_text_producer(&sig, &vectors, &text)
     };
     let selected = |d: &l::Declaration| {
         d.item_meta.is_local
@@ -207,8 +222,7 @@ fn lower(
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
     if leaves.is_some()
-        && b["locals"]["arg_count"] == 1
-        && (slots.len(), steps.len()) == (7, 21)
+        && matches!((slots.len(), steps.len()), (1, 3) | (6, 19) | (7, 21))
         && let Ok(output) =
             serde_json::from_value::<l::Untagged<l::Type>>(d.signature["output"].clone())
         && crate::scalar_core::vectors::Intrinsics::type_metadata(source)?

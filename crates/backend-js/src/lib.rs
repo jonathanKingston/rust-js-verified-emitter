@@ -1863,7 +1863,7 @@ fn unit_section(
             .collect::<Result<Vec<_>, _>>()?;
         for (index, function) in unit.functions().iter().enumerate() {
             if fresh.contains(&index) {
-                decls.push(text::singleton(&mut m, &entries[index])?);
+                decls.push(text::fresh_vector(&mut m, &entries[index], function.ir())?);
                 continue;
             }
             scalar_into(
@@ -1883,7 +1883,7 @@ fn unit_section(
         for (index, function) in unit.functions().iter().enumerate() {
             if fresh.contains(&index) {
                 let kernel = m.symbol("kernel")?;
-                decls.push(text::singleton(&mut m, &kernel)?);
+                decls.push(text::fresh_vector(&mut m, &kernel, function.ir())?);
                 entries.push(kernel);
             } else {
                 entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
