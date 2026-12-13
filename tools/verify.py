@@ -223,6 +223,39 @@ def verify_revised_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
     print(f"Revised {frontend} browser and callback comparison passed at {evidence}", flush=True)
 
 
+@timed("backend size and speed comparison")
+def benchmark_backends(chrome, no_sandbox, revised, retirement):
+    """Informational: compare the shipped default-emitter modules with the
+    shared backend's checked equivalents. See BENCHMARKS.md. No thresholds."""
+    dist = ROOT / "dist"
+    if (dist / "default").is_dir():
+        raise SystemExit("Benchmark the default JS_BACKEND build")
+    output = ROOT / "target/bench"
+    shutil.rmtree(output, ignore_errors=True)
+    variants = {
+        "default": {"todo-app.mjs": dist / "todo-app.mjs", "scanner.mjs": dist / "scanner.mjs",
+                    "scalar-add.mjs": dist / "scalar-add.mjs", "counter.mjs": dist / "counter.mjs",
+                    "scalar.mjs": dist / "scalar.mjs"},
+        "shared": {"todo-app.mjs": revised / "dist/todo-app.mjs",
+                   "scanner.mjs": retirement / "scanner-unit-llbc.mjs",
+                   "counter.mjs": dist / "counter-shared-llbc.mjs"},
+    }
+    command = ["node", ROOT / "tools/bench/run.mjs", "--chrome", chrome, "--rounds", "7",
+               "--json", output / "report.json", "--markdown", output / "report.md"]
+    for name, files in variants.items():
+        for target, source in files.items():
+            (output / name).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, output / name / target)
+        command += ["--variant", f"{name}={output / name}"]
+    if no_sandbox:
+        command.append("--no-sandbox")
+    subprocess.run(command, check=True, timeout=600)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as out:
+            out.write("## Default emitter vs shared backend\n\n" + (output / "report.md").read_text())
+
+
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
     output = ROOT / directory
     report = output / "report.json"
@@ -922,6 +955,7 @@ def verify_all(args):
             verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
+        benchmark_backends(args.chrome, args.chrome_no_sandbox, revised_todo, retirement)
         if args.aeneas_todo:
             verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, aeneas_todo / "browser", "aeneas")
             verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_aeneas, "aeneas")

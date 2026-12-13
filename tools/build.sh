@@ -15,11 +15,16 @@ python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
 python3 "$app/tools/test_closed_call_rejections.py"
 python3 "$app/tools/test_record_refusals.py"
+python3 "$app/tools/test_install_backend.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2
 fi
 aeneas=$(cd -- "$1" && pwd)
+if [[ ${JS_BACKEND:-default} != default && ${JS_BACKEND:-default} != shared ]]; then
+    echo "JS_BACKEND must be default or shared" >&2
+    exit 2
+fi
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$app/rust-toolchain.toml")
 lean_version=$(cat "$app/lean-toolchain")
 
@@ -1129,10 +1134,17 @@ time (
         check lean -DwarningAsError=true --root="$1/proof/generated" -o "$1/AeneasScalarArtifact.olean" \
             "$1/proof/generated/AeneasScalarArtifact.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterSpec.olean" "$2/proof/CounterSpec.lean"
+        # Bind the oracle to the files it will occupy after backend selection.
+        counter_dir=dist
+        if [[ ${JS_BACKEND:-default} == shared ]]; then
+            counter_dir=dist/default
+            mkdir "$1/$counter_dir"
+            cp "$1/dist/counter.mjs" "$1/dist/scalar.mjs" "$1/$counter_dir/"
+        fi
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" CounterArtifact \
             "$1/proof/generated/CounterArtifact.lean" counter.mjs \
-            counter.mjs "$1/dist/counter.mjs" ../../dist/counter.mjs \
-            ./scalar.mjs "$1/dist/scalar.mjs" ../../dist/scalar.mjs
+            counter.mjs "$1/$counter_dir/counter.mjs" "../../$counter_dir/counter.mjs" \
+            ./scalar.mjs "$1/$counter_dir/scalar.mjs" "../../$counter_dir/scalar.mjs"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" CoreCounterArtifact \
             "$1/proof/generated/CoreCounterArtifact.lean" counter-core.mjs \
             counter-core.mjs "$1/dist/counter-core.mjs" ../../dist/counter-core.mjs
@@ -1196,14 +1208,5 @@ if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
         "$AENEAS_TODO_SHARED_BROWSER_OUTPUT" aeneas
 fi
 
-mkdir -p "$app/dist" "$app/proof/generated"
-cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
-cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/proof/generated/ScannerArtifact.lean" "$app/proof/generated/ScannerArtifact.lean"
-cp "$staged/proof/generated/CoreCounterArtifact.lean" "$app/proof/generated/CoreCounterArtifact.lean"
-cp "$staged/proof/generated/AeneasScalarArtifact.lean" "$app/proof/generated/AeneasScalarArtifact.lean"
-cp "$staged/proof/generated/AeneasCounterArtifact.lean" "$app/proof/generated/AeneasCounterArtifact.lean"
-cp "$staged/proof/generated/SharedLlbcCounterArtifact.lean" "$app/proof/generated/SharedLlbcCounterArtifact.lean"
-for artifact in "${artifacts[@]}"; do
-    cp "$staged/dist/$artifact" "$app/dist/"
-done
+python3 "$app/tools/install_backend.py" "${JS_BACKEND:-default}" "$app" "$staged" \
+    "${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}" "${artifacts[@]}"
