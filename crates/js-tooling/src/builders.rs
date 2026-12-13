@@ -184,6 +184,13 @@ impl Expr {
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
         Self(ExprKind::IndexedRead(array.clone(), index.0.clone()))
     }
+    /// Use the ordinary splice method and read element zero from its result.
+    /// The caller proves the bound on this receiver. Do not repeat the length
+    /// observation here, since even a successful read may change the array.
+    pub fn array_remove_one(array: &Symbol, index: &NumericIndex) -> Self {
+        Self::record_field(Self(ExprKind::SpliceOne(array.clone(), index.0.clone())), 0)
+            .expect("exact zero")
+    }
     /// Invoke the captured object's ordinary push method with one value.
     /// The method lookup, receiver, mutation and any exception belong to JS.
     pub fn array_push_one(array: &Symbol, value: Self) -> Self {

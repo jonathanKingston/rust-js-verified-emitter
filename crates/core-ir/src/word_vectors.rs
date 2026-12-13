@@ -11,6 +11,8 @@ use crate::{
 pub enum Action {
     Read(u32),
     ReadArgument,
+    Remove(u32),
+    ReturnOwned,
     PushOwned,
     PushBorrowed,
 }
@@ -19,6 +21,7 @@ pub enum Action {
 pub enum Effect {
     Length,
     Read,
+    Remove,
     Push,
 }
 
@@ -30,6 +33,7 @@ impl Effect {
         let (name, parameters, result) = match self {
             Self::Length => ("word_vec_length", vec![], SIZE),
             Self::Read => ("word_vec_element", vec![SIZE], WORD),
+            Self::Remove => ("word_vec_remove", vec![SIZE], WORD),
             Self::Push => ("word_vec_push", vec![WORD], Type::Unit),
         };
         HostCapability {
@@ -41,8 +45,8 @@ impl Effect {
 }
 
 /// Keep the public return convention, private kernel and allowed host
-/// operations inseparable. A borrower returns unit. After a successful
-/// push an owning caller gets the captured receiver back, without a read.
+/// operations inseparable. Direct transfers and owned pushes return the
+/// captured receiver after a successful unit result, without another read.
 #[derive(Debug)]
 pub struct Entry {
     action: Action,
@@ -61,26 +65,42 @@ impl Entry {
             },
         };
         let (function, effects): (Function, &'static [Effect]) = match action {
-            Action::Read(_) | Action::ReadArgument => {
-                let (parameters, inputs, index) = if let Action::Read(index) = action {
-                    (
-                        vec![],
-                        vec![],
-                        Operation::Literal(Value::UInt {
-                            ty: UInt::Usize,
-                            value: index.into(),
-                        }),
-                    )
-                } else {
-                    (
-                        vec![WORD],
-                        vec![(v(5), WORD)],
-                        Operation::Cast {
-                            value: v(5),
-                            target: UInt::Usize,
-                        },
-                    )
-                };
+            Action::ReturnOwned => (
+                Function {
+                    parameters: vec![],
+                    result: Type::Unit,
+                    blocks: vec![Block {
+                        parameters: vec![],
+                        instructions: vec![Instruction {
+                            result: v(0),
+                            operation: Operation::Literal(Value::Unit),
+                        }],
+                        terminator: Terminator::Return(v(0)),
+                    }],
+                },
+                &[],
+            ),
+            Action::Read(_) | Action::ReadArgument | Action::Remove(_) => {
+                let (parameters, inputs, index) =
+                    if let Action::Read(index) | Action::Remove(index) = action {
+                        (
+                            vec![],
+                            vec![],
+                            Operation::Literal(Value::UInt {
+                                ty: UInt::Usize,
+                                value: index.into(),
+                            }),
+                        )
+                    } else {
+                        (
+                            vec![WORD],
+                            vec![(v(5), WORD)],
+                            Operation::Cast {
+                                value: v(5),
+                                target: UInt::Usize,
+                            },
+                        )
+                    };
                 (
                     Function {
                         parameters,
@@ -128,7 +148,11 @@ impl Entry {
                             },
                         ],
                     },
-                    &[Effect::Length, Effect::Read],
+                    if matches!(action, Action::Remove(_)) {
+                        &[Effect::Length, Effect::Remove]
+                    } else {
+                        &[Effect::Length, Effect::Read]
+                    },
                 )
             }
             Action::PushOwned | Action::PushBorrowed => (

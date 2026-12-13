@@ -501,7 +501,11 @@ fn scalar_into(
                 && host_symbols.entries.values().any(|target| {
                     matches!(
                         target,
-                        host_imports::Target::WordVector(_, core_ir::word_vectors::Effect::Read)
+                        host_imports::Target::WordVector(
+                            _,
+                            core_ir::word_vectors::Effect::Read
+                                | core_ir::word_vectors::Effect::Remove
+                        )
                     )
                 }))
         {

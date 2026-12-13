@@ -17,7 +17,7 @@ fn observation(
     let mut body = vec![];
     match kind {
         Effect::Length => body.push(Stmt::return_(lengths.read(receiver))),
-        Effect::Read => {
+        Effect::Read | Effect::Remove => {
             // Core has compared the widened index to the full live length.
             // Only normalize the index here. Do not read length a second time.
             let index = m.numeric_index("index")?;
@@ -27,7 +27,12 @@ fn observation(
             } else {
                 Stmt::checked_index(&index, Expr::local(&arg), u32::MAX)
             });
-            body.push(Stmt::constant(&item, Expr::indexed_read(receiver, &index)));
+            let observed = if kind == Effect::Remove {
+                Expr::array_remove_one(receiver, &index)
+            } else {
+                Expr::indexed_read(receiver, &index)
+            };
+            body.push(Stmt::constant(&item, observed));
             body.push(Stmt::check_rust_value(SchemaType::U32.predicate(&item)));
             body.push(Stmt::return_(Expr::local(&item)));
             params.push(arg);
@@ -61,7 +66,12 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
     for root in roots {
         let unit = root.core();
         // checked_index uses an exclusive u32 limit.
-        if unit.profile() != profile || root.action() == Action::Read(u32::MAX) {
+        if unit.profile() != profile
+            || matches!(
+                root.action(),
+                Action::Read(u32::MAX) | Action::Remove(u32::MAX)
+            )
+        {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -100,7 +110,7 @@ pub fn lower(roots: &[Entry]) -> Result<GeneratedModule, LoweringError> {
         }
         let kernel = scoped_kernel(&mut m, &unit.functions()[0], &mut body, &targets)?;
         let result = Expr::call(Expr::local(&kernel), args);
-        if root.action() == Action::PushOwned {
+        if matches!(root.action(), Action::PushOwned | Action::ReturnOwned) {
             body.push(Stmt::expression(result));
             body.push(Stmt::return_(Expr::local(&receiver)));
         } else {
