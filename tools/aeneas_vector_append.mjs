@@ -1,4 +1,5 @@
-// Focused verification for extracted Vec::push and the independent runtime overlay.
+// Reuse the historical overlay's checks for the integrated opt-in command.
+// Only the historical mode consumes a separate candidate binary and receipt.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,10 +13,19 @@ import { requireClosedCompletion } from './aeneas_completion.mjs';
 import { requireKernelFalseClaim, requireLeanRejection, requireProcessSuccess } from './lean_rejection.mjs';
 
 const args = process.argv.slice(2);
-assert.equal(args.length, 7, 'usage: aeneas_vector_append.mjs STAGE BUNDLE LEAN BASE_EMITTER CANDIDATE_EMITTER CHECKER OVERLAY_RECEIPT');
-const [stage, bundle, lean, baseline, emitter, checker, overlay] = args.map(path => resolve(path));
+const integrated = args.at(-1) === '--fresh-vectors';
+const flags = integrated ? ['--fresh-vectors'] : [];
+assert.equal(args.length, integrated ? 5 : 7, integrated
+  ? 'usage: aeneas_vector_append.mjs STAGE BUNDLE LEAN BIN --fresh-vectors'
+  : 'usage: aeneas_vector_append.mjs STAGE BUNDLE LEAN BASE_EMITTER CANDIDATE_EMITTER CHECKER OVERLAY_RECEIPT');
+const [stage, bundle, lean, path] = args.slice(0, 4).map(value => resolve(value));
+const [baseline, emitter, checker, overlay] = integrated
+  ? ['scalar-unit-emit', 'scalar-unit-emit', 'scalar-unit-check'].map(name => join(path, name))
+  : args.slice(3).map(value => resolve(value));
 const root = fileURLToPath(new URL('..', import.meta.url));
-const out = mkdtempSync(join(tmpdir(), 'aeneas-vector-append-check-'));
+const out = integrated ? join(root, 'target/browser-fixtures/aeneas-records/fresh')
+  : mkdtempSync(join(tmpdir(), 'aeneas-vector-append-check-'));
+if (integrated) mkdirSync(out);
 console.log(out);
 const lake = join(bundle, 'backends/lean/.lake');
 const packages = readdirSync(join(lake, 'packages')).sort()
@@ -38,6 +48,10 @@ function invoke(label, command, argv, input, cwd = out) {
     writeFileSync(join(out, label + '.' + stream), result[stream] ?? '');
   receipt.commands.push({ label, command, argv, status: result.status, signal: result.signal, error: result.error?.message });
   save();
+  if (integrated && command === lean) {
+    process.stdout.write(result.stdout ?? '');
+    process.stderr.write(result.stderr ?? '');
+  }
   return result;
 }
 function run(...args) {
@@ -82,9 +96,13 @@ function refused(result, diagnostic, marker, stem, suffixes) {
 }
 
 receipt.revision = run('commit', 'git', ['-C', root, 'rev-parse', 'HEAD']).trim();
-receipt.overlay = JSON.parse(readFileSync(overlay, 'utf8'));
-assert.equal(receipt.overlay.aeneasSource, receipt.revision);
-assert.equal(receipt.overlay.candidate, '8ff84d271e136c8c001b649dacaad792f6d50953');
+if (integrated) {
+  receipt.mode = 'fresh-vectors';
+} else {
+  receipt.overlay = JSON.parse(readFileSync(overlay, 'utf8'));
+  assert.equal(receipt.overlay.aeneasSource, receipt.revision);
+  assert.equal(receipt.overlay.candidate, '8ff84d271e136c8c001b649dacaad792f6d50953');
+}
 receipt.tools = Object.fromEntries(Object.entries({
   charon: join(bundle, 'charon'), aeneas: join(bundle, 'aeneas'), baseline, emitter, checker, lean,
   exporter: join(stage, 'ExportAeneasScalar.olean'), model: join(stage, 'AeneasVectorAppend.olean'),
@@ -130,6 +148,8 @@ try {
   writeFileSync(certificate, proof);
 }
 
+requireClosedCompletion(invoke('restored-source', lean, [...kernel, certificate]),
+  proof, 'Restored append whole source and bytes', names.length);
 const manifest = join(out, 'manifest.json');
 writeFileSync(manifest, JSON.stringify({
   roots, exports: names.map((name, i) => ({ name, function: i })), boundary: 'checked_rust_scalars',
@@ -141,11 +161,11 @@ const wrongTag = JSON.parse(original);
 wrongTag.functions[0].body[3][1] = 'bool';
 const taggedDocument = join(out, 'wrong-tag.json');
 writeFileSync(taggedDocument, JSON.stringify(wrongTag));
-refused(invoke('typed-append-check', emitter, ['aeneas', taggedDocument, manifest, join(out, 'wrong-tag.mjs')]),
-  'functional vector append type mismatch', cliRefusal, 'wrong-tag', ['.mjs', '.d.mts']);
+refused(invoke('typed-append-check', emitter, ['aeneas', taggedDocument, manifest, join(out, 'wrong-tag.mjs'), ...flags]),
+  integrated ? 'functional vector append element type mismatch' : 'functional vector append type mismatch', cliRefusal, 'wrong-tag', ['.mjs', '.d.mts']);
 
 const module = join(out, 'vector.mjs');
-run('candidate-oxc', emitter, ['aeneas', document, manifest, module]);
+run('candidate-oxc', emitter, ['aeneas', document, manifest, module, ...flags]);
 const functions = await import(pathToFileURL(module).href);
 const declarations = join(out, 'vector.d.mts');
 assert.match(readFileSync(declarations, 'utf8'), /append_two\(p0: number, p1: number\): Array<number>/);
@@ -157,13 +177,55 @@ const native = join(out, 'native');
 run('native-build', 'rustc', ['--edition=2024', '-C', 'overflow-checks=on',
   join(root, 'tools/aeneas_vector_append_native.rs'), '-o', native], undefined, root);
 const nativeRows = run('native', native, [], input).trimEnd().split('\n').map(JSON.parse);
-const coreRows = run('candidate-core', checker, ['aeneas', document, manifest], input).trimEnd().split('\n').map(JSON.parse);
+const coreRows = run('candidate-core', checker, [...flags, 'aeneas', document, manifest], input).trimEnd().split('\n').map(JSON.parse);
 assert.deepEqual(coreRows, nativeRows);
 assert.deepEqual(rows.map(([id, ...args]) => functions[names[id]](...args)), nativeRows);
 const detached = functions.append_record(9, true);
 detached[0].id = 99;
 detached.push({ id: 1, active: false });
 assert.deepEqual(functions.append_record(9, true), [{ id: 9, active: true }]);
+
+if (integrated) {
+  const {checkFreshVectors} = await import('./aeneas_fresh_vector_checks.mjs');
+  receipt.invalidCalls = checkFreshVectors(functions);
+  const repeat = join(out, 'repeat.mjs');
+  run('repeat-oxc', emitter, ['aeneas', document, manifest, repeat, ...flags]);
+  assert.equal(sha(repeat), sha(module));
+  assert.equal(sha(join(out, 'repeat.d.mts')), sha(declarations));
+  const cases = [
+    ['stale', d => { d.functions[0].body[3][2] = ['vector_empty', 'u32']; },
+      'expected empty vector or preceding append result'],
+    ['hidden-call', d => { d.functions[0].body[3][3] = ['call', roots[1], []]; },
+      'fresh vector item must be a scalar parameter or flat record of parameters'],
+    ['external', d => { d.functions[0].parameters[0] = {vector:'u32'}; }, 'unsupported fresh vector signature'],
+    ['forged-record', d => { d.functions[2].body[3][1] = 1; },
+      'fresh vector item must be a scalar parameter or flat record of parameters'],
+    ['foreign', d => { d.functions.push({...d.functions[1], name:'unselected'}); },
+      'fresh vectors require closed roots and flat scalar records'],
+  ];
+  for (const [key, change, diagnostic] of cases) {
+    const sample = JSON.parse(original);
+    change(sample);
+    const file = join(out, key + '.json');
+    writeFileSync(file, JSON.stringify(sample));
+    refused(invoke(key, emitter, ['aeneas', file, manifest, join(out, key + '.mjs'), ...flags]),
+      diagnostic, cliRefusal, key, ['.mjs', '.d.mts']);
+  }
+  receipt.additionalRefusals = cases.length;
+  const ts = join(out, 'types.mts');
+  writeFileSync(ts, [
+    'import {append_two,append_flag,append_record} from "./vector.mjs";',
+    'const pair: number[] = append_two(1, 4294967295);',
+    'const flags: boolean[] = append_flag(false);',
+    'const rows: {id:number,active:boolean}[] = append_record(0, true);',
+    '// @ts-expect-error wrong element',
+    'const invalid: number[] = append_flag(true);',
+    '// @ts-expect-error wrong parameter',
+    'append_record(true, 1);',
+  ].join('\n'));
+  run('typescript', process.execPath, [join(root, 'node_modules/typescript/bin/tsc'),
+    '--strict', '--noEmit', '--target', 'es2022', '--module', 'nodenext', ts]);
+}
 
 receipt.todo = extract('Todo', 'TodoCoreModel', join(root, 'src/todo.rs'), true);
 const add = invoke('actual-add', lean, exportArgs('Todo.Funs', ['TodoCoreModel.add'], 'actual-add',

@@ -1168,6 +1168,7 @@ time (
         check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
         check node "$2/tools/export_names.mjs" "$1" "$2"
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
+        check node "$2/tools/aeneas_vector_append.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug" --fresh-vectors
         check node "$2/tools/aeneas_options.mjs" "$1" "$2" "$3"
         check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
