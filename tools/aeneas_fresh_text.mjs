@@ -55,7 +55,7 @@ export async function checkTextSequence({root, out, kernel, lean, emitter, check
     ['wrong-receiver', '/3/3/3/2/1', 0],
     ['wrong-item', '/3/3/3/3/1', 1],
     ['unregistered-copy', '/2/0', 'str_trim'],
-    ['hidden-call', '/2/1', ['call',roots[1],[]]],
+    ['words-hidden-call', '/2/1', ['call',roots[1],[]]],
     ['wrong-element', '/3/2/1', 'bool'],
   ];
   for (const [key, path, replacement] of cases) {
@@ -115,4 +115,28 @@ export async function checkTextSequence({root, out, kernel, lean, emitter, check
     '--strict','--noEmit','--target','es2022','--module','nodenext',ts]);
   return {fixture,nativeCoreOxcRows:expected.length,histories,cuts,refusals:cases.length,
     document:sha(doc),certificate:sha(cert),javascript:sha(js),declarations:sha(file('words.d.mts'))};
+}
+
+// Re-read both probes after the second one ran. Immediate refusal checks
+// alone cannot detect a later overwrite of the input or diagnostic.
+export function hiddenCallReceipts(out, sha) {
+  const read = name => readFileSync(join(out,name),'utf8');
+  const {commands} = JSON.parse(read('report.json'));
+  const probes = commands.filter(c => ['words-hidden-call','hidden-call'].includes(c.label));
+  assert.deepEqual(probes.map(c => c.label), ['words-hidden-call','hidden-call']);
+  return probes.map(({label,argv,status,signal}) => {
+    const words = label === 'words-hidden-call';
+    const manifest = words ? 'words-manifest.json' : 'manifest.json';
+    const input = join(out,label+'.json');
+    assert.deepEqual(argv,['aeneas',input,join(out,manifest),join(out,label+'.mjs'),'--fresh-vectors']);
+    assert.equal(status,1);
+    assert.equal(signal,null);
+    const body = JSON.parse(read(label+'.json')).functions[0].body;
+    assert.deepEqual(words ? body[2][1] : body[3][3],['call',JSON.parse(read(manifest)).roots[1],[]]);
+    const diagnostic = words ? 'expected a fresh sequence of borrowed string copies'
+      : 'fresh vector item must be a scalar parameter or flat record of parameters';
+    assert.equal(read(label+'.stdout'),'');
+    assert.equal(read(label+'.stderr'),'scalar unit refused: '+diagnostic+'\n');
+    return {label,input:sha(input),diagnostic};
+  });
 }

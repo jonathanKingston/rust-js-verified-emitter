@@ -170,7 +170,7 @@ if (integrated) {
       'expected a private fresh Vec with ordered scalar appends',cliRefusal,id,['.mjs','.d.mts']);
   }
   receipt.observed = {histories,cuts,llbc:sha(llbcJS),rowRefusals:badRow.length};
-  const {checkTextSequence} = await import('./aeneas_fresh_text.mjs');
+  const {checkTextSequence, hiddenCallReceipts} = await import('./aeneas_fresh_text.mjs');
   receipt.text = await checkTextSequence({root, out, kernel, lean, emitter, checker,
     run, invoke, refused, exportArgs, extract, sha});
   const repeat = join(out, 'repeat.mjs');
@@ -197,6 +197,7 @@ if (integrated) {
       diagnostic, cliRefusal, key, ['.mjs', '.d.mts']);
   }
   receipt.additionalRefusals = cases.length;
+  receipt.hiddenCalls = hiddenCallReceipts(out, sha);
   const ts = join(out, 'types.mts');
   writeFileSync(ts, [
     'import {append_two,append_flag,append_record} from "./vector.mjs";',
