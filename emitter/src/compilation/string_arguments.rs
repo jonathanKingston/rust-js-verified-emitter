@@ -60,6 +60,12 @@ pub fn compile_string_arguments(input: &[u8], spec: &[u8]) -> Result<Option<Comp
         return Err(BAD.into());
     }
     let mut functions = Vec::new();
+    // Reserve every public index before adding any private leaf. Only
+    // the selected roots can be named in the manifest export table.
+    let mut leaves = Leaves {
+        base: manifest.roots.len(),
+        bindings: Vec::new(),
+    };
     for name in &manifest.roots {
         let mut matches = t.fun_decls.iter().flatten().filter(|d| {
             selected(d)
@@ -76,8 +82,9 @@ pub fn compile_string_arguments(input: &[u8], spec: &[u8]) -> Result<Option<Comp
         {
             return Err(BAD.into());
         }
-        functions.push(lower(&source, d, &mut text)?);
+        functions.push(lower(&source, d, &mut text, Some(&mut leaves))?);
     }
+    functions.extend(leaves.bindings.into_iter().map(|(_, body)| body));
     close_at_boundary(
         Program {
             functions,
@@ -124,7 +131,74 @@ fn args(regions: Value) -> Value {
     json!({"regions":regions,"types":[],"const_generics":[],"trait_refs":[]})
 }
 
-fn lower(source: &l::Source, d: &l::Declaration, text: &mut Intrinsics) -> Result<Function> {
+const PRIVATE: &str = "expected a closed private text predicate";
+
+struct Leaves {
+    base: usize,
+    bindings: Vec<(l::Id, Function)>,
+}
+
+impl Leaves {
+    fn predicate(
+        &mut self,
+        source: &l::Source,
+        caller: &l::Declaration,
+        callee: &l::Declaration,
+        text: &mut Intrinsics,
+    ) -> Result<core_ir::FunctionId> {
+        let t = &source.translated;
+        if !nominals::closed_local(callee)
+            || callee.src != "Normal"
+            || callee.item_meta.attr_info.public
+            || caller.signature != callee.signature
+            || callee.def_id == caller.def_id
+            || !t
+                .fun_decls
+                .get(callee.def_id)
+                .and_then(Option::as_ref)
+                .is_some_and(|d| std::ptr::eq(d, callee))
+            || !matches!(callee.item_meta.name.as_slice(),
+                [l::PathPart::Ident {ident:(krate,a)}, l::PathPart::Ident {ident:(_,b)}]
+                if krate == &t.crate_name && a==0 && b==0)
+            || t.fun_decls
+                .iter()
+                .flatten()
+                .filter(|d| {
+                    d.item_meta.is_local
+                        && d.item_meta.name.last().and_then(l::PathPart::ident)
+                            == callee.item_meta.name.last().and_then(l::PathPart::ident)
+                })
+                .count()
+                != 1
+        {
+            return Err(PRIVATE.into());
+        }
+        let i = if let Some(i) = self
+            .bindings
+            .iter()
+            .position(|(id, _)| *id == callee.def_id)
+        {
+            i
+        } else {
+            // The leaf has no permission to extend this call graph.
+            let body = lower(source, callee, text, None)?;
+            if body.parameters != [Type::Str] || body.result != Type::Bool {
+                return Err(PRIVATE.into());
+            }
+            let i = self.bindings.len();
+            self.bindings.push((callee.def_id, body));
+            i
+        };
+        Ok(core_ir::FunctionId(self.base + i))
+    }
+}
+
+fn lower(
+    source: &l::Source,
+    d: &l::Declaration,
+    text: &mut Intrinsics,
+    leaves: Option<&mut Leaves>,
+) -> Result<Function> {
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
@@ -184,7 +258,7 @@ fn lower(source: &l::Source, d: &l::Declaration, text: &mut Intrinsics) -> Resul
                 serde_json::from_value(invoke.clone()).map_err(|_| LOAN)?;
             let l::Function::Regular(target) = &call.call.func;
             let l::FunctionKind::Fun(callee) = target.kind;
-            nominals::function(source, callee)?;
+            let resolved = nominals::function(source, callee)?;
             let raw = &arg["ty"]["Untagged"]["Ref"][1];
             let str_id = raw["Untagged"]["Adt"]["id"]
                 .as_u64()
@@ -215,12 +289,24 @@ fn lower(source: &l::Source, d: &l::Declaration, text: &mut Intrinsics) -> Resul
                     "kind":"Shared",
                     "ptr_metadata":{"Read":{"kind":{"Projection":[from,"PtrMetadata"]},"ty":size}}
                 }});
-                if value != &borrowed
-                    || text.validate_str_method(&call, true)? != Some(Method::IsEmpty)
-                {
+                if value != &borrowed {
                     return Err(LOAN.into());
                 }
-                (1, 7, 6, Type::Bool, Operation::StrIsEmpty(input))
+                let op = if resolved.item_meta.is_local {
+                    let function = leaves
+                        .ok_or(PRIVATE)?
+                        .predicate(source, d, resolved, text)?;
+                    Operation::Call {
+                        function,
+                        arguments: vec![input],
+                    }
+                } else {
+                    if text.validate_str_method(&call, true)? != Some(Method::IsEmpty) {
+                        return Err(LOAN.into());
+                    }
+                    Operation::StrIsEmpty(input)
+                };
+                (1, 7, 6, Type::Bool, op)
             } else {
                 checked_string(source, text, output)?;
                 let copy = &value["Use"][0]["Copy"][1];
@@ -327,6 +413,61 @@ mod tests {
             first.source(),
             backend_js::lower_unit(&unit).unwrap().source()
         );
+    }
+
+    #[test]
+    #[ignore = "requires the private predicate extraction"]
+    fn private_predicates() {
+        let source = std::fs::read(std::env::var_os("LLBC_PRIVATE_PREDICATES").unwrap()).unwrap();
+        let spec = |roots: &[&str], ids: &[usize]| {
+            let exports = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| json!({"name":roots[i],"function":id}))
+                .collect::<Vec<_>>();
+            serde_json::to_vec(
+                &json!({"roots":roots,"exports":exports,"boundary":"checked_rust_scalars"}),
+            )
+            .unwrap()
+        };
+        for names in [
+            ["forwarded_blank", "forwarded_again", "forwarded"],
+            ["forwarded", "forwarded_again", "forwarded_blank"],
+        ] {
+            let unit = compile_string_arguments(&source, &spec(&names, &[0, 1, 2]))
+                .unwrap()
+                .unwrap();
+            assert_eq!(unit.boundary(), Boundary::CheckedRustStrings);
+            assert_eq!(unit.functions().len(), 5);
+            assert_eq!(unit.exports().len(), 3);
+            for x in ["", " ", "\u{85}\u{3000}", "\u{feff}", "é\0🍂"] {
+                for (i, name) in names.iter().enumerate() {
+                    let execute = |arg| unit.execute(FunctionId(i), &[arg], 16);
+                    let expected = if *name == "forwarded_blank" {
+                        x.trim().is_empty()
+                    } else {
+                        x.is_empty()
+                    };
+                    assert_eq!(execute(Runtime::Str(x.into())), Ok(Runtime::Bool(expected)));
+                    assert!(execute(Runtime::String(x.into())).is_err());
+                }
+            }
+            assert_eq!(
+                backend_js::lower_unit(&unit).unwrap().source(),
+                backend_js::lower_unit(&unit).unwrap().source()
+            );
+        }
+        for (name, id, message) in [
+            ("forwarded", 1, "export must refer to a selected root"),
+            ("empty_leaf", 0, BAD),
+        ] {
+            assert_eq!(
+                compile_string_arguments(&source, &spec(&[name], &[id]))
+                    .err()
+                    .as_deref(),
+                Some(message)
+            );
+        }
     }
 
     #[test]

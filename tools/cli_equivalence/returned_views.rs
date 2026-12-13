@@ -28,6 +28,31 @@ pub fn trimmed_empty(x: &str) -> bool {
     x.trim().is_empty()
 }
 
+#[cfg(text_forward)]
+fn empty_leaf(x: &str) -> bool {
+    x.is_empty()
+}
+
+#[cfg(text_forward)]
+fn blank_leaf(x: &str) -> bool {
+    x.trim().is_empty()
+}
+
+#[cfg(text_forward)]
+pub fn forwarded(x: &str) -> bool {
+    empty_leaf(x)
+}
+
+#[cfg(text_forward)]
+pub fn forwarded_again(x: &str) -> bool {
+    empty_leaf(x)
+}
+
+#[cfg(text_forward)]
+pub fn forwarded_blank(x: &str) -> bool {
+    blank_leaf(x)
+}
+
 #[cfg(native_oracle)]
 fn main() {
     for x in [
@@ -61,6 +86,12 @@ fn main() {
             trimmed(x),
             #[cfg(trim_consumers)]
             trimmed_empty(x).to_string(),
+            #[cfg(text_forward)]
+            forwarded(x).to_string(),
+            #[cfg(text_forward)]
+            forwarded_again(x).to_string(),
+            #[cfg(text_forward)]
+            forwarded_blank(x).to_string(),
         ];
         println!("{:?}", results.map(|s| s.into_bytes()));
     }

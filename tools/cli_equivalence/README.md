@@ -714,6 +714,21 @@ content, length and operand order given the text operations. The
 extractions, native results, JavaScript and strict TypeScript surfaces,
 and checks changed LLBC and a swapped-operand proof mutation.
 
+### Forwarding a shared string
+
+An exported function can reborrow its single string argument for a private
+predicate in the same crate. The [resolver](../../emitter/src/compilation/string_arguments.rs)
+checks the private declaration, signature, slice metadata, call and unwind
+cleanup. Each distinct private function gets one slot after all public roots.
+The predicate must reduce to a supported leaf. Recursive calls, another
+forwarding layer and exporting a private slot are refused.
+
+The [model](../../proof/CoreStrTrim.lean) proves the offset calculation
+and outcome for a resolved slot. It assumes the predicate was correctly
+identified. The [replay](returned_views.mjs) separately checks the public
+surface, repeated use, distinct predicates, malformed calls and a false
+slot claim on both extraction widths.
+
 ### Live scalar vectors
 
 The [element type](../../crates/core-ir/src/word_vectors.rs) determines
