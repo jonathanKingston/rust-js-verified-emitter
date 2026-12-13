@@ -1,19 +1,15 @@
 name: Verify compiler
 
-# Two tiers (see CI.md, "CI tiers"):
-# - "Quick checks" (~10-15 min): Rust lints and tests, Std-only Lean models and
-#   tooling unit tests, on every pull request (any base, so stacked PRs too) and
-#   every push to main.
-# - "Pinned Linux verification" (~85 min full gate): only on non-draft PRs to
-#   main, PRs labelled `full-ci` (see full-ci-label.yml), manual dispatch and a
-#   nightly run when main changed. Docs-only changes skip both tiers.
+# Two tiers (see CI.md, "CI tiers"), both on every pull request (any base, so
+# stacked PRs and drafts too), every push to main and manual dispatch:
+# - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
+#   tooling unit tests, for fast feedback.
+# - "Pinned Linux verification" (~85 min full gate): starts once quick checks
+#   pass. Docs-only changes skip both tiers.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -45,9 +41,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: bash tools/ci_classify.sh
@@ -55,7 +48,7 @@ jobs:
   quick:
     name: Quick checks
     needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -118,7 +111,7 @@ jobs:
     name: Pinned Linux verification
     needs: [changes, quick]
     # Keep this job's name: it is the merge gate. It is skipped (which counts as
-    # passing) for drafts, PRs to other branches and docs-only changes. If the
+    # passing) only for docs-only changes. If the
     # classification or quick checks fail it still starts, then fails at once, so
     # a broken earlier job can never show this check as passed.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
