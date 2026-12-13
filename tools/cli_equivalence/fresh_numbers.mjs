@@ -1,5 +1,6 @@
 // A fresh array must contain the exact parameter copies in activation order.
 import assert from 'node:assert/strict';
+import {observe} from './push_observer.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -45,6 +46,13 @@ function check(before,after,name){
     report.native++;
   }
   const signed=name==='signed';
+  const args=signed?[-1,42]:[-0,NaN], expected=[args[1],args[0],args[1]];
+  for(const mode of ['normal','skip','replace','reenter']){
+    assert.deepEqual(observe(after,args,expected,mode),observe(before,args,expected,mode));
+  }
+  for(let cut=0;cut<6;cut++){
+    assert.deepEqual(observe(after,args,expected,'replace',cut),observe(before,args,expected,'replace',cut));
+  }
   const bad=[undefined,true,null,1n,'1',{},...(signed?[-0,-2147483649,2147483648,NaN,0.5,Infinity]:[])];
   for(const x of bad)for(const args of [[x,0],[0,x]]){
     for(const fn of [before,after])assert.throws(()=>fn(...args),signed?

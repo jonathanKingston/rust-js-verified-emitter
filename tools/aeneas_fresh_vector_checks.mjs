@@ -18,6 +18,17 @@ export function checkFreshVectors(api) {
     const again = api.append_record(0xffffffff, flag);
     ensure(again.length === 1 && again[0] !== rows[0] && again[0].active === flag, 'escaped row');
   }
+  const method = Object.getOwnPropertyDescriptor(Array.prototype, 'push');
+  let receiver, result, reads = 0;
+  try {
+    Object.defineProperty(Array.prototype, 'push', {configurable:true, get() {
+      reads++;
+      receiver = this;
+      return method.value;
+    }});
+    result = api.append_two(3, 5);
+  } finally { Object.defineProperty(Array.prototype, 'push', method); }
+  ensure(reads === 2 && result === receiver, 'method lookup and returned receiver');
   let invalid = 0;
   const opaque = new Proxy({}, {get() { throw new Error('unexpected coercion'); }});
   for (const [call, kind] of [

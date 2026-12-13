@@ -159,12 +159,15 @@ pub(crate) fn replace_helper(
     Ok(function)
 }
 
+mod scalar_pushes;
+
 /// Ordered formal indices, recovered from Core's checked SSA values.
 /// Each append must consume the preceding result. Neither that result nor
 /// any intermediate receiver may be used in another operation.
 pub(super) struct Fresh {
     arity: usize,
     appends: Vec<usize>,
+    formal_name: &'static str,
 }
 
 fn plan(ir: &core_ir::Function) -> Option<Fresh> {
@@ -218,6 +221,7 @@ fn plan(ir: &core_ir::Function) -> Option<Fresh> {
     }
     matches!(block.terminator,Terminator::Return(x) if x==receiver).then_some(Fresh {
         arity: ir.parameters.len(),
+        formal_name: "text",
         appends,
     })
 }
@@ -255,13 +259,21 @@ pub(super) fn vector_exports(
 ) -> std::collections::BTreeMap<usize, VectorReturn> {
     use core_ir::{Boundary, Operation};
     let mut fresh = std::collections::BTreeMap::new();
-    if unit.boundary() != Boundary::CheckedRustStrings || !unit.host_capabilities().is_empty() {
+    let primitive =
+        unit.boundary() == Boundary::CheckedRustScalars && unit.external_abi().is_none();
+    if (!primitive && unit.boundary() != Boundary::CheckedRustStrings)
+        || !unit.host_capabilities().is_empty()
+    {
         return fresh;
     }
     for export in unit.exports() {
         let id = export.function.0;
         let ir = unit.functions()[id].ir();
-        if let Some(producer) = plan(ir) {
+        if primitive {
+            if let Some(producer) = scalar_pushes::plan(ir) {
+                fresh.insert(id, VectorReturn::Fresh(producer));
+            }
+        } else if let Some(producer) = plan(ir) {
             fresh.insert(id, VectorReturn::Fresh(producer));
         } else if unit.external_abi().is_none() && direct_move(ir) {
             fresh.insert(id, VectorReturn::Transfer);
@@ -281,7 +293,7 @@ pub(super) fn vector_exports(
     fresh
 }
 
-/// The normal string guard has already run. Conversion from a validated
+/// All scalar guards have already run. Conversion from a validated
 /// borrowed string is identity here. Preserve method lookup, receiver,
 /// ignored return value, throws and any mutations the call made.
 pub(super) fn vector_return(
@@ -305,7 +317,7 @@ pub(super) fn vector_return(
         ));
     }
     let inputs = (0..producer.arity)
-        .map(|_| module.symbol("text"))
+        .map(|_| module.symbol(producer.formal_name))
         .collect::<Result<Vec<_>, _>>()?;
     let array = module.symbol("array")?;
     let mut body = vec![Stmt::constant(&array, Expr::record(vec![]))];

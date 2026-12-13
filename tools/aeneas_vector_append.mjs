@@ -188,6 +188,26 @@ assert.deepEqual(functions.append_record(9, true), [{ id: 9, active: true }]);
 if (integrated) {
   const {checkFreshVectors} = await import('./aeneas_fresh_vector_checks.mjs');
   receipt.invalidCalls = checkFreshVectors(functions);
+  const {observe} = await import('./cli_equivalence/push_observer.mjs');
+  const primitives = names.slice(0, 2);
+  const llbcManifest = join(out, 'primitive.json');
+  writeFileSync(llbcManifest, JSON.stringify({roots:primitives, boundary:'checked_rust_scalars',
+    exports:primitives.map((name,i) => ({name,function:i}))}));
+  const llbcJS = join(out, 'primitive.mjs');
+  run('fresh-llbc', emitter, ['llbc',join(out, 'Append.llbc'),llbcManifest,llbcJS]);
+  const llbc = await import(pathToFileURL(llbcJS));
+  let histories = 0, cuts = 0;
+  for (const [name, args] of [['append_two',[0xffffffff,2]],['append_flag',[false]]]) {
+    for (const mode of ['normal','skip','replace','reenter']) {
+      assert.deepEqual(observe(functions[name], args, args, mode), observe(llbc[name], args, args, mode));
+      histories++;
+    }
+    for (let i=0; i<2*args.length; i++) {
+      assert.deepEqual(observe(functions[name], args, args, 'replace', i), observe(llbc[name], args, args, 'replace', i));
+      cuts++;
+    }
+  }
+  receipt.primitive = {histories,cuts,llbc:sha(llbcJS)};
   const {checkTextSequence} = await import('./aeneas_fresh_text.mjs');
   receipt.text = await checkTextSequence({root, out, kernel, lean, emitter, checker,
     run, invoke, refused, exportArgs, extract, sha});
