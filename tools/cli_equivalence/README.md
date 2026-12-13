@@ -691,3 +691,27 @@ classifier. The proof stays in a private evidence directory. The
 current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
+
+### Unit results and trailing scalar arguments
+
+The [live Result boundary](../../crates/core-ir/src/result_inputs.rs)
+accepts a receiver followed by Boolean or u32 arguments. The checked
+match must forward the original arguments on both edges in order.
+[Oxc](../../crates/backend-js/src/payloads/result_inputs.rs) checks
+the receiver and then the other arguments before rechecking the tag.
+An ignored unit pattern has no body read.
+
+A selected unit arm has one own property whose value is `undefined`.
+The diagnostic JSON observer uses `null` under that same key because
+JSON has no undefined value. The plain output ABI can encode a unit
+error. The owned scalar policy admits a unit success and rejects a
+unit error. The [two-width comparison](unit_results.mjs) extracts these
+policies separately. The reference can reject a module because of
+an unselected sibling, so agreement for selected roots does not establish
+agreement on every mixed module.
+
+The [Lean model](../../proof/LiveResultInputs.lean) checks slot presence,
+guard order and argument forwarding. A changed success slot must break
+the presence theorem. Interpreter and JavaScript controls separately
+check same-typed argument swaps, field observations, exceptions, native
+results and declarations.
