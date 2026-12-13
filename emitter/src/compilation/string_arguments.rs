@@ -15,6 +15,8 @@ use core_ir::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod returns;
+
 type Result<T> = std::result::Result<T, String>;
 const BAD: &str = "expected a closed unary text argument";
 const MOVE: &str = "expected a String move before the generated conditional release";
@@ -126,6 +128,9 @@ fn lower(source: &l::Source, d: &l::Declaration, text: &mut Intrinsics) -> Resul
     let b = &d.body["Structured"];
     let slots = b["locals"]["locals"].as_array().ok_or(BAD)?;
     let steps = b["body"]["statements"].as_array().ok_or(BAD)?;
+    if matches!((slots.len(), steps.len()), (2, 4) | (4, 10) | (6, 16)) {
+        return returns::lower(source, d, text);
+    }
     if d.body.as_object().is_none_or(|v| v.len() != 1)
         || b["locals"]["arg_count"] != 1
         || !slots.iter().enumerate().all(|(i, s)| {
@@ -313,6 +318,53 @@ mod tests {
             assert!(invoke(0, owned()).is_err());
             assert!(invoke(1, borrowed()).is_err());
             assert!(invoke(2, owned()).is_err());
+        }
+        let first = backend_js::lower_unit(&unit).unwrap();
+        assert_eq!(
+            first.source(),
+            backend_js::lower_unit(&unit).unwrap().source()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the returned text extraction"]
+    fn immutable_return_and_literal_order() {
+        let source = std::fs::read(std::env::var_os("LLBC_RETURNED_VIEWS").unwrap()).unwrap();
+        let roots = ["pass", "norm", "change", "insert", "dollar"];
+        let exports = roots
+            .iter()
+            .enumerate()
+            .map(|(i, n)| json!({"name":n,"function":i}))
+            .collect::<Vec<_>>();
+        let spec = serde_json::to_vec(&json!({
+            "roots":roots, "exports":exports, "boundary":"checked_rust_scalars"
+        }))
+        .unwrap();
+        let unit = compile_string_arguments(&source, &spec).unwrap().unwrap();
+        assert_eq!(unit.boundary(), Boundary::CheckedRustStrings);
+        for s in [
+            "",
+            "old",
+            "oldold",
+            "\u{85}a\u{feff}",
+            " é🚴🏽\0old\t",
+            "\u{3000}é\u{2000}",
+        ] {
+            let values = [
+                s.to_owned(),
+                s.trim().to_owned(),
+                s.replace("old", "new"),
+                s.replace("", "🍂"),
+                s.replace("é", "$&\0"),
+            ];
+            for (i, expected) in values.into_iter().enumerate() {
+                let apply = |v| unit.execute(FunctionId(i), &[v], 16);
+                assert_eq!(
+                    apply(Runtime::Str(s.into())),
+                    Ok(Runtime::String(expected.into()))
+                );
+                assert!(apply(Runtime::String(s.into())).is_err());
+            }
         }
         let first = backend_js::lower_unit(&unit).unwrap();
         assert_eq!(

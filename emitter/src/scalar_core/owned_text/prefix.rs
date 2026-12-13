@@ -39,15 +39,22 @@ pub(crate) enum Method {
     New,
 }
 #[derive(Debug)]
-pub(crate) struct Target {
+pub(crate) struct Target<C = CopyEvidence> {
     pub(super) method: Method,
     string: l::Id,
     pattern: l::Id,
     implementation: l::Id,
     searcher: l::Id,
     reverse: Option<(l::Id, l::Id)>,
-    copy_trait: l::Id,
-    copy_impl: l::Id,
+    copy: C,
+}
+
+// Ordinary pattern plans can project a copied &str. A separate direct
+// replace call with only moves cannot supply such a witness to a plan.
+#[derive(Debug)]
+pub(crate) struct CopyEvidence {
+    trait_id: l::Id,
+    implementation: l::Id,
 }
 fn shared(region: &Value, ty: &Value) -> Value {
     tag(json!({"Ref":[region,ty,"Shared"]}))
@@ -110,6 +117,33 @@ pub(crate) fn identify(
     methods
 }
 
+fn implementation<'a>(
+    source: &'a l::Source,
+    expected: &Value,
+    is_unsafe: bool,
+) -> Result<(l::Id, &'a Value)> {
+    let implementations = source.translated.trait_impls.as_deref().ok_or(DECL)?;
+
+    let entry = unique(
+        implementations
+            .iter()
+            .filter(|m| m["impl_trait"] == *expected),
+    )?;
+    let id = usize::try_from(entry["def_id"].as_u64().ok_or(DECL)?).map_err(|_| DECL)?;
+    let meta = &entry["item_meta"];
+    if entry["src"] != "Normal"
+        || entry["is_unsafe"] != is_unsafe
+        || entry["is_negative"] != false
+        || meta["is_local"] != false
+        || meta["is_extern"] != false
+        || meta["opacity"] != "Foreign"
+        || implementations.iter().filter(|m| m["def_id"] == id).count() != 1
+    {
+        return Err(DECL.into());
+    }
+    Ok((id, entry))
+}
+
 fn check(
     source: &l::Source,
     d: &l::Declaration,
@@ -118,9 +152,68 @@ fn check(
     owned: l::Id,
     unit: Option<l::Id>,
 ) -> Result<Target> {
+    let traits = || source.translated.trait_decls.iter().flatten();
+    let generic = tag(json!({"TypeVar":{"Free":0}}));
+    let copy = unique(traits().filter(|t| {
+        named(&t.item_meta, &["core", "marker", "Copy"])
+            && t.item_meta.lang_item.as_deref() == Some("Copy")
+            && t.details.get("src") == Some(&json!("Normal"))
+            && t.details.get("is_auto") == Some(&json!(false))
+            && t.details.get("is_unsafe") == Some(&json!(false))
+    }))?;
+    let (copy_impl, copy_entry) = implementation(
+        source,
+        &reference(copy.def_id, &shared(&free(0), &generic)),
+        false,
+    )?;
+    let mut copy_params = params(Value::Null);
+    copy_params["types"] = json!([{"index":0,"name":"T","variance":"Unknown"}]);
+    copy_params["outlives"] =
+        json!([{"regions":[],"outlives":[],"skip_binder":[{"Lub":generic},free(0)]}]);
+    if copy_entry["generics"] != copy_params
+        || copy_entry["methods"] != json!([])
+        || traits().filter(|t| t.def_id == copy.def_id).count() != 1
+    {
+        return Err(DECL.into());
+    }
+
+    let copy = CopyEvidence {
+        trait_id: copy.def_id,
+        implementation: copy_impl,
+    };
+    method_target(source, d, kind, string, owned, unit, copy)
+}
+
+/// The caller has checked an adjacent move-only pattern and replacement.
+/// Authenticate the method and &str implementation without authorizing a
+/// Copy projection or a general pattern plan.
+pub(crate) fn direct_replace(
+    source: &l::Source,
+    target: &l::FunctionRef,
+    string: l::Id,
+    owned: l::Id,
+    limit: u64,
+) -> Result<()> {
+    let d=unique(source.translated.fun_decls.iter().flatten().filter(|d|
+        matches!(d.item_meta.name.as_slice(),[a,b,_,m] if a.ident()==Some("alloc")&&b.ident()==Some("str")&&m.ident()==Some("replace"))))?;
+    let l::FunctionKind::Fun(id) = target.kind;
+    if id != d.def_id {
+        return Err(DECL.into());
+    }
+    method_target(source, d, Method::Replace, string, owned, None, ())?.check_args(target, limit)
+}
+
+fn method_target<C>(
+    source: &l::Source,
+    d: &l::Declaration,
+    kind: Method,
+    string: l::Id,
+    owned: l::Id,
+    unit: Option<l::Id>,
+    copy: C,
+) -> Result<Target<C>> {
     let view = adt(string, Some("Str"));
     let input = shared(&free(0), &view);
-    let generic = tag(json!({"TypeVar":{"Free":0}}));
     let traits = || source.translated.trait_decls.iter().flatten();
     let pattern =
         unique(traits().filter(|t| named(&t.item_meta, &["core", "str", "pattern", "Pattern"])))?;
@@ -138,29 +231,8 @@ fn check(
         return Err(DECL.into());
     }
     let pattern = pattern.def_id;
-    let implementations = source.translated.trait_impls.as_deref().ok_or(DECL)?;
-    let implementation = |expected: &Value, is_unsafe: bool| -> Result<(l::Id, &Value)> {
-        let entry = unique(
-            implementations
-                .iter()
-                .filter(|m| m["impl_trait"] == *expected),
-        )?;
-        let id = usize::try_from(entry["def_id"].as_u64().ok_or(DECL)?).map_err(|_| DECL)?;
-        let meta = &entry["item_meta"];
-        if entry["src"] != "Normal"
-            || entry["is_unsafe"] != is_unsafe
-            || entry["is_negative"] != false
-            || meta["is_local"] != false
-            || meta["is_extern"] != false
-            || meta["opacity"] != "Foreign"
-            || implementations.iter().filter(|m| m["def_id"] == id).count() != 1
-        {
-            return Err(DECL.into());
-        }
-        Ok((id, entry))
-    };
     let target = reference(pattern, &input);
-    let (id, entry) = implementation(&target, true)?;
+    let (id, entry) = implementation(source, &target, true)?;
     let binder = params(json!("'b"));
     let path = json!([{"Ident":["core",0]},{"Ident":["str",0]},{"Ident":["pattern",0]},
         {"Impl":{"Trait":{"impl_id":id,"is_negative":false,"impl_trait":tag(json!({
@@ -225,26 +297,6 @@ fn check(
         return Err(DECL.into());
     }
 
-    let copy = unique(traits().filter(|t| {
-        named(&t.item_meta, &["core", "marker", "Copy"])
-            && t.item_meta.lang_item.as_deref() == Some("Copy")
-            && t.details.get("src") == Some(&json!("Normal"))
-            && t.details.get("is_auto") == Some(&json!(false))
-            && t.details.get("is_unsafe") == Some(&json!(false))
-    }))?;
-    let (copy_impl, copy_entry) =
-        implementation(&reference(copy.def_id, &shared(&free(0), &generic)), false)?;
-    let mut copy_params = params(Value::Null);
-    copy_params["types"] = json!([{"index":0,"name":"T","variance":"Unknown"}]);
-    copy_params["outlives"] =
-        json!([{"regions":[],"outlives":[],"skip_binder":[{"Lub":generic},free(0)]}]);
-    if copy_entry["generics"] != copy_params
-        || copy_entry["methods"] != json!([])
-        || traits().filter(|t| t.def_id == copy.def_id).count() != 1
-    {
-        return Err(DECL.into());
-    }
-
     let mut witness = Target {
         method: kind,
         string,
@@ -252,8 +304,7 @@ fn check(
         implementation: id,
         searcher: searcher.def_id,
         reverse: None,
-        copy_trait: copy.def_id,
-        copy_impl,
+        copy,
     };
     witness.check_declaration(source, d, owned, unit)?;
     Ok(witness)
