@@ -217,7 +217,7 @@ theorem signed_field_fault (one : Step σ ε Unit) (tag : Step σ ε Bool)
     bindStep (repeatGuard one 4)
       (fun _ => choose tag other (projectBound capture field)) s = (.error e, w) := by
   rw [guard_then_result one tag _ _ s t guard]
-  simp [choose, bindStep, select, projectBound, failed]
+  simp [choose, bindStep, projectBound, *]
 
 #print axioms signed_record_selected
 #print axioms signed_field_fault
