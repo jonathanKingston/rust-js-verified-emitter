@@ -48,6 +48,8 @@ python3 tools/verify.py \
 
 On Linux, substitute the Linux executable path. To rebuild JavaScript, declarations and the proof without running the browser or native comparison, run `bash tools/build.sh ../aeneas-bundle`. The build uses the project’s Rust pin and checks the versions in the Aeneas bundle.
 
+Set `JS_BACKEND=shared` to ship TodoMVC and the counter from the shared Core IR → Oxc backend instead of the default emitter. [BENCHMARKS.md](BENCHMARKS.md) compares the size and speed of the two backends.
+
 | Stage | Verified toolchain |
 | --- | --- |
 | Charon and native Rust | Rust `nightly-2026-11-25`, `1.102.0-nightly` (`739adecd4`), Charon `0.1.336` (`e24d723784bbaf54f33165d3b50ef1fe056de168`) |
@@ -80,6 +82,7 @@ Lean checks the Aeneas model, trusting the Charon and Aeneas translations and th
 - [Counter translation validation and its assumptions](TRANSLATION-VALIDATION.md)
 - [Streaming Markdown scanner, proof, and generated JavaScript size](SCANNER.md)
 - [Syntax and lowering roadmap](ROADMAP.md)
+- [Default emitter vs shared backend: size and speed](BENCHMARKS.md)
 - [Topcoat reuse and fixture coverage](TOPCOAT-COVERAGE.md)
 
 

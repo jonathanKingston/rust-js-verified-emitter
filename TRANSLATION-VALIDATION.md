@@ -216,16 +216,42 @@ gives the answer and every larger fuel gives the same one. The proofs use no
 operation returned at once is a leaf) and preserves their meaning, so a
 certificate can compare the computed tree with the one Aeneas exported by
 `decide`. `proof/AeneasJsCoreScalar.lean` reads an `AeneasScalar.Tree` as a
-scalar tree and turns the soundness theorem into a statement about a model: if
-the model succeeds with `n` exactly where the tree evaluates to `n`, the export
-returns `n`.
+scalar tree.
+
+`proof/AeneasJsCoreSound.lean` proves, once and for every tree, that this
+reading keeps the tree's meaning (`tree_sound`). For every list of `u32` and
+Boolean arguments, a tree that returns a value gives the same JavaScript value.
+A tree that panics, whether at an explicit panic or a checked `u32` overflow,
+gives a panic. Composed with the executor's soundness theorem this is
+`export_sound`. If the executor computes the reading of a tree from an export,
+calling the export returns what the tree returns and throws where the tree
+panics. `export_agrees_u32` and `export_spec_u32` add a build's `source_eq`
+(the tree computes the Aeneas model of the Rust function). The result is a
+statement about the Rust model that needs no proof specific to the program:
+the export returns the model's result, throws where the model panics, and
+satisfies any property proved of the model.
+
+`toTree` checks syntax. It can accept a tree that reads a missing parameter
+or adds two Booleans. Both examples evaluate to `.fail .undef`.
+`tree_sound` relates returned values and failures other than `.undef` for
+`u32` and Boolean arguments and locals. `export_sound` also requires the
+argument types to match the export signature. For the counter, `source_eq`
+and `update_count_total` establish that evaluation succeeds on every valid input.
+
+The reading covers trees built from returns, checked `u32` addition and
+subtraction (alone or bound to a local), branches on Boolean or `u32`
+comparisons, and explicit panics. Trees with records, vectors, enums, options,
+loops or calls are not read yet, so the other Aeneas units are not yet checked
+this way.
 
 ### The counter builds
 
-`proof/CounterSpec.lean` proves, once, that the tree Aeneas exported for
-`CounterModel.update_count` computes the model, and derives what each build
-needs from a single fact `Computes program path name`: the executor computes
-that tree from the export. `proof/ValidateCounterJsMain.lean` writes one
+`proof/CounterSpec.lean` derives what each build needs from a single fact
+`Computes program path name`: the executor computes the reading of the tree
+Aeneas exported for `CounterModel.update_count`. It uses `export_spec_u32`
+with the build's `source_eq`. It contains no proof about the tree or the
+JavaScript. Its one counter-specific lemma, `update_count_total`, is a fact
+about the Rust function: it never panics. `proof/ValidateCounterJsMain.lean` writes one
 certificate per build, checked entirely by Lean's kernel:
 
 | Build | Certificate | Modules |
@@ -267,6 +293,33 @@ the helpers in `scalar.mjs`, newline-sensitive returns and extra statements.
 Each must be refused, either by the parser or by the kernel refuting the
 certificate's claim about the mutated bytes. Exporting `update` under the name
 `update_mut` is accepted, correctly: both compute the same function.
+
+### Any Aeneas unit: the generic driver
+
+`proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
+source artifact (with `source_eq`), its unit JSON and manifest, and the emitted
+modules. It selects every export whose Rust function takes `u32` and Boolean
+arguments, returns a `u32`, and has a tree inside the proved reading. For each
+one it writes theorems into one certificate, checked by Lean's kernel:
+
+- `_translates`: `toTree` reads the artifact's tree.
+- `_computes`: the executor computes that reading from the export's exact
+  bytes.
+- `_agrees`: the export returns what the Rust function returns, and throws
+  where it panics.
+- `_rejects`: other arguments throw.
+
+`_agrees` is `export_agrees_u32` applied to the artifact's `source_eq`, so the
+certificate has no proof specific to the program. For multi-function units
+(`AeneasCallsArtifact`), `proof/AeneasJsCoreCalls.lean` shows that the
+call-resolving evaluator agrees with the plain one on every tree the reading
+covers. Exports outside the subset are listed in the certificate and are not
+certified.
+
+The build runs the driver on `counter-aeneas.mjs`, giving
+`GenericAeneasCounter.lean`. `tools/test_aeneas_generic.py` applies the
+counter suite's 12 edits, plus trailing and duplicated code. Every one is
+refused, by the parser or by the kernel refuting `_computes`.
 
 ### The scanner build
 

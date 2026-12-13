@@ -15,11 +15,16 @@ python3 "$app/tools/test_pr28_rejections.py"
 python3 "$app/tools/test_ready_batch_rejections.py"
 python3 "$app/tools/test_closed_call_rejections.py"
 python3 "$app/tools/test_record_refusals.py"
+python3 "$app/tools/test_install_backend.py"
 if [[ $# != 1 ]]; then
     echo "usage: $0 /path/to/Aeneas-release-bundle" >&2
     exit 2
 fi
 aeneas=$(cd -- "$1" && pwd)
+if [[ ${JS_BACKEND:-default} != default && ${JS_BACKEND:-default} != shared ]]; then
+    echo "JS_BACKEND must be default or shared" >&2
+    exit 2
+fi
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$app/rust-toolchain.toml")
 lean_version=$(cat "$app/lean-toolchain")
 
@@ -1090,6 +1095,8 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasBorrowedText.olean" "$2/proof/AeneasBorrowedText.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalar.olean" "$2/proof/AeneasScalar.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreScalar.olean" "$2/proof/AeneasJsCoreScalar.lean"
+        # Proved once: the Lean reading of any Aeneas scalar tree evaluates like the tree.
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreSound.olean" "$2/proof/AeneasJsCoreSound.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasPrivateDecoders.olean" "$2/proof/AeneasPrivateDecoders.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorAppend.olean" "$2/proof/AeneasVectorAppend.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorEmpty.olean" "$2/proof/AeneasVectorEmpty.lean"
@@ -1102,6 +1109,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
         check node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreCalls.olean" "$2/proof/AeneasJsCoreCalls.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
@@ -1123,16 +1131,23 @@ time (
         check node "$2/tools/aeneas_completion.mjs" --single "$1/proof/generated/AeneasScalarArtifact.lean"
         "$2/target/emitter/debug/scalar-unit-emit" aeneas "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json" "$1/dist/counter-aeneas.mjs"
         # Every counter build is checked against the tree Aeneas exported for the
-        # Rust source: CounterSpec proves the tree computes the model, and each
-        # certificate kernel-checks that the symbolic executor computes that tree
+        # Rust source: source_eq proves the tree computes the model, AeneasJsCoreSound
+        # carries that to JavaScript for every tree, and each certificate kernel-checks that the symbolic executor computes that tree
         # from the exact bytes of the build.
         check lean -DwarningAsError=true --root="$1/proof/generated" -o "$1/AeneasScalarArtifact.olean" \
             "$1/proof/generated/AeneasScalarArtifact.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterSpec.olean" "$2/proof/CounterSpec.lean"
+        # Bind the oracle to the files it will occupy after backend selection.
+        counter_dir=dist
+        if [[ ${JS_BACKEND:-default} == shared ]]; then
+            counter_dir=dist/default
+            mkdir "$1/$counter_dir"
+            cp "$1/dist/counter.mjs" "$1/dist/scalar.mjs" "$1/$counter_dir/"
+        fi
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" CounterArtifact \
             "$1/proof/generated/CounterArtifact.lean" counter.mjs \
-            counter.mjs "$1/dist/counter.mjs" ../../dist/counter.mjs \
-            ./scalar.mjs "$1/dist/scalar.mjs" ../../dist/scalar.mjs
+            counter.mjs "$1/$counter_dir/counter.mjs" "../../$counter_dir/counter.mjs" \
+            ./scalar.mjs "$1/$counter_dir/scalar.mjs" "../../$counter_dir/scalar.mjs"
         check lean -DwarningAsError=true --run "$2/proof/ValidateCounterJsMain.lean" CoreCounterArtifact \
             "$1/proof/generated/CoreCounterArtifact.lean" counter-core.mjs \
             counter-core.mjs "$1/dist/counter-core.mjs" ../../dist/counter-core.mjs
@@ -1150,6 +1165,16 @@ time (
         check python3 "$2/tools/test_counter_validation.py" llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" core "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         check python3 "$2/tools/test_counter_validation.py" aeneas "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        # The generic driver certifies every export of an Aeneas unit that the proved
+        # reading covers, with no proof specific to the program.
+        check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasJsMain.lean" GenericAeneasCounter \
+            "$1/proof/generated/GenericAeneasCounter.lean" AeneasScalarArtifact \
+            "$1/proof/generated/AeneasScalarArtifact.lean" "$1/dist/counter-aeneas.json" \
+            "$2/aeneas-counter-unit.json" counter-aeneas.mjs \
+            counter-aeneas.mjs "$1/dist/counter-aeneas.mjs" ../../dist/counter-aeneas.mjs
+        check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/GenericAeneasCounter.lean"
+        check python3 "$2/tools/test_aeneas_generic.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
+            "$1/proof/generated/AeneasScalarArtifact.lean" "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json"
         check python3 "$2/tools/test_counter_validation.py" shared-llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
         # The scanner build is checked the same way: ScannerCheck proves the loop
         # tree implements the Aeneas scanner model, and the certificate kernel-checks
@@ -1198,14 +1223,5 @@ if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
         "$AENEAS_TODO_SHARED_BROWSER_OUTPUT" aeneas
 fi
 
-mkdir -p "$app/dist" "$app/proof/generated"
-cp "$staged/Counter.lean" "$app/proof/generated/Counter.lean"
-cp "$staged/proof/generated/CounterArtifact.lean" "$app/proof/generated/CounterArtifact.lean"
-cp "$staged/proof/generated/ScannerArtifact.lean" "$app/proof/generated/ScannerArtifact.lean"
-cp "$staged/proof/generated/CoreCounterArtifact.lean" "$app/proof/generated/CoreCounterArtifact.lean"
-cp "$staged/proof/generated/AeneasScalarArtifact.lean" "$app/proof/generated/AeneasScalarArtifact.lean"
-cp "$staged/proof/generated/AeneasCounterArtifact.lean" "$app/proof/generated/AeneasCounterArtifact.lean"
-cp "$staged/proof/generated/SharedLlbcCounterArtifact.lean" "$app/proof/generated/SharedLlbcCounterArtifact.lean"
-for artifact in "${artifacts[@]}"; do
-    cp "$staged/dist/$artifact" "$app/dist/"
-done
+python3 "$app/tools/install_backend.py" "${JS_BACKEND:-default}" "$app" "$staged" \
+    "${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}" "${artifacts[@]}"
