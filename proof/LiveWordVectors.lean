@@ -342,4 +342,37 @@ end
 #print axioms second_stop
 #print axioms checked_after_reads
 
+-- This model uses mathematical products. It assumes the host implements
+-- the checked scalar operation and the two separately observed reads.
+def checkedProduct (overflow : ε) (x y : Nat) : Except ε Nat :=
+  if x * y < 4294967296 then .ok (x * y) else .error overflow
+
+section
+variable (length : Step σ ε Nat) (read : Nat → Step σ ε Nat) (bounds overflow : ε)
+    (i j x y : Nat) (s t u : σ)
+    (first : readAt length read bounds i s = (.ok x, t))
+    (second : readAt length read bounds j t = (.ok y, u))
+
+include first second in
+theorem product_fits (fits : x * y < 4294967296) :
+    pairRead length read bounds (checkedProduct overflow) i j s = (.ok (x * y), u) := by
+  rw [checked_after_reads length read bounds (checkedProduct overflow) i j s t u x y first second]
+  simp [checkedProduct, fits]
+
+include first second in
+theorem product_overflow (tooLarge : 4294967296 ≤ x * y) :
+    pairRead length read bounds (checkedProduct overflow) i j s = (.error overflow, u) := by
+  rw [checked_after_reads length read bounds (checkedProduct overflow) i j s t u x y first second]
+  simp [checkedProduct, Nat.not_lt.mpr tooLarge]
+
+end
+
+theorem product_limit : checkedProduct true 65535 65537 = .ok 4294967295 := by rfl
+theorem product_exceeds : checkedProduct true 65536 65536 = .error true := by rfl
+
+#print axioms product_fits
+#print axioms product_overflow
+#print axioms product_limit
+#print axioms product_exceeds
+
 end LiveWordVectors

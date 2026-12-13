@@ -69,6 +69,8 @@ impl Frame<'_> {
             Arithmetic::Add
         } else if *op == json!({"Sub":"Panic"}) {
             Arithmetic::Sub
+        } else if *op == json!({"Mul":"Panic"}) {
+            Arithmetic::Mul
         } else {
             return Err(FLOW.into());
         };

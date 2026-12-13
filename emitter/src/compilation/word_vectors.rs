@@ -1250,7 +1250,7 @@ mod tests {
     fn paired_reads() {
         use core_ir::Arithmetic;
         let input = std::fs::read(std::env::var_os("LLBC_PAIRED_READS").unwrap()).unwrap();
-        let manifest=br#"{"roots":["sum","twice","difference"],"exports":[{"name":"sum","function":0},{"name":"twice","function":1},{"name":"difference","function":2}],"boundary":"checked_rust_scalars"}"#;
+        let manifest=br#"{"roots":["sum","twice","difference","product","square"],"exports":[{"name":"sum","function":0},{"name":"twice","function":1},{"name":"difference","function":2},{"name":"product","function":3},{"name":"square","function":4}],"boundary":"checked_rust_scalars"}"#;
         let unit = compile(&input, manifest).unwrap().unwrap();
         assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
         struct History {
@@ -1288,6 +1288,8 @@ mod tests {
             (0, 0, 1, Arithmetic::Add),
             (1, 1, 1, Arithmetic::Add),
             (2, 2, 0, Arithmetic::Sub),
+            (3, 0, 1, Arithmetic::Mul),
+            (4, 1, 1, Arithmetic::Mul),
         ] {
             let entry = &unit.0[i];
             assert_eq!(entry.action(), Action::ReadPair { left, right, op });
@@ -1315,7 +1317,20 @@ mod tests {
                 result
             };
             let success = [3, 7, 2, 4];
-            assert_eq!(test(success, 0, 4), Ok(word(if i == 2 { 3 } else { 11 })));
+            let (value, x, y, trap) = match op {
+                Arithmetic::Add => (11, max, 1, Trap::Overflow),
+                Arithmetic::Sub => (3, 0, 1, Trap::Underflow),
+                Arithmetic::Mul => {
+                    assert_eq!(test([3, 65535, 2, 65537], 0, 4), Ok(word(max)));
+                    assert_eq!(
+                        test([3, 65536, 2, 65536], 0, 4),
+                        Err(ExecutionError::Trap(Trap::Overflow))
+                    );
+                    (28, max, max, Trap::Overflow)
+                }
+                _ => panic!("unexpected paired operation"),
+            };
+            assert_eq!(test(success, 0, 4), Ok(word(value)));
             for stop in 1..=4 {
                 assert!(
                     matches!(test(success,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="point")
@@ -1327,11 +1342,6 @@ mod tests {
                     Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
                 );
             }
-            let (x, y, trap) = if i == 2 {
-                (0, 1, Trap::Underflow)
-            } else {
-                (max, 1, Trap::Overflow)
-            };
             assert_eq!(test([3, x, 3, y], 0, 4), Err(ExecutionError::Trap(trap)));
         }
     }

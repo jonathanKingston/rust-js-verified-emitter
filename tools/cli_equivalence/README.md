@@ -1165,16 +1165,18 @@ JavaScript host behavior and scalar representations.
 
 For a shared vector of u32 values, each of two literal indices gets
 its own length and element observations. The left scalar survives the
-second call. Only success on both paths reaches the checked addition
-or subtraction. Even two equal literal indices can observe different
+second call. Only success on both paths reaches the checked addition,
+subtraction or multiplication. Even two equal literal indices can observe different
 elements. The checked arithmetic temporary is live on both unwind edges.
 
 The [paired read replay](paired_reads.mjs) checks native values, exact
 observation order, throwing getters and malformed inputs. It shares
 the [package and type checks](indexed_checks.mjs) with offset reads.
 The [Lean model](../../proof/LiveWordVectors.lean) composes the two
-read results with a supplied arithmetic operation. It assumes the
-source recognition, implementation of each operation and printing.
+read results with a supplied arithmetic operation. The product lemmas
+check the state after both reads and the 32-bit limit, including the
+last valid product and the first overflow. They assume source recognition,
+implementation of each operation and printing.
 
 ### Conditional text results
 
