@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -18,6 +18,16 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
   ]) direct(id,host,roots.host,{flags,reason:unitUsage});
   const owned = path('direct/owned-wrong-frontend.mjs');
   invoke('direct/owned-wrong-frontend',unit,['aeneas',host,policy,owned,'--owned-payloads'],[owned],unitUsage);
+  direct('live-wrong-frontend',host,roots.host,{flags:['--live-products'],reason:unitUsage});
+  for (const [id,flags] of [
+    ['live-host',['--live-products','--host-bindings',policy]],
+    ['host-live',['--host-bindings',policy,'--live-products']],
+    ['live-owned',['--live-products','--owned-payloads']],
+    ['repeated-live',['--live-products','--live-products']],
+  ]) {
+    const output = path('direct/'+id+'.mjs');
+    invoke('direct/'+id,unit,['aeneas',host,policy,output,...flags],[output],unitUsage);
+  }
   bridge('no-implicit-owned',counter,projected,usage,['--owned-payloads']);
   direct('no-authority',host,roots.host,{reason:'scalar Core refuses generic calls'});
   direct('untyped',host,roots.host,{flags:['--host-bindings',combined],reason:'missing authorized host signatures'});

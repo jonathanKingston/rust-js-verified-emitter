@@ -45,6 +45,7 @@ private structure ExportContext where
   privateOptionalU32Match : Bool := false
   privateVectorIndex : Bool := false
   privateNestedOptionalRecord : Bool := false
+  signedFields : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -130,6 +131,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
@@ -873,6 +875,7 @@ private def elementTerm : VectorElement → String
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
   | .record id => s!"(.record {id})"
 private def typeTerm : Scalar → String
+  | .i32 => ".i32"
   | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes"
   | .bool => ".bool" | .str => ".str" | .string => ".string" | .record id => s!"(.record {id})"
   | .vector element => s!"(.vector {elementTerm element})"
@@ -993,6 +996,7 @@ private def termEnumArms : List (Nat × Tree) → List String
 end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
+  | .i32 => "I32"
   | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
   | .str => "Aeneas.Std.Str" | .string => "_root_.String"
   | .enumeration id => s!"EnumType{id}"
@@ -1009,6 +1013,7 @@ private def elementValueCtor : VectorElement → String
   | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
 private def valueCtor : Scalar → String
+  | .i32 => "Value.signed"
   | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize"
   | .bytes => "Value.bytes" | .str => "Value.str" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
@@ -1295,6 +1300,9 @@ private partial def declarationWithLoops (moduleName : Name) (e t : Expr)
   | body, result =>
       unless head result ``Aeneas.Std.Result 1 do throwError "expected Result scalar"
       let resultType ← scalar result.getAppArgs[0]!
+      if (← read).signedFields then
+        unless resultType == .i32 && (params matches [.record _]) do
+          throwError "expected a direct signed field on a flat record"
       if head body ``Aeneas.Std.loop 4 then
         let (tree, proof) ← reifyLoopHeader moduleName params resultType body
         return (params, resultType, tree, some proof)
@@ -1930,7 +1938,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateEnumResult := false) (privateEnumMatch := false) (privateStrLiterals := false)
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
-    (requestedHosts : List RequestedHost := []) (hostWireRecords := false) : IO UInt32 := do
+    (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
+    (signedFields := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2009,10 +2018,21 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if signedFields then
+    let refuse := IO.userError "expected a direct signed field on a flat record"
+    unless entries.length == roots.length && hosted.isEmpty && enums.isEmpty do throw refuse
+    for entry in entries do
+      let [.record id] := entry.parameters | throw refuse
+      let .ret (.field parent index (.param 0)) := entry.tree | throw refuse
+      let some layout := records[id]? | throw refuse
+      let some field := layout.fields[index]? | throw refuse
+      unless parent == id && entry.result == .i32 && field.ty == .i32 &&
+          layout.complete && !layout.erased && !layout.product &&
+          layout.fields.all (fun f => [.i32, .u32, .bool].contains f.ty) do throw refuse
   let isOptionalRecord : Scalar → Bool
     | .optionalRecord _ => true
     | _ => false
@@ -2232,6 +2252,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
+  -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-fields"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedFields := true)
   let hostFile := match args.reverse with
     | file :: "--host-declarations" :: _ => some file
     | _ => none
@@ -2360,14 +2383,25 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
   let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
-  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nset_option Aeneas.customDoElab false\n" ++
+  -- Keep the source and exact include_str claims unchanged. Simplify the
+  -- tree into string fragments before asking the kernel to compare bytes.
+  -- Whole-document rfl duplicates the reduction of nested branch encoders.
+  let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasEncoding\nimport AeneasScalarMatcher\nset_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\nopen Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasScalarArtifact\n" ++
     "def program : Tree := " ++ term tree ++ "\n" ++
     "theorem source_eq " ++ String.intercalate " " binders ++ " :\n  eval program [" ++ String.intercalate "," values ++ "] =\n" ++
     "    (do return " ++ valueCtor result ++ " (← " ++ source ++ ")) := by\n  " ++
     simpCode ++ "\n#print axioms source_eq\n" ++
     "theorem json_matches : document " ++ reprStr rootText ++ " " ++ paramsTerm ++ " " ++ typeTerm result ++
-    " program = include_str " ++ reprStr reference ++ " := by rfl\n#print axioms json_matches\nend AeneasScalarArtifact\n"
+    " program = include_str " ++ reprStr reference ++ " := by\n" ++
+    "  byte_string_prepare\n" ++
+    "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
+    "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
+    "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++
+    "  byte_string_finish\n" ++
+    "#print axioms json_matches\nend AeneasScalarArtifact\n"
   IO.FS.writeFile output (document rootText params result tree)
   IO.FS.writeFile certificate cert
   return 0

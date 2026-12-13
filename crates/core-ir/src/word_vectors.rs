@@ -408,7 +408,7 @@ impl Entry {
             (
                 Function {
                     parameters: vec![WORD; arity],
-                    result: WORD,
+                    result: element.ty(),
                     blocks: vec![
                         Block {
                             parameters: (0..arity).map(|i| (entry(i), WORD)).collect(),
@@ -421,17 +421,35 @@ impl Entry {
                             terminator: branch(7, 2, vec![v(4), v(5)]),
                         },
                         Block {
-                            parameters: vec![(v(8), WORD), (v(9), SIZE)],
+                            parameters: vec![(v(8), element.ty()), (v(9), SIZE)],
                             instructions: vec![
                                 call(10, 1, vec![v(9)]),
                                 Instruction {
                                     result: v(11),
-                                    operation: Operation::Binary {
-                                        ty: UInt::U32,
-                                        op,
-                                        overflow: crate::Overflow::Checked,
-                                        left: v(8),
-                                        right: v(10),
+                                    operation: match element {
+                                        Element::I32 => {
+                                            Operation::Numeric(crate::Numeric::CheckedI32 {
+                                                op,
+                                                left: v(8),
+                                                right: v(10),
+                                            })
+                                        }
+                                        Element::F64 => {
+                                            Operation::Numeric(crate::Numeric::Float64 {
+                                                op,
+                                                left: v(8),
+                                                right: v(10),
+                                            })
+                                        }
+                                        // The unsigned operation rejects Boolean operands
+                                        // in Core validation, including hand-built entries.
+                                        Element::U32 | Element::Bool => Operation::Binary {
+                                            ty: UInt::U32,
+                                            op,
+                                            overflow: crate::Overflow::Checked,
+                                            left: v(8),
+                                            right: v(10),
+                                        },
                                     },
                                 },
                             ],
