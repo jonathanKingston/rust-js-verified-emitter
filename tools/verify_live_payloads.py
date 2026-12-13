@@ -13,17 +13,22 @@ def replay(inputs, stage, bundle, target, env):
     run = partial(subprocess.run, cwd=ROOT, env=env, check=True)
     args = ["--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", target]
     run(["cargo", "build", *args, "--example", "payload_check", "--example", "live_payload_check"])
+    # Only these tests consume payload_enum.llbc. The numeric product
+    # test in the same module runs on both targets in cli_equivalence/verify.sh.
+    cases = [f"compilation::payloads::live::tests::{case}" for case in (
+        "discriminant_and_bound_local_have_distinct_read_sites",
+        "nested_projection_returns_to_the_parent_after_a_match",
+        "exact_roles_and_private_entry_witness_are_required",
+    )]
     tests = subprocess.run(
-        ["cargo", "test", *args, "--lib", "compilation::payloads::live::tests::",
-         "--", "--ignored", "--test-threads=1"],
+        ["cargo", "test", *args, "--lib", "--", "--ignored", "--exact", "--test-threads=1", *cases],
         cwd=ROOT, env={**env, "LLBC_LIVE_PAYLOAD": str(inputs / "payload_enum.llbc")},
-        text=True, stdout=subprocess.PIPE, check=True)
+        text=True, stdout=subprocess.PIPE)
     print(tests.stdout, flush=True)
-    for case in ("discriminant_and_bound_local_have_distinct_read_sites",
-                 "nested_projection_returns_to_the_parent_after_a_match",
-                 "exact_roles_and_private_entry_witness_are_required"):
-        if f"test compilation::payloads::live::tests::{case} ... ok" not in tests.stdout.splitlines():
-            raise ValueError(f"missing live payload Core check {case}")
+    tests.check_returncode()
+    for case in cases:
+        if tests.stdout.splitlines().count(f"test {case} ... ok") != 1:
+            raise ValueError(f"missing or repeated live payload Core check {case}")
 
     comparison = stage / "comparison"
     output = stage / "payloads"

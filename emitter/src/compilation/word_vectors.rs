@@ -5,7 +5,7 @@ use crate::{
     llbc as l,
     scalar_core::{dispatch_prefix::nominals, vectors::Intrinsics},
 };
-use core_ir::word_vectors::{Action, Element, Entry};
+use core_ir::word_vectors::{Absent, Action, Element, Entry};
 use std::collections::BTreeSet;
 
 const ROOT: &str = "expected an unhosted word vector root";
@@ -19,6 +19,7 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     let (source, profile) = checked_llbc(input, &manifest)?;
     let t = &source.translated;
     let types = Intrinsics::type_metadata(&source)?;
+    let option = l::option_schema::identify(&source)?;
     let matches = |d: &l::Declaration, name: &str| {
         d.src == "Normal"
             && d.item_meta.is_local
@@ -27,7 +28,9 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     if !t.fun_decls.iter().flatten().any(|d| {
         (types.word_element(d).is_some()
             || types.nested_element(d).is_some()
-            || types.row_candidate(&source, d))
+            || types.row_candidate(&source, d)
+            || types.vector_field(&source, d).is_some()
+            || types.optional_element(d, option).is_some())
             && manifest.roots.iter().any(|r| matches(d, r))
     }) {
         return Ok(None);
@@ -53,6 +56,12 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         return Err(ROOT.into());
     }
     let intrinsics = Intrinsics::identify(&source)?;
+    enum Shape {
+        Direct,
+        Row(core_ir::word_vectors::Row),
+        Field(String),
+        Optional(Absent),
+    }
     let mut actions = vec![];
     for name in &manifest.roots {
         let mut candidates = t.fun_decls.iter().flatten().filter(|d| matches(d, name));
@@ -66,16 +75,26 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
             return Err(ROOT.into());
         }
         actions.push(if let Some(element) = intrinsics.word_element(d) {
-            (element, intrinsics.word_action(&source, d, element)?, None)
+            (
+                element,
+                intrinsics.word_action(&source, d, element)?,
+                Shape::Direct,
+            )
         } else if let Some(element) = intrinsics.nested_element(d) {
             (
                 element,
                 intrinsics.nested_action(&source, d, element)?,
-                None,
+                Shape::Direct,
             )
+        } else if intrinsics.optional_element(d, option).is_some() {
+            let (kind, action, absent) = intrinsics.optional_read(&source, d)?;
+            (kind, action, Shape::Optional(absent))
+        } else if let Some(element) = intrinsics.vector_field(&source, d) {
+            let (action, name) = intrinsics.field_action(&source, d, element)?;
+            (element, action, Shape::Field(name))
         } else {
             let (element, action, row) = intrinsics.row_action(&source, d)?;
-            (element, action, Some(row))
+            (element, action, Shape::Row(row))
         });
     }
     let mut entries = vec![];
@@ -85,11 +104,14 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
         if !backend_js::is_binding_name(&e.name) || !seen.insert(e.name.clone()) {
             return Err(ROOT.into());
         }
-        let (element, action, row) = actions.get(e.function).ok_or(ROOT)?;
-        let entry = Entry::typed(e.name, *action, *element, profile).map_err(|e| e.to_string())?;
-        entries.push(match row {
-            Some(row) => entry.with_row(row.clone())?,
-            None => entry,
+        let (element, action, shape) = actions.get(e.function).ok_or(ROOT)?;
+        let entry =
+            Entry::typed(e.name, action.clone(), *element, profile).map_err(|e| e.to_string())?;
+        entries.push(match shape {
+            Shape::Row(row) => entry.with_row(row.clone())?,
+            Shape::Field(field) => entry.with_vector_field(field.clone())?,
+            Shape::Optional(absent) => entry.with_optional_vector(*absent)?,
+            Shape::Direct => entry,
         });
     }
     if entries.is_empty() {
@@ -110,17 +132,30 @@ impl Unit {
             let name = &entry.core().exports()[0].name;
             let ty = match entry.element() {
                 Element::Bool => "boolean",
-                Element::U32 => "number",
+                Element::U32 | Element::I32 | Element::F64 => "number",
             };
+            if entry.absent_value().is_some() {
+                ts.push_str(&format!(
+                    "export function {name}(v: null | {{ value: Array<{ty}> }}): {ty};\n"
+                ));
+                continue;
+            }
+            if let Some(field) = entry.vector_field() {
+                let label = serde_json::Value::String(field.to_owned());
+                ts.push_str(&format!(
+                    "export function {name}(v: {{ {label}: Array<{ty}> }}): {ty};\n"
+                ));
+                continue;
+            }
             if let Some(row) = entry.row() {
                 let fields = row
                     .fields
                     .iter()
                     .map(|(field, kind)| {
-                        let item = if *kind == Element::U32 {
-                            "number"
-                        } else {
+                        let item = if *kind == Element::Bool {
                             "boolean"
+                        } else {
+                            "number"
                         };
                         format!("{}: {item}", serde_json::Value::String(field.clone()))
                     })
@@ -129,6 +164,7 @@ impl Unit {
                 let receiver = format!("v: Array<{{ {fields} }}>");
                 let signature = match entry.action() {
                     Action::Read(_) => format!("({receiver}): {ty}"),
+                    Action::Remove(_) => format!("({receiver}): {{ {fields} }}"),
                     Action::PushBorrowed => format!("({receiver}, x: {ty}): void"),
                     _ => return Err(ROOT.into()),
                 };
@@ -136,10 +172,33 @@ impl Unit {
                 continue;
             }
             let sig = match entry.action() {
-                Action::Read(_) | Action::Remove(_) => format!("(v: Array<{ty}>): {ty}"),
+                Action::Read(_) | Action::ReadPair { .. } | Action::Remove(_) => {
+                    format!("(v: Array<{ty}>): {ty}")
+                }
                 Action::Nested { .. } => format!("(v: Array<Array<{ty}>>): {ty}"),
                 Action::ReturnOwned => format!("(v: Array<{ty}>): Array<{ty}>"),
-                Action::ReadArgument => format!("(v: Array<{ty}>, i: number): {ty}"),
+                Action::IndexedPair(pair) => {
+                    let indices = (0..pair.arity())
+                        .map(|i| format!("i{i}: number"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("(v: Array<{ty}>, {indices}): {ty}")
+                }
+                Action::ReadArgument | Action::ReadOffset(_) => {
+                    format!("(v: Array<{ty}>, i: number): {ty}")
+                }
+                Action::PushSeries(series) => {
+                    let arguments = (0..series.arity())
+                        .map(|i| format!("x{i}: {ty}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let result = if series.removal().is_some() {
+                        ty
+                    } else {
+                        "void"
+                    };
+                    format!("(v: Array<{ty}>, {arguments}): {result}")
+                }
                 Action::PushOwned => format!("(v: Array<{ty}>, x: {ty}): Array<{ty}>"),
                 Action::PushBorrowed => format!("(v: Array<{ty}>, x: {ty}): void"),
             };
@@ -295,6 +354,287 @@ mod tests {
             assert_eq!(host.steps, names[..n]);
         }
     }
+    struct OptionalElements {
+        length: u64,
+        value: Value,
+        seen: Vec<Value>,
+    }
+    impl Host for OptionalElements {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            match cap.name.as_str() {
+                "word_vec_length" if args.is_empty() => Ok(size(self.length)),
+                "word_vec_element" => {
+                    self.seen.extend_from_slice(args);
+                    Ok(self.value.clone())
+                }
+                _ => panic!("unexpected vector effect"),
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires the optional Boolean vector extraction"]
+    fn optional_bool_vector() {
+        use core_ir::word_vectors::Effect;
+        let input = std::fs::read(std::env::var_os("LLBC_OPTIONAL_BOOL_VECTOR").unwrap()).unwrap();
+        let manifest=br#"{"roots":["first","next"],"exports":[{"name":"first","function":0},{"name":"next","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        for (i, fallback) in [false, true].into_iter().enumerate() {
+            let entry = &roots.0[i];
+            assert_eq!(entry.absent_value(), Some(Absent::Flag(fallback)));
+            assert_eq!(entry.action(), Action::Read(i as u32));
+            assert_eq!(entry.effects(), [Effect::Length, Effect::Read]);
+            let u = entry.core();
+            assert!(
+                Entry::new("n".into(), Action::Read(0), u.profile())
+                    .unwrap()
+                    .with_optional_vector(Absent::Flag(fallback))
+                    .is_err()
+            );
+            let mut host = OptionalElements {
+                length: i as u64,
+                value: Value::Bool(!fallback),
+                seen: vec![],
+            };
+            let run = |h: &mut OptionalElements| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert!(host.seen.is_empty());
+            host.length += 1;
+            assert_eq!(run(&mut host), Ok(Value::Bool(!fallback)));
+            assert_eq!(host.seen, [size(i as u64)]);
+            host.value = word(1);
+            assert!(matches!(
+                run(&mut host),
+                Err(ExecutionError::HostResultShape(_))
+            ));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the optional word vector extraction"]
+    fn optional_vector() {
+        use core_ir::word_vectors::{Effect, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_OPTIONAL_VECTOR").unwrap()).unwrap();
+        let manifest=br#"{"roots":["first","next"],"exports":[{"name":"first","function":0},{"name":"next","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        for (i, n) in [0, u32::MAX].into_iter().enumerate() {
+            let entry = &roots.0[i];
+            assert_eq!(entry.absent_value(), Some(Absent::Word(n)));
+            assert_eq!(entry.action(), Action::Read(i as u32));
+            assert_eq!(entry.effects(), [Effect::Length, Effect::Read]);
+            let u = entry.core();
+            let run = |h: &mut OptionalElements| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            let mut host = OptionalElements {
+                length: i as u64,
+                value: word(71),
+                seen: vec![],
+            };
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert!(host.seen.is_empty());
+            host.length += 1;
+            assert_eq!(run(&mut host), Ok(word(71)));
+            assert_eq!(host.seen, [size(i as u64)]);
+            let make = |action| Entry::new("item".into(), action, u.profile()).unwrap();
+            for bad in [
+                Action::Remove(0),
+                Action::ReadArgument,
+                Action::PushBorrowed,
+                Action::Read(u32::MAX),
+            ] {
+                assert!(make(bad).with_optional_vector(n).is_err());
+            }
+            let read = || make(Action::Read(0));
+            let optional = || read().with_optional_vector(n).unwrap();
+            assert!(optional().with_optional_vector(n).is_err());
+            assert!(optional().with_vector_field("value".into()).is_err());
+            assert!(
+                read()
+                    .with_vector_field("value".into())
+                    .unwrap()
+                    .with_optional_vector(n)
+                    .is_err()
+            );
+            let row = || Row {
+                fields: vec![("x".into(), Element::U32)],
+                operation: RowOp::Field(0),
+            };
+            assert!(optional().with_row(row()).is_err());
+            assert!(
+                read()
+                    .with_row(row())
+                    .unwrap()
+                    .with_optional_vector(n)
+                    .is_err()
+            );
+            assert!(
+                Entry::typed("flag".into(), Action::Read(0), Element::Bool, u.profile())
+                    .unwrap()
+                    .with_optional_vector(n)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the checked vector field extraction"]
+    fn borrowed_vector_field() {
+        use core_ir::word_vectors::{Effect, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_VECTOR_FIELD").unwrap()).unwrap();
+        let manifest=br#"{"roots":["head","enabled"],"exports":[{"name":"head","function":0},{"name":"enabled","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        struct Field(Vec<Value>, u64);
+        impl Host for Field {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" if args.is_empty() => Ok(size(self.1)),
+                    "word_vec_element" => {
+                        self.0.extend_from_slice(args);
+                        if args == [size(0)] {
+                            Ok(word(14))
+                        } else {
+                            Ok(Value::Bool(true))
+                        }
+                    }
+                    _ => panic!("unexpected field effect"),
+                }
+            }
+        }
+        for (i, (key, want)) in [("numbers", word(14)), ("bits", Value::Bool(true))]
+            .into_iter()
+            .enumerate()
+        {
+            let root = &roots.0[i];
+            assert_eq!(root.vector_field(), Some(key));
+            assert_eq!(root.effects(), [Effect::Length, Effect::Read]);
+            let u = root.core();
+            let mut host = Field(vec![], i as u64);
+            let run = |h: &mut Field| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            assert_eq!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert!(host.0.is_empty());
+            host.1 += 1;
+            assert_eq!(run(&mut host), Ok(want));
+            assert_eq!(host.0, [size(i as u64)]);
+            let make = |action| Entry::new("item".into(), action, u.profile()).unwrap();
+            for bad in [
+                Action::Remove(0),
+                Action::ReturnOwned,
+                Action::PushBorrowed,
+                Action::Read(u32::MAX),
+            ] {
+                assert!(make(bad).with_vector_field(key.into()).is_err());
+            }
+            let read = || make(Action::Read(0));
+            assert!(read().with_vector_field("__proto__".into()).is_err());
+            let field = || read().with_vector_field(key.into()).unwrap();
+            assert!(field().with_vector_field(key.into()).is_err());
+            let row = || Row {
+                fields: vec![("x".into(), Element::U32)],
+                operation: RowOp::Field(0),
+            };
+            assert!(field().with_row(row()).is_err());
+            assert!(
+                read()
+                    .with_row(row())
+                    .unwrap()
+                    .with_vector_field(key.into())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the pinned record removal extraction"]
+    fn row_removal() {
+        use core_ir::word_vectors::{Effect, Row, RowOp};
+        let input = std::fs::read(std::env::var_os("LLBC_ROW_REMOVAL").unwrap()).unwrap();
+        let manifest = br#"{"roots":["front","second"],"exports":[{"name":"front","function":0},{"name":"second","function":1}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        struct Rows {
+            length: u64,
+            taken: Vec<Value>,
+            fail: bool,
+        }
+        impl Host for Rows {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                match cap.name.as_str() {
+                    "word_vec_length" if args.is_empty() => Ok(size(self.length)),
+                    "word_vec_remove_row" => {
+                        assert_eq!(cap.result, core_ir::Type::Unit);
+                        self.taken.extend_from_slice(args);
+                        if self.fail {
+                            return Err(HostFailure {
+                                message: "after removal".into(),
+                            });
+                        }
+                        Ok(Value::Unit)
+                    }
+                    _ => panic!("unexpected call"),
+                }
+            }
+        }
+        for (i, entry) in roots.0.iter().enumerate() {
+            assert_eq!(entry.effects(), [Effect::Length, Effect::RemoveRow]);
+            let row = entry.row().unwrap();
+            assert_eq!(row.operation, RowOp::Remove);
+            let u = entry.core();
+            let run = |h: &mut Rows| {
+                u.execute_with_host(FunctionId(0), &[], 100, &mut u.record_storage(), h)
+            };
+            let mut host = Rows {
+                length: i as u64,
+                taken: vec![],
+                fail: false,
+            };
+            assert!(matches!(
+                run(&mut host),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            ));
+            assert!(host.taken.is_empty());
+            host.length += 1;
+            assert_eq!(run(&mut host), Ok(Value::Unit));
+            assert_eq!(host.taken, [size(i as u64)]);
+            host.fail = true;
+            assert!(
+                matches!(run(&mut host),Err(ExecutionError::HostFailure{error,..}) if error.message=="after removal")
+            );
+            assert_eq!(host.taken, [size(i as u64), size(i as u64)]);
+            for (action, fields) in [
+                (Action::Read(0), row.fields.clone()),
+                (Action::PushBorrowed, row.fields.clone()),
+                (Action::Remove(u32::MAX), row.fields.clone()),
+                (Action::Remove(0), vec![]),
+                (Action::Remove(0), vec![("__proto__".into(), Element::Bool)]),
+            ] {
+                let bad = Entry::typed("bad".into(), action, Element::Bool, u.profile()).unwrap();
+                assert!(
+                    bad.with_row(Row {
+                        fields,
+                        operation: RowOp::Remove
+                    })
+                    .is_err()
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires the pinned record vector extraction"]
     fn checked_row_effects() {
@@ -672,5 +1012,629 @@ mod tests {
         bits.items[0] = word(0);
         assert!(run(0, &[], &mut bits).is_err());
         assert_eq!(run(6, &[], &mut bits), Ok(word(0)));
+    }
+    #[test]
+    #[ignore = "requires the signed and floating vector extraction"]
+    fn numeric_elements_keep_word_indices() {
+        let input = std::fs::read(std::env::var_os("LLBC_NUMERIC_VECTORS").unwrap()).unwrap();
+        let mut names = vec![];
+        for prefix in ["signed", "real"] {
+            for op in ["read", "first", "put", "take", "pack", "pass"] {
+                names.push(format!("{prefix}_{op}"));
+            }
+        }
+        let exports = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| serde_json::json!({"name":n,"function":i}))
+            .collect::<Vec<_>>();
+        let manifest = serde_json::to_vec(
+            &serde_json::json!({"roots":names,"exports":exports,"boundary":"checked_rust_scalars"}),
+        )
+        .unwrap();
+        let unit = compile(&input, &manifest).unwrap().unwrap();
+        assert_eq!(unit.0.len(), 12);
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        #[derive(Default)]
+        struct Store {
+            items: Vec<Value>,
+            calls: Vec<String>,
+        }
+        impl Host for Store {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                self.calls.push(cap.name.clone());
+                match (cap.name.as_str(), args) {
+                    ("word_vec_length", []) => Ok(size(self.items.len() as u64)),
+                    ("word_vec_push", [x]) => {
+                        self.items.push(x.clone());
+                        Ok(Value::Unit)
+                    }
+                    ("word_vec_remove", [index]) => {
+                        assert_eq!(index, &size(0));
+                        Ok(self.items.remove(0))
+                    }
+                    (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => Ok(self.items[*value as usize].clone()),
+                    _ => panic!("wrong numeric vector contract"),
+                }
+            }
+        }
+        for (offset, expected, x, wrong) in [
+            (0, Element::I32, Value::I32(i32::MIN), Value::F64(0)),
+            (
+                6,
+                Element::F64,
+                Value::F64((-0.0f64).to_bits()),
+                Value::I32(0),
+            ),
+            (
+                6,
+                Element::F64,
+                Value::F64(f64::NAN.to_bits()),
+                Value::I32(0),
+            ),
+        ] {
+            let run = |i: usize, args: &[Value], s: &mut Store| {
+                let entry = &unit.0[offset + i];
+                assert_eq!(entry.element(), expected);
+                let u = entry.core();
+                u.execute_with_host(FunctionId(0), args, 128, &mut u.record_storage(), s)
+            };
+            let mut s = Store::default();
+            assert!(run(0, std::slice::from_ref(&x), &mut s).is_err());
+            assert!(run(2, std::slice::from_ref(&wrong), &mut s).is_err());
+            assert!(s.calls.is_empty());
+            assert_eq!(
+                run(0, &[word(u32::MAX.into())], &mut s),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(s.calls, ["word_vec_length"]);
+            assert_eq!(
+                run(2, std::slice::from_ref(&x), &mut s).unwrap(),
+                Value::Unit
+            );
+            assert_eq!(run(0, &[word(0)], &mut s).unwrap(), x);
+            assert_eq!(run(1, &[], &mut s).unwrap(), x);
+            assert_eq!(run(3, &[], &mut s).unwrap(), x);
+            assert!(s.items.is_empty());
+            assert_eq!(
+                run(4, std::slice::from_ref(&x), &mut s).unwrap(),
+                Value::Unit
+            );
+            s.calls.clear();
+            assert_eq!(run(5, &[], &mut s).unwrap(), Value::Unit);
+            assert!(s.calls.is_empty());
+            assert_eq!(s.items, [x]);
+            s.items = vec![wrong];
+            assert!(run(0, &[word(0)], &mut s).is_err());
+            assert_eq!(s.calls, ["word_vec_length", "word_vec_element"]);
+        }
+    }
+    #[test]
+    #[ignore = "requires the pinned ordered-push extraction"]
+    fn ordered_pushes() {
+        use core_ir::word_vectors::PushSeries;
+        let input = std::fs::read(std::env::var_os("LLBC_ORDERED_PUSHES").unwrap()).unwrap();
+        let manifest=br#"{"roots":["append","reorder","repeat","four"],"exports":[{"name":"append","function":0},{"name":"reorder","function":1},{"name":"repeat","function":2},{"name":"four","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        for (arity, order) in [
+            (0, vec![]),
+            (1, vec![0]),
+            (2, vec![0, 0]),
+            (2, vec![0, 2]),
+            (usize::MAX, vec![0, 1]),
+        ] {
+            assert!(PushSeries::new(arity, order).is_none());
+        }
+        struct Pushes {
+            seen: Vec<Value>,
+            fail_at: usize,
+        }
+        impl Host for Pushes {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                assert_eq!(cap.name, "word_vec_push");
+                assert_eq!(args.len(), 1);
+                self.seen.push(args[0].clone());
+                if self.seen.len() == self.fail_at {
+                    Err(HostFailure {
+                        message: "committed".into(),
+                    })
+                } else {
+                    Ok(Value::Unit)
+                }
+            }
+        }
+        let [x, y, z] = [0, 37, u64::from(u32::MAX)].map(word);
+        let flag = Value::Bool(true);
+        let cases = [
+            (vec![x.clone(), y.clone()], vec![0, 1]),
+            (vec![x.clone(), y.clone()], vec![1, 0, 1]),
+            (vec![flag], vec![0, 0]),
+            (vec![x, y, z], vec![1, 2, 0, 2]),
+        ];
+        assert_eq!(roots.0.len(), cases.len());
+        for (root, (params, order)) in roots.0.iter().zip(cases) {
+            let unit = root.core();
+            let expected = order
+                .iter()
+                .map(|&i: &usize| params[i].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                root.action(),
+                Action::PushSeries(PushSeries::new(params.len(), order).unwrap())
+            );
+            for fail_at in 0..=expected.len() {
+                let mut host = Pushes {
+                    seen: vec![],
+                    fail_at,
+                };
+                let result = unit.execute_with_host(
+                    FunctionId(0),
+                    &params,
+                    100,
+                    &mut unit.record_storage(),
+                    &mut host,
+                );
+                if fail_at == 0 {
+                    assert_eq!(result, Ok(Value::Unit));
+                    assert_eq!(host.seen, expected);
+                } else {
+                    assert!(
+                        matches!(result,Err(ExecutionError::HostFailure{error,..}) if error.message=="committed")
+                    );
+                    assert_eq!(host.seen, expected[..fail_at]);
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned push then remove extraction"]
+    fn push_remove() {
+        use core_ir::word_vectors::PushSeries;
+        let input = std::fs::read(std::env::var_os("LLBC_PUSH_REMOVE").unwrap()).unwrap();
+        let manifest=br#"{"roots":["update","multiple","flag","number","real"],"exports":[{"name":"update","function":0},{"name":"multiple","function":1},{"name":"flag","function":2},{"name":"number","function":3},{"name":"real","function":4}],"boundary":"checked_rust_scalars"}"#;
+        let roots = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(roots.emit().unwrap(), roots.emit().unwrap());
+        assert!(PushSeries::then_remove(1, vec![], 0).is_none());
+        assert!(PushSeries::then_remove(1, vec![0], u32::MAX).is_none());
+        assert!(PushSeries::then_remove(2, vec![1, 1], 0).is_none());
+        struct Receiver {
+            storage: Vec<Value>,
+            trace: Vec<String>,
+            stop: usize,
+            shrink: bool,
+        }
+        impl Host for Receiver {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                self.trace.push(cap.name.clone());
+                let value = match (cap.name.as_str(), args) {
+                    ("word_vec_push", [x]) => {
+                        self.storage.push(x.clone());
+                        Value::Unit
+                    }
+                    ("word_vec_length", []) => size(if self.shrink {
+                        0
+                    } else {
+                        self.storage.len() as u64
+                    }),
+                    (
+                        "word_vec_remove",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize,
+                                value,
+                            },
+                        ],
+                    ) => self.storage.remove(*value as usize),
+                    _ => panic!("unexpected host operation"),
+                };
+                if self.stop == self.trace.len() {
+                    Err(HostFailure {
+                        message: "committed".into(),
+                    })
+                } else {
+                    Ok(value)
+                }
+            }
+        }
+        let cases = [
+            (vec![word(1)], vec![0], 0),
+            (vec![word(2), word(3)], vec![1, 0, 1], 2),
+            (vec![Value::Bool(true)], vec![0], 1),
+            (vec![Value::I32(i32::MIN)], vec![0], 0),
+            (vec![Value::F64((-0.0f64).to_bits())], vec![0], 0),
+        ];
+        assert_eq!(roots.0.len(), cases.len());
+        for (entry, (params, order, index)) in roots.0.iter().zip(cases) {
+            let unit = entry.core();
+            let prefix = order
+                .iter()
+                .map(|&i: &usize| params[i].clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                entry.action(),
+                Action::PushSeries(PushSeries::then_remove(params.len(), order, index).unwrap())
+            );
+            let mut trace = vec!["word_vec_push"; prefix.len()];
+            trace.extend(["word_vec_length", "word_vec_remove"]);
+            for stop in 0..=trace.len() + 1 {
+                let shrink = stop > trace.len();
+                let mut host = Receiver {
+                    storage: vec![params[0].clone()],
+                    trace: vec![],
+                    stop,
+                    shrink,
+                };
+                let result = unit.execute_with_host(
+                    FunctionId(0),
+                    &params,
+                    100,
+                    &mut unit.record_storage(),
+                    &mut host,
+                );
+                let n = if stop == 0 {
+                    trace.len()
+                } else if shrink {
+                    trace.len() - 1
+                } else {
+                    stop
+                };
+                assert_eq!(host.trace, trace[..n]);
+                let mut expected = vec![params[0].clone()];
+                expected.extend_from_slice(&prefix[..n.min(prefix.len())]);
+                let removed = (n == trace.len()).then(|| expected.remove(index as usize));
+                assert_eq!(host.storage, expected);
+                if shrink {
+                    assert_eq!(result, Err(ExecutionError::Trap(Trap::IndexOutOfBounds)));
+                } else if stop == 0 {
+                    assert_eq!(result, Ok(removed.unwrap()));
+                } else {
+                    assert!(
+                        matches!(result,Err(ExecutionError::HostFailure{error,..}) if error.message=="committed")
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires exact numeric paired LLBC"]
+    fn numeric_pairs() {
+        let input = std::fs::read(std::env::var_os("LLBC_NUMERIC_PAIRS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["isum","idiff","iprod","fsum","fdiff","fprod"],"exports":[{"name":"isum","function":0},{"name":"idiff","function":1},{"name":"iprod","function":2},{"name":"fsum","function":3},{"name":"fdiff","function":4},{"name":"fprod","function":5}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.0.len(), 6);
+        struct Script {
+            replies: [Value; 4],
+            seen: Vec<Option<Value>>,
+            stop: usize,
+        }
+        impl Host for Script {
+            fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+                let i = self.seen.len();
+                match (cap.name.as_str(), args) {
+                    ("word_vec_length", [])
+                    | (
+                        "word_vec_element",
+                        [
+                            Value::UInt {
+                                ty: UInt::Usize, ..
+                            },
+                        ],
+                    ) => {}
+                    _ => panic!("unexpected numeric observation"),
+                }
+                self.seen.push(args.first().cloned());
+                if self.stop == i + 1 {
+                    return Err(HostFailure {
+                        message: "numeric".into(),
+                    });
+                }
+                Ok(self.replies[i].clone())
+            }
+        }
+        let double = |v: f64| Value::F64(v.to_bits());
+        for (i, entry) in unit.0.iter().enumerate() {
+            let u = entry.core();
+            let (args, left, right) = match i % 3 {
+                0 => (vec![], 0, 1),
+                1 => (vec![word(0), word(2)], 2, 0),
+                _ => (vec![word(1)], 1, 1),
+            };
+            let trace = [None, Some(size(left)), None, Some(size(right))];
+            let check = |a, b, l, r, stop, n| {
+                let mut script = Script {
+                    replies: [size(l), a, size(r), b],
+                    seen: vec![],
+                    stop,
+                };
+                let result = u.execute_with_host(
+                    FunctionId(0),
+                    &args,
+                    100,
+                    &mut u.record_storage(),
+                    &mut script,
+                );
+                assert_eq!(script.seen, trace[..n]);
+                result
+            };
+            let v = |n: i32| {
+                if i < 3 {
+                    Value::I32(n)
+                } else {
+                    double(n.into())
+                }
+            };
+            assert_eq!(check(v(-7), v(3), 3, 3, 0, 4), Ok(v([-4, -10, -21][i % 3])));
+            for stop in 1..=4 {
+                assert!(
+                    matches!(check(v(1),v(2),3,3,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="numeric")
+                );
+            }
+            for (l, r, n) in [(left, 3, 1), (3, right, 3)] {
+                assert_eq!(
+                    check(v(1), v(2), l, r, 0, n),
+                    Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+                );
+            }
+            assert!(check(word(1), v(3), 3, 3, 0, 2).is_err());
+            if i < 3 {
+                let (a, b) = [(i32::MAX, 1), (i32::MIN, 1), (i32::MIN, -1)][i];
+                assert_eq!(
+                    check(v(a), v(b), 3, 3, 0, 4),
+                    Err(ExecutionError::Trap(Trap::Overflow))
+                );
+            } else {
+                let b = [-0.0, 0.0, 1.0][i - 3];
+                assert_eq!(check(double(-0.0), double(b), 3, 3, 0, 4), Ok(double(-0.0)));
+            }
+        }
+    }
+
+    struct PairHistory {
+        replies: [u64; 4],
+        seen: Vec<Option<Value>>,
+        stop: usize,
+    }
+    impl Host for PairHistory {
+        fn call(&mut self, cap: &HostCapability, args: &[Value]) -> Result<Value, HostFailure> {
+            let value = self.replies[self.seen.len()];
+            let answer = match (cap.name.as_str(), args) {
+                ("word_vec_length", []) => size(value),
+                (
+                    "word_vec_element",
+                    [
+                        Value::UInt {
+                            ty: UInt::Usize, ..
+                        },
+                    ],
+                ) => word(value),
+                _ => panic!("unexpected observation"),
+            };
+            self.seen.push(args.first().cloned());
+            if self.stop == self.seen.len() {
+                Err(HostFailure {
+                    message: "point".into(),
+                })
+            } else {
+                Ok(answer)
+            }
+        }
+    }
+    #[test]
+    #[ignore = "requires extracted paired u32 indices"]
+    fn paired_arguments() {
+        use core_ir::{
+            Arithmetic::{Add, Div, Mul, Sub},
+            word_vectors::{
+                IndexedPair,
+                ReadIndex::{Argument as Arg, Literal as Lit},
+            },
+        };
+        let input = std::fs::read(std::env::var_os("LLBC_PAIRED_ARGUMENTS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["first","second","both","two"],"exports":[{"name":"first","function":0},{"name":"second","function":1},{"name":"both","function":2},{"name":"two","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        for (arity, indices, op) in [
+            (0, [Arg(0), Lit(0)], Add),
+            (2, [Arg(0), Arg(0)], Add),
+            (1, [Arg(0), Arg(1)], Add),
+            (1, [Arg(0), Lit(u32::MAX)], Add),
+            (1, [Arg(0), Lit(0)], Div),
+        ] {
+            assert!(IndexedPair::new(arity, indices, op).is_none());
+        }
+        for (i, indices, op, left, right, result) in [
+            (0, [Arg(0), Lit(1)], Add, 2, 1, 11),
+            (1, [Lit(1), Arg(0)], Sub, 1, 2, 3),
+            (2, [Arg(0), Arg(0)], Mul, 2, 2, 28),
+            (3, [Arg(1), Arg(0)], Sub, 0, 2, 3),
+        ] {
+            let entry = &unit.0[i];
+            let u = entry.core();
+            let args = if i == 3 {
+                vec![word(2), word(0)]
+            } else {
+                vec![word(2)]
+            };
+            let expected = IndexedPair::new(args.len(), indices, op).unwrap();
+            assert_eq!(entry.action(), Action::IndexedPair(expected));
+            let trace = [None, Some(size(left)), None, Some(size(right))];
+            let run = |replies, stop, count| {
+                let mut host = PairHistory {
+                    replies,
+                    seen: vec![],
+                    stop,
+                };
+                let r = u.execute_with_host(
+                    FunctionId(0),
+                    &args,
+                    100,
+                    &mut u.record_storage(),
+                    &mut host,
+                );
+                assert_eq!(host.seen, trace[..count]);
+                r
+            };
+            let ok = [3, 7, 3, 4];
+            assert_eq!(run(ok, 0, 4), Ok(word(result)));
+            for stop in 1..=4 {
+                assert!(
+                    matches!(run(ok,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="point")
+                );
+            }
+            for (reply, count) in [([left, 7, 3, 4], 1), ([3, 7, right, 4], 3)] {
+                assert_eq!(
+                    run(reply, 0, count),
+                    Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires pinned paired vector reads"]
+    fn paired_reads() {
+        use core_ir::Arithmetic;
+        let input = std::fs::read(std::env::var_os("LLBC_PAIRED_READS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["sum","twice","difference","product","square"],"exports":[{"name":"sum","function":0},{"name":"twice","function":1},{"name":"difference","function":2},{"name":"product","function":3},{"name":"square","function":4}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        let max = u64::from(u32::MAX);
+        for (i, left, right, op) in [
+            (0, 0, 1, Arithmetic::Add),
+            (1, 1, 1, Arithmetic::Add),
+            (2, 2, 0, Arithmetic::Sub),
+            (3, 0, 1, Arithmetic::Mul),
+            (4, 1, 1, Arithmetic::Mul),
+        ] {
+            let entry = &unit.0[i];
+            assert_eq!(entry.action(), Action::ReadPair { left, right, op });
+            let u = entry.core();
+            let trace = [
+                None,
+                Some(size(left.into())),
+                None,
+                Some(size(right.into())),
+            ];
+            let test = |replies, stop, n| {
+                let mut host = PairHistory {
+                    replies,
+                    seen: vec![],
+                    stop,
+                };
+                let result = u.execute_with_host(
+                    FunctionId(0),
+                    &[],
+                    100,
+                    &mut u.record_storage(),
+                    &mut host,
+                );
+                assert_eq!(host.seen, trace[..n]);
+                result
+            };
+            let success = [3, 7, 2, 4];
+            let (value, x, y, trap) = match op {
+                Arithmetic::Add => (11, max, 1, Trap::Overflow),
+                Arithmetic::Sub => (3, 0, 1, Trap::Underflow),
+                Arithmetic::Mul => {
+                    assert_eq!(test([3, 65535, 2, 65537], 0, 4), Ok(word(max)));
+                    assert_eq!(
+                        test([3, 65536, 2, 65536], 0, 4),
+                        Err(ExecutionError::Trap(Trap::Overflow))
+                    );
+                    (28, max, max, Trap::Overflow)
+                }
+                _ => panic!("unexpected paired operation"),
+            };
+            assert_eq!(test(success, 0, 4), Ok(word(value)));
+            for stop in 1..=4 {
+                assert!(
+                    matches!(test(success,stop,stop),Err(ExecutionError::HostFailure{error,..}) if error.message=="point")
+                );
+            }
+            for (args, n) in [([left.into(), 7, 3, 1], 1), ([3, 7, right.into(), 4], 3)] {
+                assert_eq!(
+                    test(args, 0, n),
+                    Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+                );
+            }
+            assert_eq!(test([3, x, 3, y], 0, 4), Err(ExecutionError::Trap(trap)));
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned checked offset inputs"]
+    fn checked_vector_offsets() {
+        use core_ir::word_vectors::Offset;
+        let input = std::fs::read(std::env::var_os("LLBC_VECTOR_OFFSETS").unwrap()).unwrap();
+        let manifest=br#"{"roots":["after","before","far","flag"],"exports":[{"name":"after","function":0},{"name":"before","function":1},{"name":"far","function":2},{"name":"flag","function":3}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile(&input, manifest).unwrap().unwrap();
+        assert_eq!(unit.emit().unwrap(), unit.emit().unwrap());
+        let m = u64::from(u32::MAX);
+        for (i, offset, x, failing, index) in [
+            (0, Offset::Add(1), 1, m, 2),
+            (1, Offset::Sub(2), 4, 1, 2),
+            (2, Offset::Add(u32::MAX - 1), 1, 2, m),
+            (3, Offset::Add(2), 0, m - 1, 2),
+        ] {
+            let entry = &unit.0[i];
+            assert_eq!(entry.action(), Action::ReadOffset(offset));
+            let u = entry.core();
+            let run = |arg, live: &mut Live| {
+                u.execute_with_host(
+                    FunctionId(0),
+                    &[word(arg)],
+                    100,
+                    &mut u.record_storage(),
+                    live,
+                )
+            };
+            let mut live = Live {
+                length: index,
+                fail: false,
+                wrong: false,
+                trace: vec![],
+                stored: vec![],
+            };
+            assert_eq!(
+                run(failing, &mut live),
+                Err(ExecutionError::Trap(match offset {
+                    Offset::Sub(_) => Trap::Underflow,
+                    Offset::Add(_) => Trap::Overflow,
+                }))
+            );
+            assert!(live.trace.is_empty());
+            assert_eq!(
+                run(x, &mut live),
+                Err(ExecutionError::Trap(Trap::IndexOutOfBounds))
+            );
+            assert_eq!(live.trace, ["len"]);
+            live.length += 1;
+            live.trace.clear();
+            if index == m && u.profile() == core_ir::PointerWidth::Bits32 {
+                assert_eq!(
+                    run(x, &mut live),
+                    Err(ExecutionError::HostResultOutOfRange(
+                        core_ir::HostCapabilityId(0)
+                    ))
+                );
+                assert_eq!(live.trace, ["len"]);
+            } else {
+                // Live returns a bool when configured with wrong=true.
+                live.wrong = i == 3;
+                assert_eq!(
+                    run(x, &mut live),
+                    Ok(if i == 3 { Value::Bool(true) } else { word(19) })
+                );
+                assert_eq!(live.trace, ["len", "read"]);
+            }
+        }
     }
 }

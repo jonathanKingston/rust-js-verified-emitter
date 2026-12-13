@@ -76,6 +76,23 @@ theorem returned_view (x : String) :
 theorem wrong_length (s : Slice) (h : s.bytes ≠ s.data.utf8ByteSize) :
     materialize s = none := by simp [materialize, h]
 
+-- The branch transfers one complete slice to the common materialization
+-- point. The LLBC check must establish the origin of each copy separately.
+def chooseView (flag : Bool) (yes no : Slice) : Option Owned :=
+  materialize (if flag then yes else no)
+
+theorem choice_content (flag : Bool) (yes no : String) :
+    chooseView flag (borrow yes) (borrow no) =
+      some (fromStr (if flag then yes else no)) := by
+  cases flag <;> exact returned_view _
+
+theorem choice_length (flag : Bool) (yes no : Slice)
+    (h : (if flag then yes else no).bytes ≠ (if flag then yes else no).data.utf8ByteSize) :
+    chooseView flag yes no = none := wrong_length _ h
+
+#print axioms choice_content
+#print axioms choice_length
+
 theorem returned_trim (trim : String → String) (x : String) :
     materialize (borrow (trim (borrow x).data)) = some (fromStr (trim x)) :=
   returned_view (trim x)

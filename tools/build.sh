@@ -104,6 +104,10 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/NestedVectorRead.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ClosedSections.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveResultInputs.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/TextResultFlow.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ProductOperators.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/FreshTextVector.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/TextVectorTransfer.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcPublicRoots.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LlbcOptionalEffects.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedByteRead.lean
@@ -111,6 +115,7 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/OptionalRecordBoundary.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveWordFields.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveScalarFields.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveFunctionalFields.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedForward.lean
     lean -DwarningAsError=true --root=proof proof/LlbcClosedTextCall.lean
     lean -DwarningAsError=true --root=proof proof/LlbcLiteralPanic.lean
@@ -126,6 +131,8 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/CoreArrays.olean" proof/CoreArrays.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -j1 -DwarningAsError=true --root=proof proof/LlbcFixedArray.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        node tools/llbc_temporary_proof.mjs "$staged"
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecords.olean" proof/CoreRecords.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreRecordStorage.olean" proof/CoreRecordStorage.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \

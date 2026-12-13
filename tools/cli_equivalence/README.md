@@ -288,9 +288,10 @@ reconstruction or JavaScript object identity.
 
 ### Fresh vectors returned from scalar arguments
 
-The additional unhosted tests in `returned_vectors.rs` cover straight-line
-pushes into a new vector. The checked path copies u32 arguments and may
-assemble a fresh scalar record from moved copies. It authenticates the
+The additional unhosted tests in `returned_vectors.rs` and `fresh_numbers.rs`
+cover straight-line pushes into a new vector. The checked path copies
+arguments of one type drawn from u32, bool, i32 and f64. It can assemble a fresh scalar record
+from moved u32 copies. It authenticates the
 original Copy witness, the private receiver reservation, the push and
 element types, the final move, the destructor, and the exact argument
 retirements on normal and exceptional paths. The scalar-row case requires
@@ -305,6 +306,15 @@ order of a fitting sequence of completed pushes from the empty vector.
 The theorem assumes validated items and the capacity bound. It leaves
 source admission, allocation and JavaScript representation as separate
 obligations.
+
+For i32 and f64, only the return slot and its validated private owner
+receive the new vector type. Host capabilities, input collections and
+record fields keep their existing admission rules. The numeric replay
+covers reordered and repeated copies, fresh arrays on every call and
+invalid scalar arguments. The Core interpreter and both emitters agree
+on negative zero and NaN classification. The Lean model checks that
+encoding the copied arguments commutes with the bounded build.
+NaN payload preservation across JavaScript is outside the contract.
 
 ### Private vectors returned inside a product
 
@@ -696,6 +706,15 @@ replacement checks both promoted strings, their UTF-8 byte lengths, the
 Pattern implementation and the instantiated call. It cannot authorize
 a copied loan in the general pattern planner.
 
+Two additional schedules feed the trimmed slice directly into
+`String::from` or reborrow it for `str::is_empty`. The recognizer checks
+each receiver, the reborrow metadata, independent unwind blocks and both
+method identities. The [trim model](../../proof/CoreStrTrim.lean)
+establishes the copy and emptiness observations for a supplied whitespace
+predicate. The replay checks Unicode whitespace, U+FEFF, malformed UTF-16
+and a false claim that tests the untrimmed input. The model assumes the
+predicate and the link from the extracted calls to Core.
+
 The public JavaScript result is immutable string content. No reference,
 raw borrowed return, arbitrary string chain or general lifetime proof is
 exposed. The [Lean model](../../proof/CoreOwnedText.lean) checks the
@@ -703,6 +722,155 @@ content, length and operand order given the text operations. The
 [replay](returned_views.mjs) separately compares the actual two-width
 extractions, native results, JavaScript and strict TypeScript surfaces,
 and checks changed LLBC and a swapped-operand proof mutation.
+
+### Forwarding a shared string
+
+An exported function can reborrow its single string argument for a private
+predicate in the same crate. The [resolver](../../emitter/src/compilation/string_arguments.rs)
+checks the private declaration, signature, slice metadata, call and unwind
+cleanup. Each distinct private function gets one slot after all public roots.
+The predicate must reduce to a supported leaf. Recursive calls, another
+forwarding layer and exporting a private slot are refused.
+
+The [model](../../proof/CoreStrTrim.lean) proves the offset calculation
+and outcome for a resolved slot. It assumes the predicate was correctly
+identified. The [replay](returned_views.mjs) separately checks the public
+surface, repeated use, distinct predicates, malformed calls and a false
+slot claim on both extraction widths.
+
+### Choosing between shared slices
+
+[Conditional returns](../../emitter/src/compilation/string_arguments/choice.rs)
+require one Boolean flag, two shared slices and a common return lifetime.
+Both arguments are validated at the public boundary even when the result
+only depends on one. The LLBC check validates each copy, the discriminator
+and both exits. The Core branch passes one entire slice to a common block
+which returns its string content.
+
+The [Lean model](../../proof/CoreOwnedText.lean) checks the selected
+content and length. A [two-width replay](string_choice.mjs) compares
+native Rust, the frozen reference and packaged outputs for all three
+flag positions, reversed inputs and repeated use of one input. It also
+checks invalid values, malformed LLBC and an inverted branch in the model.
+Lifetime checking and the link to the JavaScript output remain separate.
+
+### Signed and floating fields of live products
+
+In the live product route a read-only or by-value record may contain
+i32 and f64 fields. The [LLBC checker](../../emitter/src/compilation/payloads/flow.rs)
+checks each field, Copy witness, move and cast before using the existing
+Core numeric operations. The [Oxc boundary](../../crates/backend-js/src/payloads/live.rs)
+preserves the original four i32 guard reads and the separate use in the
+body. It checks signed bounds and excludes negative zero for i32. A valid
+f64 may be negative zero, infinite or NaN. A late getter that supplies
+negative zero for i32 still fails the body check even when the original
+emitter returns that invalid value.
+
+The [replay](numeric_products.mjs) compares native Rust and the frozen
+emitter, including changing values and a throw at each observable step.
+The [Lean model](../../proof/LlbcLivePayloads.lean) checks fresh reads
+and exception order given the guard predicates. It leaves extraction,
+the predicates, JavaScript and IEEE arithmetic correspondence open.
+
+[Record operators](product_operators.mjs) also exercise signed integer literals
+on either side of a checked operation and Boolean negation after a live
+read. The product path checks the signed width, range and canonical decimal
+form. It admits logical negation only for a Boolean. Native checked
+arithmetic distinguishes expected overflow from a failed test process.
+Both converted outputs must panic on overflow and preserve the identity
+of an exception thrown by the receiver. A late getter that changes from
+a Boolean to numeric zero triggers a type error in the shared path. The
+reference applies JavaScript negation to that invalid input.
+
+[The operator model](../../proof/ProductOperators.lean) checks the signed
+bounds for two literal factors and the result of negating a typed
+observation, including propagation of a read error. It assumes exact
+integer multiplication and the typed observation.
+
+### Live numeric updates
+
+The opt-in standalone `owned_collections` route accepts simple updates
+on a live writable record with signed or floating fields. The
+[LLBC decoder](../../emitter/src/llbc_unit/external/word_fields.rs)
+binds each numeric load and store to its own instruction on the same
+receiver. Assignments preserve the original object. Floating addition
+uses a fresh load, and a returned field is read again after the setter.
+A getter can therefore change the result or throw after a committed
+write. Invalid late values such as null fail the use-site check even if
+the reference returns them.
+
+[Replay](numeric_fields.mjs) compares the native values, proxy history,
+exceptions and surviving state. The [Lean model](../../proof/LiveScalarFields.lean)
+takes the load, numeric transformation and store as parameters. It checks
+the post-store read and both failure paths, including a setter that changes
+the stored value. The model assumes the effect schedule and does not prove
+the LLBC decoder, floating arithmetic or the JavaScript representation.
+
+### Transfer between two writable records
+
+The opt-in live field path supports a checked u32 copy into the first
+argument followed by a literal replacement of the source field on the
+second. Both arguments must have the same nominal type and the exact
+mutable regions and body places. Core checks the two positions, the load
+result, the literal and the order of the stores. Both JavaScript arguments
+are validated and stay live even if the caller supplies one object twice.
+A throwing second setter leaves the effects of the first setter intact.
+
+[These tests](paired_fields.mjs) compare native Rust on distinct inputs,
+then exercise both distinct and aliased JavaScript objects, changing
+getters and every exception prefix. An invalid value at the body load
+causes a range error before either store. The reference can propagate
+such a value. The [model](../../proof/LiveScalarFields.lean) checks the
+ordered observations assuming typed effects. Aliasing here concerns
+JavaScript callers only.
+
+### Nested word stores
+
+A straight-line assignment can copy a u32 argument into a nested field
+on a mutable product. The [source checker](../../emitter/src/llbc_unit/external/nested_store.rs)
+checks the region, scalar copy, move, complete nominal field path and
+storage lifetimes. Each existing Core record capture observes the live
+child once, in order, after both argument checks. Only the last child
+receives the write. The shape requires the incoming word and returns unit.
+
+The [Lean model](../../proof/LiveScalarFields.lean) proves by induction
+that a sequence of captures either stops at the first failed projection
+or applies the store to the resolved target. This assumes typed field
+effects. The [replay](nested_fields.mjs) tests one and two captures with
+changing child identities, including a setter throwing after its own write.
+
+### Replacing a String field
+
+On the opt-in live boundary, a mutable product can receive a borrowed
+string through a direct assignment of `String::from`. The
+[checker](../../emitter/src/scalar_core/owned_text/projected_mut/edits/replacement.rs)
+shares the existing indexed editor's standard destructor, repeated
+assignment on unwind and cleanup validation. The source call, field,
+Copy, scopes and argument identities must agree. The external Core
+root performs one conversion and exactly one write after the record
+and text checks. The prior string is never read again for cleanup.
+
+[The replay](text_replacement.mjs) checks Unicode, invalid UTF-16,
+storage and cleanup mutations and throwing setters. The
+[model](../../proof/LiveScalarFields.lean) assumes content-only strings
+and unobservable standard String destruction. It checks guard and store
+failures under those assumptions.
+
+### Signed Result arms
+
+The opt-in scalar Result receiver supports i32 values on either arm,
+as the return type, and in trailing scalar arguments. The LLBC checker
+uses the same signed literal decoder and Copy evidence as the scalar
+path. A guarded signed arm performs four observations before the
+independent tag check. A used payload gets a fresh read. A wildcard arm
+does not. In particular a final invalid signed negative zero is rejected
+even if the original emitter returns it.
+
+[Signed Result tests](signed_results.mjs) cover changed tags, thrown
+accesses, ignored arms, minimum i32, output declarations, forged Copy
+and noncanonical literals. The [Lean model](../../proof/LiveResultInputs.lean)
+assumes typed observations and checks their ordering and termination on
+failure. The ordinary raw Result export policy is unchanged.
 
 ### Live scalar vectors
 
@@ -734,6 +902,119 @@ classifier. The proof stays in a private evidence directory. The
 current JsCore scanner certificate and its sidecar checks still run
 and remain the published artifacts. The two compact package certificates
 are separate checks of their own exact bytes.
+
+### Records with scalar Option fields
+
+Only the standalone and reviewed unhosted owned profiles may return
+a record with u32 or Boolean Option fields from closed roots. The [CLI
+gate](../../emitter/src/shared_cli.rs) rechecks raw Copy witnesses, then
+uses the existing record and Option converters. No new input codec or
+host import is authorized. [Two target widths](option_fields.mjs) check
+fresh records and wrappers, null, false and zero, invalid arguments,
+strict declarations and malformed LLBC refusals. The [model](../../proof/OptionalRecordBoundary.lean)
+assumes a fresh allocation counter and checks preservation and freshness
+in that model.
+
+### Conditional String transfer
+
+The [text input adapter](../../emitter/src/compilation/string_arguments/optional.rs)
+accepts a checked String and a Boolean in either order. The selected
+branch can move the owner into a fresh standard Option. The empty branch
+retains it until its conditional release. The raw LLBC check covers
+both normal and unwind paths, the moved temporary, the destructor and
+the cleanup termination target. The public result distinguishes an
+empty string inside a fresh object from null.
+
+[Two target-width tests](optional_text.mjs) compare native outputs,
+strict TypeScript, validation order, repeated calls, malformed UTF-16
+and forged sources. The [model](../../proof/LlbcClosedTextCall.lean)
+counts remaining owners assuming ordinary String cleanup. It does not
+establish the LLBC decoder or JavaScript implementation.
+
+### Scalar Option to Result
+
+For the opt-in owned package, [the adapter](../../emitter/src/compilation/payloads/option_results.rs)
+requires a direct, closed scalar Option consumer returning a u32 or
+Boolean Result. The same Option guards run before scalar arguments.
+A binding reads the current value. A wildcard returning a literal
+Result skips that read. Both paths use the private two-slot packer.
+Explicit raw Result exports and unchecked host imports remain refused.
+
+The [differential checks](option_results.mjs) cover both target widths,
+reentry, late malformed values, exception prefixes, both optional
+branches and altered source metadata. The [model](../../proof/LiveResultInputs.lean)
+checks the fresh observation and exception when the binding is selected.
+It assumes the typed read and supplies no frontend or Oxc theorem.
+
+### A live Result match returning another Result
+
+The [two-width fixture](returned_results.mjs) checks three ordinary
+matches, including a wildcard with a trailing argument. The opt-in
+package still observes the input tag separately after validation. A
+selected field is read at the original projection. If it changes to an
+invalid value the checked receiver rejects it, including a late negative
+word that the original code passes through.
+
+For Boolean and u32 return arms, the [Core packer](../../crates/core-ir/src/result_packing.rs)
+matches the private result once and builds exactly one present slot.
+Only its wrapper is exported. The existing object codec returns a fresh
+one-key object. Ordinary raw Result export remains refused. The
+[Lean model](../../proof/LiveResultInputs.lean) checks the state and
+exception behavior of packing and the two reversed arms. It assumes a
+checked match and does not prove LLBC translation or Oxc output.
+
+### A live Result with a record payload
+
+[This comparison](result_records.mjs) uses flat public records with
+bool, u32 and i32 fields. The guard reads the original payload path for each
+structural and field check. A selected record arm must start by binding
+its payload and immediately reading one primitive field. These adjacent
+operations become a single scoped host call. That call reads the payload
+once and then reads its field. The scalar kernel is revalidated without
+the record binding. A second use cannot refer to a stale object.
+
+A signed field has four guard reads before dispatch. Each captured value
+must be a signed 32-bit integer and cannot be negative zero. A getter
+that supplies an invalid value for just one read can fail earlier than
+the legacy partial range tests. The signed fixture records these stricter
+refusals separately from valid histories and injected exceptions.
+
+The [model](../../proof/LiveResultInputs.lean) relates the fused operation
+to sequencing the binding and projection, including a failing binding.
+It assumes the chosen projection and host implementation. The differential
+tests cover live getters, exceptions, wrong arms and declaration parity.
+
+### Floating-point Result inputs
+
+[The numeric replay](float_results.mjs) checks a top-level f64 in either
+Result arm with a fallback argument. Guard the selected input field once,
+then check the fallback before dispatching on a fresh tag. A wildcard
+does not reread the payload. A selected field is read again and must
+still be a number. The legacy emitter can pass an invalid late value
+through. The tests record that stricter refusal separately.
+
+Core and the [model](../../proof/LiveResultInputs.lean) preserve the bits
+of the chosen value. JavaScript comparisons use number identity, including
+the sign of zero and NaN classification. They make no NaN payload promise.
+Record layouts, result packing and production selection keep their prior
+restrictions.
+
+### Ignored text in an incoming Result
+
+[This receiver](result_text_input.mjs) takes a standard Result with one
+String and one u32 payload, in either order. The text arm must ignore
+the allocation. Only u32 constants and copies may reach the result.
+The original object is validated before reading the tag again. A selected
+integer field is read from the live object. A malformed late integer is
+rejected even if it previously passed the guard.
+
+The extraction supplies the generic Result destructor, its type arguments
+and closing conditional release. It need not supply separate String drop
+glue. The checker joins the standard nominal types and destructor metadata,
+then checks the receiver, storage end and unwind-to-resume path. The
+[Lean model](../../proof/LiveResultInputs.lean) shows when the release
+can be omitted under an explicit silence assumption. Moving the String,
+a different cleanup, or a user-defined destructor is outside this rule.
 
 ### Unit results and trailing scalar arguments
 
@@ -800,6 +1081,38 @@ covers read order, failure state and construction from typed fields.
 The LLBC matcher, Oxc printing and JavaScript host bridge are tested
 separately and remain outside the model.
 
+A mutable vector of records can also return a row by literal-index
+removal. The [checks](row_removal.mjs) cover the exact mutable reborrow,
+instantiation, index, unwind path and public field layout. The scalar
+kernel checks the current length before a unit-valued host effect. The
+host captures the result of `splice(index, 1)[0]` in an invocation-local
+slot and returns that same object without reading any fields again.
+The caller can observe both the mutation and a later exception.
+The model assumes the host splice action and checks the resulting
+identity and state on success, a bounds failure or a host exception.
+
+For [one borrowed vector field](vector_field.mjs) the enclosing public
+record must have one named field of type `Vec<u32>` or `Vec<bool>`.
+The checker requires the exact shared field borrow, a constant index,
+the corresponding Index and Copy witnesses and the unwind sequence.
+The body observes the field after the input guard. Only that second
+array is used for the bounds check and read. The model assumes the
+post-guard state, with the read order and getter failures also tested
+against the original JavaScript. This grants no mutable record access.
+
+A [match on an optional primitive vector](optional_vector.mjs) can return
+a literal u32 or Boolean for None and one copied element for Some. The
+closed Core boundary requires the literal type to match the element and
+admits only constant reads. Validation
+of the present wrapper and the move of its vector each observe the payload
+once. The resulting array supplies both length and data. LLBC must witness
+the two discriminants, the move and the exact normal and unwind releases.
+The null arm cannot issue a vector operation. The model covers this
+choice and delegates the present path to the checked indexing rule.
+The [Boolean fixture](optional_bool_vector.rs) checks both defaults,
+including a present false that must survive a true default. Its Lean
+mutation substitutes the default for that observed false.
+
 ### Nested vector indexing
 
 For a two-level owned vector of u32 or bool, the standalone and reviewed
@@ -817,3 +1130,241 @@ to two checked indices. The [comparison](nested_vectors/check.mjs) covers
 shrinking lengths, reentry, throwing getters, malformed witnesses and
 the stricter check on untyped late elements. General nested vector
 storage, mutation and dynamic indices are outside this rule.
+
+## Signed and floating-point vector elements
+
+The [numeric replay](numeric_vectors.mjs) exercises six operations on
+each of `Vec<i32>` and `Vec<f64>` at both pointer widths. It covers
+constant and argument indexing, borrowed push, removal at zero, owned
+push and transfer. The element determines the payload check. Indices
+are still u32 widened to usize before comparison. Source checks require
+the corresponding standard method, Copy implementation, receiver loan
+and cleanup. This extension applies to stand-alone scalar vectors in the
+opt-in owned collections profile. Row and nested types keep their
+previous restrictions.
+
+Signed inputs use canonical in-range integers and reject negative zero.
+Floating inputs allow signed zero, NaN and infinities. The [Lean
+model](../../proof/LiveWordVectors.lean) assumes classification of the
+JavaScript number and preservation of a modeled bit pattern. It proves
+properties of that model and retention of effects after a failed read.
+This does not prove that JavaScript preserves arbitrary NaN payloads.
+If a proxy supplies an invalid value after initial validation, the
+shared removal can throw where the original returns that invalid value.
+Both keep the splice. The comparison retains this difference explicitly.
+
+## Ordered pushes through one borrowed vector
+
+The [source programs](ordered_pushes.rs) exercise a straight-line sequence
+of two or more pushes onto a single mutable scalar vector parameter. Every
+other parameter must be a scalar of the element type and be used at least
+once. Each push may select any of those values, including one already
+pushed. The source checker authenticates the per-call receiver, Copy
+implementation, concrete method and regions, Unit result and release
+sequence on return and unwind. Calls through a row adapter, owned returns
+and later removals remain outside this rule.
+
+The Core function validates scalar arguments before entering its effect
+sequence. Each invocation looks up the push method again on the original
+receiver. A throw leaves any completed writes visible, including writes
+from the throwing method. The [comparison](ordered_pushes.mjs) interrupts
+each observation of both a direct and a reentrant call. It also checks
+malformed source evidence, strict TypeScript and both target widths.
+
+The [model](../../proof/LiveWordVectors.lean) assumes the checked slot
+map and the semantics of one effect. It proves ordered composition and
+failure with the state returned by the interrupted operation. The LLBC
+recognizer and native JavaScript effects remain outside the proof.
+
+## Checked vector index offsets
+
+The unhosted owned-collections package accepts a shared scalar vector
+and a u32 argument with a checked constant addition or subtraction
+before the cast to usize. It checks the receiver and argument first.
+Arithmetic failure precedes the live Index length read. Successful
+results widen before the length comparison. Index failure releases the
+arithmetic temporary before both arguments.
+
+The [offset replay](vector_offsets.mjs) checks the host and wasm32
+extractions against the original emitter, including typed declarations,
+changing lengths, injected getter failures, and the largest u32 index.
+A proxy reporting a length of 2^32 exceeds the wasm32 usize contract.
+The shared wasm32 path rejects it even when the reference reads the
+element. The [model](../../proof/LiveWordVectors.lean) establishes the
+failure point and success ordering given the index operands and host
+operations. It assumes their extraction and native implementation.
+
+## Removal after a sequence of pushes
+
+The reviewed package accepts one mutable scalar vector, a sequence of
+pushes from copied arguments and a final removal at a literal index.
+Each call must release its own borrow. The final call must use the
+correct element type and standard allocator, and the removed element
+must flow to the return slot. The index is below u32::MAX, as in the
+single-removal path.
+
+The [replay](push_remove.mjs) checks the element and caller-visible
+array after pushes, re-entry, a shorter reported length, throwing
+lookups and a throw after the splice. The bounds check observes the
+length after the last successful push. It cannot assume a minimum
+length from the number of pushes because a host method can re-enter.
+The [model](../../proof/LiveWordVectors.lean) proves the composition
+from the individual operations. It assumes the LLBC reconstruction,
+JavaScript host behavior and scalar representations.
+
+## Checked arithmetic over two reads
+
+For a shared vector of u32 values, each of two indexed reads gets
+its own length and element observations. The left scalar survives the
+second call. Only success on both paths reaches the checked addition,
+subtraction or multiplication. Even two equal literal indices can observe different
+elements. The checked arithmetic temporary is live on both unwind edges.
+
+The [paired read replay](paired_reads.mjs) checks native values, exact
+observation order, throwing getters and malformed inputs. It shares
+the [package and type checks](indexed_checks.mjs) with offset reads.
+The [Lean model](../../proof/LiveWordVectors.lean) composes the two
+read results with a supplied arithmetic operation. The product lemmas
+check the state after both reads and the 32-bit limit, including the
+last valid product and the first overflow. They assume source recognition,
+implementation of each operation and printing.
+
+[Signed and floating-point reads](numeric_pairs.mjs) use the same
+live observation order with typed arithmetic. For i32, overflow traps
+after both reads. For f64, the extracted body moves both captured values
+directly into the operation that writes the result. No integer
+temporary is live on these two unwind paths. Dynamic indices remain
+u32 on both paths. The native replay includes negative zero, infinities,
+NaNs and the signed limits. A getter that changes a validated element
+to null is rejected more strictly than by the original emitter.
+
+The polymorphic pair model preserves both failure prefixes and the
+order of operands. Its signed theorem places the range check after
+the reads. Its floating operation is a parameter over bit patterns and
+does not establish IEEE arithmetic in the JavaScript engine.
+
+[Argument-indexed reads](paired_arguments.mjs) cover a literal on either
+side of a dynamic index, the same argument twice and two arguments in
+reverse order. Every dynamic use copies a declared u32 argument and
+widens it to usize. The checked layout requires every argument to be
+used. The second argument value, when needed, crosses the first bounds
+check. The body then reads the first element before checking the second
+length. Both paths share the same unwind obligations for the arithmetic
+temporary and incoming arguments.
+
+The tests compare getter order, exact exception identity, underflow and
+overflow, changed lengths and the maximum dynamic index. A proxy exposing
+a length of 2^32 after validation fits the host profile. The wasm32
+profile refuses that out-of-range length even when the reference accepts
+it. The Lean model checks argument lookup and composition after both reads.
+It assumes correct source recognition and width conversion.
+
+### Conditional text results
+
+[The text Result comparison](string_results.mjs) checks the exact shared
+borrow, Boolean copy and branch, standard conversion, unsigned error
+literal, transfer into the success variant and both unwind tails.
+The private Result feeds the checked two-slot packer. Only the ordinary
+one-key object crosses the public boundary. This producer requires the
+opt-in extended collection policy. It accepts one `&str`, one `bool` and
+an optional `u32` in source order. The error arm must use the supplied
+`u32` when present, or an unsigned literal otherwise. Either branch may
+succeed. Both arms, the copy witnesses and the cleanup order are checked
+before lowering. Other payloads, conversions and drop patterns need
+separate validation.
+
+[Parameter and branch checks](text_result_flow.mjs) exercise all six
+three-argument orders and both two-argument orders. All arguments are
+guarded in declaration order, even on the error path. The tests compare
+the first failure for simultaneous invalid inputs and observe a supplied
+`-0` with `Object.is`. The Lean model checks the first failing guard,
+selection after branch inversion and retention of the error code. Its
+negative control changes the code in the inverted case.
+
+Fresh host and wasm32 extractions cover both error endpoints, mixed
+scalar exports, ordered selections, repeated bytes, native Unicode and
+NUL values, throwing input guards, malformed LLBC and strict TypeScript.
+The scoped Lean model checks guard failure, selected conversion and
+error packing. Its mutation charges an extra copy to the error path.
+It assumes the input and conversion steps and does not certify the
+JavaScript printer or the translation from LLBC.
+
+### Text constructors and ownership
+
+[The cross-product fixture](text_packing.rs) adds the owned String
+success of a Result with literal u32 error, and conversion of a borrowed
+str into the present arm of an Option. These share the exact moves and
+conditional cleanup of the owned Option path, or the Copy witness and
+conversion of the borrowed Result path. Each nominal has its own tags.
+Only the selected conversion runs, even when the text is empty.
+The public Result still requires a checked packer.
+
+[The checks](text_packing.mjs) cover both branch and parameter orders,
+both widths, mixed exports, native Rust, fresh object identity, Unicode,
+guard exceptions and malformed transfers. The Lean model checks the
+branch-specific copy and release counts and rejects a copy in the absent
+arm. It assumes the semantics of move, conversion and cleanup.
+
+### Fresh returned string vectors
+
+[The fixture](fresh_vector.rs) accepts a borrowed string, constructs an empty
+vector, reserves a two-phase mutable loan, converts the string, pushes once
+and moves the receiver to its caller. The LLBC matcher checks the standard
+declarations, allocator, types, Copy witness, loans, moves and nested
+cleanup. [Two more producers](owned_text_vector.rs) return a fresh empty
+vector or move an owned string into a single push. The first requires
+a direct Vec::new into the return place. The second checks conditional
+releases of the argument, temporary and receiver on their distinct
+success and unwind paths. For [borrowed string sequences](text_sequence.rs) the matcher also accepts
+straight-line repetitions of the same conversion and push. Each copy must
+come directly from a checked shared str formal. Reuse and reordering follow
+the original LLBC places. Statement and local counts alone never authorize
+a call. The same receiver must reach the result and its cleanup must match
+on every failure path. Branches, intermediate vector reads and internal
+callers remain outside this fast path.
+
+[A direct tail return](text_forward.rs) can substitute one private producer
+after checking its nominal identity and entire body, the exact shared
+reborrow (data and length), argument transfer and cleanup. The wrapper can
+only return that value or resume the same error. Substitution leaves a
+single public input guard and no internal Core call. Recursion, opaque
+targets, public targets and further forwarding are refused. The Lean
+identity assumes a checked, effect-free reborrow and immediate return.
+
+Core uses its ordinary value operations for an empty vector, owned text
+and append. The Oxc lowering recognizes just that straight-line data flow
+on an unhosted checked text export with no internal caller. It guards the
+argument before looking up the receiver's ordinary push method and returns
+that same array. A second output conversion would lose observable identity.
+[Sequence checks](text_sequence.mjs) replace the method after the first
+push and inject a throw at each lookup and call. The backend re-reads the
+method each time, preserving writes and exception identity. The Lean
+model checks ordinary append order and failure after any prefix.
+An empty result allocates a distinct array on every call and never reads
+the push property.
+[The comparison](fresh_vector.mjs) covers native values, mixed selections,
+two target widths, strict types, invalid inputs, fresh returns, replaced
+methods, reentry and writes before exceptions. [The step model](../../proof/FreshTextVector.lean)
+covers distinct allocations, a direct move, the checked guard, lookup,
+ignored method result and retained state. The negative checks discard a
+receiver mutation or reuse a modeled allocation identity.
+It assumes the host steps and does not prove the LLBC matcher or printer.
+
+### Moved text vector results
+
+[This separate producer](text_vector_move.rs) moves the only owned
+Vec<String> formal directly into its return slot. The LLBC admission
+checks both slots, the exact move and the conditional drop and unwind of
+the moved-out argument. At a checked text export with no internal caller
+the backend and declarations accept only the corresponding one-block
+identity. The public function validates the original array in order and
+returns that same array, including when a getter changes its length.
+
+[The comparison](text_vector_move.mjs) checks live length and item reads,
+aliases, frozen arrays, getter throws, malformed exports and repeated
+declarations. The candidate rejects negative, fractional and out-of-width
+proxy lengths at the read. The reference may accept these, including a
+2^32 length reported on wasm32. These cases are recorded as differences.
+The [Lean model](../../proof/TextVectorTransfer.lean) checks erasure of
+validation history, preservation of receiver identity and a failure
+prefix. It assumes the reader and does not certify the JS array guard.

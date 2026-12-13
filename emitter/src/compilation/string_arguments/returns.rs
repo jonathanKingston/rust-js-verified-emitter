@@ -26,10 +26,14 @@ fn literal(
 }
 
 fn function(operations: Vec<Operation>) -> Function {
+    unary(operations, Type::String)
+}
+
+fn unary(operations: Vec<Operation>, result: Type) -> Function {
     let exit = ValueId(operations.len());
     Function {
         parameters: vec![Type::Str],
-        result: Type::String,
+        result,
         blocks: vec![Block {
             parameters: vec![(ValueId(0), Type::Str)],
             instructions: operations
@@ -76,8 +80,10 @@ pub(super) fn lower(
     };
     let mut binders = nominals::binders(true);
     // A shared input tied to the output has an invariant late binder in
-    // this extraction. replace returns an owned value independent of it.
-    if slots.len() != 6 {
+    // this extraction. An owned or bool consumer has a covariant input.
+    let empty = slots.len() == 5;
+    let own = slots.len() == 4 && s[6].get("Call").is_some();
+    if !empty && !own && slots.len() != 6 {
         binders["regions"][0]["variance"] = json!("Invariant");
     }
     let mut seen = BTreeSet::new();
@@ -106,6 +112,98 @@ pub(super) fn lower(
     // StringFromStr projects immutable content. No reference or lifetime
     // escapes as an unvalidated public Core result.
     let input = ValueId(0);
+    if own || empty {
+        let output = &slots[0]["ty"];
+        let (at, region, target, consume, after) = if empty {
+            if *output != json!({"Untagged":{"Scalar":"Bool"}})
+                || !shape(
+                    13,
+                    &[output.clone(), body(1), body(2), body(3), body(4)],
+                    &[true, false, true, false, true],
+                    output,
+                )
+            {
+                return Err(RESULT.into());
+            }
+            (5, 8, 3, 8, 12)
+        } else {
+            checked_string(source, text, output)?;
+            if !shape(
+                14,
+                &[output.clone(), body(4), body(5), body(6)],
+                &[true, false, true, true],
+                output,
+            ) {
+                return Err(RESULT.into());
+            }
+            (4, 10, 2, 6, 1)
+        };
+        // The two calls have independent cleanup paths. Only the input
+        // argument is retired on either unwind, and neither path returns.
+        let mut blocks = BTreeSet::from([b["body"]["id"].as_u64().ok_or(RESULT)?]);
+        let mut check = |step: &Value,
+                         region: u32,
+                         from: usize,
+                         to: usize|
+         -> Result<l::CallStatement> {
+            let invoke = &step["Call"];
+            let call: l::CallStatement =
+                serde_json::from_value(invoke.clone()).map_err(|_| RESULT)?;
+            let l::Function::Regular(ptr) = &call.call.func;
+            let l::FunctionKind::Fun(id) = ptr.kind;
+            nominals::function(source, id)?;
+            let cleanup = &invoke["on_unwind"];
+            let unwind = cleanup["statements"].as_array().ok_or(RESULT)?;
+            let expected = json!({"Call":{"call":{
+                "func":{"Regular":{"kind":{"Fun":id},"generics":args(json!([{"Body":region}]))}},
+                "args":[{"Move":local(from)}],"safety":"Inherit"},"dest":local(to),"on_unwind":cleanup}});
+            if *step != expected
+                || !blocks.insert(cleanup["id"].as_u64().ok_or(RESULT)?)
+                || !unwind
+                    .iter()
+                    .all(|v| v["id"].as_u64().is_some_and(|n| seen.insert(n)))
+                || unwind
+                    .iter()
+                    .map(|v| &v["kind"])
+                    .ne([&dead(1), &json!("UnwindResume")])
+            {
+                return Err(RESULT.into());
+            }
+            Ok(call)
+        };
+        let trim = check(s[at], region, target + 1, target)?;
+        let consumer = check(s[consume], after, 2, 0)?;
+        let mut expected = vec![live(0), live(2), live(3)];
+        if empty {
+            expected.push(live(4));
+        }
+        expected.extend([reborrow(target + 1, 1), s[at].clone()]);
+        if empty {
+            expected.push(reborrow(2, 3));
+        }
+        expected.extend([dead(target + 1), s[consume].clone()]);
+        if empty {
+            expected.push(dead(3));
+        }
+        expected.extend([dead(2), dead(1), json!("Return")]);
+        if s.iter().copied().ne(expected.iter())
+            || text.validate_str_method(&trim, true)? != Some(Method::Trim)
+        {
+            return Err(RESULT.into());
+        }
+        let (result, op) = if empty {
+            if text.validate_str_method(&consumer, true)? != Some(Method::IsEmpty) {
+                return Err(RESULT.into());
+            }
+            (Type::Bool, Operation::StrIsEmpty(ValueId(1)))
+        } else {
+            if !text.validate_from_str_call(&consumer, true)? {
+                return Err(RESULT.into());
+            }
+            (Type::String, Operation::StringFromStr(ValueId(1)))
+        };
+        return Ok(unary(vec![Operation::StrTrim(input), op], result));
+    }
     if slots.len() == 2 {
         let copy = &s[1]["Assign"][1]["Use"][0]["Copy"][1];
         let assign = json!({"Assign":[local(0),{"Use":[{"Copy":[local(1),copy]},"Yes"]}]});

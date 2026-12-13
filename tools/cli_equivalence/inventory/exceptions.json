@@ -123,5 +123,11 @@
   "modules/bad_shl/all": ["unknown: unsupported integer method \"checked_shl\"", "scalar Core requires local normal callees"],
   "modules/bad_shl/selected": ["unknown: unsupported integer method \"checked_shl\"", null],
   "modules/bad_unknown/all": ["unknown: unsupported rvalue: UnaryOp", "expected an exact returned text view"],
-  "modules/bad_unknown/selected": ["unknown: unsupported rvalue: UnaryOp", null]
+  "modules/bad_unknown/selected": ["unknown: unsupported rvalue: UnaryOp", null],
+  "features/option_in/owned": ["to_option: copies of non-scalar places are outside the subset", "UnsupportedSignature"],
+  "features/concat_text/owned": ["put: only local structs are supported", "expected a closed unary text argument"],
+  "features/text_field/owned": ["read: foreign Rust call \"is_empty\"", "payload requires transparent local nominal identity"],
+  "features/widthbyte/owned": ["byte: unsupported rvalue: UnaryOp", null],
+  "features/boolword/owned": ["check: unsupported rvalue: UnaryOp", "unsigned cast requires an unsigned source"],
+  "features/wordguard/owned": ["incr: only exhaustive Option matches are supported", "optional record switch requires two explicit tags"]
 }

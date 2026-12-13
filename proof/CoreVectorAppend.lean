@@ -104,6 +104,28 @@ theorem fresh_observations (limit : Nat) (items : List α) (step : β → α →
   rw [fresh_return limit items fits]
   exact walk_suffix items items 0 step acc (by simp)
 
+-- For an already checked parameter map, capture by slot commutes with
+-- the ordered push sequence. Repeated occurrences use the same snapshot.
+theorem fresh_parameters (limit : Nat) (arg : Fin n → α) (slots : List (Fin n))
+    (fits : slots.length ≤ limit) (i : Nat) :
+    ((sequence limit [] (slots.map arg)).bind fun rows => rows[i]?) =
+      slots[i]?.map arg := by
+  rw [fresh_return limit _ (by simpa using fits)]
+  simp
+
+-- Core represents an f64 payload by its bits. Checking the projection
+-- after append does not require an equality law for floating point.
+theorem fresh_encode (limit : Nat) (encode : α → β) (arg : Fin n → α)
+    (slots : List (Fin n)) (fits : slots.length ≤ limit) :
+    (sequence limit [] (slots.map arg)).map (List.map encode) =
+      sequence limit [] (slots.map (encode ∘ arg)) := by
+  rw [fresh_return limit _ (by simpa using fits), fresh_return limit _ (by simpa using fits)]
+  simp
+
+theorem copied_zero_sign :
+    sequence 3 [] ([0x8000000000000000, 0, 0x8000000000000000] : List (BitVec 64)) =
+      some [0x8000000000000000, 0, 0x8000000000000000] := by rfl
+
 end CoreVectorAppend
 
 #print axioms CoreVectorAppend.success_keeps_prefix_and_appends
@@ -114,5 +136,8 @@ end CoreVectorAppend
 #print axioms CoreVectorAppend.capacity_mode_keeps_distinct_failure
 #print axioms CoreVectorAppend.sequence_in_order
 #print axioms CoreVectorAppend.fresh_return
+#print axioms CoreVectorAppend.fresh_parameters
+#print axioms CoreVectorAppend.fresh_encode
+#print axioms CoreVectorAppend.copied_zero_sign
 #print axioms CoreVectorAppend.walk_suffix
 #print axioms CoreVectorAppend.fresh_observations

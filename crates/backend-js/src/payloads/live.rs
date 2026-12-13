@@ -62,7 +62,7 @@ impl Observation {
         sums: &BTreeMap<RecordId, Sum>,
     ) -> Result<HostCapability> {
         let view = |ty| match ty {
-            Type::Bool | Type::UInt(UInt::U32) => Ok(ty),
+            Type::Bool | Type::UInt(UInt::U32) | Type::I32 | Type::F64 => Ok(ty),
             Type::Record(id) if id.0 < records.len() && sums.get(&id) != Some(&Sum::Result) => {
                 Ok(borrowed(ty))
             }
@@ -226,6 +226,8 @@ impl Codecs<'_> {
             for f in fields {
                 let ty = match f.ty {
                     Type::Bool => SchemaType::Bool,
+                    Type::I32 => SchemaType::I32,
+                    Type::F64 => SchemaType::F64,
                     Type::UInt(UInt::U32) => word.clone(),
                     Type::Record(child) => {
                         SchemaType::Record(schema(m, layouts, child, word, remaining)?)

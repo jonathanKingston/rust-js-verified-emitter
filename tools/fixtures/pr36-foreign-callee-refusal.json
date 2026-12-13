@@ -21,7 +21,7 @@
     "/private/tmp/rust-js-verified-test/elan/bin/lean",
     "-DwarningAsError=true",
     "--run",
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-34-35-36/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+    "$REPO/proof/ExportAeneasScalar.lean",
     "Foreign",
     "externalCaller",
     "/private/tmp/batch34-35-36-foreign-01/refused.json",

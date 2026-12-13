@@ -1,0 +1,46 @@
+{"name":"signedread","rust":"pub struct Pixel{pub x:i32,pub y:bool} pub fn read(v:&Pixel)->i32{v.x}\n","cases":[["owned"]]}
+{"name":"signchange","rust":"pub struct Pixel{pub x:i32} pub fn set(v:&mut Pixel,k:i32){v.x=k;}\n","cases":[["owned"]]}
+{"name":"f64write","rust":"pub struct Point{pub x:f64} pub fn move_x(v:&mut Point,d:f64)->f64{v.x+=d;v.x}\n","cases":[["owned"]]}
+{"name":"mixedrecord","rust":"pub struct Point{pub x:f64,pub y:i32} pub fn point(v:Point)->f64{v.x+v.y as f64}\n","cases":[["owned"]]}
+{"name":"nestedwrite","rust":"pub struct Point{pub x:u32} pub struct View{pub at:Point} pub fn write(v:&mut View,x:u32){v.at.x=x;}\n","cases":[["owned"]]}
+{"name":"pair_mut","rust":"pub struct Cell{pub n:u32} pub fn copy(a:&mut Cell,b:&mut Cell){a.n=b.n;b.n=0;}\n","cases":[["owned"]]}
+{"name":"swap_args","rust":"pub struct Point{pub x:u32,pub y:u32} pub fn update(v:&mut Point,k:u32){v.x=v.y;v.y=k;}\n","cases":[["owned"]]}
+{"name":"double_return","rust":"pub struct C{pub x:u32} pub fn mark(v:&mut C)->u32{v.x+=1;v.x+=2;v.x}\n","cases":[["owned"]]}
+{"name":"bool_and","rust":"pub struct Flags{pub a:bool,pub b:bool} pub fn both(v:&Flags)->bool {v.a&&v.b}\n","cases":[["owned"]]}
+{"name":"nested_is","rust":"pub struct Row{pub n:Option<u32>} pub fn maybe(n:u32,b:bool)->Row{Row{n:if b{Some(n)}else{None}}}\n","cases":[["owned"]]}
+{"name":"option_in","rust":"pub fn to_option(n:Option<u32>)->Option<u32>{n}\n","cases":[["owned"]]}
+{"name":"option_err","rust":"pub fn to_result(n:Option<u32>)->Result<u32,bool>{match n {Some(x)=>Ok(x),None=>Err(false)}}\n","cases":[["owned"]]}
+{"name":"opt_signed","rust":"pub fn to_i(n:i32,b:bool)->Option<i32>{if b {Some(n)}else{None}}\n","cases":[["owned"]]}
+{"name":"option_text","rust":"pub fn to_text(n:String,b:bool)->Option<String>{if b {Some(n)}else{None}}\n","cases":[["owned"]]}
+{"name":"option_word","rust":"pub fn first(n:Option<Vec<u32>>)->u32{match n {Some(x)=>x[0],None=>0}}\n","cases":[["owned"]]}
+{"name":"result_text","rust":"pub fn to_text(n:&str,b:bool)->Result<String,u32>{if b {Ok(String::from(n))}else{Err(0)}}\n","cases":[["owned"]]}
+{"name":"result_signed","rust":"pub fn signed(n:Result<i32,u32>)->i32{match n {Ok(x)=>x,Err(_)=>-1}}\n","cases":[["owned"]]}
+{"name":"result_flip","rust":"pub fn flip(n:Result<u32,bool>)->Result<bool,u32>{match n {Ok(x)=>Err(x),Err(b)=>Ok(b)}}\n","cases":[["owned"]]}
+{"name":"result_record","rust":"pub struct P{pub x:u32} pub fn point(n:Result<P,bool>)->u32{match n {Ok(p)=>p.x,Err(_)=>0}}\n","cases":[["owned"]]}
+{"name":"vecsigned","rust":"pub fn get(v:&Vec<i32>,i:u32)->i32{v[i as usize]}\n","cases":[["owned"]]}
+{"name":"vecsignedpush","rust":"pub fn put(v:&mut Vec<i32>,x:i32){v.push(x)}\n","cases":[["owned"]]}
+{"name":"vecfloat","rust":"pub fn get(v:&Vec<f64>,i:u32)->f64{v[i as usize]}\n","cases":[["owned"]]}
+{"name":"vecwordadd","rust":"pub fn sum(v:&Vec<u32>)->u32{v[0]+v[1]}\n","cases":[["owned"]]}
+{"name":"vecwordall","rust":"pub fn update(v:&mut Vec<u32>,x:u32)->u32{v.push(x);v.remove(0)}\n","cases":[["owned"]]}
+{"name":"vecappend","rust":"pub fn append(v:&mut Vec<u32>,x:u32,y:u32){v.push(x);v.push(y)}\n","cases":[["owned"]]}
+{"name":"vecwordindex","rust":"pub fn get(v:&Vec<u32>,i:u32)->u32{v[(i+1) as usize]}\n","cases":[["owned"]]}
+{"name":"vecnewbool","rust":"pub fn make(n:bool)->Vec<bool>{let mut v=Vec::new();v.push(n);v}\n","cases":[["owned"]]}
+{"name":"vecnewtext","rust":"pub fn make(n:&str)->Vec<String>{let mut v=Vec::new();v.push(String::from(n));v}\n","cases":[["owned"]]}
+{"name":"vecgroup","rust":"pub struct Rows{pub rows:Vec<u32>} pub fn read(st:&Rows)->u32{st.rows[0]}\n","cases":[["owned"]]}
+{"name":"vecpoprow","rust":"pub struct R{pub n:u32} pub fn take(rows:&mut Vec<R>)->R{rows.remove(0)}\n","cases":[["owned"]]}
+{"name":"vecid","rust":"pub fn change(v:Vec<bool>)->Vec<bool>{v}\n","cases":[["owned"]]}
+{"name":"func_text","rust":"pub fn trimmed(s:&str)->String{String::from(s.trim())}\n","cases":[["owned"]]}
+{"name":"func_empty","rust":"pub fn trimmed_empty(s:&str)->bool{s.trim().is_empty()}\n","cases":[["owned"]]}
+{"name":"multi_text","rust":"pub fn choose<'a>(a:&'a str,b:&'a str,s:bool)->&'a str{if s{a}else{b}}\n","cases":[["owned"]]}
+{"name":"concat_text","rust":"pub fn put(a:&str,b:&str)->String{let mut v=String::from(a);v.push_str(b);v}\n","cases":[["owned"]]}
+{"name":"text_field","rust":"pub struct Msg{pub name:String} pub fn read(st:&Msg)->bool{st.name.is_empty()}\n","cases":[["owned"]]}
+{"name":"text_mut","rust":"pub struct Msg{pub name:String} pub fn set(st:&mut Msg,n:&str){st.name=String::from(n)}\n","cases":[["owned"]]}
+{"name":"scalarcast","rust":"pub fn cast(n:i32)->u32{n as u32}\n","cases":[["owned"]]}
+{"name":"widthbyte","rust":"pub fn byte(n:u32)->u32{(n as u8) as u32}\n","cases":[["owned"]]}
+{"name":"fptrunc","rust":"pub fn check(x:f64)->u32{x as u32}\n","cases":[["owned"]]}
+{"name":"fptoint","rust":"pub fn check(x:f64)->i32{(x+1.5) as i32}\n","cases":[["owned"]]}
+{"name":"boolword","rust":"pub fn check(x:bool)->u32{x as u32}\n","cases":[["owned"]]}
+{"name":"arraylit","rust":"pub fn at(x:u32,y:u32,index:u32)->u32{[x,y][index as usize]}\n","cases":[["owned"]]}
+{"name":"arrayconst","rust":"pub fn table(i:u32)->u32 {[8,4,3,6,3,1][i as usize]}\n","cases":[["owned"]]}
+{"name":"wordguard","rust":"pub fn incr(n:Option<u32>)->u32{match n{Some(x) if x>5=>x+1,_=>0}}\n","cases":[["owned"]]}
+{"name":"singleimport","rust":"fn helper(v:&str)->bool{v.is_empty()} pub fn see(v:&str)->bool{helper(v)}\n","cases":[["owned"]]}

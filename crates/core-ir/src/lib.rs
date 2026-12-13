@@ -7,6 +7,7 @@ pub mod record_options;
 pub mod word_vectors;
 pub use numeric::Numeric;
 pub mod result_inputs;
+pub mod result_packing;
 mod result_value;
 pub use result_value::{ResultArm, ResultPayload, ResultType};
 
@@ -44,6 +45,8 @@ impl UInt {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorElement {
+    I32,
+    F64,
     Bool,
     UInt(UInt),
     String,
@@ -52,6 +55,8 @@ pub enum VectorElement {
 impl VectorElement {
     pub fn ty(self) -> Type {
         match self {
+            Self::I32 => Type::I32,
+            Self::F64 => Type::F64,
             Self::Bool => Type::Bool,
             Self::UInt(width) => Type::UInt(width),
             Self::String => Type::String,

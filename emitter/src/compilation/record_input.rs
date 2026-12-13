@@ -39,6 +39,14 @@ pub fn record_root(source: &llbc::Source, d: &llbc::Declaration) -> Option<Recor
             })
             && matches!(sig.output.get(), llbc::Type::Scalar(_))
         {
+            // A borrowed vector field has its own checked Index witness.
+            if crate::scalar_core::vectors::Intrinsics::type_metadata(source)
+                .ok()
+                .and_then(|v| v.vector_field(source, d))
+                .is_some()
+            {
+                return None;
+            }
             return Some(RecordInput::Product);
         }
         return Some(RecordInput::External);

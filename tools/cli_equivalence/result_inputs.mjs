@@ -150,11 +150,20 @@ const log=requireLeanRejection(run('lean',['-j1','-M2048','-DElab.async=false',
   '-DwarningAsError=true','--root='+out,changed]),'lost tag effects in wildcard');
 save(file('Stale.log'),log);
 const failures=[...log.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
+// The stale false edge also loses the post-tag state of a signed record
+// capture and invalidates text error packing and its no-copy trace.
 assert.deepEqual(failures.map(e=>{
-  assert.equal(e[2],'unsolved goals');
   const prefix=model.split('\n').slice(0,Number(e[1])).join('\n');
-  return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
-}),['ignored_error']);
+  return [[...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1],e[2]];
+}),[
+  ['ignored_error','unsolved goals'],
+  ['signed_field_fault','unsolved goals'],
+  ['text_result_error','unsolved goals'],
+  ['text_result_not_copied','Tactic `rfl` failed: The left-hand side'],
+]);
+assert(log.includes('failed : capture u = (Except.error e, w)'));
+assert(log.includes('⊢ (match capture t with'));
+assert(log.includes('⊢ t = u'));
 assert(log.includes('⊢ s = t'));
 assert.equal(Object.keys(report.pairs).length,10);
 assert.equal(report.refused.length,48);

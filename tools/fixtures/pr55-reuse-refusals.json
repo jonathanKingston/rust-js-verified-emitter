@@ -521,24 +521,24 @@
       [
         "LoopProofSource",
         "LoopProof.record",
-        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/0.json",
-        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/0.lean",
+        "$REPO/target/aeneas-loop-export/exporter-reuse/0.json",
+        "$REPO/target/aeneas-loop-export/exporter-reuse/0.lean",
         "0.json",
         "--closed-calls"
       ],
       [
         "LoopProofSource",
         "LoopProof.record_loop",
-        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/1.json",
-        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/1.lean",
+        "$REPO/target/aeneas-loop-export/exporter-reuse/1.json",
+        "$REPO/target/aeneas-loop-export/exporter-reuse/1.lean",
         "1.json",
         "--closed-calls"
       ],
       [
         "LoopProofSource",
         "LoopProof.complex",
-        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/2.json",
-        "/Users/jonathankingston/.codex/worktrees/shared-backend-exporter-reuse/rust-js-verified-emitter/target/aeneas-loop-export/exporter-reuse/2.lean",
+        "$REPO/target/aeneas-loop-export/exporter-reuse/2.json",
+        "$REPO/target/aeneas-loop-export/exporter-reuse/2.lean",
         "2.json",
         "--closed-calls"
       ]
@@ -598,10 +598,10 @@
           "-M8192",
           "-DElab.async=false",
           "-DwarningAsError=true",
-          "--root=/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/proof",
+          "--root=$REPO/proof",
           "-o",
           "/private/tmp/pr55-reuse-fresh-01/ExportAeneasScalar.olean",
-          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/proof/ExportAeneasScalar.lean"
+          "$REPO/proof/ExportAeneasScalar.lean"
         ],
         "cwd": "/private/tmp/pr55-reuse-fresh-01",
         "status": 0,
@@ -614,7 +614,7 @@
           "lean",
           "-DwarningAsError=true",
           "--run",
-          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/proof/RunAeneasScalar.lean",
+          "$REPO/proof/RunAeneasScalar.lean",
           "--batch",
           "LoopProofSource",
           "/private/tmp/pr55-reuse-fresh-01/requests.json",
@@ -668,8 +668,8 @@
         "label": "missing",
         "argv": [
           "node",
-          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/tools/exporter_reuse.mjs",
-          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter",
+          "$REPO/tools/exporter_reuse.mjs",
+          "$REPO",
           "/private/tmp/pr55-reuse-fresh-01/missing",
           "LoopProofSource",
           "LoopProof",
@@ -685,8 +685,8 @@
         "label": "product",
         "argv": [
           "node",
-          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter/tools/exporter_reuse.mjs",
-          "/Users/jonathankingston/.codex/worktrees/exporter-reuse-refusals/rust-js-verified-emitter",
+          "$REPO/tools/exporter_reuse.mjs",
+          "$REPO",
           "/private/tmp/pr55-reuse-fresh-01/product",
           "LoopProofSource",
           "LoopProof",

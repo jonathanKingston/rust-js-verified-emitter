@@ -7,7 +7,7 @@ pub(crate) mod fresh_host_records;
 pub(crate) mod host_calls;
 pub(crate) mod literal_panic;
 mod moved_vectors;
-mod numeric;
+pub(crate) mod numeric;
 pub(crate) mod optional_drops;
 pub(crate) mod optional_records;
 pub(crate) mod owned_text;
@@ -581,7 +581,7 @@ pub(crate) fn lower_with_arrays(
                         c::Type::WireRecord(record)
                     }
                 } else {
-                    records.ty(local.ty.get())?
+                    vector_appends.local_ty(records, local.index, local.ty.get())?
                 },
             )
             .is_some()
@@ -598,7 +598,7 @@ pub(crate) fn lower_with_arrays(
         }
     }
     let inputs = parameter_types(&signature, storage_plan, records)?;
-    let output = records.ty(signature.output.get())?;
+    let output = vector_appends.local_ty(records, 0, signature.output.get())?;
     if body.locals.arg_count != inputs.len() || locals.get(&0) != Some(&output) {
         return Err("LLBC scalar signature/locals mismatch".into());
     }
@@ -1282,7 +1282,11 @@ impl Lower<'_> {
             }
             return self.locate(reference);
         }
-        let expected = self.records.ty(p.ty.get())?;
+        let expected = if let l::PlaceKind::Local(id) = p.kind {
+            self.vector_appends.local_ty(self.records, id, p.ty.get())?
+        } else {
+            self.records.ty(p.ty.get())?
+        };
         match &p.kind {
             l::PlaceKind::Local(id) => {
                 if matches!(expected, c::Type::WireRecord(_))

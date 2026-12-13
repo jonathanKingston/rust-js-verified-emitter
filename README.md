@@ -90,3 +90,7 @@ After running the pinned build, serve the repository with
 [the local TodoMVC app](http://127.0.0.1:8000/browser/todo/).
 The Rust model, controller, view, and DOM crate compile from Charon LLBC to
 JavaScript. See [TODO-DEMO.md](TODO-DEMO.md) for the feature set and proof scope.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE).

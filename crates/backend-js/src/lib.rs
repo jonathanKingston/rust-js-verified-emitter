@@ -25,6 +25,7 @@ pub mod record_options;
 mod record_storage;
 mod structured;
 mod text;
+pub use text::text_vector_transfers;
 mod unsigned;
 pub mod word_vectors;
 mod words;
@@ -335,7 +336,11 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || (complete_unit && matches!(t, Type::I32 | Type::F64))
+        ) || (complete_unit
+            && matches!(
+                t,
+                Type::I32 | Type::F64 | Type::Vector(VectorElement::I32 | VectorElement::F64)
+            ))
             || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
@@ -509,6 +514,7 @@ fn scalar_into(
                             _,
                             core_ir::word_vectors::Effect::Read
                                 | core_ir::word_vectors::Effect::Remove
+                                | core_ir::word_vectors::Effect::RemoveRow
                         )
                     )
                 }))
@@ -882,6 +888,14 @@ fn scalar_into(
                             Type::WireVector(_) | Type::External(ExternalType::Vector { .. })
                         ) {
                             body.push(Stmt::check_rust_value(Expr::is_array(Expr::local(&input))));
+                            Expr::local(&input)
+                        } else if matches!(ty, Type::I32 | Type::F64) {
+                            let guard = if *ty == Type::I32 {
+                                js_tooling::SchemaType::I32
+                            } else {
+                                js_tooling::SchemaType::F64
+                            };
+                            body.push(Stmt::check_rust_value(guard.predicate(&input)));
                             Expr::local(&input)
                         } else {
                             detached::scalar(&mut body, &input, *ty)?
@@ -1702,6 +1716,8 @@ fn unit_section(
         .iter()
         .map(|_| m.symbol("recordObject"))
         .collect::<Result<Vec<_>, _>>()?;
+    let vectors = text::vector_exports(unit);
+    let mut transfer_guard: Option<js_tooling::SchemaType> = None;
     let mut vector_types = vec![];
     for ty in unit
         .records()
@@ -1710,6 +1726,7 @@ fn unit_section(
         .chain(
             unit.exports()
                 .iter()
+                .filter(|e| !vectors.contains_key(&e.function.0))
                 .map(|export| unit.functions()[export.function.0].ir().result),
         )
     {
@@ -1851,6 +1868,10 @@ fn unit_section(
             .map(|_| m.symbol("kernel"))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, function) in unit.functions().iter().enumerate() {
+            if let Some(producer) = vectors.get(&index) {
+                decls.push(text::vector_return(&mut m, &entries[index], producer)?);
+                continue;
+            }
             scalar_into(
                 &mut m,
                 function,
@@ -1865,8 +1886,14 @@ fn unit_section(
         entries
     } else {
         let mut entries = vec![];
-        for function in unit.functions() {
-            entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+        for (index, function) in unit.functions().iter().enumerate() {
+            if let Some(producer) = vectors.get(&index) {
+                let kernel = m.symbol("kernel")?;
+                decls.push(text::vector_return(&mut m, &kernel, producer)?);
+                entries.push(kernel);
+            } else {
+                entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+            }
         }
         entries
     };
@@ -1923,6 +1950,25 @@ fn unit_section(
                     "checkI32",
                     Stmt::check_i32,
                 )?,
+                Type::Vector(VectorElement::String)
+                    if matches!(
+                        vectors.get(&export.function.0),
+                        Some(text::VectorReturn::Transfer)
+                    ) =>
+                {
+                    let schema = match &transfer_guard {
+                        Some(check) => check,
+                        None => transfer_guard.insert(text::vector_guard(
+                            &mut m,
+                            &mut decls,
+                            unit.profile(),
+                        )?),
+                    };
+                    body.push(Stmt::check_rust_value(schema.predicate(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
                 }
@@ -2005,13 +2051,17 @@ fn unit_section(
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = return_expression(
-            ir.result,
-            result,
-            &conversions,
-            &vector_codecs,
-            &option_codecs,
-        );
+        let result = if vectors.contains_key(&export.function.0) {
+            result
+        } else {
+            return_expression(
+                ir.result,
+                result,
+                &conversions,
+                &vector_codecs,
+                &option_codecs,
+            )
+        };
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));

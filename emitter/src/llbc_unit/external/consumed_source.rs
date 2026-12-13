@@ -23,6 +23,16 @@ fn projection(source: &l::Source, argument: &Value, use_value: &Value) -> Result
     if place["ty"] != u32_type || *use_value != json!({"Use":[{"Copy":[place,copy]},"Yes"]}) {
         return Err(BAD.into());
     }
+    field_path(source, argument, place)
+}
+
+/// Authenticate the complete projection up to the given exact base place.
+/// Read and write callers separately establish how they obtained that base.
+pub(super) fn field_path(
+    source: &l::Source,
+    argument: &Value,
+    place: &Value,
+) -> Result<Vec<usize>> {
     let mut current = place;
     let mut path = vec![];
     while current != argument {

@@ -27,6 +27,7 @@ inductive Scalar where
   | optionalRecord (id : Nat)
   | enumResult (id : Nat)
   | option (payload : Scalar)
+  | i32
   deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
@@ -46,6 +47,7 @@ inductive Value where
   | enumResult (id : Nat) (okTag : Option U32)
   | optNone
   | optSome (value : Value)
+  | signed (value : I32)
 
 def encodeOptionalRecord (id : Nat) (encode : α → Value) : Option α → Value
   | none => .optionalRecord id none
@@ -453,6 +455,7 @@ def encodeVectorElement : VectorElement → String
   | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .record id => "{\"record\":" ++ toString id ++ "}"
 def encodeScalar : Scalar → String
+  | .i32 => "\"i32\""
   | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\""
   | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .str => "\"str\""

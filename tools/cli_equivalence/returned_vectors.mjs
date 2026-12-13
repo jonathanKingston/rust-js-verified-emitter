@@ -1,12 +1,13 @@
 // Positive programs outside the historical command inventory. All calls use
 // the real unhosted package with only the ordinary collection setting.
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {absent,artifacts,Contracts,hash,load,matchPair,moduleAt,pair,refusal,run,save,success}
   from '../cli_parity/checks.mjs';
 
-const [bundle,work,build,dir] = process.argv.slice(2).map(p=>resolve(p));
+const [bundle,work,build,dir,checker] = process.argv.slice(2).map(p=>resolve(p));
 const file = name=>join(dir,name);
 const old = join(work,'target-reference/debug/llbc-emit-js');
 const fresh = join(build,'package/llbc-emit-js-shared');
@@ -16,6 +17,8 @@ mkdirSync(dir);
 const options = ['--edition=2024','-C','overflow-checks=on'];
 success(run('rustc',[...options,'--cfg','native_oracle',source,'-o',file('native')]),'native build');
 const oracle = success(run(file('native'),[]),'native').trim().split('\n').map(JSON.parse);
+const flags=oracle.splice(0,4);
+assert.deepEqual(flags.map(([a,b])=>[a,b]),[[false,false],[false,true],[true,false],[true,true]]);
 assert.equal(oracle.length,25);
 function extract(name,...args) {
   const llbc = file(name+'.llbc');
@@ -24,7 +27,7 @@ function extract(name,...args) {
     ...options,...args,source]),name);
   return llbc;
 }
-const names = ['words','rows','ordered','pairs'];
+const names = ['words','rows','ordered','pairs','one_flag','flags'];
 const contracts = new Contracts(dir);
 const report = {oracle:hash(old),candidate:hash(fresh),pairs:{},refused:[]};
 function exercise(api) {
@@ -34,7 +37,24 @@ function exercise(api) {
     if (api.ordered) assert.deepEqual(api.ordered(a,b),ordered);
     if (api.pairs) assert.deepEqual(api.pairs(a,b),pairs.map(([left,right])=>({left,right})));
   }
-  for (const fn of Object.values(api)) {
+  for (const [a,b,one,many] of flags) {
+    for(const [name,expected] of [['one_flag',one],['flags',many]]) {
+      if(!api[name]) continue;
+      const first=api[name](a,b);
+      assert.deepEqual(first,expected);
+      first.push(true);
+      first[0]=!first[0];
+      assert.deepEqual(api[name](a,b),expected);
+    }
+  }
+  for (const [name,fn] of Object.entries(api)) {
+    if (name==='flags'||name==='one_flag') {
+      for(const bad of [null,undefined,0,1,-0,NaN,0n,[],{},'false',new Boolean(false)]) {
+        assert.throws(()=>fn(bad,true),{name:'TypeError',message:'Expected a Rust bool'});
+        if(name==='flags') assert.throws(()=>fn(true,bad),{name:'TypeError',message:'Expected a Rust bool'});
+      }
+      continue;
+    }
     assert.throws(()=>fn(-1,0),RangeError);
     assert.throws(()=>fn(2**32,1),RangeError);
   }
@@ -63,8 +83,8 @@ function reject(label,input,config,error) {
 for (const width of ['host','wasm32']) {
   const input=extract(width,...(width==='host' ? [] : ['--target=wasm32-unknown-unknown']));
   const digest=hash(input);
-  for(const selection of ['all',...names]) {
-    const all=selection==='all', roots=all?names:[selection];
+  for(const selection of ['all','word_roots',...names]) {
+    const all=selection==='all', roots=all?names:selection==='word_roots'?names.slice(0,4):[selection];
     const id=width+'-'+selection, path=side=>file(id+'-'+side+'.mjs');
     const config=save(file(id+'.json'),{owned_collections:true,...(all?{}:{export_only:roots})});
     const spec=save(file(id+'-unit.json'),{roots,exports:roots.map((name,i)=>({name,function:i})),
@@ -78,6 +98,15 @@ for (const width of ['host','wasm32']) {
     contracts.compare(await contracts.surface(path('old'),roots),await contracts.surface(path('shared'),roots),
       Object.fromEntries(roots.map(n=>[n,n])));
     for (const side of ['old','shared']) exercise(await moduleAt(path(side)));
+    if (all) {
+      const lines=flags.flatMap(([a,b])=>[
+        [roots.indexOf('one_flag'),a],[roots.indexOf('flags'),a,b],
+      ]).map(parts=>parts.join(' '));
+      const proc=spawnSync(checker,['llbc',input,spec],{encoding:'utf8',timeout:60000,
+        input:lines.join('\n')+'\n'});
+      assert.deepEqual(success(proc,'Core flags').trim().split('\n').map(JSON.parse),
+        flags.flatMap(([,,one,many])=>[one,many]));
+    }
     report.pairs[id]={digest,legacy,shared};
   }
   const bad='expected a private fresh Vec with ordered scalar appends';
@@ -106,13 +135,37 @@ for (const width of ['host','wasm32']) {
     const id=width+'-'+label;
     reject(id,save(file(id+'.llbc'),doc),file(width+'-pairs.json'),reason);
   }
+  reject(width+'-bare-flags',input,save(file(width+'-bare-flags.json'),{export_only:['flags']}),
+    'unsupported shared public signature');
+  for(const [label,reason,mutate] of [
+    ['wrong-proof',bad,({copy,word})=>{copy[1]=word[1];}],
+    ['wrong-type',bad,({copy,word})=>{copy[0].ty=word[0].ty;}],
+    ['other-owner',bad,({copy})=>{copy[0].kind.Local=3;}],
+    ['missing-argument',bad,({s})=>{s.at(-2).StorageDead=2;}],
+    ['wrong-retire',cleanup,({s})=>{s[9].Call.on_unwind.statements[1].kind.StorageDead=3;}],
+    ['missing-release',cleanup,({s})=>{s[18].Call.on_unwind.statements.shift();}],
+    ['stale-argument',bad,({s})=>{s[27].Call.call.args[1]=s[9].Call.call.args[1];}],
+    ['stale-receiver',bad,({s})=>{s[27].Call.call.args[0]=s[9].Call.call.args[0];}],
+    ['other-move',bad,({s})=>{s[31].Assign[1].Use[0].Move.kind.Local=2;}],
+  ]) {
+    const doc=load(input);
+    const steps=name=>doc.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]===name)
+      .body.Structured.body.statements.map(t=>t.kind);
+    const s=steps('flags');
+    const copy=s[8].Assign[1].Use[0].Copy;
+    const word=steps('words')[8].Assign[1].Use[0].Copy;
+    assert.notDeepEqual(copy[1],word[1]);
+    mutate({s,copy,word});
+    const id=width+'-flag-'+label;
+    reject(id,save(file(id+'.llbc'),doc),file(width+'-flags.json'),reason);
+  }
   assert.equal(hash(input),digest);
 }
 reject('user-drop',extract('drop','--cfg','custom_drop'),file('host-rows.json'),
   'fresh Vec requires a scalar row with no destructor');
-assert.equal(Object.keys(report.pairs).length,10);
-assert.equal(report.refused.length,25);
+assert.equal(Object.keys(report.pairs).length,16);
+assert.equal(report.refused.length,45);
 contracts.check();
 save(file('report.json'),report);
-console.log('Returned vectors',Object.keys(report.pairs).length,'pairs,',oracle.length,'native rows,',
+console.log('Returned vectors',Object.keys(report.pairs).length,'pairs,',oracle.length,'word and',flags.length,'Boolean native rows,',
   report.refused.length,'exact refusals');
