@@ -555,6 +555,23 @@ negation, wrapping at the upper bound and abrupt completion. The replay
 checks that stale reads and incorrect arithmetic fail in the intended
 theorems. Source witness validation and Oxc output are tested separately.
 
+### Copying one field from a shared record
+
+A second record parameter is permitted for a single scalar copy from
+a shared reference into a mutable reference of the same nominal type.
+The source checker requires distinct late-bound regions, exact body
+scopes and a matching Copy witness. The Core validator permits one
+checked load from the second argument, one store of that result to the
+first and a unit return. Both arguments have the same public guard.
+
+The [comparison](scalar_fields.mjs) runs alias cases only at the JavaScript
+boundary. It checks both argument guards even for the same object, a fresh
+source getter and the target setter, including exceptions before and
+after the write. A malformed late getter stops before the write in the
+shared implementation. The original emitter can copy the invalid value.
+The Lean model quantifies over independent identities and includes their
+equal case. It assumes both entry checks have succeeded.
+
 ## Remaining decisions for integration
 
 The production comparison covers 149 invocations including

@@ -49,6 +49,33 @@ theorem failed_setter (write : Bool → S → S × Except E Unit)
     writeRead write read b s = (next, .error e) := by
   simp [writeRead, failed]
 
+-- Both checked argument identities remain live. The source may
+-- denote the destination itself at the JavaScript boundary.
+def copyField (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat) :=
+  modify (read src) id (write dst)
+
+theorem copy_after_get (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat)
+    (s next : S) (v : A) (got : read src s = (next, .ok v)) :
+    copyField read write dst src s = write dst v next := by
+  simp [copyField, modify, *]
+
+theorem alias_copy (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (a : Nat)
+    (s next : S) (v : A) (got : read a s = (next, .ok v)) :
+    copyField read write a a s = write a v next := by
+  exact copy_after_get read write a a s next v got
+
+theorem source_failed (read : Nat → S → S × Except E A)
+    (write : Nat → A → S → S × Except E Unit) (dst src : Nat)
+    (s next : S) (e : E) (failed : read src s = (next, .error e)) :
+    copyField read write dst src s = (next, .error e) := by
+  simp [copyField, modify, *]
+
+#print axioms copy_after_get
+#print axioms alias_copy
+#print axioms source_failed
 #print axioms failed_read
 #print axioms flip_live
 #print axioms wrapping_boundary

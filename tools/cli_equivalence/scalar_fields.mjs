@@ -21,7 +21,8 @@ success(run('rustc',[...options,'--cfg','native_oracle',source,'-o',file('native
 const rows=success(run(file('native'),[]),'native').trim().split('\n').map(JSON.parse);
 assert.equal(rows.length,20);
 const report={source:hash(source),oracle:hash(old),candidate:hash(app),pairs:{},observations:0,stricter:0,refused:[],cuts:0,histories:0};
-const names=['flip','toggle','inc','replace'];
+const copies=['read_tag','read_flag'];
+const names=['flip','toggle','inc','replace',...copies];
 function emit(binary,input,config,output) {
   absent(pair(output));
   const proc=run(binary,[input,output,config],{PATH:''});
@@ -92,7 +93,96 @@ function observe(api,name,mode,cut=0) {
   if(cut) assert(result.interrupted);
   return {trace,result,target};
 }
+// Alias cases are JavaScript controls. Safe Rust supplies separate
+// objects for &mut and & arguments.
+function copyHistory(api,name,mode,cut=0){
+  const trace=[],fault={},alias=mode==='alias';
+  function mark(...args){
+    trace.push(args);
+    if(trace.length===cut) throw fault;
+  }
+  const dst={tag:4,active:false}, src=alias?dst:{tag:8,active:true};
+  function watch(label,x){
+    const reads={tag:0,active:0};
+    return new Proxy(x,{
+      getOwnPropertyDescriptor(o,key){
+        mark(label,'own',key);return Reflect.getOwnPropertyDescriptor(o,key);
+      },
+      get(o,key){
+        mark(label,'get',key);
+        const n=++reads[key],guard=(key==='tag'?3:1)*(alias?2:1);
+        if(n>guard) {
+          if(mode==='invalid') return key==='tag'?-1:42;
+          if(mode==='moving'||alias) return key==='tag'?19:!o.active;
+        }
+        return o[key];
+      },
+      set(o,key,value){
+        mark(label,'set',key,value);
+        o[key]=value;
+        mark(label,'after',key,value);
+        return true;
+      }
+    });
+  }
+  const to=watch('dst',dst),from=alias?to:watch('src',src);
+  let result;
+  try { result={value:api[name](to,from)}; }
+  catch(e) {
+    if(e===fault) result={interrupted:true};
+    else {
+      assert(e instanceof TypeError || e instanceof RangeError);
+      result={name:e.name,message:e.message};
+    }
+  }
+  if(cut) assert(result.interrupted);
+  return {trace,result,dst,src};
+}
+
+function compareCopy(a,b,name){
+  const word=name==='read_tag',key=word?'tag':'active';
+  for(const api of [a,b]) {
+    for(const row of rows){
+      const [tag,active,flag]=row,[tagA,flagA,tagB,flagB]=row.slice(12);
+      const dst={tag,active},src=Object.freeze({tag:(~tag)>>>0,active:flag});
+      assert.equal(api[name](dst,src),undefined);
+      assert.deepEqual(dst,word?{tag:tagA,active:flagA}:{tag:tagB,active:flagB});
+    }
+    const dst={tag:4,active:true};
+    for(const invalid of [null,[],{},Object.create(dst),{tag:-1,active:false},{tag:0,active:0}]) {
+      assert.throws(()=>api[name](dst,invalid),malformed);
+      assert.throws(()=>api[name](invalid,dst),malformed);
+      assert.deepEqual(dst,{tag:4,active:true});
+    }
+  }
+  report.observations+=rows.length;
+  for(const mode of ['stable','moving','alias']){
+    const expected=copyHistory(a,name,mode);
+    assert.deepEqual(copyHistory(b,name,mode),expected);
+    const label=mode==='alias'?'dst':'src';
+    const guard=n=>[['own','tag'],['get','tag'],['get','tag'],['get','tag'],['own','active'],['get','active']]
+      .map(e=>[n,...e]);
+    assert.deepEqual(expected.trace.slice(0,13),[...guard('dst'),...guard(label),[label,'get',key]]);
+    assert.deepEqual(expected.trace.slice(13),[['dst','set',key,expected.dst[key]],['dst','after',key,expected.dst[key]]]);
+    assert.deepEqual(expected.result,{value:undefined});
+    if(mode==='alias') assert.equal(expected.dst[key],word?19:true);
+    report.histories++;
+    for(let cut=1;cut<=expected.trace.length;cut++) {
+      assert.deepEqual(copyHistory(b,name,mode,cut),copyHistory(a,name,mode,cut));
+      report.cuts++;
+    }
+  }
+  const late=copyHistory(b,name,'invalid');
+  assert.deepEqual(late.result,word?{name:'RangeError',message:'Expected a Rust u32'}:badBool);
+  assert.deepEqual(late.dst,{tag:4,active:false});
+  const before=copyHistory(a,name,'invalid');
+  assert.equal(before.dst[key],word?-1:42);
+  assert.deepEqual(late.trace,before.trace.slice(0,13));
+  report.stricter++;
+}
+
 function compare(a,b,name) {
+  if(copies.includes(name)) return compareCopy(a,b,name);
   native(a,name);native(b,name);
   report.observations+=rows.length;
   for(const mode of ['stable','moving','setter',...(withArg(name)?['bad']:[])]) {
@@ -152,6 +242,18 @@ for(const width of ['host','wasm32']) {
   }
   for(const [name,label,reason,change] of [
 
+    ['read_tag','second-binder',bad,d=>{d.generics.regions[1].index=0;}],
+    ['read_tag','second-free',bad,d=>{d.signature.inputs[1].Untagged.Ref[0].Var.Free=0;}],
+    ['read_tag','second-region',bad,d=>{d.body.Structured.locals.locals[2].ty.Untagged.Ref[0].Body=1;}],
+    ['read_tag','second-borrow',bad,d=>{d.body.Structured.locals.locals[2].ty.Untagged.Ref[2]='Mut';}],
+    ['read_tag','second-nominal',bad,d=>{d.body.Structured.locals.locals[2].ty.Untagged.Ref[1].Untagged.Adt.id=88;}],
+    ['read_flag','source-role',slot,(_,s)=>{s[2].Assign[1].Use[0].Copy[0]=s[3].Assign[0];}],
+    ['read_flag','dest-role',slot,(_,s)=>{s[3].Assign[0]=s[2].Assign[1].Use[0].Copy[0];}],
+    ['read_flag','field-identity',slot,(_,s)=>{s[2].Assign[1].Use[0].Copy[0].kind.Projection[1].Field[1]=0;}],
+    ['read_flag','dead-source',slot,d=>{
+      const seq=d.body.Structured.body.statements;
+      seq.splice(2,0,seq.splice(6,1)[0]);
+    }],
     ['flip','operator',operand,(_,s)=>{s[3].Assign[1].UnaryOp[0]='Neg';}],
     ['flip','copy',operand,(_,s)=>{s[2].Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id=99999;}],
     ['flip','type',slot,(_,s)=>{s[3].Assign[0].kind.Projection[1].Field[1]=0;}],
@@ -197,9 +299,22 @@ for(const [id,from,to,theorem] of [
     assert(log.includes('⊢ read s = read next'));
   } else assert(errors[0][2].startsWith('Tactic `rfl` failed'));
 }
-assert.equal(Object.keys(report.pairs).length,10);
-assert.equal(report.refused.length,42);
-assert.equal(report.stricter,4);
+const receiver='modify (read src) id (write dst)';
+assert.equal(model.split(receiver).length,2);
+const wrong=save(file('WrongArgument.lean'),model.replace(receiver,
+  'let _ := src; modify (read dst) id (write dst)'));
+const badRead=requireLeanRejection(run('lean',['-j1','-M2048','-DElab.async=false',
+  '-DwarningAsError=true','--root='+out,wrong]),'read through destination');
+save(file('WrongArgument.log'),badRead);
+const failures=[...badRead.matchAll(/\.lean:(\d+):\d+: error(?:\([^)]*\))?: (.*)/g)];
+assert.deepEqual(failures.map(e=>{
+  assert.equal(e[2],'unsolved goals');
+  const prefix=model.split('\n').slice(0,Number(e[1])).join('\n');
+  return [...prefix.matchAll(/^theorem (\w+)/gm)].at(-1)[1];
+}),['copy_after_get','source_failed']);
+assert.equal(Object.keys(report.pairs).length,14);
+assert.equal(report.refused.length,68);
+assert.equal(report.stricter,12);
 save(file('report.json'),report);
 console.log('Mixed field updates',report.observations,'native comparisons,',report.histories,
   'histories,',report.cuts,'exception prefixes and',report.refused.length,'refusals');
