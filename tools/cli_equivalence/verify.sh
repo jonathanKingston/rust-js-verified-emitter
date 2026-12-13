@@ -167,6 +167,13 @@ for width in host wasm32; do
         | tee "$work/returned-views/$width-core.log"
     grep -Fx "test $text_case ... ok" "$work/returned-views/$width-core.log"
 done
+text_case=compilation::string_arguments::tests::trim_consumers
+for width in host wasm32; do
+    LLBC_TRIM_CONSUMERS="$work/returned-views/$width-trim.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$text_case" -- --exact --ignored \
+        | tee "$work/returned-views/$width-trim-core.log"
+    grep -Fx "test $text_case ... ok" "$work/returned-views/$width-trim-core.log"
+done
 node tools/cli_equivalence/stage.mjs "$work/equivalence" "$work/site"
 for ext in mjs d.mts; do
     cmp "$compact/scanner-llbc.$ext" "$work/site/dist/scanner.$ext"

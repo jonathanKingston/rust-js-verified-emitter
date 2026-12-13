@@ -697,6 +697,15 @@ replacement checks both promoted strings, their UTF-8 byte lengths, the
 Pattern implementation and the instantiated call. It cannot authorize
 a copied loan in the general pattern planner.
 
+Two additional schedules feed the trimmed slice directly into
+`String::from` or reborrow it for `str::is_empty`. The recognizer checks
+each receiver, the reborrow metadata, independent unwind blocks and both
+method identities. The [trim model](../../proof/CoreStrTrim.lean)
+establishes the copy and emptiness observations for a supplied whitespace
+predicate. The replay checks Unicode whitespace, U+FEFF, malformed UTF-16
+and a false claim that tests the untrimmed input. The model assumes the
+predicate and the link from the extracted calls to Core.
+
 The public JavaScript result is immutable string content. No reference,
 raw borrowed return, arbitrary string chain or general lifetime proof is
 exposed. The [Lean model](../../proof/CoreOwnedText.lean) checks the

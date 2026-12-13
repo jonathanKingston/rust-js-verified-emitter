@@ -48,7 +48,17 @@ theorem empty_after_trim (space : α → Bool) (text : List α) :
   rw [loop_trims_edges]
   cases trimEnd space (text.dropWhile space) <;> simp
 
+-- Both consumers take the slice produced by trim. Copy observes the
+-- resulting sequence, and the emptiness test uses that same sequence.
+theorem trim_consumers (space : α → Bool) (text : List α) :
+    let view := loop space [] [] text
+    (view, view.isEmpty) =
+      let expected := trimEnd space (text.dropWhile space)
+      (expected, expected.isEmpty) := by
+  rw [loop_trims_edges]
+
 end CoreStrTrim
 
 #print axioms CoreStrTrim.loop_trims_edges
 #print axioms CoreStrTrim.empty_after_trim
+#print axioms CoreStrTrim.trim_consumers

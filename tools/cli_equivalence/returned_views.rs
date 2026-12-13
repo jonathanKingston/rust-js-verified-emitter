@@ -18,11 +18,24 @@ pub fn dollar(x: &str) -> String {
     x.replace("é", "$&\0")
 }
 
+#[cfg(trim_consumers)]
+pub fn trimmed(x: &str) -> String {
+    String::from(x.trim())
+}
+
+#[cfg(trim_consumers)]
+pub fn trimmed_empty(x: &str) -> bool {
+    x.trim().is_empty()
+}
+
 #[cfg(native_oracle)]
 fn main() {
     for x in [
         "",
         " ",
+        "\u{85}\u{3000}\t\n",
+        "\u{feff}",
+        "\u{a0}a b\u{205f}",
         "\u{85}old\u{85}",
         "\u{feff}old\u{feff}",
         "\0",
@@ -44,6 +57,10 @@ fn main() {
             change(x),
             insert(x),
             dollar(x),
+            #[cfg(trim_consumers)]
+            trimmed(x),
+            #[cfg(trim_consumers)]
+            trimmed_empty(x).to_string(),
         ];
         println!("{:?}", results.map(|s| s.into_bytes()));
     }
