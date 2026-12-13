@@ -245,6 +245,14 @@ for width in host wasm32; do
         | tee "$work/paired-reads/$width-core.log"
     grep -Fx "test $vector_case ... ok" "$work/paired-reads/$width-core.log"
 done
+node tools/cli_equivalence/numeric_pairs.mjs "$bundle" "$work" "$work/build" "$work/numeric-pairs"
+vector_case=compilation::word_vectors::tests::numeric_pairs
+for width in host wasm32; do
+    LLBC_NUMERIC_PAIRS="$work/numeric-pairs/$width.llbc" cargo test --offline --locked \
+        --manifest-path emitter/Cargo.toml --target-dir "$target" --lib "$vector_case" -- --exact --ignored \
+        | tee "$work/numeric-pairs/$width-core.log"
+    grep -Fx "test $vector_case ... ok" "$work/numeric-pairs/$width-core.log"
+done
 node tools/cli_equivalence/paired_arguments.mjs "$bundle" "$work" "$work/build" "$work/paired-arguments"
 vector_case=compilation::word_vectors::tests::paired_arguments
 for width in host wasm32; do

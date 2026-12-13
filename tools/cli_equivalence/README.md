@@ -1229,6 +1229,20 @@ check the state after both reads and the 32-bit limit, including the
 last valid product and the first overflow. They assume source recognition,
 implementation of each operation and printing.
 
+[Signed and floating-point reads](numeric_pairs.mjs) use the same
+live observation order with typed arithmetic. For i32, overflow traps
+after both reads. For f64, the extracted body moves both captured values
+directly into the operation that writes the result. No integer
+temporary is live on these two unwind paths. Dynamic indices remain
+u32 on both paths. The native replay includes negative zero, infinities,
+NaNs and the signed limits. A getter that changes a validated element
+to null is rejected more strictly than by the original emitter.
+
+The polymorphic pair model preserves both failure prefixes and the
+order of operands. Its signed theorem places the range check after
+the reads. Its floating operation is a parameter over bit patterns and
+does not establish IEEE arithmetic in the JavaScript engine.
+
 [Argument-indexed reads](paired_arguments.mjs) cover a literal on either
 side of a dynamic index, the same argument twice and two arguments in
 reverse order. Every dynamic use copies a declared u32 argument and
