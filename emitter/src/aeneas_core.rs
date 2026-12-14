@@ -7,8 +7,10 @@ mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
 pub(crate) mod live_index;
+mod option_values;
 mod signed_casts;
 mod signed_signature;
+pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
 pub(crate) mod live_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
@@ -94,6 +96,10 @@ impl Element {
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum OptionPayload {
+    #[serde(skip)]
+    I32,
+    #[serde(skip)]
+    String,
     U32,
     U8,
     Bool,
@@ -101,6 +107,8 @@ enum OptionPayload {
 impl OptionPayload {
     fn core(self) -> c::OptionPayload {
         match self {
+            Self::I32 => c::OptionPayload::I32,
+            Self::String => c::OptionPayload::String,
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
             Self::Bool => c::OptionPayload::Bool,
@@ -230,6 +238,7 @@ enum Features<'a> {
     FreshVectors,
     LiveReads,
     SignedCasts,
+    OptionValues,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -240,7 +249,10 @@ enum Features<'a> {
 
 impl Features<'_> {
     fn is_scalar(self) -> bool {
-        matches!(self, Self::Scalar | Self::BoundScalar | Self::SignedCasts)
+        matches!(
+            self,
+            Self::Scalar | Self::BoundScalar | Self::SignedCasts | Self::OptionValues
+        )
     }
 
     fn hosted(self) -> bool {
@@ -251,6 +263,7 @@ impl Features<'_> {
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
+                | Self::OptionValues
                 | Self::LiveUpdates
         )
     }
@@ -563,9 +576,13 @@ impl Lower<'_> {
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
             }
             ("none", [payload]) if self.features.is_scalar() => {
-                let payload: OptionPayload = serde_json::from_value(payload.clone())
-                    .map_err(|_| "unsupported option payload")?;
-                let payload = payload.core();
+                let payload = match (self.features, payload.as_str()) {
+                    (Features::OptionValues, Some("string")) => OptionPayload::String,
+                    (Features::OptionValues, Some("i32")) => OptionPayload::I32,
+                    _ => serde_json::from_value(payload.clone())
+                        .map_err(|_| "unsupported option payload")?,
+                }
+                .core();
                 Ok((
                     self.push(out, c::Operation::OptionNone(payload)),
                     c::Type::Option(payload),
@@ -574,6 +591,11 @@ impl Lower<'_> {
             ("some", [value]) if self.features.is_scalar() => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
+                    c::Type::I32 | c::Type::String
+                        if matches!(self.features, Features::OptionValues) =>
+                    {
+                        c::OptionPayload::of(ty).ok_or("unsupported option payload")?
+                    }
                     c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
                         c::OptionPayload::of(ty).ok_or("unsupported option payload")?
                     }

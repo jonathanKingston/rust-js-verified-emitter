@@ -50,6 +50,7 @@ private structure ExportContext where
   liveIndex : Bool := false
   liveUpdate : Bool := false
   signedCasts : Bool := false
+  optionValues : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -137,7 +138,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       return .record records.size
   if e == mkConst ``Unit then return .unit
   let policy ← read
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts || policy.optionValues) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -164,7 +165,8 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modify (fun state => {state with optionalRecords := (state.optionalRecords ++ [id]).eraseDups})
       return .optionalRecord id
     let payload ← scalar payloadType (fuel-1)
-    unless payload == .u32 || payload == .u8 || payload == .bool do
+    unless payload == .u32 || payload == .u8 || payload == .bool ||
+        (policy.optionValues && (payload == .i32 || payload == .string)) do
       throwError "unsupported option payload type"
     return .option payload
   if (← read).privateEnumResult && head e ``Aeneas.Std.core.result.Result 2 then
@@ -1416,6 +1418,19 @@ private structure ClosedDeclaration where
   textCalls : List Name
   loopInfo : Option SourceLoopProof
 
+-- A move or conditional move takes the payload from exactly one parameter.
+-- Either branch can represent None, including when the value is an empty String.
+private def scalarOptionValue (entry : ClosedDeclaration) : Bool := Id.run do
+  let .option payload := entry.result | return false
+  unless (payload == .i32 || payload == .string) && entry.loopInfo.isNone do return false
+  let ps := entry.parameters
+  match entry.tree with
+  | .ret (.some (.param 0)) => return ps == [payload]
+  | .branch (.atom (.param flag)) (.ret (.some (.param value))) (.ret (.none ty))
+  | .branch (.atom (.param flag)) (.ret (.none ty)) (.ret (.some (.param value))) =>
+    return ps.length == 2 && ty == payload && ps[flag]? == some .bool && ps[value]? == some payload
+  | _ => return false
+
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
 -- It does not authorize copying the array at the JavaScript boundary.
@@ -2085,7 +2100,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (liveIndex := false)
-    (liveUpdate := false) (signedCasts := false) : IO UInt32 := do
+    (liveUpdate := false) (signedCasts := false) (optionValues := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2166,7 +2181,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2193,6 +2208,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.result == .str && entry.loopInfo.isNone && ps.length == 3 &&
           ps.count .str == 2 && ps[flag]? == some .bool &&
           ps[yes]? == some .str && ps[no]? == some .str do throw refuse
+  if optionValues then
+    unless entries.length == roots.length && hosted.isEmpty && records.isEmpty &&
+        enums.isEmpty && entries.all scalarOptionValue &&
+        entries.all (fun entry => some entry.result == (entries.head?).map (·.result)) do
+      throw (IO.userError "expected a direct or conditional scalar Option result")
   if signedCasts then
     let refuse := IO.userError "expected a direct signed i32 to u32 cast"
     unless entries.length == roots.length && hosted.isEmpty &&
@@ -2455,6 +2475,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--string-choices"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (borrowedText := true) (stringChoices := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--option-values"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (optionValues := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-casts"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedCasts := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-fields"] := args then

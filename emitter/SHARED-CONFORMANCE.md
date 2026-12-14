@@ -326,3 +326,24 @@ cast as a signed field projection. The explicit cast mode has separate
 source, callee, exact document, forged argument and invalid selection
 checks. The proof concerns the functional model. JavaScript and its
 public guard have separate differential checks.
+
+### Scalar Option returns through Aeneas
+
+The `--closed-calls --option-values` exporter and the
+`--option-values` compiler flag select direct and conditional moves into
+`Some`. A Boolean argument may select either arm. Signed payloads use
+`checked_rust_options`. Owned String payloads use `checked_rust_text`
+with the Rust String guard. They require separate units because these
+boundaries admit different inputs. The result is either `null` or a
+fresh object with a `value` field. Empty strings and signed zero-valued
+integers are present payloads.
+
+The [reader](src/aeneas_core/option_values.rs) checks the guard slot,
+payload slot, branch polarity, missing-value tag and result type.
+[The fixture](../tools/aeneas_option_values_fixture.rs) includes the
+unchanged optional text file and covers both payload kinds.
+The [verification](../tools/aeneas_option_values.mjs) checks both
+source documents, including changed payloads with coherent replacement
+bytes. The browser exercises invalid argument order, malformed Unicode,
+scalar bounds and object identity. This mode excludes input options,
+record fields, callback effects and mutable writeback.

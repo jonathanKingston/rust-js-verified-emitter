@@ -132,6 +132,35 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
 
 pub(crate) use string_arguments::project_choice;
 
+/// Pure scalar Option results. The String guard differs from the scalar Option ABI.
+pub fn compile_option_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    let (text, boundary) = match manifest.boundary {
+        BoundarySpec::Options => (false, Boundary::CheckedRustOptions),
+        BoundarySpec::Text => (true, Boundary::CheckedRustStrings),
+        BoundarySpec::Scalars => return Err("expected checked options or checked text".into()),
+    };
+    if manifest.source_artifacts.is_some()
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, export)| export.function != i)
+    {
+        return Err("expected ordered scalar Option roots".into());
+    }
+    let program = aeneas_core::lower_option_values(input, &manifest.roots, text)?;
+    close_at_boundary(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+        boundary,
+    )
+}
+
 /// Closed fixed-width signed casts, with source and byte proofs checked separately.
 pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;

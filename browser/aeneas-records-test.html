@@ -13,6 +13,11 @@ import * as oldSigned from '../target/browser-fixtures/aeneas-records/products/o
 import * as cast from '../target/browser-fixtures/aeneas-records/products/word.mjs';
 import * as oldCast from '../target/browser-fixtures/aeneas-records/products/old-word.mjs';
 import {checkLiveProducts, checkSignedProducts, checkSignedCast} from '../tools/aeneas_live_product_checks.mjs';
+import * as ints from '../target/browser-fixtures/aeneas-records/choices/signed.mjs';
+import * as oldInts from '../target/browser-fixtures/aeneas-records/choices/signed-old.mjs';
+import * as text from '../target/browser-fixtures/aeneas-records/choices/text.mjs';
+import * as oldText from '../target/browser-fixtures/aeneas-records/choices/text-old.mjs';
+import {checkChoices} from '../tools/aeneas_option_value_checks.mjs';
 import * as fresh from '../target/browser-fixtures/aeneas-records/fresh/vector.mjs';
 import * as appendLlbc from '../target/browser-fixtures/aeneas-records/fresh/append-llbc.mjs';
 import * as words from '../target/browser-fixtures/aeneas-records/fresh/words.mjs';
@@ -29,6 +34,8 @@ try {
   checkLiveProducts(legacy,live);
   checkSignedProducts(oldSigned,signed);
   checkSignedCast(oldCast,cast);
+  checkChoices(ints,text);
+  checkChoices(oldInts,oldText);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);
