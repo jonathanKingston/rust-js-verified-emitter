@@ -1,14 +1,37 @@
 # Reproducible verification
 
-`.github/workflows/verify.yml` runs the entire existing suite on pull requests to
-`main`, pushes to `main`, and manual dispatch. It starts from a clean Ubuntu 24.04
-x86-64 checkout without pre-generated `dist/` files. CI caches dependency downloads,
-not compiler build outputs or successful verification results.
-The workflow uses read-only repository permissions and immutable action SHAs.
+`.github/workflows/verify.yml` runs in two tiers (see "CI tiers" below) on every
+pull request, every push to `main` and manual dispatch: quick checks first, then
+the entire existing suite (the pinned full gate). The full gate starts from a
+clean Ubuntu 24.04 x86-64 checkout without pre-generated `dist/` files. CI caches
+dependency downloads, not compiler build outputs or successful verification
+results. The workflow uses read-only repository permissions and immutable action
+SHAs.
 
 Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
 Opt-in scalar units, closed calls and immutable nominal records additionally pass
 through validated Core IR and restricted Oxc builders; default output is unchanged.
+
+## CI tiers
+
+Both tiers run on every pull request whatever its base (stacked PRs and drafts
+included), every push to `main` and manual dispatch.
+
+| Job | What it checks |
+| --- | --- |
+| `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
+| `Quick checks` (~7 min) | `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
+| `Pinned Linux verification` (~85 min) | Everything below |
+
+- The full gate waits for quick checks, so a broken lint or unit test reports in
+  minutes and does not hold a runner for 85. If quick checks or classification
+  fail, the full gate job still starts and fails at once, so it can never show
+  as passed (GitHub counts a *skipped* job as passing a required check).
+- **Docs-only changes** skip both tiers. A change counts as docs-only when every
+  changed file is `*.md`, `*.png`, `*.jpg` or `*.svg` outside `crates/` (crate
+  READMEs are compiled into rustdoc, so they run doctests). Pull requests are
+  classified on their whole diff against the base, not the last push.
+- A newer push to the same branch or PR cancels the older run.
 
 ## Pinned inputs
 
