@@ -1,0 +1,66 @@
+name: Watch upstream Aeneas toolchain
+
+# Weekly check whether a newer Aeneas release (and with it Charon, the Rust
+# nightly Charon needs, and Lean) is available. It never edits the pins: a bump
+# changes the LLBC format the emitter accepts, so it needs a reviewed PR. When
+# the pins are behind, it opens or updates one tracking issue; when they catch
+# up, it closes that issue. See CI.md, "Dependency updates".
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-toolchain-watch
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    name: Compare pins with the newest Aeneas release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare with upstream
+        id: compare
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 tools/upstream_toolchain_watch.py --report "$RUNNER_TEMP/report.md"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+          case $status in
+            0) echo "stale=false" >> "$GITHUB_OUTPUT" ;;
+            10) echo "stale=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Open, update or close the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STALE: ${{ steps.compare.outputs.stale }}
+        run: |
+          title="Upstream Aeneas toolchain update available"
+          number=$(gh issue list --state open --author "app/github-actions" \
+            --search "\"$title\" in:title" --json number,title \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
+          if [[ $STALE == true ]]; then
+            if [[ -n $number ]]; then
+              gh issue edit "$number" --body-file "$RUNNER_TEMP/report.md"
+            else
+              gh issue create --title "$title" --body-file "$RUNNER_TEMP/report.md"
+            fi
+          elif [[ -n $number ]]; then
+            gh issue close "$number" --comment "The pins now match the newest Aeneas release."
+          fi

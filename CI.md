@@ -54,6 +54,28 @@ The Ubuntu runner image, system libraries, rustup bootstrap supplied by the runn
 and remote package services remain environmental dependencies: this is a pinned,
 repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 
+## Dependency updates
+
+- **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped PRs for the
+  Cargo lockfiles, `package-lock.json` and the pinned GitHub Actions. Each PR
+  runs the full gate like any other.
+- **The Rust nightly is not updated on its own.** Charon links against rustc
+  internals (`rustc-dev`), so the nightly must be exactly the one the pinned
+  Charon was built for (`charon toolchain-version`, checked by
+  `tools/build.sh`). The nightly, Charon, Aeneas and Lean only move together,
+  by moving to a newer Aeneas release bundle. A newer Charon usually changes
+  the LLBC JSON format, and the emitter accepts only its pinned Charon version
+  (`emitter/src/compilation.rs`), so that update is a reviewed code change, not
+  an automatic bump.
+- **Upstream watch** (`.github/workflows/upstream-toolchain-watch.yml`, Mondays
+  and on dispatch) runs `tools/upstream_toolchain_watch.py`, which compares the
+  pins with the newest Aeneas release and what it pins. When the pins are
+  behind it opens or updates one issue, "Upstream Aeneas toolchain update
+  available", listing what to change; it closes that issue once they match.
+  Run the script locally to see the same report.
+- Elan, Chromium, Node and Python are pinned by hand in `tools/setup_ci.sh` and
+  the workflow, with digests, and are not watched.
+
 ## Checks retained
 
 - `tools/js_core_fuzz.mjs` compares the shared JavaScript specification
