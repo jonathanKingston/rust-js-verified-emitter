@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Markdown to HTML · Rust renderer lab</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.mjs"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <strong><span class="logo" aria-hidden="true">M↓</span> Rust renderer lab</strong>
+        <nav><a href="#results">Measurements</a><a href="#source">Source</a></nav>
+      </header>
+      <h1>Markdown <span>→</span> HTML</h1>
+      <p class="intro">
+        Try six renderers on the same text. Compare their HTML with CommonMark 0.31.2, byte for byte.
+      </p>
+      <section class="lab" aria-label="Renderer">
+        <div class="tools">
+          <label>Backend<select id="backend"></select></label>
+          <label>Input<select id="example"></select></label>
+          <button id="next">Next mismatch →</button>
+        </div>
+        <div class="editors">
+          <div>
+            <div class="bar"><label for="input">Markdown</label><small id="size"></small></div>
+            <textarea id="input" aria-label="Markdown" spellcheck="false"></textarea>
+          </div>
+          <div class="output">
+            <div class="bar">HTML source <small id="status" role="status">Loading…</small></div>
+            <pre id="html" tabindex="0"></pre>
+          </div>
+        </div>
+        <details id="expected">
+          <summary>Expected HTML</summary>
+          <pre id="answer"></pre>
+        </details>
+      </section>
+      <div class="foot">
+        <span>Local worker · 16 KiB input limit · HTML shown as text only</span> <strong id="pass"></strong>
+      </div>
+      <p class="note">
+        The four Rust routes share a partial renderer. Complex links, tabs, nested containers and raw HTML can
+        differ. Use <b>Next mismatch</b> to inspect those cases on any backend.
+      </p>
+
+      <section id="results">
+        <div class="title">
+          <h2>Measurements</h2>
+          <a href="receipt.json" download>Download receipt ↓</a>
+        </div>
+        <p>
+          Only the eight <a href="cases.json">synthetic documents</a> with identical outputs are timed. Spec
+          scores cover all 652 official examples separately. Smaller transfers here come with different
+          feature coverage.
+        </p>
+        <div class="controls">
+          <label
+            >Body bytes<select id="cost">
+              <option value="cold">Cold load</option>
+              <option value="vmCached">VM runtime cached</option>
+            </select></label
+          >
+          <button id="verify">Run spec locally</button>
+          <small id="checked" role="status"></small>
+        </div>
+        <div class="scroll" tabindex="0" role="region" aria-label="Measurements">
+          <table>
+            <thead>
+              <tr>
+                <th>Backend</th>
+                <th>Spec pass</th>
+                <th>Raw B</th>
+                <th>Gzip 9 B</th>
+                <th>Brotli 11 B</th>
+                <th>First ms</th>
+                <th>Warm docs/s</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="environment"></p>
+        <details>
+          <summary>What these numbers include</summary>
+          <p>
+            Each cold total includes the minified worker, loader, runtime, program and required Wasm.
+            Compression is per response. Only reusable VM files are cacheable on the second worker load. The
+            shared JS writer, entry and worker still count. Reusing every URL from a fresh cache entry would
+            cost zero body bytes.
+          </p>
+          <p>
+            First result includes worker startup, loopback gzip delivery and rendering “Field notes”. Warm
+            throughput counts complete HTML replies for 20 repetitions of the eight documents in a running
+            worker. Timing columns stay fixed when the byte model changes. The common page, corpus, headers
+            and display are excluded.
+          </p>
+          <p>
+            Both references allow raw HTML and unrestricted links. This page never inserts their output into
+            the DOM as markup. The comparison checks exact strings, including whitespace. These finite tests
+            provide no formal proof.
+          </p>
+        </details>
+      </section>
+      <section id="source">
+        <h2>Inside the renderer</h2>
+        <p>
+          Rust reads UTF-8 and returns block and inline operations. A shared JavaScript host assembles
+          containers, resolves emphasis and references, decodes entities and writes HTML. The experimental
+          compiler in
+          <a
+            href="https://github.com/jonathanKingston/rust-js-verified-emitter/tree/62c16beb92b83f68c9924c5bb05eff1d684e1c0a/experiments/shared-bytecode"
+            >#328</a
+          >
+          emits JS and a program shared by two interpreters. Direct Wasm uses rustc.
+        </p>
+        <details open>
+          <summary>renderer.rs · Rust</summary>
+          <pre id="rust" tabindex="0"></pre>
+        </details>
+        <details>
+          <summary>writer.mjs · Shared JS host</summary>
+          <pre id="writer" tabindex="0"></pre>
+        </details>
+      </section>
+      <footer>
+        <p>
+          <a href="https://spec.commonmark.org/0.31.2/">CommonMark spec</a> by John MacFarlane and
+          contributors · <a href="spec.json">Unmodified examples</a> ·
+          <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>
+        </p>
+        <p>
+          <a href="https://github.com/commonmark/commonmark.js/tree/0.31.2">commonmark.js 0.31.2</a> ·
+          <a href="https://github.com/commonmark/cmark/tree/0.31.1">cmark 0.31.1</a> ·
+          <a href="licenses.txt">Licenses</a>
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

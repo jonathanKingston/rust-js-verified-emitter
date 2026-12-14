@@ -1,0 +1,15 @@
+{
+  "name": "commonmark-lab",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "commonmark": "0.31.2",
+    "entities": "3.0.1",
+    "esbuild": "0.25.12",
+    "mdurl": "1.0.1",
+    "playwright": "1.61.1"
+  },
+  "devDependencies": {
+    "prettier": "3.6.2"
+  }
+}
