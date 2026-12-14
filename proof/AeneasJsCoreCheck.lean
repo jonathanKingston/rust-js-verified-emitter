@@ -549,6 +549,16 @@ def plusOk (fs : List SExpr) (penv : List SExpr) (env : List Ent) (a b : AExpr) 
     | some s => fs.contains s
     | none => false
 
+/-- JavaScript branches that cannot be taken: `if (true)`, and an index guard
+`s >= u32::MAX` that throws, where `s` is known to be below `u32::MAX`. The
+checker drops them before comparing a JavaScript subtree. -/
+def skipJ (fs : List SExpr) : Tree → Tree
+  | .branch (.atom (.boolean true)) y _ => skipJ fs y
+  | .branch (.atom (.greaterEq s (.lit m))) .panic n' =>
+    if m == u32Max.toNat && fs.contains s then skipJ fs n'
+    else .branch (.atom (.greaterEq s (.lit m))) .panic n'
+  | j => j
+
 mutual
 /-- `t` (with Aeneas locals `env`, `n` JavaScript locals and the expressions `fs`
 known to be below `u32::MAX`) computes as `j`. -/
@@ -558,13 +568,22 @@ def chkT (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) :
   | env, _, .add a b, .arith .add sa sb => eqc (readE penv env a) sa && eqc (readE penv env b) sb
   | env, _, .sub a b, .arith .sub sa sb => eqc (readE penv env a) sa && eqc (readE penv env b) sb
   | env, n, .branch c y no, .branch c' y' n' =>
-    chkC penv env c c' && chkT tab cal penv (newFacts penv env c ++ fs) env n y y' &&
-      chkT tab cal penv fs env n no n'
-  | env, n, .bind _ v k, j => chkB tab cal penv fs env n v j (fun env' n' j' => chkT tab cal penv fs env' n' k j')
+    (chkC penv env c c' && chkT tab cal penv (newFacts penv env c ++ fs) env n y
+        (skipJ (newFacts penv env c ++ fs) y') &&
+      chkT tab cal penv fs env n no (skipJ fs n')) ||
+    -- `if (!e) A else B` checks as `if (e) B else A`.
+    (match c' with
+      | .atom (.not e) => chkC penv env c (.atom e) &&
+          chkT tab cal penv (newFacts penv env c ++ fs) env n y (skipJ (newFacts penv env c ++ fs) n') &&
+          chkT tab cal penv fs env n no (skipJ fs y')
+      | _ => false)
+  | env, n, .bind _ v k, j =>
+    chkB tab cal penv fs env n v j (fun env' n' j' => chkT tab cal penv fs env' n' k (skipJ fs j'))
   | _, _, .panic, .panic => true
   | env, n, .loop _ _ init body, .loop init' body' after =>
     match loopHead penv env n init body init' with
-    | some r => chkS tab cal penv n init.length r [] (env ++ stateEnv n init.length) (n + init.length) body body' &&
+    | some r =>
+      chkS tab cal penv n init.length r [] (env ++ stateEnv n init.length) (n + init.length) body (skipJ [] body') &&
         retOk tab r after
     | none => false
   | _, _, _, _ => false
@@ -575,10 +594,16 @@ def chkS (tab : Tab) (cal : Callee) (penv : List SExpr) (base k : Nat) (r : Ent)
   | env, _, .cont es, .next ss => eqcs (readEs penv env es) ss && es.length == k
   | env, _, .done e, .exit ss => readR penv env e == some r && ss == stateVars base k
   | env, n, .branch c y no, .branch c' y' n' =>
-    chkC penv env c c' && chkS tab cal penv base k r (newFacts penv env c ++ fs) env n y y' &&
-      chkS tab cal penv base k r fs env n no n'
+    (chkC penv env c c' && chkS tab cal penv base k r (newFacts penv env c ++ fs) env n y
+        (skipJ (newFacts penv env c ++ fs) y') &&
+      chkS tab cal penv base k r fs env n no (skipJ fs n')) ||
+    (match c' with
+      | .atom (.not e) => chkC penv env c (.atom e) &&
+          chkS tab cal penv base k r (newFacts penv env c ++ fs) env n y (skipJ (newFacts penv env c ++ fs) n') &&
+          chkS tab cal penv base k r fs env n no (skipJ fs y')
+      | _ => false)
   | env, n, .bind _ v b, j =>
-    chkB tab cal penv fs env n v j (fun env' n' j' => chkS tab cal penv base k r fs env' n' b j')
+    chkB tab cal penv fs env n v j (fun env' n' j' => chkS tab cal penv base k r fs env' n' b (skipJ fs j'))
   | _, _, .panic, .panic => true
   | _, _, _, _ => false
 
@@ -599,7 +624,8 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
     penv[p]? == some (.param q) && eqc (readE penv env i) si && K (env ++ [.scalar (.local n)]) (n + 1) j
   | .loop _ _ init body, .loop init' body' after, K =>
     match loopHead penv env n init body init' with
-    | some r => chkS tab cal penv n init.length r [] (env ++ stateEnv n init.length) (n + init.length) body body' &&
+    | some r =>
+      chkS tab cal penv n init.length r [] (env ++ stateEnv n init.length) (n + init.length) body (skipJ [] body') &&
         K (env ++ [r]) (n + init.length) after
     | none => false
   | .call f args, .loop init' body' after, K =>
@@ -617,7 +643,8 @@ def calleeAt (tab : Tab) : Nat → Callee
   | d + 1 => fun penv' n f init' body' => match tab.fns f with
     | some (.loop _ _ init body) => match loopHead penv' [] n init body init' with
       | some r =>
-        if chkS tab (calleeAt tab d) penv' n init.length r [] ([] ++ stateEnv n init.length) (n + init.length) body body'
+        if chkS tab (calleeAt tab d) penv' n init.length r [] ([] ++ stateEnv n init.length) (n + init.length) body
+            (skipJ [] body')
         then some (r, init.length) else none
       | none => none
     | _ => none
@@ -1191,6 +1218,32 @@ theorem facts_append {ctx : Ctx} {JL : List Value} {fs : List SExpr} (X : List V
 
 theorem facts_nil (ctx : Ctx) (JL : List Value) : Facts ctx JL [] := fun _ h => by simp at h
 
+/-- Dropping branches that cannot be taken changes nothing. -/
+theorem skipJ_eval {ctx : Ctx} {JL : List Value} {fs : List SExpr} (hF : Facts ctx JL fs) (f : Nat) (j : Tree) :
+    evalT { ctx with fuel := f } JL (skipJ fs j) = evalT { ctx with fuel := f } JL j := by
+  fun_induction skipJ fs j with
+  | case1 y n ih => rw [ih, evalT.eq_3]; simp [Cond.expr, evalE]
+  | case2 s m n' hc ih =>
+    rw [ih, evalT.eq_3]
+    simp only [Bool.and_eq_true, beq_iff_eq, List.contains_iff_mem] at hc
+    obtain ⟨hm, hs⟩ := hc
+    obtain ⟨x, hx, hlt⟩ := hF s hs
+    subst hm
+    have hu : ((u32Max.toNat : Nat) : Int) = u32Max := by unfold u32Max; decide
+    have h0 : (0 : Int) ≤ u32Max := by unfold u32Max; decide
+    have hge : ¬ (u32Max ≤ (x : Int)) := by omega
+    simp [Cond.expr, evalE, evalE_fuel, hx, hu, h0, compareNum, hge]
+  | case3 => rfl
+  | case4 => rfl
+
+theorem sim_skip {α : Type} {lax : Bool} {Q : α → Outcome → Prop} {r : Result α} {ctx : Ctx}
+    {JL : List Value} {fs : List SExpr} {j : Tree} (hF : Facts ctx JL fs)
+    (h : Sim lax Q r fun f => evalT { ctx with fuel := f } JL (skipJ fs j)) :
+    Sim lax Q r fun f => evalT { ctx with fuel := f } JL j := by
+  have e : (fun f => evalT { ctx with fuel := f } JL (skipJ fs j)) = (fun f => evalT { ctx with fuel := f } JL j) :=
+    funext fun f => skipJ_eval hF f j
+  rw [e] at h; exact h
+
 theorem num_bound {ctx : Ctx} {JL : List Value} {s : SExpr} {v : AValue} {m : Nat} (d : Den ctx JL s v)
     (hm : numOf v = some m) : (m : Int) ≤ u32Max := by
   obtain ⟨w, -, e⟩ := d
@@ -1394,29 +1447,53 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
   | .branch c y no, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
     cases j <;> try (simp [chkT] at h; done)
     rename_i c' y' n'
-    simp only [chkT, Bool.and_eq_true] at h
-    obtain ⟨⟨hc, hy⟩, hn⟩ := h
+    simp only [chkT, Bool.or_eq_true, Bool.and_eq_true] at h
     simp only [AeneasScalar.evalCalls]
     cases hb : AeneasScalar.evalCondition P L c with
     | none => exact sim_undef _ _ _
     | some b =>
-      have ev := branch_cond hP hL hc hb
+    rcases h with ⟨⟨hc, hy⟩, hn⟩ | hneg
+    · have ev := branch_cond hP hL hc hb
       cases b
       · simp only [Bool.false_eq_true, ite_false]
-        refine sim_congr_ev (chkT_sound no penv env JL P L n' fs hn hP hL hF) ⟨0, fun f _ => ?_⟩
+        refine sim_congr_ev (sim_skip hF (chkT_sound no penv env JL P L _ fs hn hP hL hF)) ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
         rw [evalT_branch_at f c' y' n' ev]; rfl
       · simp only [ite_true]
-        refine sim_congr_ev (chkT_sound y penv env JL P L y' _ hy hP hL (facts_branch hP hL hc hb hF))
+        have hF' := facts_branch hP hL hc hb hF
+        refine sim_congr_ev (sim_skip hF' (chkT_sound y penv env JL P L _ _ hy hP hL hF'))
           ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
         rw [evalT_branch_at f c' y' n' ev]; rfl
+    · cases c' with
+      | atom e' =>
+        cases e' with
+        | not e =>
+          simp only [Bool.and_eq_true] at hneg
+          obtain ⟨⟨hc, hy⟩, hn⟩ := hneg
+          have ev := branch_cond hP hL hc hb
+          have ev' : evalE ctx JL (Cond.atom (.not e)).expr = some (.bool !b) := by
+            simp only [Cond.expr] at ev ⊢; simp [evalE, ev]
+          cases b
+          · simp only [Bool.false_eq_true, ite_false]
+            refine sim_congr_ev (sim_skip hF (chkT_sound no penv env JL P L _ fs hn hP hL hF)) ⟨0, fun f _ => ?_⟩
+            show evalT _ _ _ = _
+            rw [evalT_branch_at f _ y' n' ev']; rfl
+          · simp only [ite_true]
+            have hF' := facts_branch hP hL hc hb hF
+            refine sim_congr_ev (sim_skip hF' (chkT_sound y penv env JL P L _ _ hy hP hL hF'))
+              ⟨0, fun f _ => ?_⟩
+            show evalT _ _ _ = _
+            rw [evalT_branch_at f _ y' n' ev']; rfl
+        | _ => simp at hneg
+      | _ => simp at hneg
   | .bind ty v k, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
     simp only [chkT] at h
     simp only [AeneasScalar.evalCalls]
     exact chkB_sound v penv env JL P L j _ (fun y => AeneasScalar.evalCalls calls P (L ++ [y]) k) fs h hP hL hF
-      (fun env' X j' y hK hL' => chkT_sound k penv env' (JL ++ X) P (L ++ [y]) j' fs hK (paramsRel_append X hP) hL'
-        (facts_append X hF))
+      (fun env' X j' y hK hL' => sim_skip (facts_append X hF)
+        (chkT_sound k penv env' (JL ++ X) P (L ++ [y]) (skipJ fs j') fs hK (paramsRel_append X hP) hL'
+          (facts_append X hF)))
   | .panic, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
     cases j <;> simp [chkT] at h
     exact ⟨fun v hv => by simp [AeneasScalar.evalCalls] at hv,
@@ -1431,10 +1508,10 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
     obtain ⟨hread, hbelow⟩ := loopHead_spec hh
     have out := loop_entry (lax := tab.lax) calls hP hread hL (fun xs ws hlen hws => by
       have := chkS_sound body penv JL.length init.length r (env ++ stateEnv JL.length init.length) (JL ++ ws)
-        P (L ++ xs) body' [] (by rw [List.length_append, hws.length_eq, hlen]; exact hS)
+        P (L ++ xs) (skipJ [] body') [] (by rw [List.length_append, hws.length_eq, hlen]; exact hS)
         (paramsRel_append ws hP) (by rw [← hlen]; exact localsRel_state hL hws) (facts_nil _ _) JL rfl
         ⟨ws, [], by simp, by rw [hws.length_eq, hlen]⟩ hbelow
-      exact this) ty sts
+      exact sim_skip (facts_nil _ _) this) ty sts
     exact sim_tail out fun y ws' _ hr => retOk_sound tab hret hr
   | .matchEnum .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchEnumResult .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
@@ -1491,28 +1568,52 @@ theorem chkS_sound : ∀ (s : AeneasScalar.LoopStep) (penv : List SExpr) (base k
   | .branch c y no, penv, base, k, r, env, JL, P, L, j, fs, h, hP, hL, hF, JLb, hb, hJ, hr => by
     cases j <;> try (simp [chkS] at h; done)
     rename_i c' y' n'
-    simp only [chkS, Bool.and_eq_true] at h
-    obtain ⟨⟨hc, hy⟩, hn⟩ := h
+    simp only [chkS, Bool.or_eq_true, Bool.and_eq_true] at h
     simp only [AeneasScalar.evalStepCalls]
     cases hbb : AeneasScalar.evalCondition P L c with
     | none => exact sim_undef _ _ _
     | some b =>
-      have ev := branch_cond hP hL hc hbb
+    rcases h with ⟨⟨hc, hy⟩, hn⟩ | hneg
+    · have ev := branch_cond hP hL hc hbb
       cases b
       · simp only [Bool.false_eq_true, ite_false]
-        refine sim_congr_ev (chkS_sound no penv base k r env JL P L n' fs hn hP hL hF JLb hb hJ hr) ⟨0, fun f _ => ?_⟩
+        refine sim_congr_ev (sim_skip hF (chkS_sound no penv base k r env JL P L _ fs hn hP hL hF JLb hb hJ hr)) ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
-        rw [evalT_branch_at f c' y' n' ev]; rfl
+        rw [evalT_branch_at f _ y' n' ev]; rfl
       · simp only [ite_true]
-        refine sim_congr_ev (chkS_sound y penv base k r env JL P L y' _ hy hP hL (facts_branch hP hL hc hbb hF)
-          JLb hb hJ hr) ⟨0, fun f _ => ?_⟩
+        have hF' := facts_branch hP hL hc hbb hF
+        refine sim_congr_ev (sim_skip hF' (chkS_sound y penv base k r env JL P L _ _ hy hP hL hF' JLb hb hJ hr))
+          ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
-        rw [evalT_branch_at f c' y' n' ev]; rfl
+        rw [evalT_branch_at f _ y' n' ev]; rfl
+    · cases c' with
+      | atom e' =>
+        cases e' with
+        | not e =>
+          simp only [Bool.and_eq_true] at hneg
+          obtain ⟨⟨hc, hy⟩, hn⟩ := hneg
+          have ev := branch_cond hP hL hc hbb
+          have ev' : evalE ctx JL (Cond.atom (.not e)).expr = some (.bool !b) := by
+            simp only [Cond.expr] at ev ⊢; simp [evalE, ev]
+          cases b
+          · simp only [Bool.false_eq_true, ite_false]
+            refine sim_congr_ev (sim_skip hF (chkS_sound no penv base k r env JL P L _ fs hn hP hL hF JLb hb hJ hr)) ⟨0, fun f _ => ?_⟩
+            show evalT _ _ _ = _
+            rw [evalT_branch_at f _ y' n' ev']; rfl
+          · simp only [ite_true]
+            have hF' := facts_branch hP hL hc hbb hF
+            refine sim_congr_ev (sim_skip hF' (chkS_sound y penv base k r env JL P L _ _ hy hP hL hF' JLb hb hJ hr))
+              ⟨0, fun f _ => ?_⟩
+            show evalT _ _ _ = _
+            rw [evalT_branch_at f _ y' n' ev']; rfl
+        | _ => simp at hneg
+      | _ => simp at hneg
   | .bind ty v b, penv, base, k, r, env, JL, P, L, j, fs, h, hP, hL, hF, JLb, hb, hJ, hr => by
     simp only [chkS] at h
     simp only [AeneasScalar.evalStepCalls]
     exact chkB_sound v penv env JL P L j _ (fun y => AeneasScalar.evalStepCalls calls P (L ++ [y]) b) fs h hP hL hF
-      (fun env' X j' y hK hL' => chkS_sound b penv base k r env' (JL ++ X) P (L ++ [y]) j' fs hK
+      (fun env' X j' y hK hL' => sim_skip (facts_append X hF) <|
+        chkS_sound b penv base k r env' (JL ++ X) P (L ++ [y]) (skipJ fs j') fs hK
         (paramsRel_append X hP) hL' (facts_append X hF) JLb hb
         (by obtain ⟨ws, Y, rfl, hk⟩ := hJ; exact ⟨ws, Y ++ X, by simp, hk⟩) hr)
   | .panic, penv, base, k, r, env, JL, P, L, j, fs, h, hP, hL, hF, JLb, hb, hJ, hr => by
@@ -1544,10 +1645,10 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
     obtain ⟨hread, hbelow⟩ := loopHead_spec hh
     have out := loop_entry (lax := tab.lax) calls hP hread hL (fun xs ws hlen hws => by
       have := chkS_sound body penv JL.length init.length r (env ++ stateEnv JL.length init.length) (JL ++ ws)
-        P (L ++ xs) body' [] (by rw [List.length_append, hws.length_eq, hlen]; exact hS)
+        P (L ++ xs) (skipJ [] body') [] (by rw [List.length_append, hws.length_eq, hlen]; exact hS)
         (paramsRel_append ws hP) (by rw [← hlen]; exact localsRel_state hL hws) (facts_nil _ _) JL rfl
         ⟨ws, [], by simp, by rw [hws.length_eq, hlen]⟩ hbelow
-      exact this) ty sts
+      exact sim_skip (facts_nil _ _) this) ty sts
     exact sim_after out fun y ws' hl hr =>
       hK (env ++ [r]) ws' after y (by rw [List.length_append, hl]; exact hk)
         (localsRel_push (localsRel_append ws' hL) hr)
@@ -1616,11 +1717,11 @@ theorem calleeAt_sound (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : Fns
       have hL : LocalsRel ctx JL [] [] := ⟨rfl, fun i v e hv _ => by simp at hv⟩
       have out := loop_entry (lax := tab.lax) calls hP hread hL (fun xs ws hlen hws => by
         have := chkS_sound tab calls ctx (calleeAt tab d) (calleeAt_sound tab calls hf ctx d) body penv'
-          JL.length init.length r' ([] ++ stateEnv JL.length init.length) (JL ++ ws) vs ([] ++ xs) body' []
+          JL.length init.length r' ([] ++ stateEnv JL.length init.length) (JL ++ ws) vs ([] ++ xs) (skipJ [] body') []
           (by rw [List.length_append, hws.length_eq, hlen]; exact hS)
           (paramsRel_append ws hP) (by rw [← hlen]; exact localsRel_state hL hws) (facts_nil _ _) JL rfl
           ⟨ws, [], by simp, by rw [hws.length_eq, hlen]⟩ hbelow
-        exact this) ty sts
+        exact sim_skip (facts_nil _ _) this) ty sts
       rcases hf f _ ht vs with hu | heq
       · rw [hu]
         exact ⟨fun y h => by simp at h, fun e h c => by simp at h; exact absurd h.symm c.1⟩
