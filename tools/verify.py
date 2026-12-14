@@ -343,6 +343,22 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+def verify_quickstart(bundle, rust_env, temp):
+    """The README's "Compile your own crate" walkthrough, run as an outside user would."""
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    quickstart = temp / "quickstart" / "quickstart.mjs"
+    compile_crate = ["bash", "tools/compile_crate.sh", bundle, ROOT / "examples/quickstart",
+                     ROOT / "examples/quickstart/bindings.json"]
+    runtime = quickstart.with_name("scalar.mjs")
+    collision = subprocess.run([*compile_crate, runtime], cwd=ROOT, env=rust_env,
+                               text=True, capture_output=True)
+    if collision.returncode != 2 or "scalar.mjs is reserved" not in collision.stderr:
+        raise SystemExit(f"Expected reserved runtime name refusal: {collision.stderr}")
+    require_no_emitter_outputs(runtime, "Reserved runtime name")
+    run([*compile_crate, quickstart], env=rust_env)
+    run(["node", "examples/quickstart/check.mjs", quickstart])
+
+
 def verify_shared_numeric(output, native, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["node", "tools/verify_shared_signed_float.mjs", ROOT / "target/emitter/debug",
@@ -946,6 +962,7 @@ def verify_all(args):
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
+        verify_quickstart(bundle, native_env, temp)
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
