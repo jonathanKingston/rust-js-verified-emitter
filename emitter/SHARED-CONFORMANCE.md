@@ -254,3 +254,38 @@ do not establish a live JavaScript heap simulation. The
 [differential tests](../tools/aeneas_live_update_checks.mjs) exercise
 alias identity, exceptions at observable steps, reentry and partial
 writes in Node and Chromium against the frozen emitter.
+
+### Fixed array lookups through Aeneas
+
+A whole scalar unit exported with `--closed-calls --source-target64
+HEADER SOURCE.llbc MODULE.lean` can select an element of a private fixed
+u32 array. Use that document with the ordinary opt-in
+`scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs` command. The manifest
+must bind the original LLBC and Lean bytes to the same 64-bit target.
+No public array, reference or usize parameter is added.
+
+The [reader](../proof/ExportAeneasScalar.lean) checks the elaborated
+`Array.index_usize` and `Array.make` declarations, a matching literal
+extent of 1 to 256, and a complete list of u32 values. Elements may be
+literals, parameters or computed locals. Checked element arithmetic,
+index arithmetic and any preceding lookup stay in their original
+sequence. The [compiler](src/aeneas_core.rs) uses Core’s immutable
+`Array` and `ArrayGet`. It preserves the full usize until the bounds check.
+
+[The lookup lemma](../proof/AeneasCalls.lean) relates the extracted
+operation to the model, including out-of-bounds failure. The
+[unchanged five-function fixture](../tools/llbc_temp_arrays.rs) exercises
+repeated values, checked arithmetic, and two reads followed by addition.
+Its generated source, callee and document claims are checked with Lean.
+A change to one parameter is tested with coherent replacement bytes
+as well as a stale document. The scalar-only JsCore reader continues to
+decline the new operation. The claims do not cover Oxc printing or JS
+execution.
+
+The [comparison](../tools/aeneas_live_index_compare.mjs) checks the
+JavaScript hashes for the two frontend schedules separately. The
+frontend schedules order private construction and the widening cast
+differently. Their TypeScript declarations must match byte for byte.
+[Runtime checks](../tools/aeneas_fixed_array_checks.mjs) compare the
+frozen emitter, LLBC and Aeneas, including invalid scalars, signed zero,
+and Rust panics.

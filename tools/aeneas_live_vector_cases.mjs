@@ -1,6 +1,7 @@
 // Shared extraction and replay inventory. Keep the native column order
 // explicit where only a subset of functions is selected.
 export const groups = {
+  fixed: ['../llbc_temp_arrays', ['pair','repeat','arithmetic','offset','sum']],
   offsets: ['vector_offsets', ['after','before','far','flag']],
   index: ['vector_index', ['lookup','at','shared']],
   paired: ['paired_reads', ['sum','difference']],
@@ -10,6 +11,7 @@ export const groups = {
 };
 export function selection(key) {
   const [stem,names] = groups[key];
+  if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
   const update = key === 'transfers' || key === 'pushes';
   return {
     names, update, source:stem+'.rs',

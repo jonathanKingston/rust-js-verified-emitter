@@ -3,6 +3,7 @@ import {copyFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {absent,hash,load,matchPair,moduleAt,pair,root,run,save,success} from './cli_parity/checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
+import {arrayChecks} from './aeneas_fixed_array_checks.mjs';
 import {liveChecks} from './aeneas_live_index_checks.mjs';
 import {updateChecks} from './aeneas_live_update_checks.mjs';
 
@@ -14,13 +15,13 @@ assert.equal(report.complete,true);
 assert.equal(report.revision,success(run('git',['rev-parse','HEAD']),'revision').trim());
 const checked={complete:false,reference:hash(reference),direct:hash(direct),runtime:hash(runtime),groups:{}};
 for (const key of Object.keys(groups)){
-  const {source,envelope,names,update}=selection(key);
+  const {source,envelope,names,update,fixed}=selection(key);
   const file=x=>join(dir,key,x);
   const row=report.groups[key];
   assert.equal(hash(join(root,'tools/cli_equivalence',source)),row.source);
   assert.equal(hash(file('unit.json')),row.document);
   assert.equal(hash(file('Artifact.lean')),row.certificate);
-  const doc=load(file('unit.json'))[envelope];
+  const unit=load(file('unit.json')),doc=fixed?unit:unit[envelope];
   assert.deepEqual(doc.functions.map(f=>f.name),names.map(name=>'Live.'+name));
   assert.equal(hash(file('IndexInput.llbc')),doc.source_target.llbc_sha256);
   assert.equal(hash(file('IndexInput.lean')),doc.source_target.lean_sha256);
@@ -31,13 +32,19 @@ for (const key of Object.keys(groups)){
     const js=file(name+'.mjs');
     absent(pair(js));
     success(run(exe,[file('IndexInput.llbc'),js,file('bindings.json')],{PATH:''}),name);
-    matchPair(js,file(name==='reference'?'legacy.mjs':'aeneas.mjs'));
+    if(fixed&&name==='llbc'){
+      // Aeneas binds the cast separately. LLBC materializes the private
+      // array before the cast. Pin both independently and compare the API.
+      assert.equal(hash(js),'57502d5d451963524a9ac4006e11cc7703b53b5f0a0479256f401313ea55327d');
+      assert.equal(hash(file('aeneas.mjs')),'9dbe4939796b0a9f35b0f04b683623ee47ca545f79ae69e13465b9a941e8be29');
+      assert.equal(hash(pair(js)[1]),hash(file('aeneas.d.mts')));
+    }else matchPair(js,file(name==='reference'?'legacy.mjs':'aeneas.mjs'));
   }
   const modules=await Promise.all(['reference','llbc','aeneas'].map(s=>moduleAt(file(s+'.mjs'))));
-  const checks=(update?updateChecks:liveChecks)(key,...modules);
+  const checks=fixed?arrayChecks(...modules):(update?updateChecks:liveChecks)(key,...modules);
   checked.groups[key]={checks,pairs:Object.fromEntries(['reference','llbc','aeneas']
     .map(s=>[s,pair(file(s+'.mjs')).map(hash)]))};
-  console.log('Live vectors',key,checks);
+  console.log('Indexed collections',key,checks);
 }
 checked.complete=true;
 save(join(dir,'comparison.json'),checked);

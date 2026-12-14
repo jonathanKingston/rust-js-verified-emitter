@@ -7,6 +7,7 @@ import {requireKernelFalseClaim,requireLeanRejection} from './lean_rejection.mjs
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
+import {arrayCases} from './aeneas_fixed_array_checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
 const [bundle,bin,out]=process.argv.slice(2).map(x=>resolve(x));
 const emit=join(bin,'scalar-unit-emit'),cli=join(bin,'llbc-emit-js');
@@ -37,8 +38,31 @@ function updateOracle(key, api, names, rows) {
  return rows.length*names.length;
 }
 
+function fixedNative({names,file,source,ok,api}){
+ assert.deepEqual(names,Object.keys(arrayCases));
+ const rows=names.flatMap(name=>arrayCases[name].map(args=>({name,args})));
+ const harness=save(file('native.rs'),[
+  '#[path='+JSON.stringify(source)+'] mod fixture;',
+  'fn main(){std::panic::set_hook(Box::new(|_| {}));',
+  ...rows.map(({name,args})=>'match std::panic::catch_unwind(|| fixture::'+name+'('+args.join(',')+
+    ')){Ok(x)=>println!("{x}"),Err(_)=>println!("null"),}'),
+  '}',
+ ].join('\n'));
+ ok('native-build','rustc',[...opts,harness,'-o',file('native')],rust);
+ const results=ok('native',file('native'),[]).trim().split('\n').map(JSON.parse);
+ assert.equal(results.length,160);
+ assert.equal(results.length,rows.length);
+ save(file('rows.json'),results);
+ for(const [i,{name,args}] of rows.entries()){
+   const call=()=>api[name](...args);
+   if(results[i]===null)assert.throws(call,{name:'Error',message:'Rust panic'});
+   else assert.equal(call(),results[i]);
+ }
+ return results.length;
+}
+
 async function group(key) {
- const {names,mode,envelope,update,source:filename}=selection(key);
+ const {names,mode,envelope,update,fixed,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -70,7 +94,8 @@ async function group(key) {
  save(header,binding);
  const targetArgs=['--source-target64',header,input,lean];
  const exportArgs=(list,json,proof,flags)=>['-j1','-DwarningAsError=true','--run',driver,'IndexInput',list.join(','),json,proof,'unit.json','--closed-calls',...flags];
- ok('export','lean',exportArgs(roots,doc,cert,[...targetArgs,mode]),env);
+ const flags=fixed?[]:[mode];
+ ok('export','lean',exportArgs(roots,doc,cert,[...targetArgs,...flags]),env);
  const checked=(label,p,completion='whole')=>{
   const r=invoke(label,'lean',[...kernel,p],env);
   if (r.status!==0)success(r,label);
@@ -79,8 +104,8 @@ async function group(key) {
     assert(axioms.split(',').every(a=>['propext','Classical.choice','Quot.sound'].includes(a.trim())));
  };
  checked('proof',cert);
- const original=read(doc),body=unit()[envelope];
- assert.deepEqual(Object.keys(unit()),[envelope]);
+ const original=read(doc),body=fixed?unit():unit()[envelope];
+ if(!fixed)assert.deepEqual(Object.keys(unit()),[envelope]);
  assert.deepEqual(body.source_target,binding);
  assert.deepEqual(body.functions.map(x=>x.name),roots);
  // The packaged LLBC path emits in declaration order, independent of
@@ -97,42 +122,46 @@ async function group(key) {
   const js=file(label+'.mjs');
   absent(pair(js));
   if(label==='legacy')ok(label,cli,[input,js,config],{PATH:''});
-  else ok(label,emit,['aeneas',doc,manifest,js,mode],{PATH:''});
+  else ok(label,emit,['aeneas',doc,manifest,js,...flags],{PATH:''});
   record[label]=pair(js).map(hash);
  }
  matchPair(file('aeneas.mjs'),file('repeat.mjs'));
 
  record.document=hash(doc);record.certificate=hash(cert);
- ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
- const rows=ok('native',file('native'),[]).trim().split('\n').map(JSON.parse);
- save(file('rows.json'),rows);
  const api=await moduleAt(file('aeneas.mjs'));
- if(update){
-  record.native=updateOracle(key,api,names,rows);
+ if(fixed){
+  record.native=fixedNative({names,file,source,ok,api});
  }else{
-  assert.equal(rows.length,{index:36,offsets:48,field:12,paired:240}[key]);
-  const compared=names.map(()=>0);
-  for(const row of rows) for(const [i,name] of names.entries()){
-   let args,expected;
-   if(key==='paired'){
-    // Only sum and difference retain both index observations in the source.
-    if(row[0]!==[0,2][i])continue;
-    args=[row[1]];expected=row[2];
-   }else if(key==='field'){
-    args=[i===0?{numbers:[row[0],4]}:{bits:[!row[1],row[1]]}];expected=row[i+2];
-   }else{
-    const start=key==='index'?1:2;
-    args=name==='shared'?[row[0]]:[name==='flag'?row[1]:row[0],row[start]];
-    expected=row[start+1+i];
+  ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
+  const rows=ok('native',file('native'),[]).trim().split('\n').map(JSON.parse);
+  save(file('rows.json'),rows);
+  if(update){
+   record.native=updateOracle(key,api,names,rows);
+  }else{
+   assert.equal(rows.length,{index:36,offsets:48,field:12,paired:240}[key]);
+   const compared=names.map(()=>0);
+   for(const row of rows) for(const [i,name] of names.entries()){
+    let args,expected;
+    if(key==='paired'){
+     // Only sum and difference retain both index observations in the source.
+     if(row[0]!==[0,2][i])continue;
+     args=[row[1]];expected=row[2];
+    }else if(key==='field'){
+     args=[i===0?{numbers:[row[0],4]}:{bits:[!row[1],row[1]]}];expected=row[i+2];
+    }else{
+     const start=key==='index'?1:2;
+     args=name==='shared'?[row[0]]:[name==='flag'?row[1]:row[0],row[start]];
+     expected=row[start+1+i];
+    }
+    const call=()=>api[name](...args);
+    const before=structuredClone(args);
+    if(expected===null)assert.throws(call,{name:'Error',message:'Rust panic'});
+    else assert.equal(call(),expected);
+    assert.deepEqual(args,before);compared[i]++;
    }
-   const call=()=>api[name](...args);
-   const before=structuredClone(args);
-   if(expected===null)assert.throws(call,{name:'Error',message:'Rust panic'});
-   else assert.equal(call(),expected);
-   assert.deepEqual(args,before);compared[i]++;
+   assert.deepEqual(compared,names.map(()=>({index:36,offsets:48,field:12,paired:48}[key])));
+   record.native=compared.reduce((a,b)=>a+b,0);
   }
-  assert.deepEqual(compared,names.map(()=>({index:36,offsets:48,field:12,paired:48}[key])));
-  record.native=compared.reduce((a,b)=>a+b,0);
  }
  const typings=save(file('compare.mts'),['legacy','aeneas'].map(x=>"import * as "+x+" from './"+x+".mjs';").join('\n')+
     '\nconst a:typeof legacy=aeneas,b:typeof aeneas=legacy;\n');
@@ -140,7 +169,7 @@ async function group(key) {
  await controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs});
  assert.equal(hash(doc),record.document);assert.equal(hash(cert),record.certificate);
  checkpoint();
- console.log(key,record.native,'native comparisons, live Aeneas proofs and repeat output');
+ console.log(key,record.native,'native comparisons, Aeneas proofs and repeat output');
 }
 
 function falseClaim(outcome,label,path,obligation) {
@@ -204,11 +233,15 @@ function updateControls({key,file,doc,cert,original,policy,invoke,env,kernel,che
    [a.item_meta.name,b.item_meta.name]=[b.item_meta.name,a.item_meta.name];
   },'functional vector update does not match its Rust ownership or push schedule');
  }
+ checkChangedOperand({file,doc,cert,original,document,invoke,env,kernel,checked},transfers?0:1,2);
+}
+
+function checkChangedOperand({file,doc,cert,original,document,invoke,env,kernel,checked},slot,replacement){
  // Change one source operand and every corresponding encoding witness.
  // The callee and JSON proofs must pass before rejecting the source equation.
- const slot=transfers?0:1;
- const from=JSON.stringify(['param',slot]),to='["param",2]';
- const forged=mutateProgramCertificate(proof,0,'.param '+slot,'.param 2',from,to);
+ const proof=read(cert);
+ const from=JSON.stringify(['param',slot]),to=JSON.stringify(['param',replacement]);
+ const forged=mutateProgramCertificate(proof,0,'.param '+slot,'.param '+replacement,from,to);
  const bad=save(file('WrongInput.lean'),forged);
  const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
  const first=JSON.stringify(document.functions[0].body);
@@ -222,10 +255,43 @@ function updateControls({key,file,doc,cert,original,policy,invoke,env,kernel,che
  checked('restored',cert);
 }
 
+// A fixed array exists only inside the function. Its extent comes from
+// the typed list. Out-of-range selectors are runtime panics, never refusals.
+function fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject}){
+ const document=JSON.parse(original);
+ const change=(label,mutate,reason)=>{
+  const unit=JSON.parse(original);
+  mutate(unit.functions[0].body[3],unit);
+  assert.notDeepEqual(unit,document);
+  reject(label,save(file(label+'.json'),unit),manifest,reason);
+ };
+ const length='expected 1 to 256 private u32 array elements';
+ const item='expected a literal, parameter or local array element';
+ change('empty-array',a=>a[1]=[],length);
+ change('oversize-array',a=>a[1]=Array(257).fill(['literal',0]),length);
+ change('nonarray',a=>a[1]={},length);
+ change('wrong-element-type',a=>a[1][0]=['local',0],'fixed array element must be u32');
+ change('computed-item',a=>a[1][0]=['cast','u32',['param',0]],item);
+ change('array-call',a=>a[1][0]=['call','Live.repeat',[]],item);
+ change('narrow-index',a=>a[2]=['param',2],'fixed array index must be usize');
+ change('wrong-width',(_,u)=>u.source_target.pointer_bytes=4,'Aeneas pointer admission requires explicit matching 64-bit');
+ change('missing-header',(_,u)=>delete u.source_target,'pointer-aware Aeneas requires source_target');
+ for(const role of ['lean_module','llbc']){
+   const spec=structuredClone(policy);
+   spec.source_artifacts[role]+=' ';
+   reject('stale-'+role,doc,save(file('wrong-'+role+'.json'),spec),'Aeneas source artifact byte binding mismatch');
+ }
+ const unbound=structuredClone(policy);
+ delete unbound.source_artifacts;
+ reject('missing-bindings',doc,save(file('unbound.json'),unbound),'unsupported Aeneas result/effect node');
+ assert.equal(record.refusals.length,12);
+ checkChangedOperand({file,doc,cert,original,document,invoke,env,kernel,checked},0,1);
+}
+
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const {mode,envelope,update}=selection(key);
+ const {mode,envelope,update,fixed}=selection(key);
  const invalid=update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
- const reject=(name,input,spec=manifest,reason=invalid,flags=[mode])=>{
+ const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
   requireLeanRejection(r,name,'scalar unit refused: '+reason);
@@ -233,6 +299,10 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   if(reason===invalid)assert.equal(r.stderr.trim(),'scalar unit refused: '+invalid);
   absent(pair(js));record.refusals.push(name);
  };
+ if(fixed){
+  fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject});
+  return;
+ }
  reject('ordinary',doc,manifest,'Aeneas scalar JSON:',[]);
  reject('private',save(file('private.json'),original.replace(envelope,'private_aeneas_result')));
  const malformed=(name,mutate,reason)=>{
