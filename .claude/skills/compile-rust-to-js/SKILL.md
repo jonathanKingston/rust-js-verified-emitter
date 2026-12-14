@@ -80,8 +80,15 @@ Rewrite these before compiling. They are rejected today:
 | Other std methods (`map`, `unwrap_err`, …) | An explicit `match` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | Tuples | A named struct |
-| `u8`/`u64`/`usize`/`&str`/`Vec`/struct parameters on exports | Scalar parameters |
-| `String`, `Vec`, `&[u8]`, closures, `dyn Trait`, `async` | Not general features yet. Say so, and don't fake them |
+| `u8`/`u64`/`usize` parameters on exports | `u32` parameters |
+| `chars()`, `char`, `format!`, `split` | The `&str` methods README.md lists under "Strings and vectors" |
+| A `&mut String` parameter | Return the new `String` |
+| A trait impl or `Result::unwrap` in a crate that uses `String`/`Vec` | Plain functions and an explicit `match` |
+| Closures, `dyn Trait`, `async` | Not general features yet. Say so, and don't fake them |
+
+A crate that uses `String` or `Vec`, or exports `&str`/`&[T]` parameters, is
+compiled with the owned collection subset automatically: see "Strings and
+vectors" in README.md for the accepted methods.
 
 Don't derive `Debug` or other formatting traits. Charon extracts the derived
 `fmt`, and the emitter rejects it.

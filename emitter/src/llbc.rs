@@ -353,6 +353,7 @@ pub enum Scalar {
     Integer(IntegerType),
     Float(String),
     Bool,
+    Char,
     #[serde(other)]
     Unsupported,
 }
@@ -508,6 +509,8 @@ pub enum ConstantKind {
     Integer(IntegerConstant),
     Float(FloatConstant),
     Bool(bool),
+    /// A `char` literal, as a one-character string.
+    Char(String),
     Str(String),
     Discriminant(Adt, Id),
     /// A named function, reified by a following `FnDefToFnPtr` cast.

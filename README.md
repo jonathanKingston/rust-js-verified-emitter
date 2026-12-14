@@ -146,6 +146,20 @@ They can also return local records and `Result`. Inside the crate you can use:
   `?` on `Result` with a local error type.
 - Generic functions and traits with static dispatch (monomorphised).
 
+**Strings and vectors.** A crate whose functions use `String` or `Vec`, or
+export a `&str` or non-byte slice parameter, is compiled with the owned
+collection subset automatically (the same as `"owned_collections": true` in
+`bindings.json`). Exports may then take `&str`, `&[T]`, `&Vec<T>`, records and
+`Option`s of these, and return `String`, `Vec<T>` and records; JS sees
+`string`, `Array` and plain objects. Inside, you can use `String::new`,
+`push_str`, `+=` and `clear` on a local or field `String`, `+ &str`,
+`to_string`/`to_owned`/`clone`, `==`/`!=`, `len`, `is_empty`, `contains`,
+`starts_with`/`ends_with`, `replace`, `strip_prefix`/`strip_suffix`,
+`split_once`, `trim`, and `Vec::new`, `push`, `pop`, `len`, indexing, `remove`
+and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
+than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
+parameters.
+
 The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
 
@@ -157,8 +171,9 @@ most likely to hit:
 | Iterators other than ranges, arrays and slices (`Vec`, `.map()`, `.filter()`, `.zip()` …) | `foreign Rust call …` and similar | `while i < n { …; i += 1 }` |
 | `total += x` with `x: &u32` | `unsupported rvalue: Ref` | `total += *x` |
 | `Option` of a record, `String` or `Vec` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
-| `u8`/`u64`/`usize`, `&str`, `Vec`, structs as public parameters | `public inputs must be u32, i32, f64 or bool` | Pass scalars |
-| `String`, `Vec`, `&[u8]` in general code | `only local structs are supported` and similar | Not yet general; the demos use them through specific profiles |
+| `u8`/`u64`/`usize` public parameters | `public inputs must be u32, i32, f64 or bool` | Pass `u32` |
+| `chars()`, `char`, `format!`, `split`, `Vec<String>` methods beyond the list above | `unknown variant \`Char\``, `foreign Rust call …` | Work on `&str` with the listed methods |
+| A `&mut String` parameter | `unsupported write place` | Return the new `String` |
 | Other std methods (`map`, `unwrap_err`, …) | `foreign Rust call "NAME"` | `match` explicitly |
 | Non-scalar `const` items, tuples | `const items must be u8, u32, usize, i32, f64 or bool`, `only non-generic named records…` | Inline the value, use a struct |
 | Closures passed around, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
