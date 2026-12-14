@@ -1,8 +1,13 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from install_backend import CERTIFICATES, RUNTIME, TODO, install
 
@@ -35,6 +40,180 @@ class InstallBackend(unittest.TestCase):
 
     def run_install(self, mode):
         install(mode, self.app, self.stage, self.revised, self.names)
+
+    def snapshot(self):
+        return {p.relative_to(self.app): (p.read_bytes(), p.stat().st_mode)
+                for p in self.app.rglob("*") if p.is_file()}
+
+    def test_read_only_declaration_preserves_pair_and_fallback(self):
+        for old, new in (("default", "shared"), ("shared", "default")):
+            with self.subTest(old=old):
+                self.run_install(old)
+                decl = self.app / "dist/counter.d.mts"
+                decl.chmod(0o444)
+                before = self.snapshot()
+                try:
+                    with self.assertRaises(PermissionError):
+                        self.run_install(new)
+                    self.assertEqual(self.snapshot(), before)
+                finally:
+                    decl.chmod(0o644)
+
+    def test_publication_failure(self):
+        for old, new in (("default", "shared"), ("shared", "default"), ("shared", "shared")):
+            for fault in ("second", "declaration", "proof", "fallback", "interrupt"):
+                with self.subTest(old=old, new=new, fault=fault):
+                    self.run_install(old)
+                    # Force both files and the last proof to change on same-mode rebuilds too.
+                    for name in ("counter-shared-llbc.mjs", "counter-shared-llbc.d.mts"):
+                        path = self.stage / "dist" / name
+                        path.write_bytes(path.read_bytes() + b"!")
+                    model = self.stage / "Counter.lean"
+                    model.write_bytes(model.read_bytes() + b"!")
+                    before = self.snapshot()
+                    replace = os.replace
+                    calls = []
+                    interrupted = False
+
+                    def inject(src, dst):
+                        nonlocal interrupted
+                        calls.append(dst)
+                        if fault == "second" and len(calls) == 2:
+                            raise OSError("second rename")
+                        if fault == "declaration" and dst == self.app / "dist/counter.d.mts":
+                            raise OSError("declaration rename")
+                        if fault == "proof" and dst == self.app / "proof/generated/Counter.lean":
+                            raise OSError("proof rename")
+                        replace(src, dst)
+                        if fault == "interrupt" and dst == self.app / "dist/counter.mjs" and not interrupted:
+                            interrupted = True
+                            raise KeyboardInterrupt
+                        if fault == "fallback" and self.app / "dist/default" in (src, dst):
+                            # Simulate an interrupt after the syscall but before return.
+                            if not interrupted:
+                                interrupted = True
+                                raise KeyboardInterrupt
+
+                    with patch("install_backend.os.replace", inject):
+                        with self.assertRaises(KeyboardInterrupt if fault in ("fallback", "interrupt") else OSError):
+                            self.run_install(new)
+                    self.assertEqual(self.snapshot(), before)
+                    self.assertEqual((self.app / "dist/default").exists(), old == "shared")
+                    self.run_install(new)
+
+    def test_interrupted_fallback_recovery(self):
+        # Signal the real command on its first line handling a failed swap.
+        # Select the event rather than a source line number. Exercise a second
+        # interrupt too, when the initial failure itself is a signal.
+        driver = """
+import os, runpy, signal, sys
+from pathlib import Path
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+first = sys.argv[1]
+sys.argv = sys.argv[2:]
+app = Path(sys.argv[2])
+replace = os.replace
+def stop_swap(src, dest):
+    if dest != app / 'dist/default':
+        return replace(src, dest)
+    assert not dest.exists()
+    if first == 'interrupt':
+        os.kill(os.getpid(), signal.SIGINT)
+    src.parent.chmod(0o555)
+    try:
+        if os.access(src.parent, os.W_OK):  # elevated test runner
+            raise PermissionError('simulated denial')
+        replace(src, dest)
+    finally:
+        src.parent.chmod(0o755)
+
+def trace(frame, event, arg):
+    if frame.f_code.co_name == 'publish_locked':
+        if event == 'exception' and isinstance(arg[1], (PermissionError, KeyboardInterrupt)):
+            return interrupt_recovery
+    return trace
+
+def interrupt_recovery(frame, event, arg):
+    if event == 'line':
+        os.kill(os.getpid(), signal.SIGTERM)
+    return interrupt_recovery
+
+os.replace = stop_swap
+sys.settrace(trace)
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        self.run_install("shared")
+        before = self.snapshot()
+        for name in ("counter-shared-llbc.mjs", "counter-shared-llbc.d.mts"):
+            (self.stage / "dist" / name).write_text("next")
+        for first in ("denial", "interrupt"):
+            with self.subTest(first=first):
+                app = self.app.with_name(first)
+                shutil.copytree(self.app, app)
+                result = subprocess.run(
+                    [sys.executable, "-c", driver, first, Path(__file__).with_name("install_backend.py"),
+                     "shared", app, self.stage, self.revised, *self.names],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 143, result.stderr)
+                retained = list(app.glob(".install-*"))
+                self.assertEqual(len(retained), 1, result.stderr)
+                work = retained[0]
+                self.assertIn(str(work), result.stderr)
+                for rel, (data, mode) in before.items():
+                    if rel.parts[:2] == ("dist", "default"):
+                        path = work / "fallback" / rel.name
+                    else:
+                        path = work / "old" / rel
+                        if not path.exists():
+                            path = app / rel
+                    self.assertEqual((path.read_bytes(), path.stat().st_mode), (data, mode))
+
+    def test_rollback_failure_retains_recovery_files(self):
+        self.run_install("shared")
+        before = self.snapshot()
+        js = self.app / "dist/counter.mjs"
+        replace = os.replace
+
+        def fail(src, dst):
+            if dst == js.with_suffix(".d.mts") or (dst == js and src.parent.parent.name == "old"):
+                raise OSError("injected failure")
+            replace(src, dst)
+
+        with patch("install_backend.os.replace", fail):
+            with self.assertRaisesRegex(RuntimeError, "Rollback incomplete"):
+                self.run_install("default")
+        work, = self.app.glob(".install-*")
+        self.assertEqual((work / "old/dist/counter.mjs").read_bytes(), before[Path("dist/counter.mjs")][0])
+        self.assertEqual((self.app / "dist/default/counter.mjs").read_text(), "counter.mjs")
+
+    def test_failed_stage_preserves_package(self):
+        self.run_install("shared")
+        before = self.snapshot()
+        write = Path.write_bytes
+        calls = []
+
+        def fail_second(path, data):
+            calls.append(path)
+            if len(calls) == 2:
+                raise OSError("full disk")
+            return write(path, data)
+
+        with patch.object(Path, "write_bytes", fail_second):
+            with self.assertRaisesRegex(OSError, "full disk"):
+                self.run_install("default")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_preserve_modes_and_unrelated_files(self):
+        self.run_install("default")
+        js = self.app / "dist/counter.mjs"
+        js.chmod(0o640)
+        other = self.app / "proof/generated/GenericAeneasCounter.lean"
+        other.write_text("checked elsewhere")
+        for mode in ("shared", "shared", "default", "default"):
+            self.run_install(mode)
+            self.assertEqual(js.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(other.read_text(), "checked elsewhere")
 
     def test_shared_then_default(self):
         self.run_install("shared")
