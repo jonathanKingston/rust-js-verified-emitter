@@ -54,6 +54,51 @@ The Ubuntu runner image, system libraries, rustup bootstrap supplied by the runn
 and remote package services remain environmental dependencies: this is a pinned,
 repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 
+## Dependency updates
+
+- **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped PRs for the
+  Cargo lockfiles, `package-lock.json` and the pinned GitHub Actions. Each PR
+  runs the full gate like any other.
+- **Green Dependabot updates merge themselves.**
+  `.github/workflows/dependabot-merge.yml` runs when "Verify compiler" finishes
+  on a Dependabot PR. If the run passed, including the full pinned gate (not
+  skipped), and the PR is one of the grouped updates (`cargo-minor-and-patch`,
+  `npm-minor-and-patch`, `github-actions`) still at the verified commit, it
+  squash-merges it and dispatches the gate on `main` (a merge made with
+  `GITHUB_TOKEN` starts no push workflow). Major updates arrive as separate PRs
+  and wait for review, as does the Aeneas toolchain bump. `main` has no
+  required checks, which is why this does not use GitHub's auto-merge.
+- **The Rust nightly is not updated on its own.** Charon links against rustc
+  internals (`rustc-dev`), so the nightly must be exactly the one the pinned
+  Charon was built for (`charon toolchain-version`, checked by
+  `tools/build.sh`). The nightly, Charon, Aeneas and Lean only move together,
+  by moving to a newer Aeneas release bundle. A newer Charon usually changes
+  the LLBC JSON format, and the emitter accepts only its pinned Charon version
+  (`emitter/src/compilation.rs`), so that update is a reviewed code change, not
+  an automatic bump.
+- **Upstream watch** (`.github/workflows/upstream-toolchain-watch.yml`, Mondays
+  and on dispatch) runs `tools/upstream_toolchain_watch.py`, which compares the
+  pins with the newest Aeneas release and what it pins. When the pins are
+  behind it:
+  - attempts the bump with `--apply`: records the new bundle's SHA-256 and
+    replaces every old pin (Aeneas tag, Charon commit and version, nightly,
+    Lean) in source, scripts, proofs and docs, leaving recorded `fixtures/` and
+    `*.json` outputs alone. It force-pushes the result to
+    `automation/aeneas-toolchain-bump`, opens or updates a draft PR, and
+    dispatches the full gate on that branch (pushes made with `GITHUB_TOKEN`
+    start no workflows, so the gate is started by `workflow_dispatch`). A green
+    PR is ready for review; a red one usually means the LLBC format changed and
+    the emitter and recorded fixtures need a person.
+  - opens or updates one issue, "Upstream Aeneas toolchain update available",
+    with the report, the PR link and the manual steps. It closes that issue
+    once the pins match.
+
+  Opening the PR needs "Allow GitHub Actions to create and approve pull
+  requests" under Settings → Actions → General; without it only the issue is
+  opened. Run the script locally (without `--apply`) to see the same report.
+- Elan, Chromium, Node and Python are pinned by hand in `tools/setup_ci.sh` and
+  the workflow, with digests, and are not watched.
+
 ## Checks retained
 
 - `tools/js_core_fuzz.mjs` compares the shared JavaScript specification
