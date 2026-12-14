@@ -348,6 +348,27 @@ bytes. The browser exercises invalid argument order, malformed Unicode,
 scalar bounds and object identity. This mode excludes input options,
 record fields, callback effects and mutable writeback.
 
+### Option fields in fresh records
+
+With `--closed-calls --option-values`, the exporter also recognizes
+flat record results over u32 and Boolean inputs. Both branches must
+construct the same record. An optional field is present on exactly
+one branch. Every plain field must move the same argument on both.
+Record inputs, arbitrary Option parameters and stateful updates stay
+outside this mode.
+
+The existing scalar consumer reads this document with
+`checked_rust_scalars` and no extra emitter flag. The outer object
+and every present wrapper are fresh, including for zero and false.
+The [same Rust fixture as the LLBC CLI](../tools/cli_equivalence/option_fields.rs)
+runs through both Core interpreters and both Oxc emitters.
+[Validation](../tools/aeneas_option_fields.mjs) includes a forged
+Boolean selector with coherent bytes, stale bytes, ordinary export
+refusal and native results. The [browser checks](../tools/aeneas_option_field_checks.mjs)
+mutate individual results and verify argument failure order. The
+[allocation model](../proof/OptionalRecordBoundary.lean) describes
+the returned values and fresh identities independently of JS printing.
+
 ### Live record updates through Aeneas with a Charon witness
 
 Use the existing closed-call exporter with the checked 64-bit source

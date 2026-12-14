@@ -127,3 +127,4 @@ run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'targe
 run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'text-updates'),'--text-stores']);
 run('node',[join(root,'tools/aeneas_pair_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'pairs'),join(out,'scalar.mjs')]);
 run('node',[join(root,'tools/aeneas_option_values.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'choices')]);
+run('node',[join(root,'tools/aeneas_option_fields.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'fields')]);

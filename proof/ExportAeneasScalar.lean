@@ -1451,6 +1451,30 @@ private def scalarOptionValue (entry : ClosedDeclaration) : Bool := Id.run do
     return ps.length == 2 && ty == payload && ps[flag]? == some .bool && ps[value]? == some payload
   | _ => return false
 
+-- A fresh, flat record constructed in both arms. Ordinary fields move
+-- the same argument on each path. An optional field is present in
+-- exactly one arm, including when its payload is false or zero.
+private def optionFields (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let .record id := entry.result | return false
+  let some layout := records[id]? | return false
+  let .branch (.atom (.param flag)) (.ret (.record l yes)) (.ret (.record r no)) := entry.tree
+    | return false
+  let ps := entry.parameters
+  unless layout.complete && !layout.erased && !layout.product && entry.loopInfo.isNone &&
+      l == id && r == id && layout.fields.size == yes.length && yes.length == no.length &&
+      ps[flag]? == some .bool && ps.all (fun ty => ty == .bool || ty == .u32) do return false
+  let mut found := false
+  for f in layout.fields, a in yes, b in no do
+    match f.ty, a, b with
+    | .option payload, .some (.param i), .none ty
+    | .option payload, .none ty, .some (.param i) =>
+      unless ty == payload && ps[i]? == some payload do return false
+      found := true
+    | ty, .param i, .param j =>
+      unless i == j && ps[i]? == some ty do return false
+    | _, _, _ => return false
+  return found
+
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
 -- It does not authorize copying the array at the JavaScript boundary.
@@ -2229,8 +2253,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.result == .str && entry.loopInfo.isNone && ps.length == 3 &&
           ps.count .str == 2 && ps[flag]? == some .bool &&
           ps[yes]? == some .str && ps[no]? == some .str do throw refuse
-  if optionValues then
-    unless entries.length == roots.length && hosted.isEmpty && records.isEmpty &&
+  let fieldOptions := optionValues && !records.isEmpty
+  if fieldOptions then
+    unless entries.length == roots.length && hosted.isEmpty && enums.isEmpty &&
+        entries.all (optionFields records) do
+      throw (IO.userError "expected a conditional flat record with scalar Option fields")
+  else if optionValues then
+    unless entries.length == roots.length && hosted.isEmpty &&
         enums.isEmpty && entries.all scalarOptionValue &&
         entries.all (fun entry => some entry.result == (entries.head?).map (·.result)) do
       throw (IO.userError "expected a direct or conditional scalar Option result")
@@ -2306,8 +2335,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       throw (IO.userError "functional borrowed string fields are outside current admission")
     if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
       throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
-  -- Options are admitted as results, constructors and matches in loop-free
-  -- bodies only: no option parameters, record fields or loop states yet.
+  -- Only the explicitly checked output constructors above can expose a
+  -- scalar Option field. Option parameters and loop states remain excluded.
   for entry in entries do
     if entry.parameters.any isOption then
       throw (IO.userError "Aeneas option parameters are outside current admission")
@@ -2315,7 +2344,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         ((encode entry.tree).splitOn "{\"option\":").length > 1) then
       throw (IO.userError "Aeneas options in loops are outside current admission")
   for record in records do
-    if record.fields.any (fun field => isOption field.ty) then
+    if !fieldOptions && record.fields.any (fun field => isOption field.ty) then
       throw (IO.userError "Aeneas option record fields are outside current admission")
   for record in records do
     unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
@@ -2431,7 +2460,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         "List.length_append","List.length_nil","List.length_cons","List.nil_append","U32.max_eq",
         "Nat.reduceLT","Nat.reduceAdd","Nat.zero_add","ne_self_iff_false","ite_false","ite_true"] else []) ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
-      (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else [])
+      (if fieldOptions || entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else [])
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
