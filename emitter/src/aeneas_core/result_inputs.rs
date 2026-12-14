@@ -13,15 +13,15 @@ const INVALID: &str = "expected a direct scalar Rust Result match";
 const MISMATCH: &str = "Aeneas Result match disagrees with the original Rust branches";
 #[derive(Deserialize, Copy, Clone)]
 #[serde(untagged, deny_unknown_fields)]
-enum Shape {
-    Result { result: [Leaf; 2] },
+enum Shape<T = Leaf> {
+    Result { result: [T; 2] },
     Scalar(Leaf),
 }
-impl Shape {
+impl<T: Copy + Into<Payload>> Shape<T> {
     fn ty(self) -> Type {
         match self {
             Self::Result { result } => {
-                let [a, b] = result.map(|t| c::ResultPayload::Value(t.payload()));
+                let [a, b] = result.map(|t| c::ResultPayload::Value(t.into().payload()));
                 Type::Result(ResultType::new(a, b))
             }
             Self::Scalar(ty) => ty.payload().ty(),
@@ -29,11 +29,167 @@ impl Shape {
     }
 }
 
-struct Branch {
+#[derive(Deserialize, Copy, Clone)]
+#[serde(untagged, deny_unknown_fields)]
+enum Payload {
+    Primitive(Leaf),
+    Row { record: usize },
+}
+impl From<Leaf> for Payload {
+    fn from(t: Leaf) -> Self {
+        Self::Primitive(t)
+    }
+}
+impl Payload {
+    fn payload(self) -> c::OptionPayload {
+        match self {
+            Self::Primitive(ty) => ty.payload(),
+            Self::Row { record } => c::OptionPayload::Record(c::RecordId(record)),
+        }
+    }
+}
+
+pub(crate) struct Layouts {
+    pub(crate) namespace: String,
+    pub(crate) names: Vec<String>,
+    pub(crate) records: Vec<c::RecordLayout>,
+}
+
+impl Layouts {
+    fn read(roots: &[String], rows: Vec<Record<Leaf>>) -> Result<Self> {
+        let namespace = roots[0].split_once('.').ok_or(INVALID)?.0.to_string();
+        if rows.len() > 256 {
+            return Err(INVALID.into());
+        }
+        let mut names = Vec::new();
+        let mut records = Vec::new();
+        for row in rows {
+            if row.fields.is_empty() || row.fields.len() > 64 || names.contains(&row.name) {
+                return Err(INVALID.into());
+            }
+            names.push(row.name);
+            records.push(c::RecordLayout {
+                fields: row
+                    .fields
+                    .into_iter()
+                    .map(|f| c::RecordField {
+                        name: f.name,
+                        ty: f.ty.payload().ty(),
+                    })
+                    .collect(),
+            });
+        }
+        Ok(Self {
+            namespace,
+            names,
+            records,
+        })
+    }
+}
+
+enum Branch {
+    Scalar(ScalarBranch),
+    // One adjacent binding and field projection. A late getter can return
+    // a different row, so the guard's record cannot be cached.
+    Field(usize),
+}
+impl Branch {
+    fn read(
+        body: &Value,
+        output: Shape,
+        bound: Payload,
+        params: &[Type],
+        layouts: &Layouts,
+    ) -> Result<Self> {
+        let record = match bound {
+            Payload::Primitive(t) => {
+                return ScalarBranch::read(body, output, t, params).map(Self::Scalar);
+            }
+            Payload::Row { record } => record,
+        };
+        let ("ret", [expr]) = parts(body)? else {
+            return Err(INVALID.into());
+        };
+        let ("field", [owner, index, base]) = parts(expr)? else {
+            return Err(INVALID.into());
+        };
+        let field = index
+            .as_u64()
+            .and_then(|id| usize::try_from(id).ok())
+            .ok_or(INVALID)?;
+        let actual = layouts
+            .records
+            .get(record)
+            .and_then(|r| r.fields.get(field))
+            .ok_or(INVALID)?;
+        if *owner != json!(record) || *base != json!(["local", 0]) || output.ty() != actual.ty {
+            return Err(INVALID.into());
+        }
+        Ok(Self::Field(field))
+    }
+
+    fn authorize(&self, block: &Block, output: Type) -> Result<()> {
+        match self {
+            Self::Scalar(branch) => branch.authorize(block, output),
+            Self::Field(index) => {
+                let [capture, access] = block.instructions.as_slice() else {
+                    return Err(MISMATCH.into());
+                };
+                let Op::RecordField { record, field } = access.operation else {
+                    return Err(MISMATCH.into());
+                };
+                if !matches!(capture.operation,Op::Copy(id) if id==block.parameters[0].0)
+                    || record != capture.result
+                    || field != *index
+                    || !matches!(block.terminator,Terminator::Return(v) if v==access.result)
+                {
+                    return Err(MISMATCH.into());
+                }
+                Ok(())
+            }
+        }
+    }
+    fn block(
+        self,
+        bound: Type,
+        params: &[Type],
+        result: Type,
+        fresh: &mut impl FnMut() -> Id,
+    ) -> Result<Block> {
+        let parameters: Vec<_> = std::iter::once(bound)
+            .chain(params.iter().copied())
+            .map(|ty| (fresh(), ty))
+            .collect();
+        match self {
+            Self::Scalar(branch) => branch.block(parameters, result, fresh),
+            Self::Field(field) => {
+                let record = fresh();
+                let value = fresh();
+                let instructions = vec![
+                    Instruction {
+                        result: record,
+                        operation: Op::Copy(parameters[0].0),
+                    },
+                    Instruction {
+                        result: value,
+                        operation: Op::RecordField { record, field },
+                    },
+                ];
+                Ok(Block {
+                    parameters,
+                    instructions,
+                    terminator: Terminator::Return(value),
+                })
+            }
+        }
+    }
+}
+
+struct ScalarBranch {
     value: Operand,
     output: Option<ResultArm>,
 }
-impl Branch {
+impl ScalarBranch {
     fn read(body: &Value, output: Shape, bound: Leaf, params: &[Type]) -> Result<Self> {
         match output {
             Shape::Result { result } => {
@@ -102,15 +258,10 @@ impl Branch {
 
     fn block(
         self,
-        bound: Type,
-        params: &[Type],
+        parameters: Vec<(Id, Type)>,
         result: Type,
         fresh: &mut impl FnMut() -> Id,
     ) -> Result<Block> {
-        let parameters: Vec<_> = std::iter::once(bound)
-            .chain(params.iter().copied())
-            .map(|ty| (fresh(), ty))
-            .collect();
         let mut instructions = Vec::new();
         let mut emit = |operation| {
             let result = fresh();
@@ -151,7 +302,7 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    fn read(d: Declaration<Shape, Shape>) -> Result<Self> {
+    fn read(d: Declaration<Shape, Shape<Payload>>, layouts: &Layouts) -> Result<Self> {
         let [Shape::Result { result: [yes, no] }, tail @ ..] = d.parameters.as_slice() else {
             return Err(INVALID.into());
         };
@@ -169,8 +320,8 @@ impl Plan {
             return Err(INVALID.into());
         }
         Ok(Self {
-            ok: Branch::read(ok, d.result, *yes, &parameters)?,
-            err: Branch::read(err, d.result, *no, &parameters)?,
+            ok: Branch::read(ok, d.result, *yes, &parameters, layouts)?,
+            err: Branch::read(err, d.result, *no, &parameters, layouts)?,
             parameters,
             result: d.result.ty(),
         })
@@ -233,28 +384,28 @@ pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
-) -> Result<(crate::llbc::Source, Vec<Plan>)> {
+) -> Result<(crate::llbc::Source, Layouts, Vec<Plan>)> {
     let bytes = input
         .strip_prefix(br#"{"live_aeneas_result_input":"#)
         .and_then(|s| s.strip_suffix(b"}"))
         .ok_or(INVALID)?;
-    let doc: Document<Declaration<Shape, Shape>> =
+    let doc: Document<Declaration<Shape, Shape<Payload>>, Record<Leaf>> =
         serde_json::from_slice(bytes).map_err(|e| format!("Aeneas Result input JSON: {e}"))?;
     if doc.version != 1
         || roots.is_empty()
         || roots.len() > 256
         || doc.functions.iter().map(|d| &d.name).ne(roots)
-        || !doc.records.is_empty()
         || !doc.hosts.is_empty()
         || !doc.enums.is_empty()
     {
         return Err(INVALID.into());
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let layouts = Layouts::read(roots, doc.records)?;
     let plans = doc
         .functions
         .into_iter()
-        .map(Plan::read)
+        .map(|d| Plan::read(d, &layouts))
         .collect::<Result<_>>()?;
-    Ok((source, plans))
+    Ok((source, layouts, plans))
 }

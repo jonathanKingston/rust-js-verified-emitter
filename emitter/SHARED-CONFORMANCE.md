@@ -414,11 +414,12 @@ getters and do not prove the Charon or Oxc lowering.
 
 Select `--result-inputs` on the closed exporter with the 64-bit source
 target and on `scalar-unit-emit aeneas` under `checked_rust_scalars`.
-The first argument must be a Rust Result with u32, i32 or bool payloads.
+The first argument must be a Rust Result with u32, i32, bool or flat record payloads.
 A branch can return a scalar or construct a Result with u32 or bool
 payloads. Its operand is a checked literal, the arm's payload or a scalar
 argument. Signed literals carry their i32 bounds in Lean. The reader checks
-the signed range before constructing a Core constant. The outer Aeneas evaluation can still fail. The
+the signed range before constructing a Core constant. The outer Aeneas
+evaluation can still fail. The
 [decoder](../proof/AeneasPrivateDecoders.lean) checks only the active
 payload and has round-trip and soundness lemmas.
 
@@ -430,12 +431,20 @@ observes the current tag. A wildcard can skip a late read that a bound
 payload requires. A changed tag, projection or branch in the document
 must agree with the source witness before any output is written.
 
-The `result_inputs.rs`, `returned_results.rs` and `signed_results.rs` tests cover both
-Rust arms, reentrancy, getter exceptions, strict declarations and repeated
+The `result_inputs.rs`, `returned_results.rs` and `signed_results.rs` tests
+cover both Rust arms, reentrancy, getter exceptions, strict declarations and repeated
 emission. Source, callee and exact document claims cover the extracted
 pure program. The live observation checks and browser replay are separate
-evidence. Records, arbitrary branch computations and effectful calls are
-outside this mode.
+evidence. Arbitrary branch computations and effectful calls are outside
+this mode.
+
+For a flat record, the branch must return a single scalar field of the
+bound payload. The checker links the top-level nominal declaration, ordered
+public fields and types to the Rust source. The live adapter observes the
+selected row once after testing the current tag. Validation can have seen
+different rows. The `result_records.rs` tests change the tag, replace the
+row, reenter from a field getter and throw at each observation. Lean checks
+both per-record codecs in addition to the source and document claims.
 
 ### Live record updates through Aeneas with a Charon witness
 

@@ -1,5 +1,7 @@
 // Node and Chromium share the exact public-call histories.
+import {nativeRecords,recordInputs,recordNames} from './aeneas_result_record_checks.mjs';
 export const suites={
+  result_records:recordNames,
   result_inputs:['selected','error_flag','either','accepted'],
   returned_results:['flip','reverse','recover'],
   signed_results:['signed','negative','both','fallback'],
@@ -46,6 +48,7 @@ function history(fn,name,key,flip,cut=0){
 }
 
 export function checkInputs(suite,reference,api){
+  if(suite==='result_records')return recordInputs(reference,api);
   let histories=0,cuts=0,invalid=0;
   for(const name of suites[suite]){
     function refuse(input,y,failure=TypeError,message='Invalid Rust value'){
@@ -95,6 +98,7 @@ export function checkInputs(suite,reference,api){
 }
 
 export function nativeCases(suite,api,rows){
+  if(suite==='result_records')return nativeRecords(api,rows);
   const returned=suite==='returned_results';
   if(suite==='signed_results'){
     equal(rows.length,32);

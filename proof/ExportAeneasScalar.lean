@@ -177,7 +177,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let success ← scalar e.getAppArgs[0]! (fuel-1)
     let failure ← scalar e.getAppArgs[1]! (fuel-1)
     unless [success, failure].all (fun ty =>
-        ty == .u32 || ty == .bool || (policy.resultInputs && ty == .i32)) do
+        ty == .u32 || ty == .bool || (policy.resultInputs && (ty == .i32 || (ty matches .record _)))) do
       throwError "expected scalar Rust Result arms"
     return .dataResult success failure
   if (← read).privateEnumResult && head e ``Aeneas.Std.core.result.Result 2 then
@@ -1580,15 +1580,25 @@ private def optionResultBody (entry : ClosedDeclaration) : Bool := Id.run do
     directReturn entry.parameters none entry.result no &&
     directReturn entry.parameters (some input) entry.result yes
 
-private def resultInputBody (entry : ClosedDeclaration) : Bool := Id.run do
+private def flatResultRecord (r : RecordInfo) : Bool :=
+  r.complete && !r.product && !r.erased && !r.fields.isEmpty && decide (r.fields.size ≤ 64) &&
+    r.fields.all (fun f => isResultInputLeaf f.ty)
+
+private def resultInputBody (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
   let .dataResult ok err :: rest := entry.parameters | return false
   let .matchDataResult (.param 0) yes no := entry.tree | return false
   let output := match entry.result with
     | .dataResult a b => isLeaf a && isLeaf b
     | ty => isResultInputLeaf ty
-  return entry.loopInfo.isNone && output && (ok :: err :: rest).all isResultInputLeaf &&
-    directReturn entry.parameters (some ok) entry.result yes &&
-    directReturn entry.parameters (some err) entry.result no
+  let arm : Scalar → Tree → Bool := fun payload tree => Id.run do
+    if let .record id := payload then
+      let .ret (.field owner index (.local 0)) := tree | return false
+      let some layout := records[id]? | return false
+      let some field := layout.fields[index]? | return false
+      return owner == id && field.ty == entry.result
+    return isResultInputLeaf payload && directReturn entry.parameters (some payload) entry.result tree
+  return entry.loopInfo.isNone && output && rest.all isResultInputLeaf &&
+    arm ok yes && arm err no
 
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
@@ -1756,8 +1766,12 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       | .u32 => pure "AeneasPrivateDecoders.decodeWord"
       | .bool => pure "AeneasPrivateDecoders.decodeFlag"
       | .i32 => pure "AeneasPrivateDecoders.decodeSigned"
+      | .record id => pure s!"decodeResultPayload{id}"
       | _ => throw (IO.userError "unsupported Rust Result payload")
     let pair := (← decoder a) ++ " " ++ (← decoder b)
+    let rule : Scalar → String
+      | .record id => s!"decodeResultPayload{id}_roundtrip"
+      | _ => "(fun _ => rfl)"
     let codec := "AeneasPrivateDecoders.decodeDataResult"
     let raw := stem ++ "raw"
     return {
@@ -1765,7 +1779,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       source := stem
       patternIsBinding := true
       optionalScalars := [codec ++ "_roundtrip " ++ valueCtor a ++ " " ++ valueCtor b ++ " " ++ pair ++
-        " (fun _ => rfl) (fun _ => rfl)"]
+        " " ++ rule a ++ " " ++ rule b]
       checks := [⟨stem, raw, codec ++ " " ++ pair⟩] }
   | .optionalRecord id =>
     unless optionalRecords && records[id]!.fields.all (fun field =>
@@ -1876,17 +1890,29 @@ private def optionalRecordCodecDefinitions (records : Array RecordInfo) (ids : L
       finish ++ s!"#print axioms optional_record_match{id}\n" ++ (if nested then "end\n" else "")
   return code
 
+private def flatPayloadDecoder (records : Array RecordInfo) (id : Nat) (payload : String) : IO String := do
+  let (pattern,value) ← decodePattern records (.record id) "p"
+  let ty := typeName records (.record id)
+  return s!"def {payload} : Value → Option {ty}\n  | {pattern} => some {value}\n  | _ => none\n" ++
+      s!"theorem {payload}_roundtrip (value : {ty}) : {payload} (encodeRecord{id} value) = some value := by cases value; rfl\n" ++
+      s!"theorem {payload}_sound (value : Value) (row : {ty}) (decoded : {payload} value = some row) : encodeRecord{id} row = value := by\n" ++
+      s!"  scalar_decoder_sound value decoded {payload}\n"
+
+private def resultPayloadDecoders (records : Array RecordInfo) : IO String := do
+  let mut code := ""
+  for id in [:records.size] do
+    let payload := s!"decodeResultPayload{id}"
+    code := code ++ (← flatPayloadDecoder records id payload) ++
+      s!"#print axioms {payload}_roundtrip\n#print axioms {payload}_sound\n"
+  return code
+
 private def optionalRecordDecoderDefinitions (records : Array RecordInfo) (ids : List Nat) : IO String := do
   let mut code := ""
   for id in ids do
-    let (pattern,value) ← decodePattern records (.record id) "p"
     let payload := s!"decodeOptionalPayload{id}"
     let optional := optionalRecordDecoderName id
     let ty := typeName records (.record id)
-    code := code ++ s!"def {payload} : Value → Option {ty}\n  | {pattern} => some {value}\n  | _ => none\n" ++
-      s!"theorem {payload}_roundtrip (value : {ty}) : {payload} (encodeRecord{id} value) = some value := by cases value; rfl\n" ++
-      s!"theorem {payload}_sound (value : Value) (row : {ty}) (decoded : {payload} value = some row) : encodeRecord{id} row = value := by\n" ++
-      s!"  scalar_decoder_sound value decoded {payload}\n" ++
+    code := code ++ (← flatPayloadDecoder records id payload) ++
       s!"def {optional} : Value → Option (Option {ty}) := AeneasPrivateDecoders.decodeOptionalRecord {id} {payload}\n" ++
       s!"theorem {optional}_roundtrip (value : Option {ty}) : {optional} (encodeOptionRecord{id} value) = some value :=\n" ++
       s!"  AeneasPrivateDecoders.decodeOptionalRecord_roundtrip {id} encodeRecord{id} {payload} {payload}_roundtrip value\n" ++
@@ -2439,7 +2465,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           ps[yes]? == some .str && ps[no]? == some .str do throw refuse
   if resultInputs then
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
-        records.isEmpty && enums.isEmpty && entries.all resultInputBody do
+        records.all flatResultRecord && enums.isEmpty && entries.all (resultInputBody records) do
       throw (IO.userError "expected a direct scalar Rust Result match")
   if optionResults then
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
@@ -2576,6 +2602,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
     (← optionalRecordDecoderDefinitions records decodedOptions) ++
+    (if resultInputs then (← resultPayloadDecoders records) else "") ++
     (← privateVectorDefinitions records decodedVectors expandedVectorProofs (!hosted.isEmpty)
       (decoderPlans.flatMap (·.optionalVectors))) ++ privateEnumDefinitions enums decodedEnums
   let mappedVectorRules := if expandedVectorProofs then

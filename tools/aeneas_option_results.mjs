@@ -46,7 +46,9 @@ const outcomes=file('outcomes.json');
 success(run('lean',['-j1','-DwarningAsError=true','--run','proof/RunAeneasScalar.lean','--batch','Options',
   save(file('batch.json'),requests),outcomes],env),'Result exports');
 assert.deepEqual(load(outcomes),[
-  {exit_code:1,error:suite==='signed_results'?
+  {exit_code:1,error:suite==='result_records'?
+    'unsupported functional type: Aeneas.Std.core.result.Result Optional.Point Bool':
+    suite==='signed_results'?
     'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.I32 Aeneas.Std.U32':
     'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.U32 Bool'},
   {exit_code:0,error:''},
@@ -62,6 +64,11 @@ function checkProof(p,scope='whole'){
   const log=requireClosedCompletion(result,read(p),p,names.length,scope);
   for(const [,axioms] of log.matchAll(/depends on axioms: \[([^\]]*)\]/g))
     assert(axioms.split(',').every(a=>['propext','Classical.choice','Quot.sound'].includes(a.trim())),p);
+  if(suite==='result_records'){
+    const ledgers=[...log.matchAll(/^'AeneasCallsArtifact\.(decodeResultPayload\d+_(?:roundtrip|sound))' /gm)].map(m=>m[1]);
+    assert.deepEqual(ledgers,['decodeResultPayload0_roundtrip','decodeResultPayload0_sound',
+      'decodeResultPayload1_roundtrip','decodeResultPayload1_sound']);
+  }
   save(p+'.log',log);
 }
 checkProof(cert);
@@ -101,6 +108,8 @@ const report={source:hash(source),revision:success(run('git',['rev-parse','HEAD'
 // that only the original source theorem (then the stale bytes) fails.
 const [index,from,to,old,next]=option?
   [0,'.boolean false','.boolean true','["boolean",false]','["boolean",true]']:
+  suite==='result_records'?
+    [0,'.literal ⟨0, by decide⟩','.literal ⟨1, by decide⟩','["literal",0]','["literal",1]']:
   suite==='signed_results'?
     [0,'.signedLiteral (-1)','.signedLiteral (-2)','["signed_literal",-1]','["signed_literal",-2]']:
   suite==='result_inputs'?
@@ -140,7 +149,7 @@ function rebound(tag,reason,alter){
   change(tag,reason,(u,s)=>{
     const source=JSON.parse(s.source_artifacts.llbc);
     const item=source.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]===names[0]);
-    alter(item);
+    alter(item,source.translated);
     const bytes=JSON.stringify(source);
     s.source_artifacts.llbc=bytes;
     u.source_target.llbc_bytes=Buffer.byteLength(bytes);
@@ -193,9 +202,26 @@ if(option){
   });
   change('wrong-local',shape,u=>{
     const arg=u.functions[0].body[2][1];
-    (suite==='returned_results'?arg[2]:arg)[1]=1;
+    (suite==='result_records'?arg[3]:suite==='returned_results'?arg[2]:arg)[1]=1;
   });
-  if(suite==='signed_results'){
+  if(suite==='result_records'){
+    const wrongName='Aeneas Result record identity disagrees with Rust';
+    const wrongLayout='Aeneas Result record layouts disagree with Rust';
+    change('wrong-brand',wrongName,u=>u.records[0].name='Optional.Alias');
+    change('wrong-namespace',wrongName,u=>u.records[0].name='Other.Point');
+    change('same-shape',wrongLayout,u=>u.records[0].fields[0].name='y');
+    change('private-extra',wrongLayout,u=>u.records.push({...u.records[0],name:'Optional.Extra'}));
+    change('duplicate-brand',shape,u=>u.records[0].name=u.records[1].name);
+    change('foreign-tag',shape,u=>u.functions[0].body[2][1][1]=1);
+    change('wrong-field',shape,u=>u.functions[0].body[2][1][2]=1);
+    change('malformed-index',shape,u=>u.functions[0].body[2][1][2]=-1);
+    change('wrong-source',shape,u=>u.functions[0].body[2][1][3]=['param',0]);
+    change('dropped-capture',shape,u=>u.functions[0].body[2][1]=['literal',0]);
+    rebound('hidden-field','Result requires a public named record',(fn,t)=>{
+      const point=t.type_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]==='Point');
+      point.kind.Struct[0].attr_info.public=false;
+    });
+  }else if(suite==='signed_results'){
     change('wrong-literal',mismatch,u=>u.functions[0].body[3][1][1]=0);
     change('wrong-type',shape,u=>u.functions[0].body[3][1]=['literal',1]);
     change('underflow',shape,u=>u.functions[1].body[2][1][1]=-2147483649);
