@@ -13,6 +13,7 @@ mod signed_signature;
 pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
 pub(crate) mod live_updates;
+pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
 pub(crate) mod products;

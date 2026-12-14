@@ -84,6 +84,14 @@ pub(in crate::llbc_unit) struct Plan {
     ops: Vec<Op>,
 }
 impl Plan {
+    pub(super) fn is_copy_then_set(&self, from: usize, to: usize) -> bool {
+        !self.owned
+            && self.result == c::Type::Unit
+            && matches!(self.argument, Some(Argument::Scalar(Scalar::Word)))
+            && matches!(self.ops.as_slice(),
+            [Op::Load(a,Scalar::Word),Op::Store(b,2,Scalar::Word),Op::Store(c,1,Scalar::Word),Op::Unit] if *a==from && *b==to && *c==from && from!=to)
+    }
+
     fn arity(&self) -> usize {
         1 + usize::from(self.argument.is_some())
     }

@@ -247,6 +247,36 @@ fn params(start: usize, types: &[c::Type]) -> Vec<(c::ValueId, c::Type)> {
         .collect()
 }
 
+// The pure Aeneas term is necessary but insufficient. Match the exact
+// borrowed place and ordering against the original assignment witness,
+// then use the shared Core effect constructors for that schedule.
+pub(crate) fn witness_record_update(
+    source: &l::Source,
+    d: &l::Declaration,
+    root: c::RecordId,
+    records: &[c::RecordLayout],
+    update: crate::aeneas_core::record_updates::Update,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    use crate::aeneas_core::record_updates::Update;
+    match update {
+        Update::Nested(path) => {
+            let plan = nested_store::check(source, d)?;
+            if plan.path != path {
+                return Err("nested record update disagrees with the Rust place".into());
+            }
+            nested_store::lower(&plan, root, records, effects)
+        }
+        Update::CopyThenSet { from, to } => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_copy_then_set(from, to) {
+                return Err("sibling update disagrees with the Rust write order".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+    }
+}
+
 fn root_record(witness: &WritableRoot, records: &RecordContext<'_>) -> Result<c::RecordId> {
     records
         .ids
@@ -326,7 +356,7 @@ pub(super) fn lower(
         }
         WritableRoot::Nested(plan) => {
             effects.abi.roots.push(id);
-            return nested_store::lower(plan, root, records, &mut effects);
+            return nested_store::lower(plan, root, &records.layouts, &mut effects);
         }
         WritableRoot::Writes(plan) => {
             effects.abi.roots.push(id);

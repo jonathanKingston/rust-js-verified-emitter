@@ -377,6 +377,44 @@ fn compile_hosted(
     Ok((unit, targets))
 }
 
+/// The returned product is a pure state witness. Only an independently
+/// checked mutable Rust borrow can promote it to an external write.
+pub fn compile_record_updates(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err("expected one scalar-boundary export per mutable product root".into());
+    }
+    let (program, capabilities, abi) = aeneas_core::record_updates::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let unit = close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        capabilities,
+        Some(abi.clone()),
+    )?;
+    Ok((
+        unit,
+        HostTargets {
+            external: Some(abi),
+            ..HostTargets::default()
+        },
+    ))
+}
+
 fn checked_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     let manifest: Manifest =
         serde_json::from_slice(bytes).map_err(|e| format!("unit manifest: {e}"))?;
