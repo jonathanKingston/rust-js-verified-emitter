@@ -1,0 +1,58 @@
+name: Merge green Dependabot updates
+
+# Merges a Dependabot minor/patch group PR (and the GitHub Actions group) once
+# "Verify compiler" has passed on its exact head commit, including the full
+# pinned gate. Major updates (their own PRs) and the Aeneas toolchain bump are
+# left for review. See CI.md, "Dependency updates".
+#
+# main has no required checks, so GitHub's own auto-merge would merge at once;
+# this waits for the verify run instead. A merge made with GITHUB_TOKEN does not
+# start the push workflow on main, so this dispatches the gate on main after.
+on:
+  workflow_run:
+    workflows: ["Verify compiler"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  merge:
+    name: Merge the verified Dependabot PR
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the PR and merge it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          # Only the grouped minor/patch and GitHub Actions updates.
+          if [[ ! $HEAD_BRANCH =~ ^dependabot/[a-z_-]+/(.+/)?(cargo-minor-and-patch|npm-minor-and-patch|github-actions)(-[0-9a-f]+)?$ ]]; then
+            echo "Not an auto-merge group branch: $HEAD_BRANCH"; exit 0
+          fi
+          # The full gate must have run and passed, not been skipped.
+          gate=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.name == "Pinned Linux verification") | .conclusion] | first // ""')
+          if [[ $gate != success ]]; then
+            echo "Full gate conclusion was '$gate'; not merging."; exit 0
+          fi
+          number=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$HEAD_BRANCH" \
+            --jq '[.[] | select(.user.login == "dependabot[bot]" and .base.ref == "main" and .head.sha == env.HEAD_SHA) | .number] | first // ""')
+          if [[ -z $number ]]; then
+            echo "No open Dependabot PR to main at $HEAD_SHA (pushed again or closed)."; exit 0
+          fi
+          # sha makes GitHub refuse the merge if the PR moved after the gate ran.
+          gh api -X PUT "repos/$REPO/pulls/$number/merge" \
+            -f merge_method=squash -f sha="$HEAD_SHA"
+          gh workflow run verify.yml --ref main
