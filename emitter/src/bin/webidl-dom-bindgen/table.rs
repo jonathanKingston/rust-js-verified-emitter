@@ -279,12 +279,13 @@ pub fn resolve_timer_pair(
             "Window.{clear} must take the {set} handle and return undefined"
         ));
     }
+    // Handles and delays are Web IDL `long`, which web-sys binds as `i32`.
     let mut params = vec![(
         if timeout { "handler" } else { "callback" }.into(),
         Rust::FunctionRef,
     )];
     if timeout {
-        params.push(("timeout".into(), Rust::U32));
+        params.push(("timeout".into(), Rust::I32));
     }
     let (set_name, clear_name) = names;
     let mut schedule = Binding::new(
@@ -292,7 +293,7 @@ pub fn resolve_timer_pair(
         Some(&format!("dom_{}", snake_case(set))),
         Scope::Window,
         params,
-        Rust::U32,
+        Rust::I32,
         Plan::Schedule {
             set,
             clear,
@@ -305,7 +306,7 @@ pub fn resolve_timer_pair(
         clear_name,
         Some(&format!("dom_{}", snake_case(clear))),
         Scope::Window,
-        vec![("handle".into(), Rust::U32)],
+        vec![("handle".into(), Rust::I32)],
         Rust::Unit,
         Plan::Cancel { set, clear },
     );

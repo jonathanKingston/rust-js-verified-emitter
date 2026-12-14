@@ -144,10 +144,10 @@ unsafe extern "Rust" {
     safe fn dom_add_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32, options_once: u32, options_passive: u32) -> Result<(), DomError>;
     safe fn dom_remove_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
     safe fn dom_remove_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32) -> Result<(), DomError>;
-    safe fn dom_set_timeout(handler: u32, timeout: u32) -> Result<u32, DomError>;
-    safe fn dom_clear_timeout(handle: u32);
-    safe fn dom_request_animation_frame(callback: u32) -> Result<u32, DomError>;
-    safe fn dom_cancel_animation_frame(handle: u32) -> Result<(), DomError>;
+    safe fn dom_set_timeout(handler: u32, timeout: i32) -> Result<i32, DomError>;
+    safe fn dom_clear_timeout(handle: i32);
+    safe fn dom_request_animation_frame(callback: u32) -> Result<i32, DomError>;
+    safe fn dom_cancel_animation_frame(handle: i32) -> Result<(), DomError>;
     safe fn dom_fetch_text(input: &str, callback: u32);
 }
 
@@ -569,6 +569,13 @@ impl Event {
 }
 
 impl Window {
+    pub fn local_storage(&self) -> Result<Option<Storage>, DomError> {
+        match dom_local_storage() {
+            Ok(raw) => Ok(optional_storage(raw)),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
@@ -585,19 +592,19 @@ impl Window {
         dom_remove_event_listener_with_options(self.raw, type_, listener.raw, options.capture)
     }
 
-    pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: u32) -> Result<u32, DomError> {
+    pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: i32) -> Result<i32, DomError> {
         dom_set_timeout(handler.raw, timeout)
     }
 
-    pub fn clear_timeout_with_handle(&self, handle: u32) {
+    pub fn clear_timeout_with_handle(&self, handle: i32) {
         dom_clear_timeout(handle);
     }
 
-    pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError> {
+    pub fn request_animation_frame(&self, callback: &Function) -> Result<i32, DomError> {
         dom_request_animation_frame(callback.raw)
     }
 
-    pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError> {
+    pub fn cancel_animation_frame(&self, handle: i32) -> Result<(), DomError> {
         dom_cancel_animation_frame(handle)
     }
 

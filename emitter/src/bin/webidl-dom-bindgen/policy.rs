@@ -789,7 +789,9 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
     }
 
     // Window.localStorage throws a SecurityError for opaque origins. web-sys
-    // returns `Result<Option<Storage>, _>`, so js-dom does too.
+    // returns `Result<Option<Storage>, _>`, so js-dom does too. It is a
+    // `Window` method, as in web-sys; the free `local_storage()` stays for
+    // existing callers.
     select(
         Direct(Window),
         "localStorage",
@@ -797,6 +799,7 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         Overrides {
             result: ResultPolicy::Nullable,
             throws: true,
+            extra_wrapper: Some(("local_storage", Scope::Window)),
             ..DEFAULT
         },
     )?;

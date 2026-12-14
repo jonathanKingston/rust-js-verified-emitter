@@ -130,8 +130,9 @@ Listener generation resolves the `EventTarget.addEventListener` and
 `Window`, as web-sys's `add_event_listener_with_callback` and
 `remove_event_listener_with_callback`. Timer generation resolves
 `setTimeout`/`clearTimeout` and `requestAnimationFrame`/`cancelAnimationFrame`
-on `Window`. Timer handles are `u32` until js-dom has signed integers, where
-web-sys uses `i32`.
+on `Window`. Timer handles and delays are `i32`, as in web-sys. Like
+web-sys, `Window::local_storage()` reads `Window.localStorage`; the free
+`local_storage()` function remains for existing callers.
 
 A `Function` names one Rust handler for the life of the application, so
 asking twice for the same handler gives the same function and removal finds
