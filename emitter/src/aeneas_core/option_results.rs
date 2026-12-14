@@ -13,12 +13,12 @@ const MISMATCH: &str = "Aeneas Option match disagrees with the checked Rust proj
 
 #[derive(Deserialize, Copy, Clone, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Leaf {
+pub(super) enum Leaf {
     U32,
     Bool,
 }
 impl Leaf {
-    fn payload(self) -> c::OptionPayload {
+    pub(super) fn payload(self) -> c::OptionPayload {
         match self {
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::Bool => c::OptionPayload::Bool,
@@ -39,19 +39,57 @@ struct Output {
 }
 
 #[derive(PartialEq, Eq, Debug)]
-enum Operand {
+pub(super) enum Operand {
     Input(usize),
     Payload,
     Literal(c::Value),
 }
 #[derive(PartialEq, Eq, Debug)]
-struct Arm {
-    tag: ResultArm,
-    value: Operand,
+pub(super) struct Arm {
+    pub(super) tag: ResultArm,
+    pub(super) value: Operand,
 }
 
+impl Operand {
+    pub(super) fn read(
+        atom: &Value,
+        expected: Leaf,
+        bound: Option<Leaf>,
+        parameters: &[Type],
+    ) -> Result<Self> {
+        Ok(match parts(atom)? {
+            ("param", [v]) => {
+                let i = v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(INVALID)?;
+                if parameters.get(i) != Some(&expected.payload().ty()) {
+                    return Err(INVALID.into());
+                }
+                Operand::Input(i)
+            }
+            ("local", [i]) if bound == Some(expected) && i.as_u64() == Some(0) => Operand::Payload,
+            ("literal", [n]) if expected == Leaf::U32 => Operand::Literal(c::Value::UInt {
+                ty: c::UInt::U32,
+                value: n
+                    .as_u64()
+                    .filter(|&n| u32::try_from(n).is_ok())
+                    .ok_or(INVALID)?,
+            }),
+            ("boolean", [b]) if expected == Leaf::Bool => {
+                Operand::Literal(c::Value::Bool(b.as_bool().ok_or(INVALID)?))
+            }
+            _ => return Err(INVALID.into()),
+        })
+    }
+}
 impl Arm {
-    fn read(tree: &Value, types: [Leaf; 2], present: bool, parameters: &[Type]) -> Result<Self> {
+    pub(super) fn read(
+        tree: &Value,
+        types: [Leaf; 2],
+        bound: Option<Leaf>,
+        parameters: &[Type],
+    ) -> Result<Self> {
         let ("ret", [expr]) = parts(tree)? else {
             return Err(INVALID.into());
         };
@@ -66,36 +104,7 @@ impl Arm {
         if Leaf::deserialize(other).ok() != Some(opposite) {
             return Err(INVALID.into());
         }
-        let value = match parts(atom)? {
-            ("param", [v]) => {
-                let i = v
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or(INVALID)?;
-                if parameters.get(i) != Some(&expected.payload().ty()) {
-                    return Err(INVALID.into());
-                }
-                Operand::Input(i)
-            }
-            ("local", [i])
-                if present
-                    && i.as_u64() == Some(0)
-                    && parameters.first() == Some(&Type::Option(expected.payload())) =>
-            {
-                Operand::Payload
-            }
-            ("literal", [n]) if expected == Leaf::U32 => Operand::Literal(c::Value::UInt {
-                ty: c::UInt::U32,
-                value: n
-                    .as_u64()
-                    .filter(|&n| u32::try_from(n).is_ok())
-                    .ok_or(INVALID)?,
-            }),
-            ("boolean", [b]) if expected == Leaf::Bool => {
-                Operand::Literal(c::Value::Bool(b.as_bool().ok_or(INVALID)?))
-            }
-            _ => return Err(INVALID.into()),
-        };
+        let value = Operand::read(atom, expected, bound, parameters)?;
         Ok(Self { tag, value })
     }
 
@@ -178,8 +187,8 @@ impl Plan {
         let [ok, err] = types.map(|ty| c::ResultPayload::Value(ty.payload()));
         Ok(Self {
             layout: ResultType::new(ok, err),
-            none: Arm::read(no, types, false, &parameters)?,
-            some: Arm::read(yes, types, true, &parameters)?,
+            none: Arm::read(no, types, None, &parameters)?,
+            some: Arm::read(yes, types, Some(*option), &parameters)?,
             parameters,
         })
     }

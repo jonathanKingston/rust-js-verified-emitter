@@ -32,6 +32,13 @@ import {checkTextStore,checkSignedStore,checkUpdates} from '../tools/aeneas_reco
 import * as originalUpdates from '../target/browser-fixtures/aeneas-records/updates/reference.mjs';
 import * as llbcUpdates from '../target/browser-fixtures/aeneas-records/updates/llbc.mjs';
 import * as aeneasUpdates from '../target/browser-fixtures/aeneas-records/updates/aeneas.mjs';
+import {checkInputs} from '../tools/aeneas_result_input_checks.mjs';
+import * as oldMatch from '../target/browser-fixtures/aeneas-records/result_inputs/reference.mjs';
+import * as llbcMatch from '../target/browser-fixtures/aeneas-records/result_inputs/packaged.mjs';
+import * as functionalMatch from '../target/browser-fixtures/aeneas-records/result_inputs/aeneas.mjs';
+import * as oldFlip from '../target/browser-fixtures/aeneas-records/returned_results/reference.mjs';
+import * as llbcFlip from '../target/browser-fixtures/aeneas-records/returned_results/packaged.mjs';
+import * as functionalFlip from '../target/browser-fixtures/aeneas-records/returned_results/aeneas.mjs';
 import {checkOptionResults} from '../tools/aeneas_option_result_checks.mjs';
 import * as oldResults from '../target/browser-fixtures/aeneas-records/results/reference.mjs';
 import * as llbcResults from '../target/browser-fixtures/aeneas-records/results/packaged.mjs';
@@ -63,6 +70,8 @@ try {
   for(const role of pairRoles)checkPair(role,pairReference,pairLLBC,{transfer,advance}[role.name]);
   for(const api of [originalFields,packagedFields,aeneasFields])checkOptionFields(api);
   for(const api of [llbcResults,functionalResults])checkOptionResults(oldResults,api);
+  for(const api of [llbcMatch,functionalMatch])checkInputs('result_inputs',oldMatch,api);
+  for(const api of [llbcFlip,functionalFlip])checkInputs('returned_results',oldFlip,api);
   checkChoices(ints,text);
   checkChoices(oldInts,oldText);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';

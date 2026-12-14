@@ -513,6 +513,7 @@ theorem tree_sound (ctx : Ctx) (P : List AeneasScalar.Value) (henv : Env ctx P) 
   | .vectorAppend .., _, _, h, _ => by simp [toTree] at h
   | .text .., _, _, h, _ => by simp [toTree] at h
   | .loop .., _, _, h, _ => by simp [toTree] at h
+  | .matchDataResult .., _, _, h, _ => by simp [toTree] at h
   | .matchOption .., _, _, h, _ => by simp [toTree] at h
 
 /-! ## Exports -/

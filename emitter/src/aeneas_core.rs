@@ -9,6 +9,7 @@ mod fresh_vectors;
 pub(crate) mod live_index;
 pub(crate) mod option_results;
 mod option_values;
+pub(crate) mod result_inputs;
 mod signed_casts;
 mod signed_signature;
 pub(crate) use option_values::lower as lower_option_values;

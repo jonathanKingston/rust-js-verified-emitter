@@ -145,6 +145,7 @@ inductive Tree where
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   -- The some arm binds the payload as the next local.
   | matchOption (subject : ScalarExpr) (none some : Tree)
+  | matchDataResult (subject : ScalarExpr) (ok err : Tree)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -452,6 +453,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .loop _ _ initial body => match evalArguments params locals initial with
       | some values => Aeneas.Std.loop (fun state => evalStepWith params (locals ++ state) body) values
       | none => .fail .undef
+  | .matchDataResult subject ok err => match evalExpr params locals subject with
+      | some (.dataOk value) => evalWith params (locals ++ [value]) ok
+      | some (.dataErr value) => evalWith params (locals ++ [value]) err
+      | _ => .fail .undef
   | .matchOption subject no yes => match evalExpr params locals subject with
       | some .optNone => evalWith params locals no
       | some (.optSome value) => evalWith params (locals ++ [value]) yes
@@ -662,6 +667,7 @@ def encode : Tree → String
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
   | .matchOption subject no yes => "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]"
+  | .matchDataResult subject ok err => "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"

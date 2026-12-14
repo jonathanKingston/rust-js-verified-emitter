@@ -53,6 +53,10 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .loop _ _ initial body => match evalArguments params locals initial with
       | some values => Aeneas.Std.loop (fun state => evalStepCalls calls params (locals ++ state) body) values
       | none => .fail .undef
+  | .matchDataResult subject ok err => match evalExpr params locals subject with
+      | some (.dataOk value) => evalCalls calls params (locals ++ [value]) ok
+      | some (.dataErr value) => evalCalls calls params (locals ++ [value]) err
+      | _ => .fail .undef
   | .matchOption subject no yes => match evalExpr params locals subject with
       | some .optNone => evalCalls calls params locals no
       | some (.optSome value) => evalCalls calls params (locals ++ [value]) yes

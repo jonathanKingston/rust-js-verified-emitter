@@ -410,6 +410,31 @@ extra unused parameters. Lean checks the extracted pure source, callees
 and exact interchange bytes. These claims exclude arbitrary JavaScript
 getters and do not prove the Charon or Oxc lowering.
 
+### Match Rust Result inputs through Aeneas
+
+Select `--result-inputs` on the closed exporter with the 64-bit source
+target and on `scalar-unit-emit aeneas` under `checked_rust_scalars`.
+The first argument must be a Rust Result. Each arm can return a u32 or
+bool, or construct another scalar Result from a literal, the arm's payload
+or a scalar argument. The outer Aeneas evaluation can still fail. The
+[decoder](../proof/AeneasPrivateDecoders.lean) checks only the active
+payload and has round-trip and soundness lemmas.
+
+The [reader](src/aeneas_core/result_inputs.rs) builds independent Core
+blocks and checks their binding, constructor and operand against the
+original Charon branches. This comparison matters for JavaScript callers.
+A getter can change which property exists during validation. Dispatch
+observes the current tag. A wildcard can skip a late read that a bound
+payload requires. A changed tag, projection or branch in the document
+must agree with the source witness before any output is written.
+
+The `result_inputs.rs` and `returned_results.rs` comparisons retain both
+Rust arms, reentrancy, getter exceptions, strict declarations and repeated
+emission. Source, callee and exact document claims cover the extracted
+pure program. The live observation checks and browser replay are separate
+evidence. Records, arbitrary branch computations and effectful calls are
+outside this mode.
+
 ### Live record updates through Aeneas with a Charon witness
 
 Use the existing closed-call exporter with the checked 64-bit source

@@ -664,6 +664,7 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
   | .vectorAppend .., _, _, _, _, h, _ => by simp [readT] at h
   | .text .., _, _, _, _, h, _ => by simp [readT] at h
   | .loop .., _, _, _, _, h, _ => by simp [readT] at h
+  | .matchDataResult .., _, _, _, _, h, _ => by simp [readT] at h
   | .matchOption .., _, _, _, _, h, _ => by simp [readT] at h
 
 /-! ## Exports -/

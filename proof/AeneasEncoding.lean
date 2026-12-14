@@ -152,6 +152,8 @@ theorem encodeExpr_dataErr_bytes (success : Scalar) (value : ScalarExpr) :
       "[\"result_err\"," ++ encodeScalar success ++ "," ++ encodeExpr value ++ "]" := rfl
 theorem encodeExpr_some_bytes (value : ScalarExpr) :
     encodeExpr (.some value) = "[\"some\"," ++ encodeExpr value ++ "]" := rfl
+theorem encode_matchDataResult_bytes (subject : ScalarExpr) (ok err : Tree) :
+    encode (.matchDataResult subject ok err) = "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
     encode (.matchOption subject no yes) = "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]" := rfl
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
@@ -246,6 +248,7 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_some_bytes
 #print axioms encodeExpr_dataOk_bytes
 #print axioms encodeExpr_dataErr_bytes
+#print axioms encode_matchDataResult_bytes
 #print axioms encode_matchOption_bytes
 end AeneasScalar
 

@@ -1338,6 +1338,7 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
   | .vectorIndex .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .vectorAppend .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .text .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
+  | .matchDataResult .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .matchOption .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
 
 theorem chkS_sound : ∀ (s : AeneasScalar.LoopStep) (penv : List SExpr) (base k : Nat) (r : Ent)
@@ -1469,6 +1470,7 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
   | .vectorIndex .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .vectorAppend .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .text .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
+  | .matchDataResult .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .matchOption .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
 end
 
@@ -1651,6 +1653,12 @@ theorem evalWith_eq (P : List AValue) : ∀ (L : List AValue) (t : AeneasScalar.
     | some vs =>
       show loop _ vs = loop _ vs
       congr 1; funext st; exact evalStepWith_eq P _ body
+  | L, .matchDataResult subj ok err => by
+    simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+    generalize AeneasScalar.evalExpr P L subj = o
+    cases o with
+    | none => rfl
+    | some v => cases v <;> first | rfl | exact evalWith_eq P _ ok | exact evalWith_eq P _ err
   | L, .matchOption subj no yes => by
     simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls, evalWith_eq P L no]
     generalize AeneasScalar.evalExpr P L subj = o

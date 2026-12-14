@@ -53,6 +53,7 @@ theorem evalCalls_eq (calls : CallResolver) (P : List Value) :
   | .vectorAppend .., _, _, h => by simp [toTree] at h
   | .text .., _, _, h => by simp [toTree] at h
   | .loop .., _, _, h => by simp [toTree] at h
+  | .matchDataResult .., _, _, h => by simp [toTree] at h
   | .matchOption .., _, _, h => by simp [toTree] at h
 
 /-- `AeneasJsCoreSound.export_spec_u32` for a function of a multi-function unit. -/
@@ -139,6 +140,7 @@ theorem evalCalls_eq_read (calls : CallResolver) (P : List Value) :
   | .vectorAppend .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .text .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .loop .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
+  | .matchDataResult .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .matchOption .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
 
 /-- `AeneasJsCoreRead.export_agrees_u32` for a function of a multi-function unit. -/

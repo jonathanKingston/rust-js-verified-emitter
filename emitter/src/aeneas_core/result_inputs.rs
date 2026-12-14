@@ -1,0 +1,257 @@
+//! Result receiver matches with one typed payload per branch.
+//! The Rust witness authorizes the actual projection schedule. The functional
+//! document supplies the output type, branch result tags and operands.
+use super::option_results::{Arm, Leaf, Operand};
+use super::*;
+use c::{
+    Block, BlockId, Edge, Instruction, Operation as Op, ResultArm, ResultType, Terminator, Type,
+    ValueId as Id,
+};
+use serde_json::json;
+
+const INVALID: &str = "expected a direct scalar Rust Result match";
+const MISMATCH: &str = "Aeneas Result match disagrees with the original Rust branches";
+#[derive(Deserialize, Copy, Clone)]
+#[serde(untagged, deny_unknown_fields)]
+enum Shape {
+    Result { result: [Leaf; 2] },
+    Scalar(Leaf),
+}
+impl Shape {
+    fn ty(self) -> Type {
+        match self {
+            Self::Result { result } => {
+                let [a, b] = result.map(|t| c::ResultPayload::Value(t.payload()));
+                Type::Result(ResultType::new(a, b))
+            }
+            Self::Scalar(ty) => ty.payload().ty(),
+        }
+    }
+}
+
+struct Branch {
+    value: Operand,
+    output: Option<ResultArm>,
+}
+impl Branch {
+    fn read(body: &Value, output: Shape, bound: Leaf, params: &[Type]) -> Result<Self> {
+        match output {
+            Shape::Result { result } => {
+                let arm = Arm::read(body, result, Some(bound), params).map_err(|_| INVALID)?;
+                Ok(Self {
+                    value: arm.value,
+                    output: Some(arm.tag),
+                })
+            }
+            Shape::Scalar(ty) => {
+                let ("ret", [atom]) = parts(body)? else {
+                    return Err(INVALID.into());
+                };
+                let value = Operand::read(atom, ty, Some(bound), params).map_err(|_| INVALID)?;
+                Ok(Self {
+                    value,
+                    output: None,
+                })
+            }
+        }
+    }
+
+    // Entry::with_records already checks the MatchResult edge argument
+    // order. Within an arm, slot 0 is its payload, slot 1 is the receiver
+    // and the remaining slots are the ordinary function arguments.
+    fn authorize(&self, block: &Block, output: Type) -> Result<()> {
+        let Terminator::Return(ret) = block.terminator else {
+            return Err(MISMATCH.into());
+        };
+        let (value, prefix) = if let Some(tag) = self.output {
+            let (last, prefix) = block.instructions.split_last().ok_or(MISMATCH)?;
+            let Op::Result {
+                layout,
+                arm,
+                payload,
+            } = last.operation
+            else {
+                return Err(MISMATCH.into());
+            };
+            if last.result != ret || Type::Result(layout) != output || arm != tag {
+                return Err(MISMATCH.into());
+            }
+            (payload, prefix)
+        } else {
+            (ret, block.instructions.as_slice())
+        };
+        // A scalar parameter can feed the constructor directly. A payload
+        // must pass through the explicit copy marking its live read.
+        let operand = match prefix {
+            [] => match block.parameters.iter().position(|(v, _)| *v == value) {
+                Some(i) if i >= 2 => Operand::Input(i - 1),
+                _ => return Err(MISMATCH.into()),
+            },
+            [instr] if instr.result == value => match &instr.operation {
+                Op::Literal(v) => Operand::Literal(v.clone()),
+                Op::Copy(id) if block.parameters[0].0 == *id => Operand::Payload,
+                _ => return Err(MISMATCH.into()),
+            },
+            _ => return Err(MISMATCH.into()),
+        };
+        if operand != self.value {
+            return Err(MISMATCH.into());
+        }
+        Ok(())
+    }
+
+    fn block(
+        self,
+        bound: Type,
+        params: &[Type],
+        result: Type,
+        fresh: &mut impl FnMut() -> Id,
+    ) -> Result<Block> {
+        let parameters: Vec<_> = std::iter::once(bound)
+            .chain(params.iter().copied())
+            .map(|ty| (fresh(), ty))
+            .collect();
+        let mut instructions = Vec::new();
+        let mut emit = |operation| {
+            let result = fresh();
+            instructions.push(Instruction { result, operation });
+            result
+        };
+        let payload = match self.value {
+            Operand::Input(i) if i > 0 => parameters.get(i + 1).ok_or(INVALID)?.0,
+            Operand::Input(_) => return Err(INVALID.into()),
+            Operand::Literal(v) => emit(Op::Literal(v)),
+            Operand::Payload => emit(Op::Copy(parameters[0].0)),
+        };
+        let ret = if let Some(arm) = self.output {
+            let Type::Result(layout) = result else {
+                return Err(INVALID.into());
+            };
+            emit(Op::Result {
+                layout,
+                arm,
+                payload,
+            })
+        } else {
+            payload
+        };
+        Ok(Block {
+            parameters,
+            instructions,
+            terminator: Terminator::Return(ret),
+        })
+    }
+}
+
+pub(crate) struct Plan {
+    parameters: Vec<Type>,
+    result: Type,
+    ok: Branch,
+    err: Branch,
+}
+
+impl Plan {
+    fn read(d: Declaration<Shape, Shape>) -> Result<Self> {
+        let [Shape::Result { result: [yes, no] }, tail @ ..] = d.parameters.as_slice() else {
+            return Err(INVALID.into());
+        };
+        if !tail.iter().all(|t| matches!(t, Shape::Scalar(_))) {
+            return Err(INVALID.into());
+        }
+        let parameters = d.parameters.iter().map(|s| s.ty()).collect::<Vec<_>>();
+        let ("match_result", [subject, ok, err]) = parts(&d.body)? else {
+            return Err(INVALID.into());
+        };
+        if *subject != json!(["param", 0]) {
+            return Err(INVALID.into());
+        }
+        Ok(Self {
+            ok: Branch::read(ok, d.result, *yes, &parameters)?,
+            err: Branch::read(err, d.result, *no, &parameters)?,
+            parameters,
+            result: d.result.ty(),
+        })
+    }
+    pub(crate) fn build(self, witness: &c::result_inputs::Entry) -> Result<c::Function> {
+        let ir = witness.owned().ir();
+        let [_, yes, no] = ir.blocks.as_slice() else {
+            return Err(MISMATCH.into());
+        };
+        if ir.parameters != self.parameters || ir.result != self.result {
+            return Err(MISMATCH.into());
+        }
+        self.ok.authorize(yes, self.result)?;
+        self.err.authorize(no, self.result)?;
+        let Type::Result(layout) = self.parameters[0] else {
+            return Err(INVALID.into());
+        };
+        let mut next = 0usize;
+        let mut fresh = || {
+            let id = Id(next);
+            next += 1;
+            id
+        };
+        let parameters: Vec<_> = self.parameters.iter().map(|&ty| (fresh(), ty)).collect();
+        let edge = |n| Edge {
+            target: BlockId(n),
+            arguments: parameters.iter().map(|(i, _)| *i).collect(),
+        };
+        let terminator = Terminator::MatchResult {
+            result: parameters[0].0,
+            ok: edge(1),
+            err: edge(2),
+        };
+        let head = Block {
+            parameters,
+            instructions: vec![],
+            terminator,
+        };
+        let yes = self.ok.block(
+            layout.payload(ResultArm::Ok),
+            &self.parameters,
+            self.result,
+            &mut fresh,
+        )?;
+        let no = self.err.block(
+            layout.payload(ResultArm::Err),
+            &self.parameters,
+            self.result,
+            &mut fresh,
+        )?;
+        Ok(c::Function {
+            parameters: self.parameters,
+            result: self.result,
+            blocks: vec![head, yes, no],
+        })
+    }
+}
+
+pub(crate) fn lower(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::llbc::Source, Vec<Plan>)> {
+    let bytes = input
+        .strip_prefix(br#"{"live_aeneas_result_input":"#)
+        .and_then(|s| s.strip_suffix(b"}"))
+        .ok_or(INVALID)?;
+    let doc: Document<Declaration<Shape, Shape>> =
+        serde_json::from_slice(bytes).map_err(|e| format!("Aeneas Result input JSON: {e}"))?;
+    if doc.version != 1
+        || roots.is_empty()
+        || roots.len() > 256
+        || doc.functions.iter().map(|d| &d.name).ne(roots)
+        || !doc.records.is_empty()
+        || !doc.hosts.is_empty()
+        || !doc.enums.is_empty()
+    {
+        return Err(INVALID.into());
+    }
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let plans = doc
+        .functions
+        .into_iter()
+        .map(Plan::read)
+        .collect::<Result<_>>()?;
+    Ok((source, plans))
+}

@@ -30,21 +30,7 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
         manifest.source_artifacts.as_ref(),
     )?;
     let artifacts = manifest.source_artifacts.take().ok_or(INVALID)?;
-    let mut namespace = None;
-    let mut names = Vec::with_capacity(manifest.roots.len());
-    for root in &manifest.roots {
-        let (owner, name) = root.split_once('.').ok_or(INVALID)?;
-        if owner.is_empty()
-            || name.is_empty()
-            || name.contains('.')
-            || namespace.is_some_and(|prior| prior != owner)
-        {
-            return Err(INVALID.into());
-        }
-        namespace = Some(owner);
-        names.push(name.to_owned());
-    }
-    manifest.roots = names;
+    manifest.roots = super::result_roots(&manifest.roots)?;
     let profile = c::PointerWidth::Bits64;
     let Inputs(witnesses) =
         checked(artifacts.llbc.as_bytes(), manifest, source, profile)?.ok_or(INVALID)?;

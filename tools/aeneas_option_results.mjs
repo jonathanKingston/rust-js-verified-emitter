@@ -3,26 +3,32 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
-import {names,checkOptionResults} from './aeneas_option_result_checks.mjs';
+import {suites,checkInputs,nativeCases} from './aeneas_result_input_checks.mjs';
+import {names as optionNames,checkOptionResults} from './aeneas_option_result_checks.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {falseClaim,mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
 import {absent,Contracts,hash,load,matchPair,moduleAt,pair,read,refusal,root,run,save,success} from './cli_parity/checks.mjs';
 
 const [bundle,bin,out]=process.argv.slice(2).map(s=>resolve(s));
-assert.equal(process.argv.length,5);
+const suite=process.argv[5]??'option_results';
+const option=suite==='option_results';
+assert(option||Object.hasOwn(suites,suite));
+assert.equal(process.argv.length,option?5:6);
+const names=option?optionNames:suites[suite];
+const envelope=option?'live_aeneas_option_result':'live_aeneas_result_input';
 mkdirSync(out);
 const file=name=>join(out,name);
-const source='tools/cli_equivalence/option_results.rs',mode='--option-results';
+const source='tools/cli_equivalence/'+suite+'.rs',mode=option?'--option-results':'--result-inputs';
 const rust={RUSTUP_TOOLCHAIN:read(join(root,'rust-toolchain.toml')).match(/channel = "([^"]+)"/)[1]};
 const opts=['--edition=2024','-C','overflow-checks=on'];
 const kernel=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true','--root='+out];
 const env={LEAN_PATH:out+':'+process.env.LEAN_PATH};
 const llbc=file('Options.llbc'),lean=file('Options.lean');
 success(run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast',
-  '--dest-file='+llbc,'--','--crate-type=lib','--out-dir='+out,...opts,source],rust),'Option result Charon');
-success(run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','Optional'],rust),'Option result Aeneas');
-success(run('lean',[...kernel,'-o',file('Options.olean'),lean],env),'Option result source');
+  '--dest-file='+llbc,'--','--crate-type=lib','--out-dir='+out,...opts,source],rust),'Result Charon');
+success(run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','Optional'],rust),'Result Aeneas');
+success(run('lean',[...kernel,'-o',file('Options.olean'),lean],env),'Result source');
 const width=save(file('Width.lean'),'def main : IO Unit := IO.println System.Platform.numBits\n');
 const bits=Number(success(run('lean',[...kernel,'--run',width],env),'target width').trim());
 const t=load(llbc).translated.target_information;
@@ -38,13 +44,13 @@ const request=(key,flags)=>['Options',roots.join(','),file(key+'.json'),file(key
 const requests=[request('Plain',[]),request('Artifact',[mode])];
 const outcomes=file('outcomes.json');
 success(run('lean',['-j1','-DwarningAsError=true','--run','proof/RunAeneasScalar.lean','--batch','Options',
-  save(file('batch.json'),requests),outcomes],env),'Option result exports');
+  save(file('batch.json'),requests),outcomes],env),'Result exports');
 assert.deepEqual(load(outcomes),[
   {exit_code:1,error:'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.U32 Bool'},
   {exit_code:0,error:''},
 ]);
 absent([file('Plain.json'),file('Plain.lean')]);
-const cert=file('Artifact.lean'),doc=file('Artifact.json'),unit=load(doc).live_aeneas_option_result;
+const cert=file('Artifact.lean'),doc=file('Artifact.json'),unit=load(doc)[envelope];
 assert.deepEqual(unit.source_target,header);
 assert.deepEqual(unit.functions.map(f=>f.name),roots);
 const proof=p=>run('lean',[...kernel,p],env);
@@ -57,45 +63,52 @@ function checkProof(p,scope='whole'){
   save(p+'.log',log);
 }
 checkProof(cert);
-const selection={roots,exports:names.map((name,i)=>({name,function:i})),boundary:'checked_rust_options',
+const selection={roots,exports:names.map((name,i)=>({name,function:i})),boundary:option?'checked_rust_options':'checked_rust_scalars',
   source_artifacts:{module_name:'Options',llbc:read(llbc),lean_module:read(lean)}};
 const spec=save(file('aeneas.json'),selection);
 const emit=(input,manifest,path,flags=[mode])=>run(join(bin,'scalar-unit-emit'),['aeneas',input,manifest,path,...flags],{PATH:''});
 const js=file('aeneas.mjs'),again=file('repeat.mjs');
 for(const dest of [js,again]){
   absent(pair(dest));
-  success(emit(doc,spec,dest),'Aeneas checked Option to Result');
+  success(emit(doc,spec,dest),'Aeneas Result fixture');
 }
 matchPair(js,again);
 const bindings=save(file('bindings.json'),{owned_collections:true,export_only:names});
 const legacy=file('legacy.mjs');
-success(run(join(bin,'llbc-emit-js'),[llbc,legacy,bindings],{PATH:''}),'legacy Option to Result');
+success(run(join(bin,'llbc-emit-js'),[llbc,legacy,bindings],{PATH:''}),'legacy Result fixture');
 const contracts=new Contracts(out);
 contracts.compare(await contracts.surface(legacy,names),await contracts.surface(js,names),
   Object.fromEntries(names.map(n=>[n,n])));
 contracts.check();
 const original=await moduleAt(legacy),api=await moduleAt(js);
-const checks=checkOptionResults(original,api);
+const checks=option?checkOptionResults(original,api):checkInputs(suite,original,api);
 const native=file('native');
 success(run('rustc',[...opts,'--cfg','native_oracle',source,'-o',native],rust),'native compile');
 const rows=success(run(native,[]),'native').trim().split('\n').map(s=>JSON.parse(s));
-assert.equal(rows.length,16);
+if(option)assert.equal(rows.length,16);
 save(file('native.json'),rows);
-for(const impl of [original,api])for(const [x,b,...expected] of rows){
+const observations=option?rows.length*6:nativeCases(suite,original,rows);
+if(!option)assert.equal(nativeCases(suite,api,rows),observations);
+else for(const impl of [original,api])for(const [x,b,...expected] of rows){
   assert.deepEqual([impl.wrap({value:x}),impl.wrap(null),impl.reject({value:b},x),impl.reject(null,x),
     impl.presence({value:x}),impl.presence(null)],expected);
 }
 const report={source:hash(source),revision:success(run('git',['rev-parse','HEAD']),'revision').trim(),
-  inputs:{},native:rows.length*6,refused:['plain'],checks};
+  inputs:{},native:observations,refused:['plain'],checks};
 // Prove altered bytes with the same source signature before checking
 // that only the original source theorem (then the stale bytes) fails.
-const changed=mutateProgramCertificate(read(cert),0,'.boolean false','.boolean true','["boolean",false]','["boolean",true]');
-const body=JSON.stringify(unit.functions[0].body);
-const altered=replaceUnique(body,'["boolean",false]','["boolean",true]','Err payload');
+const [index,from,to,old,next]=option?
+  [0,'.boolean false','.boolean true','["boolean",false]','["boolean",true]']:
+  suite==='result_inputs'?
+    [0,'.literal ⟨3, by decide⟩','.literal ⟨4, by decide⟩','["literal",3]','["literal",4]']:
+    [2,'.local 0','.param 1','["local",0]','["param",1]'];
+const changed=mutateProgramCertificate(read(cert),index,from,to,old,next);
+const body=JSON.stringify(unit.functions[index].body);
+const altered=replaceUnique(body,old,next,'active arm');
 mkdirSync(file('changed'));
-const forged=save(file('changed/Artifact.json'),replaceUnique(read(doc),body,altered,'wrap body'));
+const forged=save(file('changed/Artifact.json'),replaceUnique(read(doc),body,altered,'changed branch'));
 checkProof(save(file('changed/Bytes.lean'),withoutSourceProofs(changed)),'callee-only');
-for(const [tag,code,obligation] of [['Source',changed,'source_eq0'],['Stale',read(cert),'json_matches']]){
+for(const [tag,code,obligation] of [['Source',changed,'source_eq'+index],['Stale',read(cert),'json_matches']]){
   const p=save(file('changed/'+tag+'.lean'),code),result=proof(p);
   save(p+'.log',(result.stdout??'')+(result.stderr??''));
   falseClaim(result,tag,p,obligation);
@@ -112,16 +125,17 @@ function change(tag,reason,mutate){
   const u=structuredClone(unit),s=structuredClone(selection);
   mutate(u,s);
   assert.notDeepEqual([u,s],[unit,selection]);
-  reject(tag,reason,save(file(tag+'.json'),JSON.stringify({live_aeneas_option_result:u})),save(file(tag+'-selection.json'),s));
+  reject(tag,reason,save(file(tag+'.json'),JSON.stringify({[envelope]:u})),save(file(tag+'-selection.json'),s));
 }
-const shape='expected a scalar Option match returning a Rust Result';
-const mismatch='Aeneas Option match disagrees with the checked Rust projections';
+const shape=option?'expected a scalar Option match returning a Rust Result':'expected a direct scalar Rust Result match';
+const mismatch=option?'Aeneas Option match disagrees with the checked Rust projections':
+  'Aeneas Result match disagrees with the original Rust branches';
 const binding='Aeneas source artifact byte binding mismatch';
 // Recompute the LLBC header too, so these cannot stop at the hash check.
 function rebound(tag,reason,alter){
   change(tag,reason,(u,s)=>{
     const source=JSON.parse(s.source_artifacts.llbc);
-    const item=source.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]==='wrap');
+    const item=source.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]===names[0]);
     alter(item);
     const bytes=JSON.stringify(source);
     s.source_artifacts.llbc=bytes;
@@ -130,31 +144,64 @@ function rebound(tag,reason,alter){
   });
 }
 rebound('hidden','expected a unique public monomorphic payload root',d=>d.item_meta.attr_info.public=false);
-rebound('disagrees',mismatch,d=>{
-  d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'"Bool":false','"Bool":true','bound Err value'));
-});
-change('wrong-export','invalid Option to Result export',(_,s)=>s.exports[1].function=0);
-reject('ordinary','checked Option inputs require LLBC',doc,spec,[]);
-reject('option-values','expected ordered scalar Option roots',doc,spec,['--option-values']);
+if(option){
+  rebound('disagrees',mismatch,d=>{
+    d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'"Bool":false','"Bool":true','bound Err value'));
+  });
+  change('wrong-export','invalid Option to Result export',(_,s)=>s.exports[1].function=0);
+  reject('ordinary','checked Option inputs require LLBC',doc,spec,[]);
+  reject('option-values','expected ordered scalar Option roots',doc,spec,['--option-values']);
+  change('wrong-boundary','expected a checked Aeneas Option to Result root',(_,s)=>s.boundary='checked_rust_scalars');
+}else{
+  if(suite==='result_inputs')rebound('disagrees',mismatch,d=>{
+    d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'["U32","3"]','["U32","4"]','bound Err fallback'));
+  });
+  const roots='expected ordered scalar Rust Result roots';
+  change('wrong-export',roots,(_,s)=>s.exports[1].function=0);
+  change('wrong-boundary',roots,(_,s)=>s.boundary='checked_rust_options');
+  reject('option-mode','expected a checked Aeneas Option to Result root',doc,spec,['--option-results']);
+  reject('ordinary','Aeneas scalar JSON: unknown field `live_aeneas_result_input`, expected one of `version`, `functions`, `records`, `enums`, `hosts`, `source_target` at line 1 column 27',doc,spec,[]);
+}
 reject('wrong-err',mismatch,forged);
 reject('bare',shape,save(file('bare.json'),unit));
-change('wrong-boundary','expected a checked Aeneas Option to Result root',(_,s)=>s.boundary='checked_rust_scalars');
 change('unbound','pointer-aware Aeneas requires source_artifacts',(_,s)=>delete s.source_artifacts);
 change('stale-lean',binding,(_,s)=>s.source_artifacts.lean_module+=' ');
 change('stale-llbc',binding,(_,s)=>s.source_artifacts.llbc+=' ');
 change('wrong-width','Aeneas pointer admission requires explicit matching 64-bit source and Lean widths',u=>u.source_target.lean_pointer_bits=32);
 change('wrong-root',shape,(_,s)=>s.roots.reverse());
 change('extra-body',shape,u=>u.functions.push(u.functions[0]));
-change('wrong-arm-type',shape,u=>u.functions[0].body[2][1][1]='bool');
-change('absent-binder',shape,u=>u.functions[0].body[2][1]=['result_ok','bool',['local',0]]);
-change('wrong-local',shape,u=>u.functions[0].body[3][1][2][1]=1);
-change('wrong-receiver',shape,u=>u.functions[1].body[1][1]=1);
-change('wrong-parameter',shape,u=>u.functions[1].body[2][1][2][1]=0);
-change('wrong-binder',mismatch,u=>u.functions[0].body[3][1][2]=['literal',0]);
-change('wrong-result',mismatch,u=>u.functions[0].body[2][1]=['result_ok','bool',['literal',0]]);
-change('too-large',shape,u=>u.functions[2].body[2][1][2][1]=2**32);
+if(option){
+  change('wrong-arm-type',shape,u=>u.functions[0].body[2][1][1]='bool');
+  change('absent-binder',shape,u=>u.functions[0].body[2][1]=['result_ok','bool',['local',0]]);
+  change('wrong-local',shape,u=>u.functions[0].body[3][1][2][1]=1);
+  change('wrong-receiver',shape,u=>u.functions[1].body[1][1]=1);
+  change('wrong-parameter',shape,u=>u.functions[1].body[2][1][2][1]=0);
+  change('wrong-binder',mismatch,u=>u.functions[0].body[3][1][2]=['literal',0]);
+  change('wrong-result',mismatch,u=>u.functions[0].body[2][1]=['result_ok','bool',['literal',0]]);
+  change('too-large',shape,u=>u.functions[2].body[2][1][2][1]=2**32);
+}else{
+  change('wrong-receiver',shape,u=>u.functions[0].body[1][1]=1);
+  change('unknown-slot',shape,u=>u.functions[0].body[1]=['local',0]);
+  change('wrong-operation',shape,u=>u.functions[0].body[0]='match_option');
+  change('mixed-namespace','expected a single top-level extraction namespace',(u,s)=>{
+    s.roots[1]=u.functions[1].name='Rebound.'+names[1];
+  });
+  change('wrong-local',shape,u=>{
+    const arg=u.functions[0].body[2][1];
+    (suite==='returned_results'?arg[2]:arg)[1]=1;
+  });
+  if(suite==='returned_results'){
+    change('wrong-result-tag',mismatch,u=>u.functions[2].body[3][1][0]='result_ok');
+    change('wrong-parameter',shape,u=>u.functions[2].body[3][1][2][1]=2);
+    change('wrong-opposite',shape,u=>u.functions[0].body[2][1][1]='u32');
+  }else{
+    change('swapped-arguments',shape,u=>u.functions[0].body[3][1]=['param',0]);
+    change('wrong-literal',mismatch,u=>u.functions[0].body[2][1]=['literal',3]);
+    change('too-large',shape,u=>u.functions[0].body[3][1][1]=2**32);
+  }
+}
 for(const key of ['Options.llbc','Options.lean','bindings.json','Artifact.lean','Artifact.json','native.json',
   'legacy.mjs','legacy.d.mts','aeneas.mjs','aeneas.d.mts'])report.inputs[key]=hash(file(key));
 report.complete=true;
 save(file('report.json'),report);
-console.log('Checked Option matches returning Rust Result data',report.native,checks,report.refused.length);
+console.log('Checked Rust Result data',suite,report.native,checks,report.refused.length);

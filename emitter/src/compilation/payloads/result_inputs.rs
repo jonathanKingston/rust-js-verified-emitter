@@ -13,6 +13,46 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         return Ok(None);
     }
     let (source, profile) = checked_llbc(input, &manifest)?;
+    checked(source, profile, manifest)
+}
+
+pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
+    const INVALID: &str = "expected ordered scalar Rust Result roots";
+    let mut manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, super::super::BoundarySpec::Scalars)
+        || manifest.roots.len() != manifest.exports.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err(INVALID.into());
+    }
+    let (source, plans) = crate::aeneas_core::result_inputs::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    manifest.roots = super::result_roots(&manifest.roots)?;
+    let profile = c::PointerWidth::Bits64;
+    let Inputs(witnesses) = checked(source, profile, manifest)?.ok_or(INVALID)?;
+    if plans.len() != witnesses.len() {
+        return Err(INVALID.into());
+    }
+    let mut entries = Vec::with_capacity(plans.len());
+    for (plan, witness) in plans.into_iter().zip(witnesses) {
+        let name = witness.core().exports()[0].name.clone();
+        entries.push(Entry::new(name, plan.build(&witness)?, profile)?);
+    }
+    Ok(Inputs(entries))
+}
+
+fn checked(
+    source: l::Source,
+    profile: c::PointerWidth,
+    manifest: super::super::Manifest,
+) -> Result<Option<Inputs>> {
     let Some(standard) = l::result_schema::identify(&source)? else {
         return Ok(None);
     };

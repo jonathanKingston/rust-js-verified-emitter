@@ -53,6 +53,7 @@ private structure ExportContext where
   optionValues : Bool := false
   signedStores : Bool := false
   optionResults : Bool := false
+  resultInputs : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -172,7 +173,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
         (policy.optionValues && (payload == .i32 || payload == .string)) do
       throwError "unsupported option payload type"
     return .option payload
-  if policy.optionResults && head e ``Aeneas.Std.core.result.Result 2 then
+  if (policy.optionResults || policy.resultInputs) && head e ``Aeneas.Std.core.result.Result 2 then
     let success ← scalar e.getAppArgs[0]! (fuel-1)
     let failure ← scalar e.getAppArgs[1]! (fuel-1)
     unless [success, failure].all (fun ty => ty == .u32 || ty == .bool) do
@@ -494,7 +495,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let .lit (.natVal n) := n | throwError "expected u32 literal"
     if h : n < 4294967296 then return .literal ⟨n,h⟩ else throwError "u32 literal out of range"
   let a := e.getAppArgs
-  if (← read).optionResults &&
+  if ((← read).optionResults || (← read).resultInputs) &&
       (head e ``Aeneas.Std.core.result.Result.Ok 3 || head e ``Aeneas.Std.core.result.Result.Err 3) then
     let ty := mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) a[0]! a[1]!
     let .dataResult success failure ← scalar ty | throwError "expected Rust Result"
@@ -766,6 +767,40 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected matcher motive"
     let .forallE _ discrType rest _ := rest | throwError "expected matcher discriminant"
+    if (← read).resultInputs && head discrType ``Aeneas.Std.core.result.Result 2 then
+      let .dataResult first second ← scalar discrType | throwError "expected checked scalar Result matcher"
+      let .lam _ _ target .default := matcher.motive | throwError "expected explicit scalar Result motive"
+      unless !target.hasLooseBVar 0 && matcher.alts.size == 2 do
+        throwError "expected nondependent exhaustive scalar Result matcher"
+      let subject ← expression ctx fuel matcher.discrs[0]! (some (.dataResult first second))
+      unless (← operandType ctx subject) == .dataResult first second do
+        throwError "scalar Result matcher subject type mismatch"
+      let types := discrType.getAppArgs
+      let mut rest := rest
+      let mut ok : Option Tree := none
+      let mut err : Option Tree := none
+      for i in [:matcher.alts.size] do
+        let .forallE _ altType next _ := rest | throwError "missing scalar Result alternative type"
+        let .forallE _ binderType patternType .default := altType
+          | throwError "expected scalar Result payload binder"
+        let .lam _ actualType body .default := matcher.alts[i]!
+          | throwError "expected explicit scalar Result alternative"
+        unless (← isDefEq actualType binderType) && patternType.getAppFn == .bvar (i+2) &&
+            patternType.getAppNumArgs == 1 do
+          throwError "unsupported dependent scalar Result alternative"
+        let pattern := patternType.getAppArgs[0]!
+        let patternFor := fun (ctor : Name) => mkApp3 (mkConst ctor [.zero,.zero]) types[0]! types[1]! (.bvar 0)
+        if pattern == patternFor ``Aeneas.Std.core.result.Result.Ok then
+          unless ok.isNone && (← isDefEq binderType types[0]!) do throwError "invalid scalar Result Ok alternative"
+          ok := some (← reify (some (.local locals, first) :: ctx)
+            (locals+1) (fuel-1) body returning calls expected)
+        else if pattern == patternFor ``Aeneas.Std.core.result.Result.Err then
+          unless err.isNone && (← isDefEq binderType types[1]!) do throwError "invalid scalar Result Err alternative"
+          err := some (← reify (some (.local locals, second) :: ctx) (locals+1) (fuel-1) body returning calls expected)
+        else throwError "unknown scalar Result constructor pattern"
+        rest := next
+      let (some okBranch, some errBranch) := (ok, err) | throwError "expected both scalar Result alternatives"
+      return .matchDataResult subject okBranch errBranch
     if (← read).privateEnumResult && head discrType ``Aeneas.Std.core.result.Result 2 then
       let .enumResult id ← scalar discrType | throwError "expected checked enum Result matcher"
       let .lam _ _ target .default := matcher.motive | throwError "expected explicit enum Result motive"
@@ -1064,6 +1099,7 @@ private def term : Tree → String
   | .loop result states initial body => s!"(.loop {typeTerm result} [" ++
       String.intercalate "," (states.map typeTerm) ++ "] [" ++
       String.intercalate "," (initial.map termExpr) ++ "] " ++ termStep body ++ ")"
+  | .matchDataResult subject ok err => s!"(.matchDataResult {termExpr subject} {term ok} {term err})"
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
@@ -1125,7 +1161,7 @@ private def validName (s : String) : Bool :=
 mutual
 private def callees : Tree → List String
   | .call callee _ => [callee]
-  | .branch _ yes no | .matchEnumResult _ _ _ yes no
+  | .branch _ yes no | .matchEnumResult _ _ _ yes no | .matchDataResult _ yes no
   | .matchOptionalRecord _ _ _ yes no | .matchOptionalU32 _ yes no =>
     callees yes ++ callees no
   | .matchEnum _ _ arms => enumArmCallees arms
@@ -1146,7 +1182,7 @@ end
 mutual
 private def hasLoop : Tree → Bool
   | .loop .. => true
-  | .branch _ yes no | .matchEnumResult _ _ _ yes no
+  | .branch _ yes no | .matchEnumResult _ _ _ yes no | .matchDataResult _ yes no
   | .matchOptionalRecord _ _ _ yes no | .matchOptionalU32 _ yes no =>
     hasLoop yes || hasLoop no
   | .matchEnum _ _ arms => enumArmsHaveLoop arms
@@ -1160,7 +1196,7 @@ end
 
 private def hasOptionMatch : Tree → Bool
   | .matchOption .. => true
-  | .branch _ yes no => hasOptionMatch yes || hasOptionMatch no
+  | .branch _ yes no | .matchDataResult _ yes no => hasOptionMatch yes || hasOptionMatch no
   | .bind _ value body => hasOptionMatch value || hasOptionMatch body
   | _ => false
 private def isOption : Scalar → Bool | .option _ => true | _ => false
@@ -1503,27 +1539,44 @@ private def optionFields (records : Array RecordInfo) (entry : ClosedDeclaration
     | _, _, _ => return false
   return found
 
--- One direct scalar Option match feeding a private Result constructor.
+-- Only direct projection, plain argument or literal branches are exposed.
+-- Conditional control flow, calls, and effects require separate authority.
+private def directReturn (parameters : List Scalar) (bound : Option Scalar)
+    (result : Scalar) (tree : Tree) : Bool := Id.run do
+  let argument : Scalar → ScalarExpr → Bool := fun ty e =>
+    match e with
+    | .local 0 => bound == some ty
+    | .param i => parameters[i]? == some ty
+    | .literal _ => ty == .u32
+    | .boolean _ => ty == .bool
+    | _ => false
+  let .ret x := tree | return false
+  match result, x with
+  | .dataResult ok err, .dataOk other v => return other == err && argument ok v
+  | .dataResult ok err, .dataErr other v => return other == ok && argument err v
+  | .u32, _ | .bool, _ => return argument result x
+  | _, _ => return false
+
+private def isLeaf (x : Scalar) := x == .u32 || x == .bool
+
 -- Charon distinguishes a wildcard from an unused payload binding at the ABI.
 private def optionResultBody (entry : ClosedDeclaration) : Bool := Id.run do
   let .option input :: rest := entry.parameters | return false
   let .dataResult ok err := entry.result | return false
   let .matchOption (.param 0) no yes := entry.tree | return false
-  unless entry.loopInfo.isNone && (input :: ok :: err :: rest).all
-      (fun s => s == .u32 || s == .bool) do return false
-  let argument : Bool → Scalar → ScalarExpr → Bool := fun present ty e =>
-    match e with
-    | .local 0 => present && input == ty
-    | .param i => entry.parameters[i]? == some ty
-    | .literal _ => ty == .u32
-    | .boolean _ => ty == .bool
-    | _ => false
-  let arm : Bool → Tree → Bool := fun present t =>
-    match t with
-    | .ret (.dataOk other x) => other == err && argument present ok x
-    | .ret (.dataErr other x) => other == ok && argument present err x
-    | _ => false
-  return arm false no && arm true yes
+  return entry.loopInfo.isNone && (input :: ok :: err :: rest).all isLeaf &&
+    directReturn entry.parameters none entry.result no &&
+    directReturn entry.parameters (some input) entry.result yes
+
+private def resultInputBody (entry : ClosedDeclaration) : Bool := Id.run do
+  let .dataResult ok err :: rest := entry.parameters | return false
+  let .matchDataResult (.param 0) yes no := entry.tree | return false
+  let output := match entry.result with
+    | .dataResult a b => isLeaf a && isLeaf b
+    | ty => isLeaf ty
+  return entry.loopInfo.isNone && output && (ok :: err :: rest).all isLeaf &&
+    directReturn entry.parameters (some ok) entry.result yes &&
+    directReturn entry.parameters (some err) entry.result no
 
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
@@ -1659,7 +1712,7 @@ private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOpt
 
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
     (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false)
-    (liveIndex := false) (optionResults := false) : IO ParameterPlan := do
+    (liveIndex := false) (optionResults := false) (resultInputs := false) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .enumResult _ => throw (IO.userError "functional enum result parameters require a separate decoder")
@@ -1685,7 +1738,21 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       patternIsBinding := true
       optionalScalars := [decoder ++ "_roundtrip"]
       checks := [⟨stem, raw, "AeneasPrivateDecoders.decodeMaybe " ++ decoder⟩] }
-  | .dataResult .. => throw (IO.userError "Rust Result inputs require a separate decoder")
+  | .dataResult a b =>
+    unless resultInputs && isLeaf a && isLeaf b do
+      throw (IO.userError "Rust Result inputs require a separate decoder")
+    let decoder := fun (t : Scalar) => if t == .u32 then
+      "AeneasPrivateDecoders.decodeWord" else "AeneasPrivateDecoders.decodeFlag"
+    let pair := decoder a ++ " " ++ decoder b
+    let codec := "AeneasPrivateDecoders.decodeDataResult"
+    let raw := stem ++ "raw"
+    return {
+      pattern := raw
+      source := stem
+      patternIsBinding := true
+      optionalScalars := [codec ++ "_roundtrip " ++ valueCtor a ++ " " ++ valueCtor b ++ " " ++ pair ++
+        " (fun _ => rfl) (fun _ => rfl)"]
+      checks := [⟨stem, raw, codec ++ " " ++ pair⟩] }
   | .optionalRecord id =>
     unless optionalRecords && records[id]!.fields.all (fun field =>
       [.u32, .u8, .bool, .string].contains field.ty) do
@@ -2061,6 +2128,8 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .bind _ value body => pure ("encode_bind_bytes", [← bytesTree value, ← bytesTree body])
     | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
     | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
+    | .matchDataResult subject ok err =>
+      pure ("encode_matchDataResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
@@ -2245,7 +2314,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
-    (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) : IO UInt32 := do
+    (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2326,7 +2395,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults,resultInputs⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2353,6 +2422,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.result == .str && entry.loopInfo.isNone && ps.length == 3 &&
           ps.count .str == 2 && ps[flag]? == some .bool &&
           ps[yes]? == some .str && ps[no]? == some .str do throw refuse
+  if resultInputs then
+    unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
+        records.isEmpty && enums.isEmpty && entries.all resultInputBody do
+      throw (IO.userError "expected a direct scalar Rust Result match")
   if optionResults then
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.all optionResultBody do
@@ -2467,7 +2540,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         throw (IO.userError "enum observation is outside selected source module")
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
     parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
-      (liveIndex := liveIndex) (optionResults := optionResults)
+      (liveIndex := liveIndex) (optionResults := optionResults) (resultInputs := resultInputs)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
   let loopPlans ← entries.mapM fun entry => entry.loopInfo.mapM fun info =>
@@ -2540,7 +2613,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if state.usesWordArray then
         ["AeneasScalar.wordArrayGet_make", "evalArrayIndex", "List.map_cons", "List.map_nil",
          "Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok"] else []) ++
-      (if optionResults then ["AeneasScalar.encodeDataResult"] else []) ++
+      (if optionResults || resultInputs then ["AeneasScalar.encodeDataResult"] else []) ++
       (if liveIndex then ["AeneasPrivateDecoders.castLiteralIndex"] else []) ++
       (if privateVectorIndex then
         ["AeneasScalar.evalVectorIndex_encodeVector", "AeneasScalar.evalVectorIndex_mapped", "Aeneas.Std.bind_assoc"]
@@ -2589,7 +2662,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
         unfold ++ facts ++
-        (if (liveIndex || optionResults) && entry.parameters.any isOption then
+        (if resultInputs || ((liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
@@ -2616,8 +2689,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let encapsulated := privateProductResults || liveIndex || liveUpdate || livePair || optionResults
-  let resultEnvelope := if optionResults then "{\"live_aeneas_option_result\":"
+  let encapsulated := privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs
+  let resultEnvelope := if resultInputs then "{\"live_aeneas_result_input\":"
+    else if optionResults then "{\"live_aeneas_option_result\":"
     else if livePair then "{\"live_aeneas_pair\":"
     else if liveUpdate then "{\"live_aeneas_update\":"
     else if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
@@ -2634,7 +2708,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else "")
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
-    (if privateRoundtrip.isEmpty && !optionResults then "" else "import AeneasPrivateDecoders\n") ++
+    (if privateRoundtrip.isEmpty && !optionResults && !resultInputs then "" else "import AeneasPrivateDecoders\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
@@ -2657,6 +2731,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--result-inputs"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (resultInputs := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--option-results"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
