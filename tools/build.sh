@@ -21,8 +21,8 @@ if [[ $# != 1 ]]; then
     exit 2
 fi
 aeneas=$(cd -- "$1" && pwd)
-if [[ ${JS_BACKEND:-default} != default && ${JS_BACKEND:-default} != shared ]]; then
-    echo "JS_BACKEND must be default or shared" >&2
+if [[ ${JS_BACKEND:-counter} != default && ${JS_BACKEND:-counter} != counter && ${JS_BACKEND:-counter} != shared ]]; then
+    echo "JS_BACKEND must be default, counter or shared" >&2
     exit 2
 fi
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$app/rust-toolchain.toml")
@@ -1142,7 +1142,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/CounterSpec.olean" "$2/proof/CounterSpec.lean"
         # Bind the oracle to the files it will occupy after backend selection.
         counter_dir=dist
-        if [[ ${JS_BACKEND:-default} == shared ]]; then
+        if [[ ${JS_BACKEND:-counter} != default ]]; then
             counter_dir=dist/default
             mkdir "$1/$counter_dir"
             cp "$1/dist/counter.mjs" "$1/dist/scalar.mjs" "$1/$counter_dir/"
@@ -1226,5 +1226,15 @@ if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
         "$AENEAS_TODO_SHARED_BROWSER_OUTPUT" aeneas
 fi
 
-python3 "$app/tools/install_backend.py" "${JS_BACKEND:-default}" "$app" "$staged" \
+# Preserve the JS_BACKEND=default inputs before installing the selected pair.
+# Verification uses a fresh retirement directory for each run.
+backend=${JS_BACKEND:-counter}
+if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
+    baseline="$LLBC_RETIREMENT_INPUTS/benchmark-default"
+    mkdir "$baseline"
+    cp "$staged/dist/"{todo-app,scanner,scalar-add,counter,scalar}.mjs "$baseline/"
+    printf '%s\n' "$backend" > "$baseline/selected-backend"
+fi
+
+python3 "$app/tools/install_backend.py" "$backend" "$app" "$staged" \
     "${LLBC_REVISED_BROWSER_OUTPUT:-$staged/revised-app}" "${artifacts[@]}"

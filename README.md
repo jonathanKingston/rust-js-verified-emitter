@@ -8,7 +8,7 @@ The generated Rust render function calls two manifest-declared ES-module imports
 
 The shared-backend experiment also emits `dist/counter-core.mjs`: an explicitly
 selected scalar kernel passes through typed Core IR and restricted Oxc AST/codegen.
-Default output stays unchanged. See [the opt-in path, tests and proof limits](emitter/SCALAR-CORE.md).
+This separate experiment leaves the installed counter selection unchanged. See [the opt-in path, tests and proof limits](emitter/SCALAR-CORE.md).
 
 PR 6 adds [frontend-independent scalar units](emitter/SHARED-UNITS.md): both
 LLBC and Aeneas can feed a complete module built through Oxc, including its public
@@ -48,7 +48,18 @@ python3 tools/verify.py \
 
 On Linux, substitute the Linux executable path. To rebuild JavaScript, declarations and the proof without running the browser or native comparison, run `bash tools/build.sh ../aeneas-bundle`. The build uses the project’s Rust pin and checks the versions in the Aeneas bundle.
 
-Set `JS_BACKEND=shared` to ship TodoMVC and the counter from the shared Core IR → Oxc backend instead of the default emitter. [BENCHMARKS.md](BENCHMARKS.md) compares the size and speed of the two backends.
+The build now selects the shared LLBC Core IR → Oxc counter when `JS_BACKEND`
+is unset. Set `JS_BACKEND=counter` to select this configuration explicitly.
+Only `dist/counter.mjs` and `dist/counter.d.mts` change at the top level.
+TodoMVC, standalone Todo, the scanner, host and runtime keep their original
+bytes. The legacy counter, its declaration and `scalar.mjs` are retained
+in `dist/default/` for the oracle. `JS_BACKEND=shared` also switches TodoMVC.
+
+To roll back, run `JS_BACKEND=default bash tools/build.sh ../aeneas-bundle`
+with the same sources and pinned bundle. Wait for success before serving the
+rebuilt package. This restores the legacy files and proof paths and removes
+the fallback directory. `legacy` is not a valid selector. See
+[BENCHMARKS.md](BENCHMARKS.md) for the historical comparison.
 
 | Stage | Verified toolchain |
 | --- | --- |

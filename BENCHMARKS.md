@@ -1,7 +1,7 @@
 # Default emitter vs shared backend: size and speed
 
 The repository has two compilers from Charon LLBC to JavaScript: the default
-emitter (`llbc-emit-js`), which builds the shipped demos, and the shared
+emitter (`llbc-emit-js`), the historical baseline, and the shared
 Core IR → Oxc backend (`scalar-unit-emit llbc`). This page compares what each
 produces for the same Rust sources: TodoMVC, the counter and the Markdown
 scanner.
@@ -12,8 +12,8 @@ profile is still clearly behind. TodoMVC is 1.5× larger after minifying and gzi
 and 1.3–1.9× slower on interactive steps. The scanner is about 27× slower.
 The opt-in `compact-control` profile closes most of the speed gap: the scanner
 matches the default emitter, and TodoMVC is within about 20% except at startup.
-TodoMVC is still 1.45× larger after minifying and gzip. The production
-default stays on the default emitter until the size gap closes. See
+TodoMVC is still 1.45× larger after minifying and gzip. The no-flag build uses the shared counter and keeps TodoMVC and the scanner
+on the legacy emitter. See
 [ROADMAP.md](ROADMAP.md).
 
 ## Results
@@ -24,7 +24,7 @@ Measured on 13 December 2026 at `0b0680e` with the pinned Chrome for Testing
 runs in a fresh tab. Compare the ratios, not the absolute times, which change
 with the machine.
 
-- **default**: the default emitter's `dist/` modules.
+- **default**: the legacy modules built with `JS_BACKEND=default`.
 - **shared**: the shared backend's default profile. It is what CI builds,
   checks and replays in the browser: the revised two-root TodoMVC from
   `tools/verify_revised_app.mjs`, `dist/counter-shared-llbc.mjs` and the
@@ -178,9 +178,12 @@ shared backend's `todo-dom.mjs`, `todo-dom.d.mts`, `todo-app.mjs`,
 `counter.mjs` and `counter.d.mts` in `dist/`, and the default emitter's
 copies in `dist/default/`. The rest of `dist/` is unchanged: runtime, DOM
 bindings, scanner and the other counter variants. `browser/todo/` and
-`browser/index.html` then serve the shared modules. `tools/verify.py` checks
-the default build: the default emitter's output stays the differential
-oracle, and CI already runs the shared modules through these checks:
+`browser/index.html` then serve the shared modules. For the shared counter alone,
+leave `JS_BACKEND` unset or use `JS_BACKEND=counter`. To roll back either selection, rebuild with
+`JS_BACKEND=default bash tools/build.sh ../aeneas-bundle`.
+
+`tools/verify.py` passes the selected backend through to the build. Its
+consumer checks use the installed files. CI also checks the shared modules through
 
 - `browser/todo/test.html` and the revised app's `abi/test.html`, which
   compares the shared and default modules call by call.
@@ -189,8 +192,17 @@ oracle, and CI already runs the shared modules through these checks:
 
 ## Reproduce
 
-`tools/verify.py` runs the default-vs-shared comparison after the browser
-checks, with 7 rounds. It writes `target/bench/report.{json,md}`, which CI
+To reproduce the legacy installation explicitly, prefix the
+[verification command](README.md) with `JS_BACKEND=default`. Omit the
+variable to exercise the no-flag build independently.
+
+`tools/verify.py` runs a seven-round comparison after the browser checks.
+The historical `default` row always uses the `JS_BACKEND=default` files
+saved before installation, checked against the installed files or their
+retained originals. The `shared` row combines the revised TodoMVC module,
+the shared counter and the stock shared scanner. All installation modes keep
+the legacy scanner. The separately certified compact scanner is outside this row.
+It writes `target/bench/report.{json,md}`, which CI
 uploads with the other receipts and adds to the job summary. The comparison
 has no pass/fail thresholds. To run it yourself, put the modules in one
 folder per variant. Each folder needs `todo-app.mjs` and `scanner.mjs`, plus

@@ -129,8 +129,8 @@ def publish_locked(app, outputs):
 
 
 def install(backend, app, stage, revised, artifacts):
-    if backend not in ("default", "shared"):
-        raise ValueError("JS_BACKEND must be default or shared")
+    if backend not in ("default", "counter", "shared"):
+        raise ValueError("JS_BACKEND must be default, counter or shared")
     artifacts = tuple(artifacts)
     if any(Path(name).name != name or name in ("", ".", "..", "default") for name in artifacts):
         raise ValueError("Expected artifact basenames")
@@ -138,12 +138,17 @@ def install(backend, app, stage, revised, artifacts):
     proofs = {f"{name}.lean": required(stage / "proof/generated" / f"{name}.lean")
               for name in CERTIFICATES}
     proofs["Counter.lean"] = required(stage / "Counter.lean")
-    if backend == "shared":
+    if backend in ("counter", "shared"):
         # Keep the legacy counter and its relative import at their checked paths.
         for name in ("counter.mjs", "scalar.mjs"):
             if required(stage / "dist/default" / name) != files[name]:
                 raise ValueError(f"Oracle mismatch: {name}")
-        for name in (*TODO, *RUNTIME, "counter.mjs", "counter.d.mts"):
+        for name in ("counter.mjs", "counter.d.mts", "scalar.mjs"):
+            files["default/" + name] = files[name]
+        for ext in ("mjs", "d.mts"):
+            files["counter." + ext] = files["counter-shared-llbc." + ext]
+    if backend == "shared":
+        for name in (*TODO, *RUNTIME):
             files["default/" + name] = files[name]
         report = json.loads(required(revised / "build.json"))
         if report.get("complete") is not True or report.get("frontend") != "llbc":
@@ -155,10 +160,10 @@ def install(backend, app, stage, revised, artifacts):
             if name in RUNTIME and files[name] != data:
                 raise ValueError(f"Runtime mismatch: {name}")
             files[name] = data
-        for ext in ("mjs", "d.mts"):
-            files["counter." + ext] = files["counter-shared-llbc." + ext]
 
     publish(app, ((app / "dist", files), (app / "proof/generated", proofs)))
+    if backend == "counter":
+        print("Shipped only the counter from the shared Core IR -> Oxc backend")
     if backend == "shared":
         print("Shipped TodoMVC and the counter from the shared Core IR -> Oxc backend")
 
