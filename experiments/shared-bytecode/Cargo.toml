@@ -1,0 +1,11 @@
+[package]
+name = "shared-bytecode"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+core-ir = { path = "../../crates/core-ir" }
+llbc-emit-js = { path = "../../emitter" }
+serde_json = "=1.0.145"

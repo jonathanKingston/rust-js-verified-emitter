@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<output></output>
+<script type="module" nonce="trace">
+const input = INPUT_DATA;
+const bytes = x => typeof x === "string" ? new TextEncoder().encode(x) : Uint8Array.from(x);
+const [note, image, entries, total, stamp, pages, serial] = input.map(bytes);
+const [screen] = location.search.slice(1).split("&");
+const output = document.querySelector("output");
+function summary(a) {
+  return [
+    a.unicode_sum(note, 0), a.run_stats(image, 0),
+    a.ledger(entries, 5000), a.cents(total), a.clock(stamp, 0),
+    a.intervals(pages), a.decimal(serial, 1), a.run_pair(image, 0),
+  ];
+}
+function check(a) {
+  const traps = [];
+  for (const bad of [
+    () => a.unicode_sum(bytes([65, 255]), 4294967295),
+    () => a.run_stats(bytes([8]), 0),
+    () => a.ledger(bytes("-3"), 1),
+    () => a.unicode_sum(bytes([237, 160, 128]), 0),
+  ]) {
+    try { bad(); traps.push("no panic"); }
+    catch (e) { traps.push(e.name + ": " + e.message); }
+  }
+  return { traps, recovered: summary(a) };
+}
+function measure(a) {
+  const hot = () => a.unicode_sum(note, 0).sum ^ a.run_stats(image, 0).pixels;
+  const other = () => a.ledger(entries, 5000).closing ^ a.cents(total) ^ a.clock(stamp, 0).minutes ^
+    a.intervals(pages) ^ a.decimal(serial, 1).value ^ a.run_pair(image, 0).pixels;
+  const times = {};
+  for (const [name, fn] of Object.entries({hot, other, mixed: () => hot() ^ other()})) {
+    const samples = [];
+    let checksum;
+    for (let i = 0; i < 6; i++) {
+      const start = performance.now();
+      let sum = 0;
+      for (let j = 0; j < 400; j++) sum = (sum + fn()) >>> 0;
+      const us = (performance.now() - start) * 1000 / 400;
+      if (i && sum !== checksum) throw Error("unstable checksum");
+      checksum = sum;
+      if (i) samples.push(us);
+    }
+    times[name] = { checksum, us: samples.sort((a,b) => a-b)[2] };
+  }
+  return times;
+}
+try {
+  const start = performance.now();
+  const m = await import("./index.mjs");
+  const api = m.default ?? m;
+  const first = summary(api);
+  output.textContent = first[2].closing + " cents, " + first[1].pixels + " pixels, " +
+    first[0].count + " characters";
+  const useful = performance.now();
+  const keys = Object.keys(api).sort();
+  const r = { isolated: crossOriginIsolated, start, useful, first, keys, api: check(api) };
+  if (m.fallback) {
+    r.changed = keys.filter(k => api[k] !== m.fallback[k]);
+    r.fallback = check(m.fallback);
+  }
+  if (screen === "archive") {
+    r.times = measure(api);
+    if (m.fallback) r.slow = measure(m.fallback);
+  }
+  r.resources = performance.getEntriesByType("resource").map(e => ({
+    path: new URL(e.name).pathname, transfer: e.transferSize, encoded: e.encodedBodySize,
+    decoded: e.decodedBodySize,
+  }));
+  console.log("NAV_RESULT " + JSON.stringify(r));
+} catch(e) {
+  console.log("NAV_RESULT " + JSON.stringify({error: String(e) + " " + e.stack}));
+}
+</script>
