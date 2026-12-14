@@ -1,0 +1,123 @@
+//! Unhosted text at the production-compatible value boundary.
+//! The ordinary functional decoder never publishes borrowed results.
+use super::{Result, document, lower_program, parts};
+use crate::compilation::{Program, project_choice};
+use core_ir::Type;
+use serde_json::Value;
+
+const BAD: &str = "expected closed text operations or shared string choices";
+
+fn parameter(expr: &Value) -> Result<usize> {
+    let ("param", [index]) = parts(expr)? else {
+        return Err(BAD.into());
+    };
+    index
+        .as_u64()
+        .and_then(|i| usize::try_from(i).ok())
+        .ok_or_else(|| BAD.into())
+}
+
+fn returned(body: &Value) -> Result<usize> {
+    let ("ret", [value]) = parts(body)? else {
+        return Err(BAD.into());
+    };
+    parameter(value)
+}
+
+pub(crate) fn lower(bytes: &[u8], roots: &[String]) -> Result<Program> {
+    let doc = document(bytes)?;
+    if roots.is_empty()
+        || doc.functions.len() > 256
+        || !doc.hosts.is_empty()
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || doc.source_target.is_some()
+    {
+        return Err(BAD.into());
+    }
+    // Keep the ordinary graph, operand, type and name checks. A unary
+    // computation may use private text helpers, but no unselected bodies.
+    let mut program = lower_program(bytes, roots)?;
+    if program.functions.len() != doc.functions.len() {
+        return Err(BAD.into());
+    }
+    if program
+        .functions
+        .iter()
+        .all(|f| f.parameters == [Type::Str] && matches!(f.result, Type::String | Type::Bool))
+    {
+        return Ok(program);
+    }
+
+    // Borrowed public results cannot have private callers. The entire
+    // document must be direct choices between the original arguments.
+    if roots.len() != doc.functions.len() {
+        return Err(BAD.into());
+    }
+    for (name, f) in roots.iter().zip(&mut program.functions) {
+        let decl = doc.functions.iter().find(|d| d.name == *name).ok_or(BAD)?;
+        let ("branch", [flag, yes, no]) = parts(&decl.body)? else {
+            return Err(BAD.into());
+        };
+        if f.result != Type::Str {
+            return Err(BAD.into());
+        }
+        *f = project_choice(
+            f.parameters.clone(),
+            parameter(flag)?,
+            returned(yes)?,
+            returned(no)?,
+        )?;
+    }
+    Ok(program)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::compilation::compile_text_values;
+    use core_ir::{
+        FunctionId,
+        Value::{Bool, Str, String as Owned},
+    };
+    use serde_json::json;
+
+    const POLICY: &[u8] = br#"{"roots":["right","left"],"exports":[{"name":"r","function":0},{"name":"l","function":1}],"boundary":"checked_rust_text"}"#;
+
+    #[test]
+    fn order_is_selected_by_manifest_and_arms_keep_parameter_identity() {
+        let doc = json!({"version":1,"functions":[
+            {"name":"left","parameters":["str","bool","str"],"result":"str",
+                "body":["branch",["param",1],["ret",["param",0]],["ret",["param",2]]]},
+            {"name":"right","parameters":["str","bool","str"],"result":"str",
+                "body":["branch",["param",1],["ret",["param",2]],["ret",["param",0]]]}
+        ]});
+        let unit = compile_text_values(doc.to_string().as_bytes(), POLICY).unwrap();
+        for (id, expected) in ["b", "a"].into_iter().enumerate() {
+            let args = [Str("a".into()), Bool(true), Str("b".into())];
+            assert_eq!(
+                unit.execute(FunctionId(id), &args, 100).unwrap(),
+                Owned(expected.into())
+            );
+        }
+        for (path, value) in [
+            ("/functions/0/name", json!("right")),
+            ("/functions/0/body/1", json!(["boolean", false])),
+            ("/functions/1/body/3/1", json!(["param", 1])),
+            ("/functions/0/result", json!("string")),
+            ("/functions/0/parameters/2", json!("string")),
+            ("/version", json!(2)),
+        ] {
+            let mut invalid = doc.clone();
+            *invalid.pointer_mut(path).unwrap() = value;
+            assert!(
+                compile_text_values(invalid.to_string().as_bytes(), POLICY).is_err(),
+                "{path}"
+            );
+        }
+        let mut extra = doc.clone();
+        let mut third = doc["functions"][0].clone();
+        third["name"] = json!("unselected");
+        extra["functions"].as_array_mut().unwrap().push(third);
+        assert!(compile_text_values(extra.to_string().as_bytes(), POLICY).is_err());
+    }
+}

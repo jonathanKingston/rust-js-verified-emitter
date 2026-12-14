@@ -1,5 +1,5 @@
 //! A single fresh vector returned after straight-line pushes. The
-//! unhosted argument path accepts copied scalars and trivial word rows.
+//! unhosted argument path accepts copied scalars and trivial u32/Boolean rows.
 //! A reservation may surround scalar calls, including authorized imports.
 //! No argument can observe the owner. Check the drop on each unwind edge
 //! before allowing the ordinary scalar lowering to consume that call.
@@ -167,38 +167,26 @@ pub(in crate::scalar_core) fn bind<'a>(
     let Some(element) = records.vectors.element(result.ty.get())? else {
         return Ok(None);
     };
-    // All copied parameters, temporaries and push arguments must agree
-    // with the element and use its exact std Copy implementation.
+    // A product may mix primitive fields. Authenticate each Copy against
+    // the type of the actual parameter, independently of the row layout.
     let row = matches!(element.get(), l::Type::Adt(_));
     let argument = |ty: &l::Type| {
         if row {
-            ty.unsigned("U32")
+            ty.unsigned("U32") || matches!(ty, l::Type::Scalar(l::Scalar::Bool))
         } else {
             same_type(ty, element.get())
         }
     };
-    let copy = if arguments == 0 {
+    if arguments == 0 {
         if !element.get().unsigned("U32") {
             return Ok(None);
         }
-        None
-    } else {
-        use crate::scalar_core::readonly_host_leaf as copy;
+    } else if let l::Type::Adt(adt) = element.get() {
         let source = records.pattern_source.ok_or(BAD)?;
-        Some(if let l::Type::Adt(adt) = element.get() {
-            crate::scalar_core::wire_drop::Releases::require_trivial_element(source, records, adt)
-                .map_err(|_| "fresh Vec requires a scalar row with no destructor")?;
-            copy::copy_u32(source)?
-        } else {
-            match super::super::ty(element.get()) {
-                Ok(c::Type::UInt(c::UInt::U32)) => copy::copy_u32(source)?,
-                Ok(c::Type::Bool) => copy::copy_bool(source)?,
-                Ok(c::Type::I32) => copy::copy_i32(source)?,
-                Ok(c::Type::F64) => copy::copy_f64(source)?,
-                _ => return Err(BAD.into()),
-            }
-        })
-    };
+        crate::scalar_core::wire_drop::Releases::require_trivial_element(source, records, adt)
+            .map_err(|_| "fresh Vec requires a scalar row with no destructor")?;
+    }
+    let mut witnesses = BTreeMap::new();
     let id = local(&new.dest)?;
     let types: BTreeMap<_, _> = body
         .locals
@@ -206,6 +194,28 @@ pub(in crate::scalar_core) fn bind<'a>(
         .iter()
         .map(|l| (l.index, l.ty.get()))
         .collect();
+    if arguments > 0 {
+        use crate::scalar_core::readonly_host_leaf as copy;
+        let source = records.pattern_source.ok_or(BAD)?;
+        // Numeric vectors have homogeneous parameters. For rows the Boolean
+        // and u32 implementations may differ, or only one may be present.
+        for param in 1..=arguments {
+            let ty = *types.get(&param).ok_or(BAD)?;
+            if !argument(ty) {
+                return Err(BAD.into());
+            }
+            let boolean = matches!(ty, l::Type::Scalar(l::Scalar::Bool));
+            if let std::collections::btree_map::Entry::Vacant(entry) = witnesses.entry(boolean) {
+                entry.insert(match super::super::ty(ty) {
+                    Ok(c::Type::UInt(c::UInt::U32)) => copy::copy_u32(source)?,
+                    Ok(c::Type::Bool) => copy::copy_bool(source)?,
+                    Ok(c::Type::I32) => copy::copy_i32(source)?,
+                    Ok(c::Type::F64) => copy::copy_f64(source)?,
+                    _ => return Err(BAD.into()),
+                });
+            }
+        }
+    }
     let vector = *types.get(&id).ok_or(BAD)?;
     let owner = Owner {
         id,
@@ -220,7 +230,6 @@ pub(in crate::scalar_core) fn bind<'a>(
     owner.resume(&new.on_unwind.statements)?;
     if id <= arguments
         || !retire_arguments(retired, arguments)
-        || !(1..=arguments).all(|k| owner.types.get(&k).is_some_and(|ty| argument(ty)))
         || mode != "Yes"
         || !matches!(start.kind, S::StorageLive(0))
         || !matches!(live.kind,S::StorageLive(k) if k==id)
@@ -293,10 +302,11 @@ pub(in crate::scalar_core) fn bind<'a>(
                     || !active.contains(&slot)
                     || !initialized.insert(slot)
                     || !(1..=arguments).contains(&param)
-                    || !argument(owner.types[&slot])
-                    || !argument(dest.ty.get())
-                    || !argument(arg.ty.get())
-                    || Some(&step[1]["Use"][0]["Copy"][1]) != copy.as_ref()
+                    || !same_type(owner.types[&param], arg.ty.get())
+                    || !same_type(owner.types[&slot], arg.ty.get())
+                    || !same_type(dest.ty.get(), arg.ty.get())
+                    || Some(&step[1]["Use"][0]["Copy"][1])
+                        != witnesses.get(&matches!(arg.ty.get(), l::Type::Scalar(l::Scalar::Bool)))
                 {
                     return Err(BAD.into());
                 }
@@ -320,8 +330,8 @@ pub(in crate::scalar_core) fn bind<'a>(
                     };
                     let temp = local(p)?;
                     if !initialized.remove(&temp)
-                        || !owner.types[&temp].unsigned("U32")
-                        || !p.ty.get().unsigned("U32")
+                        || !argument(owner.types[&temp])
+                        || !same_type(owner.types[&temp], p.ty.get())
                     {
                         return Err(BAD.into());
                     }

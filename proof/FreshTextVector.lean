@@ -78,13 +78,13 @@ theorem move_agrees (s : σ) (x : String) :
 -- For a borrowed sequence the binding is fixed but the receiver's
 -- next method may have changed. A failing lookup or call retains its
 -- state and ends the sequence, including effects of earlier calls.
-def pushes (lookup : ρ → Step σ ε μ) (push : μ → ρ → String → Step σ ε α)
-    (r : ρ) : List String → Step σ ε ρ
+def pushes (lookup : ρ → Step σ ε μ) (push : μ → ρ → β → Step σ ε α)
+    (r : ρ) : List β → Step σ ε ρ
   | [] => fun s => (.ok r,s)
   | x :: xs => bind (lookup r) fun m => bind (push m r x) fun _ =>
       pushes lookup push r xs
 
-theorem prefix_error (r : ρ) (xs ys : List String) (s t : σ) (e : ε)
+theorem prefix_error (push : μ → ρ → β → Step σ ε α) (r : ρ) (xs ys : List β) (s t : σ) (e : ε)
     (stop : pushes lookup push r xs s = (.error e,t)) :
     pushes lookup push r (xs ++ ys) s = (.error e,t) := by
   induction xs generalizing s with
@@ -104,7 +104,7 @@ theorem prefix_error (r : ρ) (xs ys : List String) (s t : σ) (e : ε)
             simp [h,k] at stop ⊢
             exact ih v stop
 
-theorem ordinary_sequence (xs acc : List String) :
+theorem ordinary_sequence (xs acc : List β) :
     pushes (ε:=Unit) (fun _ s => (.ok (),s))
       (fun _ _ v s => (.ok (),s ++ [v])) 7 xs acc = (.ok 7,acc ++ xs) := by
   induction xs generalizing acc with

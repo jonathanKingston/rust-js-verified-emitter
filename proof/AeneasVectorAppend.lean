@@ -27,6 +27,38 @@ theorem append_refuses_dense_limit (element : VectorElement) (values : List Valu
       .fail .maximumSizeExceeded := by
   simp [evalVectorAppend, Nat.not_lt_of_ge full]
 
+-- A fresh linear chain never observes a prior vector from the caller.
+-- For an already decoded sequence of items the only size premise concerns
+-- the number of pushes. Source-specific certificates separately check each
+-- item, type, and bind against the original Rust extraction.
+def appendItems (element : VectorElement) (initial : Value) : List Value → Result Value
+  | [] => .ok initial
+  | item :: rest => do
+    let next ← evalVectorAppend element (some initial) (some item)
+    appendItems element next rest
+
+theorem appendItems_bounded (element : VectorElement) (before items : List Value)
+    (fits : before.length + items.length ≤ U32.max) :
+    appendItems element (.vector element before) items =
+      .ok (.vector element (before ++ items)) := by
+  induction items generalizing before with
+  | nil => simp [appendItems]
+  | cons item rest ih =>
+    simp only [List.length_cons] at fits
+    have step : before.length < U32.max := by omega
+    have remaining : (before ++ [item]).length + rest.length ≤ U32.max := by
+      simp only [List.length_append, List.length_cons, List.length_nil]
+      omega
+    simp [appendItems, evalVectorAppend, step, ih _ remaining]
+
+theorem fresh_append (element : VectorElement) (items : List Value)
+    (fits : items.length ≤ U32.max) :
+    appendItems element (.vector element []) items = .ok (.vector element items) := by
+  simpa using appendItems_bounded element [] items (by simpa using fits)
+
+#print axioms appendItems_bounded
+#print axioms fresh_append
+
 #print axioms push_bounded
 #print axioms append_retains_prefix
 #print axioms append_refuses_dense_limit

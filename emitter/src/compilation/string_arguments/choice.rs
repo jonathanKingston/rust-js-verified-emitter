@@ -100,7 +100,7 @@ pub(super) fn lower(
     {
         return Err(BAD_CHOICE.into());
     }
-    let edge = |body: &[Value], inferred: u64| -> Result<Edge> {
+    let selected = |body: &[Value], inferred: u64| -> Result<usize> {
         let [assign, kill, third, second, first, ret] = body else {
             return Err(BAD_CHOICE.into());
         };
@@ -127,10 +127,30 @@ pub(super) fn lower(
         {
             return Err(BAD_CHOICE.into());
         }
-        Ok(Edge {
-            target: BlockId(1),
-            arguments: vec![ValueId(i - 1)],
-        })
+        Ok(i - 1)
+    };
+    project(
+        params,
+        flag - 1,
+        selected(&steps[4..], 5)?,
+        selected(false_arm, 8)?,
+    )
+}
+
+/// Both frontends have already established a shared immutable view. The
+/// JS boundary exposes its contents without exposing a borrowed reference.
+pub(crate) fn project(params: Vec<Type>, flag: usize, yes: usize, no: usize) -> Result<Function> {
+    if params.len() != 3
+        || params.iter().filter(|&&ty| ty == Type::Str).count() != 2
+        || params.get(flag) != Some(&Type::Bool)
+        || params.get(yes) != Some(&Type::Str)
+        || params.get(no) != Some(&Type::Str)
+    {
+        return Err(BAD_CHOICE.into());
+    }
+    let edge = |position| Edge {
+        target: BlockId(1),
+        arguments: vec![ValueId(position)],
     };
     // Each branch passes its own validated slice to the common content projection.
     let entry = Block {
@@ -141,9 +161,9 @@ pub(super) fn lower(
             .collect(),
         instructions: vec![],
         terminator: Terminator::Branch {
-            condition: ValueId(flag - 1),
-            yes: edge(&steps[4..], 5)?,
-            no: edge(false_arm, 8)?,
+            condition: ValueId(flag),
+            yes: edge(yes),
+            no: edge(no),
         },
     };
     let exit = Block {
