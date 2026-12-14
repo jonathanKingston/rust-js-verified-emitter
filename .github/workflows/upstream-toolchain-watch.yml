@@ -1,33 +1,48 @@
 name: Watch upstream Aeneas toolchain
 
 # Weekly check whether a newer Aeneas release (and with it Charon, the Rust
-# nightly Charon needs, and Lean) is available. It never edits the pins: a bump
-# changes the LLBC format the emitter accepts, so it needs a reviewed PR. When
-# the pins are behind, it opens or updates one tracking issue; when they catch
-# up, it closes that issue. See CI.md, "Dependency updates".
+# nightly Charon needs, and Lean) is available. When the pins are behind it:
+# 1. attempts the bump (`upstream_toolchain_watch.py --apply`) on the
+#    automation/aeneas-toolchain-bump branch, opens or updates a draft PR for
+#    it and dispatches the full gate on that branch, so CI decides;
+# 2. opens or updates one tracking issue with the report and the PR link,
+#    which lists the manual steps if the PR's gate fails.
+# When the pins match again it closes the issue. See CI.md, "Dependency updates".
+#
+# PRs and pushes made with GITHUB_TOKEN do not start other workflows, so the
+# gate is started by workflow_dispatch, the one event GITHUB_TOKEN may trigger.
+# Opening the PR needs "Allow GitHub Actions to create and approve pull
+# requests" in the repository's Actions settings; without it only the issue is
+# opened.
 on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
   issues: write
+  actions: write
 
 concurrency:
   group: upstream-toolchain-watch
   cancel-in-progress: true
 
+env:
+  BRANCH: automation/aeneas-toolchain-bump
+
 jobs:
   watch:
     name: Compare pins with the newest Aeneas release
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Check out the pins
+      - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          ref: main
+          fetch-depth: 0
 
       - name: Compare with upstream
         id: compare
@@ -45,21 +60,69 @@ jobs:
             *) exit "$status" ;;
           esac
 
+      - name: Attempt the bump as a PR
+        id: bump
+        if: steps.compare.outputs.stale == 'true'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          git switch -C "$BRANCH"
+          python3 tools/upstream_toolchain_watch.py --apply > "$RUNNER_TEMP/bump.md"
+          aeneas=$(sed -n 's|.*aeneas/releases/download/\([^/]*\)/.*|\1|p' tools/setup_ci.sh)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Bump Aeneas toolchain to $aeneas" \
+            -m "Automatic attempt by the upstream toolchain watch. Recorded fixtures are not regenerated."
+          # Push and re-run the gate only when the result differs from the branch
+          # already on GitHub (a new Aeneas release or a newer main).
+          if git fetch -q origin "$BRANCH" 2>/dev/null && git diff --quiet FETCH_HEAD HEAD; then
+            echo "The bump branch is already up to date."
+          else
+            git push -f origin "HEAD:refs/heads/$BRANCH"
+            gh workflow run verify.yml --ref "$BRANCH"
+          fi
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [[ -z $number ]]; then
+            {
+              cat "$RUNNER_TEMP/bump.md"
+              echo
+              echo "Opened by .github/workflows/upstream-toolchain-watch.yml. The full gate runs via workflow_dispatch on this branch; its result shows on the head commit."
+            } > "$RUNNER_TEMP/pr.md"
+            gh pr create --draft --base main --head "$BRANCH" \
+              --title "Bump Aeneas toolchain to $aeneas" --body-file "$RUNNER_TEMP/pr.md"
+            number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          else
+            gh pr edit "$number" --title "Bump Aeneas toolchain to $aeneas"
+          fi
+          echo "url=https://github.com/$GH_REPO/pull/$number" >> "$GITHUB_OUTPUT"
+
       - name: Open, update or close the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           STALE: ${{ steps.compare.outputs.stale }}
+          PR_URL: ${{ steps.bump.outputs.url }}
+          BUMP: ${{ steps.bump.outcome }}
         run: |
           title="Upstream Aeneas toolchain update available"
+          body="$RUNNER_TEMP/report.md"
+          if [[ -n $PR_URL ]]; then
+            printf '\nAutomatic bump attempt: %s\n' "$PR_URL" >> "$body"
+          elif [[ $BUMP == failure ]]; then
+            printf '\nThe automatic bump attempt failed before opening a PR; see %s\n' \
+              "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" >> "$body"
+          fi
           number=$(gh issue list --state open --author "app/github-actions" \
             --search "\"$title\" in:title" --json number,title \
             --jq ".[] | select(.title == \"$title\") | .number" | head -n1)
           if [[ $STALE == true ]]; then
             if [[ -n $number ]]; then
-              gh issue edit "$number" --body-file "$RUNNER_TEMP/report.md"
+              gh issue edit "$number" --body-file "$body"
             else
-              gh issue create --title "$title" --body-file "$RUNNER_TEMP/report.md"
+              gh issue create --title "$title" --body-file "$body"
             fi
           elif [[ -n $number ]]; then
             gh issue close "$number" --comment "The pins now match the newest Aeneas release."

@@ -11,14 +11,23 @@ This script reads the pins from the tree, looks up the newest Aeneas release
 and what it pins, and prints a Markdown report. Exit status: 0 when the pins
 match the newest release, 10 when an update is available, 1 on error.
 
-Usage: upstream_toolchain_watch.py [--aeneas-tag TAG] [--report PATH]
+With --apply it also attempts the bump in the working tree: it downloads the
+new Aeneas bundle to record its SHA-256, then replaces each old pin (Aeneas
+tag, Charon commit and version, Rust nightly, Lean toolchain) with the new one
+in source, scripts, proofs and docs. Recorded outputs (any `fixtures/`
+directory and `*.json` files) are left alone: if the LLBC format changed, the
+gate fails on them and a person regenerates them.
+
+Usage: upstream_toolchain_watch.py [--aeneas-tag TAG] [--report PATH] [--apply]
 Set GITHUB_TOKEN to raise the GitHub API rate limit.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 import urllib.request
@@ -28,6 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 API = "https://api.github.com/repos/AeneasVerif/aeneas/releases?per_page=20"
 RAW = "https://raw.githubusercontent.com/AeneasVerif"
 UPDATE_AVAILABLE = 10
+SELF = Path("tools/upstream_toolchain_watch.py")
 
 
 def fetch(url: str) -> str:
@@ -111,7 +121,9 @@ def report(ours: dict, theirs: dict) -> str:
         "A newer Aeneas release is available. The Rust nightly, Charon, Aeneas and "
         "Lean move together: bump them in one change, never the nightly alone.",
         "",
-        "To update:",
+        "The weekly watch attempts this bump automatically on the "
+        "`automation/aeneas-toolchain-bump` PR (`--apply`) and lets the full gate "
+        "decide. If that PR is green, review and merge it. If it fails, finish it by hand:",
         "",
         f"1. `tools/setup_ci.sh`: Aeneas release URL `{theirs['aeneas']}` and its SHA-256.",
         "2. `tools/build.sh`: the Charon commit and Aeneas version it checks.",
@@ -128,10 +140,65 @@ def report(ours: dict, theirs: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+BUNDLE = "https://github.com/AeneasVerif/aeneas/releases/download/{tag}/aeneas-linux-x86_64.tar.gz"
+EDITABLE = {".rs", ".mjs", ".py", ".sh", ".lean", ".toml", ".md"}
+EDITABLE_NAMES = {"lean-toolchain"}
+
+
+def bundle_digest(tag: str) -> str:
+    digest = hashlib.sha256()
+    request = urllib.request.Request(BUNDLE.format(tag=tag), headers={"User-Agent": "toolchain-watch"})
+    with urllib.request.urlopen(request, timeout=300) as response:
+        while chunk := response.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def editable_files() -> list[Path]:
+    tracked = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, check=True,
+                             capture_output=True, text=True).stdout.split("\0")
+    files = []
+    for name in filter(None, tracked):
+        path = Path(name)
+        if "fixtures" in path.parts or path.parts[0] == ".github" or path == SELF:
+            continue
+        if path.suffix in EDITABLE or path.name in EDITABLE_NAMES:
+            files.append(ROOT / path)
+    return files
+
+
+def apply_bump(ours: dict, theirs: dict) -> list[str]:
+    """Replace every old pin with the new one; return the files changed."""
+    setup = ROOT / "tools/setup_ci.sh"
+    old_digest = re.search(
+        rf"{re.escape(ours['aeneas'])}/aeneas-linux-x86_64\.tar\.gz \\\n\s+([0-9a-f]{{64}})",
+        setup.read_text()).group(1)
+    replacements = [(re.compile(re.escape(old_digest)), bundle_digest(theirs["aeneas"]))]
+    for key in LABELS:
+        if ours[key] == theirs[key]:
+            continue
+        # Version-like pins must not match inside a longer number (0.1.336 vs 0.1.3361).
+        replacements.append((re.compile(rf"(?<![\w.]){re.escape(ours[key])}(?![\w])"), theirs[key]))
+    changed = []
+    for path in editable_files():
+        try:
+            text = path.read_text()
+        except UnicodeDecodeError:
+            continue
+        new = text
+        for pattern, value in replacements:
+            new = pattern.sub(value, new)
+        if new != text:
+            path.write_text(new)
+            changed.append(str(path.relative_to(ROOT)))
+    return changed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--aeneas-tag", help="compare with this release instead of the newest")
     parser.add_argument("--report", type=Path, help="also write the Markdown report here")
+    parser.add_argument("--apply", action="store_true", help="attempt the bump in the working tree")
     args = parser.parse_args()
     ours = local_pins()
     theirs = upstream_pins(args.aeneas_tag or latest_aeneas_tag())
@@ -139,6 +206,9 @@ def main() -> int:
     sys.stdout.write(text)
     if args.report:
         args.report.write_text(text)
+    if args.apply and ours != theirs:
+        changed = apply_bump(ours, theirs)
+        sys.stderr.write("Updated:\n" + "".join(f"  {name}\n" for name in changed))
     return 0 if ours == theirs else UPDATE_AVAILABLE
 
 

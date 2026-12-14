@@ -70,9 +70,23 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - **Upstream watch** (`.github/workflows/upstream-toolchain-watch.yml`, Mondays
   and on dispatch) runs `tools/upstream_toolchain_watch.py`, which compares the
   pins with the newest Aeneas release and what it pins. When the pins are
-  behind it opens or updates one issue, "Upstream Aeneas toolchain update
-  available", listing what to change; it closes that issue once they match.
-  Run the script locally to see the same report.
+  behind it:
+  - attempts the bump with `--apply`: records the new bundle's SHA-256 and
+    replaces every old pin (Aeneas tag, Charon commit and version, nightly,
+    Lean) in source, scripts, proofs and docs, leaving recorded `fixtures/` and
+    `*.json` outputs alone. It force-pushes the result to
+    `automation/aeneas-toolchain-bump`, opens or updates a draft PR, and
+    dispatches the full gate on that branch (pushes made with `GITHUB_TOKEN`
+    start no workflows, so the gate is started by `workflow_dispatch`). A green
+    PR is ready for review; a red one usually means the LLBC format changed and
+    the emitter and recorded fixtures need a person.
+  - opens or updates one issue, "Upstream Aeneas toolchain update available",
+    with the report, the PR link and the manual steps. It closes that issue
+    once the pins match.
+
+  Opening the PR needs "Allow GitHub Actions to create and approve pull
+  requests" under Settings → Actions → General; without it only the issue is
+  opened. Run the script locally (without `--apply`) to see the same report.
 - Elan, Chromium, Node and Python are pinned by hand in `tools/setup_ci.sh` and
   the workflow, with digests, and are not watched.
 
