@@ -24,6 +24,7 @@ const current=JSON.parse(combinedText);
 const replayText=readFileSync(new URL('./fixtures/large-encoding-loop-replay.json',import.meta.url));
 const replay=JSON.parse(replayText);
 const signed=JSON.parse(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url)));
+const resultInputs=JSON.parse(readFileSync(new URL('./fixtures/result-inputs-loop-replay.json',import.meta.url)));
 const resultValues=JSON.parse(readFileSync(new URL('./fixtures/option-results-loop-replay.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
@@ -138,8 +139,15 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(resultValues.positives.AeneasLoopResultTests,
    {...updated.positives.AeneasLoopResultTests,sourceSha256:resultValues.positiveSourceSha256});
  for(const kind of ['swap','unused-effect'])assert.deepEqual(resultValues.refusals[kind],updated.refusals[kind]);
+ assert.equal(resultInputs.previousSha256,'7f46b045b79aa8466e8e67fe5857d761f209006fab277234a60c9d6a7c28fb71');
+ assert.equal(resultInputs.previousSha256,hash(readFileSync(new URL('./fixtures/option-results-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(resultInputs.models).sort(),Object.keys(resultValues.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(resultInputs[k],resultValues[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),resultValues.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),resultInputs.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+    assert.equal(resultInputs.models[model].sourceSha256,resultValues.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
     assert.equal(resultValues.models[model].sourceSha256,updated.models[model].sourceSha256,model);
   if(model!=='AeneasEncoding')assert.equal(updated.models[model].sourceSha256,casts.models[model].sourceSha256,model);
