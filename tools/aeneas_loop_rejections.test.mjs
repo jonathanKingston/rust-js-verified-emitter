@@ -26,6 +26,7 @@ const replay=JSON.parse(replayText);
 const signed=JSON.parse(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url)));
 const resultInputs=JSON.parse(readFileSync(new URL('./fixtures/result-inputs-loop-replay.json',import.meta.url)));
 const resultValues=JSON.parse(readFileSync(new URL('./fixtures/option-results-loop-replay.json',import.meta.url)));
+const realReads=JSON.parse(readFileSync(new URL('./fixtures/f64-reads-loop-replay.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -39,7 +40,7 @@ for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop 
 });
 test('captured adapter mutations match the actual current test-only source',()=>{
  const cases=[['swap','AeneasLoopStateTests.lean','.cont [n1, b, a]','.cont [n1, a, b]'],['unused-effect','AeneasLoopStateTests.lean','let _unused ← value + 1#u32','let _unused := value'],['result','AeneasLoopResultTests.lean','.done (.uint a)','.done (.uint b)'],['decoder','AeneasLoopResultTests.lean','| .uint value => some value','| .uint value => some 0#u32']];
- for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(resultValues.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
+ for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(realReads.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
 });
 
 function checkReplayCapture(capture, kinds, requiredLedgers) {
@@ -150,8 +151,17 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(signedResults.models).sort(),Object.keys(resultInputs.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(signedResults[k],resultInputs[k],k);
+ assert.equal(realReads.previousSha256,'7b312374bc90471e639a79cb837784ff6a39f8438375c6fc6d60dc9b5628e719');
+ assert.equal(realReads.previousSha256,hash(readFileSync(new URL('./fixtures/signed-results-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(realReads.models).sort(),Object.keys(signedResults.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256'])assert.deepEqual(realReads[k],signedResults[k],k);
+ assert.deepEqual(realReads.positives.AeneasLoopStateTests,signedResults.positives.AeneasLoopStateTests);
+ assert.deepEqual(realReads.positives.AeneasLoopResultTests,
+   {...signedResults.positives.AeneasLoopResultTests,sourceSha256:realReads.positiveSourceSha256});
+ for(const kind of ['swap','unused-effect'])assert.deepEqual(realReads.refusals[kind],signedResults.refusals[kind]);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),signedResults.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),realReads.models[model].sourceSha256,model);
+  if(model!=='AeneasScalar')assert.equal(realReads.models[model].sourceSha256,signedResults.models[model].sourceSha256,model);
   if(model!=='AeneasScalar')assert.equal(signedResults.models[model].sourceSha256,resultInputs.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
     assert.equal(resultInputs.models[model].sourceSha256,resultValues.models[model].sourceSha256,model);
@@ -183,7 +193,24 @@ test('combined Option captures bind current model and positive source bytes',()=
    });
   }
  }
- const source=readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8');
+ const latest=readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8');
+ assert.equal(hash(latest),realReads.positiveSourceSha256);
+ const impossible='  | floatBits _ => cases decoded\n';
+ const source=latest.replace(impossible,'');
+ for(const [kind,row] of Object.entries(realReads.cases)){
+  const previous=resultValues.cases[kind];
+  assert.equal(row.mutatedSource.replace(impossible,''),previous.mutatedSource);
+  const prior=previous.rawStreams.stdout;
+  assert.equal(row.rawStreams.stdout,kind==='result'?prior.replace(':60:2: error:',':61:2: error:'):prior);
+  assert.equal(row.rawStreams.stderr,previous.rawStreams.stderr);
+  assert.deepEqual(row.positive,realReads.positives.AeneasLoopResultTests);
+  assert.deepEqual(realReads.refusals[kind],{
+   inputSha256:hash(row.mutatedSource),status:row.status,
+   stdoutSha256:hash(row.rawStreams.stdout.replaceAll(row.argv.at(-1),'/fresh/Negative.lean')),
+   stderrSha256:hash(row.rawStreams.stderr),
+  });
+ }
+ checkResultCapture(realReads);
  const add='  | dataOk _ => cases decoded\n  | dataErr _ => cases decoded\n';
  assert.equal(hash(source),resultValues.positiveSourceSha256);
  const signedSource=source.replace(add,'');
