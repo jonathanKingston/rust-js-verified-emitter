@@ -43,7 +43,7 @@ pub fn inline_private_records(
             .scoping()
             .root_unresolved_references()
             .keys()
-            .any(|n| n.to_string() == "eval")
+            .any(|n| n.as_str() == "eval")
     {
         return None;
     }
