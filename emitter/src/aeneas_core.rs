@@ -172,11 +172,11 @@ struct Declaration<T = Scalar, P = Scalar> {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document<D = Declaration> {
+struct Document<D = Declaration, R = Record> {
     version: u32,
     functions: Vec<D>,
-    #[serde(default)]
-    records: Vec<Record>,
+    #[serde(default = "Vec::new")]
+    records: Vec<R>,
     #[serde(default)]
     enums: Vec<Enumeration>,
     #[serde(default)]

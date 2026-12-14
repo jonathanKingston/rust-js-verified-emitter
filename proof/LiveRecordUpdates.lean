@@ -52,6 +52,18 @@ theorem stable_path (child : H → Nat → H) (store : H → Action S E Unit)
   | nil => rfl
   | cons i path ih => simp [descend, LiveWordFields.bind, ih]
 
+-- A single replacement has no child capture. In particular, a setter
+-- which commits a change and then throws leaves that change visible.
+theorem direct_outcome (capture : H → Nat → Action S E H)
+    (write : H → Int32 → Action S E Unit) (receiver : H) (v : Int32) (s : S) :
+    descend capture (fun h => write h v) [] receiver s = write receiver v s := by rfl
+
+theorem stable_signed_store (x v : Int32) :
+    descend (S := Int32) (E := E) (H := Unit)
+      (fun _ _ s => (s, .ok ())) (fun _ _ => (v, .ok ())) [] () x = (v, .ok ()) := by rfl
+
+#print axioms direct_outcome
+#print axioms stable_signed_store
 #print axioms stable_pair
 #print axioms first_failure
 #print axioms after_first

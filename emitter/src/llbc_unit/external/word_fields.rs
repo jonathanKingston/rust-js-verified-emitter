@@ -84,6 +84,16 @@ pub(in crate::llbc_unit) struct Plan {
     ops: Vec<Op>,
 }
 impl Plan {
+    pub(super) fn is_signed_replacement(&self) -> bool {
+        !self.owned
+            && self.result == c::Type::Unit
+            && matches!(self.argument, Some(Argument::Scalar(Scalar::Signed)))
+            && matches!(
+                self.ops.as_slice(),
+                [Op::Store(0, 1, Scalar::Signed), Op::Unit]
+            )
+    }
+
     pub(super) fn is_copy_then_set(&self, from: usize, to: usize) -> bool {
         !self.owned
             && self.result == c::Type::Unit

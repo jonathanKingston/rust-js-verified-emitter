@@ -260,6 +260,13 @@ pub(crate) fn witness_record_update(
 ) -> Result<c::Function> {
     use crate::aeneas_core::record_updates::Update;
     match update {
+        Update::SignedReplacement => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_signed_replacement() {
+                return Err("signed replacement disagrees with the Rust store".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
         Update::Nested(path) => {
             let plan = nested_store::check(source, d)?;
             if plan.path != path {

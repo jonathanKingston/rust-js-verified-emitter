@@ -11,6 +11,7 @@ const SCHEMA: &str = "functional product does not match the original Rust record
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
+    SignedReplacement,
     Nested(Vec<usize>),
     CopyThenSet { from: usize, to: usize },
 }
@@ -22,12 +23,26 @@ fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Upda
         return Err(BODY.into());
     };
     let root = c::RecordId(*root);
-    if arg.core() != WORD || decl.result.core() != c::Type::Record(root) {
+    if decl.result.core() != c::Type::Record(root) {
         return Err(BODY.into());
     }
     let ("ret", [mut_value]) = parts(&decl.body)? else {
         return Err(BODY.into());
     };
+    if arg.core() == c::Type::I32 {
+        let [field] = records.get(root.0).ok_or(BODY)?.fields.as_slice() else {
+            return Err(BODY.into());
+        };
+        if field.ty.core() != c::Type::I32
+            || *mut_value != json!(["record", root.0, [["param", 1]]])
+        {
+            return Err(BODY.into());
+        }
+        return Ok((root, Update::SignedReplacement));
+    }
+    if arg.core() != WORD {
+        return Err(BODY.into());
+    }
     let (mut value, mut id) = (mut_value, root.0);
     let mut path = vec![];
     let mut parent = json!(["param", 0]);
@@ -146,6 +161,10 @@ impl Layouts<'_> {
             match field.ty.core() {
                 WORD if actual["ty"]
                     == json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}}) => {}
+                c::Type::I32
+                    if fields.len() == 1
+                        && actual["ty"]
+                            == json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}) => {}
                 c::Type::Record(child) => self.link(child.0, &actual["ty"])?,
                 _ => return Err(SCHEMA.into()),
             }
@@ -154,12 +173,53 @@ impl Layouts<'_> {
     }
 }
 
+// Only this exchange admits signed fields with a bound Rust source.
+fn store_document(input: &[u8]) -> Result<Document> {
+    use signed_signature::SignedType;
+    let raw: Document<Declaration<Scalar, SignedType>, Record<SignedType>> =
+        serde_json::from_slice(input).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if raw.version != 1 {
+        return Err("unsupported Aeneas scalar version".into());
+    }
+    Ok(Document {
+        version: raw.version,
+        functions: raw
+            .functions
+            .into_iter()
+            .map(|f| Declaration {
+                name: f.name,
+                parameters: f.parameters.into_iter().map(SignedType::scalar).collect(),
+                result: f.result,
+                body: f.body,
+            })
+            .collect(),
+        records: raw
+            .records
+            .into_iter()
+            .map(|r| Record {
+                name: r.name,
+                fields: r
+                    .fields
+                    .into_iter()
+                    .map(|f| Field {
+                        name: f.name,
+                        ty: f.ty.scalar(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        enums: raw.enums,
+        hosts: raw.hosts,
+        source_target: raw.source_target,
+    })
+}
+
 pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
 ) -> Result<(Program, Vec<c::HostCapability>, c::ExternalAbi)> {
-    let doc = document(input)?;
+    let doc = store_document(input)?;
     if roots.is_empty()
         || roots.len() > 256
         || doc.records.len() > 256
@@ -222,6 +282,18 @@ pub(crate) fn lower(
     }
     if schemas.linked.len() != doc.records.len() {
         return Err(SCHEMA.into());
+    }
+    // Keep signed layouts out of the word paths, including unchanged
+    // sibling records which are not inspected by the functional schedule.
+    if doc
+        .records
+        .iter()
+        .any(|r| r.fields.iter().any(|f| f.ty.core() == c::Type::I32))
+        && selected
+            .iter()
+            .any(|(_, _, op)| *op != Update::SignedReplacement)
+    {
+        return Err(BODY.into());
     }
     let pure = lower_scalar_document(doc, roots, Features::BoundScalar)?;
     let records = pure.records;
@@ -290,6 +362,31 @@ mod tests {
         )
         .unwrap();
         schedule(&decl, &records).map(|(_, op)| op)
+    }
+
+    #[test]
+    fn signed_store_requires_the_exact_input_and_field_type() {
+        let mut raw = json!({"version":1,
+            "records":[{"name":"N.R","fields":[{"name":"x","ty":"i32"}]}],
+            "functions":[{"name":"N.store","parameters":[{"record":0},"i32"],"result":{"record":0},
+                "body":["ret",["record",0,[["param",1]]]]}]});
+        let check = |raw: &Value| {
+            let data = serde_json::to_vec(raw).unwrap();
+            let d = store_document(&data)?;
+            schedule(&d.functions[0], &d.records).map(|(_, op)| op)
+        };
+        assert!(document(&serde_json::to_vec(&raw).unwrap()).is_err());
+        assert_eq!(check(&raw).unwrap(), Update::SignedReplacement);
+        for other in [json!("u32"), json!("bool"), json!({"vector":"i32"})] {
+            let mut wrong = raw.clone();
+            wrong["functions"][0]["parameters"][1] = other.clone();
+            assert!(check(&wrong).is_err());
+            let mut wrong = raw.clone();
+            wrong["records"][0]["fields"][0]["ty"] = other;
+            assert!(check(&wrong).is_err());
+        }
+        raw["functions"][0]["body"][1][2][0] = json!(["field", 0, 0, ["param", 0]]);
+        assert!(check(&raw).is_err());
     }
 
     #[test]

@@ -84,6 +84,10 @@ export function requireAeneasExporterRejection(result,label,reason) {
     case 'checked-arithmetic-u32': expected='checked arithmetic is currently limited to u32';exact=true;break;
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
+    case 'signed-store':
+      assert.deepEqual(Reflect.ownKeys(reason),['kind'],label+': invalid signed store refusal reason');
+      assert.equal(result?.stdout,'',label+': signed store refusal requires captured empty stdout');
+      expected='expected a direct replacement of one signed i32 field';exact=true;break;
     case 'option-parameter': expected='Aeneas option parameters are outside current admission';exact=true;break;
     case 'nominal-unit-alias':
       assert.equal(result?.stdout,'',label+': registered alias refusal requires captured empty stdout');

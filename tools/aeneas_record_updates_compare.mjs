@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {absent,Contracts,hash,load,matchPair,moduleAt,pair,run,save,success} from './cli_parity/checks.mjs';
-import {checkUpdates} from './aeneas_record_update_checks.mjs';
+import {checkSignedStore,checkUpdates} from './aeneas_record_update_checks.mjs';
 
-const [dir,pkg,reference]=process.argv.slice(2).map(s=>resolve(s)),file=name=>join(dir,name);
+const [dir,pkg,reference]=process.argv.slice(2,5).map(s=>resolve(s)),file=name=>join(dir,name);
+const signed=process.argv[5]==='--signed-stores';
+assert.equal(process.argv.length,signed?6:5);
 const direct=join(pkg,'llbc-emit-js-standalone');
 assert.equal(hash(direct),load(join(pkg,'package.json')).standalone);
 const report=load(file('report.json'));
@@ -24,7 +26,7 @@ const contracts=new Contracts(file('cross-check'));
 const before=await contracts.surface(file('reference.mjs'),names);
 for(const name of ['llbc','aeneas'])contracts.compare(before,await contracts.surface(file(name+'.mjs'),names),Object.fromEntries(names.map(n=>[n,n])));
 contracts.check();
-const checks=checkUpdates(...modules);
+const checks=(signed?checkSignedStore:checkUpdates)(...modules);
 assert.deepEqual(checks,report.checks);
 save(file('comparison.json'),{complete:true,reference:hash(reference),standalone:hash(direct),checks,
   output:Object.fromEntries(['llbc','reference','aeneas'].map(k=>[k,pair(file(k+'.mjs')).map(hash)]))});

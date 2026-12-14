@@ -1,11 +1,11 @@
-//! Opt-in signed signatures for the live vector and direct cast readers.
+//! Opt-in signed signatures for live vectors, direct casts and record stores.
 //! Each reader checks its own full type and operation contract before lowering.
 //! Ordinary scalar, record, render and private vector codecs stay closed.
 use super::*;
 
 #[derive(Deserialize)]
 #[serde(try_from = "String")]
-struct SignedWord;
+pub(super) struct SignedWord;
 impl TryFrom<String> for SignedWord {
     type Error = &'static str;
     fn try_from(name: String) -> std::result::Result<Self, Self::Error> {
@@ -15,14 +15,14 @@ impl TryFrom<String> for SignedWord {
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum SignedType {
+pub(super) enum SignedType {
     Ordinary(Scalar),
     Signed(SignedWord),
     SignedVector { vector: SignedWord },
 }
 
 impl SignedType {
-    fn scalar(self) -> Scalar {
+    pub(super) fn scalar(self) -> Scalar {
         match self {
             Self::Ordinary(ty) => ty,
             Self::Signed(SignedWord) => Scalar::Named(Primitive::I32),

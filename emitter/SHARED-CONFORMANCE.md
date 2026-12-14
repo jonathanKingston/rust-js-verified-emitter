@@ -376,3 +376,13 @@ A sibling getter returning a malformed word after validation can still
 write that value in the older emitter. Both shared paths reject it
 before writing. General mutation, alias and JavaScript preservation
 remain open. Production selection stays unchanged.
+
+For a direct replacement of the sole field of an i32 record, add
+`--signed-stores` after the source target arguments to the exporter.
+The same `--live-record-updates` consumer requires a mutable borrow,
+one signed assignment from the value parameter and a unit return.
+A separately checked owned function with the same functional result
+fails this check. Signed writes do not enable signed fields in other
+record documents or authorize a sibling copy. The signed fixture checks
+the two complete source documents, a changed-field forgery, strict
+signed bounds including negative zero, reentry and setter failures.

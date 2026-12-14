@@ -131,3 +131,59 @@ export function checkUpdates(reference,...implementations) {
   }
   return counts;
 }
+
+function signedHistory(api,cut=0,after=false,nested=false) {
+  const token={},log=[],state={x:1};
+  let entered=false;
+  const record=(...event)=>{log.push(event);if(log.length===cut)throw token;};
+  const receiver=new Proxy(state,{
+    getOwnPropertyDescriptor(t,k){record('own',k);return Reflect.getOwnPropertyDescriptor(t,k);},
+    get(t,k){record('get',k);return t[k];},
+    set(t,k,value){
+      record('set',k,value);
+      t[k]=value;
+      if(nested&&!entered){entered=true;api.set(receiver,2147483647);}
+      if(after)throw token;
+      return true;
+    }
+  });
+  const result=execute(api.set,receiver,-2147483648,token);
+  return {log,state,result};
+}
+export function checkSignedStore(reference,...implementations) {
+  const counts={histories:0,cuts:0,invalid:0};
+  for(const nested of [false,true]){
+    const base=signedHistory(reference,0,false,nested);
+    const cycle=v=>[['own','x'],...Array.from({length:4},()=>['get','x']),['set','x',v]];
+    equal(base.log,[...cycle(-2147483648),...(nested?cycle(2147483647):[])],'signed setter order');
+    equal(base.result,'ok','signed return');
+    equal(base.state.x,nested?2147483647:-2147483648,'signed value');
+    for(const after of [true,false]){
+      const expected=signedHistory(reference,0,after,nested);
+      equal(expected.result,after?'token':'ok','setter exception');
+      equal(expected.state,base.state,'committed state');
+      for(const impl of implementations)equal(signedHistory(impl,0,after,nested),expected,'signed history');
+      counts.histories++;
+    }
+    for(let cut=1;cut<=base.log.length;cut++){
+      const expected=signedHistory(reference,cut,false,nested);
+      equal(expected.result,'token','signed throw');
+      equal(expected.log,base.log.slice(0,cut),'signed prefix');
+      equal(expected.state.x,cut<=6?1:-2147483648,'signed surviving write');
+      for(const impl of implementations)equal(signedHistory(impl,cut,false,nested),expected,'signed cut');
+      counts.cuts++;
+    }
+  }
+  for(const bad of [null,[],{},2147483648,-2147483649,'-3',1.5,-0,NaN,true,1n,undefined]){
+    for(const api of [reference,...implementations]){
+      const p={x:-1};
+      equal(execute(api.set,p,bad,{}),['RangeError','Expected a Rust i32'],'signed value guard');
+      equal(p.x,-1,'invalid signed write');
+      p.x=bad;
+      equal(execute(api.set,p,bad,{}),['TypeError','Invalid Rust value'],'signed record guard first');
+      if(!Object.is(p.x,bad))throw Error('invalid signed receiver changed');
+    }
+    counts.invalid+=2;
+  }
+  return counts;
+}
