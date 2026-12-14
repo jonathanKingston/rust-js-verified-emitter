@@ -294,19 +294,47 @@ Each must be refused, either by the parser or by the kernel refuting the
 certificate's claim about the mutated bytes. Exporting `update` under the name
 `update_mut` is accepted, correctly: both compute the same function.
 
+### The wider reading
+
+`proof/AeneasJsCoreRead.lean` reads more of an Aeneas tree. `readT` keeps an
+environment from each Aeneas local to a JsCore expression. A pure `let` (a
+cast, a slice length, a copied value) is substituted where it is used, so the
+reading matches emitted code that inlines such steps. Effectful steps (checked
+`u32` arithmetic, a byte read) become JavaScript locals. The reading also
+covers the following:
+
+- `u8` and `usize` values;
+- casts that keep the value (to `u32` or `usize`);
+- byte literals;
+- `<=` and `>=`;
+- byte-slice lengths and byte reads of a byte-slice argument.
+
+`readT_sound` is proved once for every tree. `Enc` relates values: a number is
+the same JavaScript number, and a byte slice is a reference to a heap cell
+holding the same bytes. `export_sound` and `export_agrees_u32` take `u32`,
+Boolean and byte-slice arguments of at most `u32::MAX` bytes. A Rust panic is a
+JavaScript throw, except an out-of-bounds read. JsCore, like JavaScript, has no
+checked index, so there the certificate claims nothing, and emitted code must
+guard the read itself. `AeneasJsCoreCalls.evalCalls_eq_read` carries the
+theorem to multi-function units.
+
+The generic driver uses this reading. Loops, records and calls are not read
+yet.
+
 ### Any Aeneas unit: the generic driver
 
 `proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
 source artifact (with `source_eq`), its unit JSON and manifest, and the emitted
-modules. It selects every export whose Rust function takes `u32` and Boolean
-arguments, returns a `u32`, and has a tree inside the proved reading. For each
+modules. It selects every export whose Rust function takes `u32`, Boolean or
+byte-slice arguments, returns a `u32`, and has a tree inside the wider
+reading. For each
 one it writes theorems into one certificate, checked by Lean's kernel:
 
 - `_translates`: `toTree` reads the artifact's tree.
 - `_computes`: the executor computes that reading from the export's exact
   bytes.
 - `_agrees`: the export returns what the Rust function returns, and throws
-  where it panics.
+  where it panics, except at an out-of-bounds read.
 - `_rejects`: other arguments throw.
 
 `_agrees` is `export_agrees_u32` applied to the artifact's `source_eq`, so the
