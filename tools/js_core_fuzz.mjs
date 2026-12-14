@@ -148,6 +148,12 @@ const binary = (l, op, r, p) => E(`${at(l, p)} ${op} ${at(r, p + 1)}`, p);
 
 function expr(cx, type, depth) { return gen(cx, type, depth).s; }
 
+function textHash(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h;
+}
+
 function gen(cx, type, depth) {
   const leaf = depth <= 0 || chance(0.3);
   const vs = vars(cx.scope, type);
@@ -182,7 +188,10 @@ function gen(cx, type, depth) {
         options.push(() => E(`${pick(bytes).name}.length`, ATOM));
       }
       if (calls.length) options.push(() => E(call(cx, pick(calls), d), ATOM));
-      return pick(options)();
+      // Wrap some numbers in Number(...), chosen by a hash of the text so the
+      // random stream (and so every other generated program) is unchanged.
+      const e = pick(options)();
+      return textHash(e.s) % 8 === 0 ? E(`Number(${e.s})`, ATOM) : e;
     }
     case 'bool': {
       const any = () => g('any');

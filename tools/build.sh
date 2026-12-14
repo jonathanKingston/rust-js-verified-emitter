@@ -47,6 +47,10 @@ TIMEFORMAT="[validation] build core models and runtime: %3R s"
 time (
     cd "$app"
     RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    # The opt-in compact-control emitter, kept in its own target directory (as in verify_compact_scanner.py);
+    # its Aeneas-route scanner is certified by the generic checker below.
+    RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml \
+        --features backend-js/compact-control --target-dir "$app/target/compact-scanner" --bin scalar-unit-emit
     target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     python3 tools/websys_parity.py "$staged/dom-idl-members.json"
@@ -1222,6 +1226,26 @@ time (
         check python3 "$2/tools/test_scanner_overflow_claim.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
             ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
             "$2/scanner-scalar-unit.json"
+        # The compact-control Aeneas-route scanner (a while (true) loop with an index
+        # guard, a checked add helper and records as arrays) gets the same certificate
+        # from the same unit, with no proof specific to that emitter or the scanner.
+        check node "$2/tools/compact_scanner_manifest.mjs" MarkdownModel "$1/scanner.llbc" "$1/Scanner.lean" \
+            "$1/scanner-generic/compact-manifest.json"
+        check "$2/target/compact-scanner/debug/scalar-unit-emit" aeneas "$1/scanner-generic/unit.json" \
+            "$1/scanner-generic/compact-manifest.json" "$1/scanner-generic/scanner-compact.mjs"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasJsMain.lean" GenericCompactScanner \
+            "$1/scanner-generic/GenericCompactScanner.lean" ScannerAeneasArtifact \
+            "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
+            "$1/scanner-generic/compact-manifest.json" scanner.mjs \
+            scanner.mjs "$1/scanner-generic/scanner-compact.mjs" scanner-compact.mjs
+        if ! grep -q "theorem e0_scan_agrees" "$1/scanner-generic/GenericCompactScanner.lean"; then
+            echo "The generic driver did not certify the compact-control scanner." >&2
+            exit 1
+        fi
+        check lean -DwarningAsError=true --root="$1/scanner-generic" "$1/scanner-generic/GenericCompactScanner.lean"
+        check python3 "$2/tools/test_compact_scanner_certificate.py" "$1/scanner-generic/scanner-compact.mjs" \
+            "$2/proof/ValidateAeneasJsMain.lean" ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" \
+            "$1/scanner-generic/unit.json" "$1/scanner-generic/compact-manifest.json"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
