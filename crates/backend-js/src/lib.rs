@@ -656,6 +656,22 @@ fn scalar_into(
             ))
         }
     } else {
+        // Compact control also structures forward-only graphs, so joins
+        // and payload matches no longer call separate block functions.
+        if ir.blocks.len() > 1
+            && let Some(shape) = reloop::Shape::new(ir)
+        {
+            let entry = match links {
+                Some(links) => links.entry.clone(),
+                None => m.symbol("kernel")?,
+            };
+            let parameters = ir
+                .parameters
+                .iter()
+                .map(|_| m.symbol("argument"))
+                .collect::<Result<Vec<_>, _>>()?;
+            reloop = Some((entry, parameters, shape));
+        }
         None
     };
     let mut emitter = match &reloop {

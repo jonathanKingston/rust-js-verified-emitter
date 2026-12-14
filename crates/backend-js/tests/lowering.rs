@@ -910,10 +910,11 @@ fn forward_edges_alias_values_but_keep_shared_joins_and_unused_traps() {
         .lines()
         .filter(|line| line.starts_with("function ") && line.contains("_block("))
         .count();
+    // Compact control writes the join as a labelled block in one function.
     assert_eq!(
         count,
         if cfg!(feature = "compact-control") {
-            2
+            0
         } else {
             3
         }

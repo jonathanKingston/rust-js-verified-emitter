@@ -1,4 +1,4 @@
-//! Structured control flow for reducible cyclic functions (compact control).
+//! Structured control flow for reducible multi-block functions (compact control).
 //!
 //! This follows Ramsey's "Beyond Relooper" (ICFP 2022): walk the dominator
 //! tree, nest each merge child of a node in a labelled block that the node's
