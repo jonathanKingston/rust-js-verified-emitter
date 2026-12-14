@@ -47,6 +47,7 @@ theorem evalCalls_eq (calls : CallResolver) (P : List Value) :
   | .assertFail, _, _, h => by simp [toTree] at h
   | .call .., _, _, h => by simp [toTree] at h
   | .byteSliceGet .., _, _, h => by simp [toTree] at h
+  | .wordArrayGet .., _, _, h => by simp [toTree] at h
   | .vectorIndex .., _, _, h => by simp [toTree] at h
   | .vectorAppend .., _, _, h => by simp [toTree] at h
   | .text .., _, _, h => by simp [toTree] at h

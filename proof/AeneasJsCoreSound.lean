@@ -507,6 +507,7 @@ theorem tree_sound (ctx : Ctx) (P : List AeneasScalar.Value) (henv : Env ctx P) 
   | .assertFail, _, _, h, _ => by simp [toTree] at h
   | .call .., _, _, h, _ => by simp [toTree] at h
   | .byteSliceGet .., _, _, h, _ => by simp [toTree] at h
+  | .wordArrayGet .., _, _, h, _ => by simp [toTree] at h
   | .vectorIndex .., _, _, h, _ => by simp [toTree] at h
   | .vectorAppend .., _, _, h, _ => by simp [toTree] at h
   | .text .., _, _, h, _ => by simp [toTree] at h

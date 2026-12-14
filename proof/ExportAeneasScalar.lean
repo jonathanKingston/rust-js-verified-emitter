@@ -31,6 +31,7 @@ private structure ExportState where
   records : Array RecordInfo := #[]
   enums : Array EnumInfo := #[]
   optionalRecords : List Nat := []
+  usesWordArray : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -645,6 +646,34 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
   let a := e.getAppArgs
+  if head e ``Aeneas.Std.Array.index_usize 4 then
+    unless (← read).sourceTarget.isSome && expected == some .u32 &&
+        (← scalar a[0]!) == .u32 && head a[2]! ``Aeneas.Std.Array.make 4 do
+      throwError "expected a private fixed u32 array and a bound target"
+    let init := a[2]!.getAppArgs
+    unless (← scalar init[0]!) == .u32 && (← isDefEq a[1]! init[1]!) &&
+        head init[1]! ``Aeneas.Std.Usize.ofNat 2 do
+      throwError "expected a fixed u32 array with literal extent"
+    let size := init[1]!.getAppArgs[0]!
+    let size := if head size ``OfNat.ofNat 3 then size.getAppArgs[1]! else size
+    let .lit (.natVal count) := size | throwError "nonliteral array extent"
+    unless 0 < count && count ≤ 256 do throwError "fixed u32 array length outside 1..256"
+    let mut rest := init[2]!.consumeMData
+    let mut values := #[]
+    for _ in [:count] do
+      unless head rest ``List.cons 3 do throwError "expected a full literal list for fixed array"
+      let args := rest.getAppArgs
+      let value ← expression ctx (fuel-1) args[1]! (some .u32)
+      unless (← operandType ctx value) == .u32 do throwError "expected u32 array element"
+      match value with
+      | .param _ | .local _ | .literal _ => values := values.push value
+      | _ => throwError "expected an existing u32 value or literal array element"
+      rest := args[2]!.consumeMData
+    unless head rest ``List.nil 1 do throwError "excess fixed array elements"
+    let index ← expression ctx (fuel-1) a[3]! (some .usize)
+    unless (← operandType ctx index) == .usize do throwError "expected a usize array index"
+    modify (fun s => {s with usesWordArray := true})
+    return .wordArrayGet values.toList index
   if head e ``Aeneas.Std.Slice.index_usize 3 then
     unless (← scalar a[0]!) == .u8 do throwError "expected Slice U8 index element"
     let slice ← expression ctx (fuel-1) a[1]! (some .bytes)
@@ -971,6 +1000,8 @@ private def term : Tree → String
   | .vectorAppend element vector value =>
     s!"(.vectorAppend {elementTerm element} {termExpr vector} {termExpr value})"
   | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
+  | .wordArrayGet values index =>
+    "(.wordArrayGet [" ++ String.intercalate "," (values.map termExpr) ++ s!"] {termExpr index})"
   | .byteSliceGet slice index => s!"(.byteSliceGet {termExpr slice} {termExpr index})"
   | .branch c y n => s!"(.branch {termCondition c} {term y} {term n})"
   | .matchEnum id subject arms =>
@@ -1838,6 +1869,8 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
+    | .wordArrayGet values index =>
+      pure ("encode_wordArrayGet_bytes", (← values.mapM bytesExpr) ++ [← bytesExpr index])
     | .byteSliceGet slice index => pure ("encode_byteSliceGet_bytes", [← bytesExpr slice, ← bytesExpr index])
     | .branch condition yes no => pure ("encode_branch_bytes", [← bytesCondition condition, ← bytesTree yes, ← bytesTree no])
     | .matchEnum _ subject arms =>
@@ -2268,6 +2301,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
       (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++
+      (if state.usesWordArray then
+        ["AeneasScalar.wordArrayGet_make", "evalArrayIndex", "List.map_cons", "List.map_nil",
+         "Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok"] else []) ++
       (if liveIndex then ["AeneasPrivateDecoders.castLiteralIndex"] else []) ++
       (if privateVectorIndex then
         ["AeneasScalar.evalVectorIndex_encodeVector", "AeneasScalar.evalVectorIndex_mapped", "Aeneas.Std.bind_assoc"]

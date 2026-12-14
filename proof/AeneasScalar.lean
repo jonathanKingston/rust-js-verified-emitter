@@ -132,6 +132,7 @@ inductive Tree where
   | assertFail
   | call (callee : String) (arguments : List ScalarExpr)
   | byteSliceGet (slice index : ScalarExpr)
+  | wordArrayGet (values : List ScalarExpr) (index : ScalarExpr)
   | vectorIndex (element : VectorElement) (vector index : ScalarExpr)
   | vectorAppend (element : VectorElement) (vector value : ScalarExpr)
   | text (op : TextOp) (operand : ScalarExpr)
@@ -311,6 +312,18 @@ def evalVectorAppend (element : VectorElement) : Option Value → Option Value �
     else .fail .maximumSizeExceeded
   | _, _ => .fail .undef
 
+-- The size is the number of private elements. The index is the entire
+-- source usize and the failing path retains the original bounds error.
+def readWordArray (values : List Value) (index : Usize) : Result U32 :=
+  match values[index.val]? with
+  | none => .fail .arrayOutOfBounds
+  | some (.uint word) => .ok word
+  | _ => .fail .undef
+
+def evalArrayIndex : Option (List Value) → Option Value → Result Value
+  | some values, some (.usize index) => do return .uint (← readWordArray values index)
+  | _, _ => .fail .undef
+
 -- Use the pinned Aeneas lookup on the encoded values. The usize is preserved
 -- through the bounds check and the lookup returns the existing element.
 def evalVectorIndex (element : VectorElement) : Option Value → Option Value → Result Value
@@ -411,6 +424,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
   | .call _ _ => .fail .undef
+  | .wordArrayGet values index =>
+    evalArrayIndex (evalArguments params locals values) (evalExpr params locals index)
   | .vectorIndex element vector index =>
     evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
   | .vectorAppend element vector value =>
@@ -606,6 +621,8 @@ def encode : Tree → String
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
   | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
+  | .wordArrayGet values index => "[\"word_array_get\",[" ++
+      String.intercalate "," (values.map encodeExpr) ++ "]," ++ encodeExpr index ++ "]"
   | .vectorIndex element vector index => "[\"vector_index\"," ++ encodeVectorElement element ++
     "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]"
   | .vectorAppend element vector value => "[\"vector_append\"," ++ encodeVectorElement element ++

@@ -192,6 +192,12 @@ theorem encodeStep_matchOptionalRecord_bytes (id : Nat) (fields : List OptionalF
 theorem encodeStep_bind_bytes (ty : Scalar) (value : Tree) (body : LoopStep) :
     encodeStep (.bind ty value body) = "[\"bind\"," ++ encodeScalar ty ++ "," ++ encode value ++ "," ++ encodeStep body ++ "]" := rfl
 
+theorem encode_wordArrayGet_bytes (values : List ScalarExpr) (index : ScalarExpr) :
+    encode (.wordArrayGet values index) = "[\"word_array_get\",[" ++
+      String.intercalate "," (values.map encodeExpr) ++ "]," ++ encodeExpr index ++ "]" := rfl
+
+#print axioms encode_wordArrayGet_bytes
+
 theorem encode_vectorIndex_bytes (element : VectorElement) (vector index : ScalarExpr) :
     encode (.vectorIndex element vector index) = "[\"vector_index\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]" := rfl
