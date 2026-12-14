@@ -66,6 +66,7 @@ fn element(ty: Scalar, result: Scalar) -> Result<(Item, &'static str)> {
         return Err(READ.into());
     };
     match (element, result) {
+        (ElementPrimitive::F64, Scalar::Named(Primitive::F64)) => Ok((Item::F64, "f64")),
         (ElementPrimitive::I32, Scalar::Named(Primitive::I32)) => Ok((Item::I32, "i32")),
         (ElementPrimitive::U32, Scalar::Named(Primitive::U32)) => Ok((Item::U32, "u32")),
         (ElementPrimitive::Bool, Scalar::Named(Primitive::Bool)) => Ok((Item::Bool, "bool")),
@@ -261,7 +262,6 @@ pub(crate) fn lower(
         return Err(READ.into());
     }
     source_provenance::bound_source(doc.source_target.as_ref(), source)?;
-    let profile = c::PointerWidth::Bits64;
     let mut actions = Vec::with_capacity(roots.len());
     let mut functions = Vec::with_capacity(roots.len());
     for raw in doc.functions {
@@ -281,6 +281,81 @@ pub(crate) fn lower(
         hosts: doc.hosts,
         source_target: doc.source_target,
     };
+    validate(doc, roots, actions)
+}
+
+// The pinned extraction leaves F64 as an implicit type variable. This
+// document is separate from ordinary reads and the Rust caller must check
+// the original concrete vector element and selector before publication.
+pub(crate) fn lower_f64(
+    input: &[u8],
+    roots: &[String],
+    source: Option<&SourceArtifacts>,
+) -> Result<(crate::llbc::Source, Vec<LiveVector>)> {
+    const INVALID: &str = "expected direct f64 vector reads";
+    let inner = input
+        .strip_prefix(br#"{"live_aeneas_f64_index":"#)
+        .and_then(|s| s.strip_suffix(b"}"))
+        .ok_or(INVALID)?;
+    let doc: Document<Declaration<Value, Value>> =
+        serde_json::from_slice(inner).map_err(|e| format!("Aeneas f64 JSON: {e}"))?;
+    if doc.version != 1
+        || roots.is_empty()
+        || roots.len() > 256
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
+        || doc.functions.iter().map(|f| &f.name).ne(roots)
+    {
+        return Err(INVALID.into());
+    }
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+    let mut functions = Vec::with_capacity(roots.len());
+    let mut actions = Vec::with_capacity(roots.len());
+    for f in doc.functions {
+        let ty = Scalar::Vector {
+            vector: Element::Named(ElementPrimitive::F64),
+        };
+        let parameters = match f.parameters.as_slice() {
+            [v] if *v == json!({"vector":"f64"}) => vec![ty],
+            [v, index] if *v == json!({"vector":"f64"}) && index == "u32" => {
+                vec![ty, Scalar::Named(Primitive::U32)]
+            }
+            _ => return Err(INVALID.into()),
+        };
+        if f.result != "f64" {
+            return Err(INVALID.into());
+        }
+        let decl = Declaration {
+            name: f.name,
+            parameters,
+            result: Scalar::Named(Primitive::F64),
+            body: f.body,
+        };
+        let read = plan(&decl, &[])?;
+        if !matches!(read.action, Action::Read(_) | Action::ReadArgument) {
+            return Err(INVALID.into());
+        }
+        functions.push(decl);
+        actions.push(read);
+    }
+    let checked = validate(
+        Document {
+            version: doc.version,
+            functions,
+            records: doc.records,
+            enums: doc.enums,
+            hosts: doc.hosts,
+            source_target: doc.source_target,
+        },
+        roots,
+        actions,
+    )?;
+    Ok((source, checked))
+}
+
+fn validate(doc: Document, roots: &[String], actions: Vec<LiveVector>) -> Result<Vec<LiveVector>> {
+    let profile = c::PointerWidth::Bits64;
     let used = doc
         .functions
         .iter()

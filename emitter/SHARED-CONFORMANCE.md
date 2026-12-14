@@ -224,6 +224,24 @@ outputs against the frozen compiler, including reentry through the same
 proxy. The generator, the source of arbitrary input documents and JS
 execution remain outside these model proofs.
 
+### Direct f64 vector reads
+
+Select `--live-f64-reads` on both commands in place of `--live-vector-reads`.
+This profile admits a direct constant subscript or a widened u32 argument
+on a single vector. It requires the original 64-bit source artifacts.
+The pinned Lean extraction generalizes `F64` to an implicit type. The
+exporter specializes that actual unfolding equation to `UInt64` for opaque
+payload transport. The [consumer](src/compilation/word_vectors.rs) also
+checks each concrete Rust root, f64 element and selector against Charon.
+A generic Lean type alone cannot establish the JavaScript representation.
+
+The source proof concerns indexing. It gives no floating arithmetic or
+IEEE representation theorem. The JS ABI returns a Number. The
+[Node and Chromium checks](../tools/aeneas_real_vector_checks.mjs) use
+`Object.is` for signed zero, infinities, subnormals and NaN. They also cover
+changing lengths, reentry, the largest u32 selector and exceptions.
+There is no promise to preserve a particular NaN payload.
+
 ### Optional vector inputs
 
 The same live reader also accepts a single `Option<Vec<u32>>` or

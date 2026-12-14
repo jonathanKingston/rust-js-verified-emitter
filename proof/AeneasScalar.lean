@@ -7,7 +7,7 @@ open Aeneas Aeneas.Std
 -- Only existing fixed scalar and nominal-record element contracts are admitted.
 -- Pointer-width-dependent, nested-vector and reference elements remain refused.
 inductive VectorElement where
-  | u32 | u8 | bool | string | record (id : Nat) | i32
+  | u32 | u8 | bool | string | record (id : Nat) | i32 | f64
   deriving Repr, Inhabited, BEq, DecidableEq
 -- This schema is part of private optional-record evidence. Nominal fields
 -- include the nested layout, and vector membership checks every row in order.
@@ -28,8 +28,9 @@ inductive Scalar where
   | enumResult (id : Nat)
   | option (payload : Scalar)
   | dataResult (success failure : Scalar)
-  | i32
+  | i32 | f64
   deriving Repr, Inhabited, BEq
+
 inductive Value where
   | unit (value : Unit)
   | uint (value : U32)
@@ -52,6 +53,8 @@ inductive Value where
   | dataOk (value : Value)
   | dataErr (value : Value)
   | signed (value : I32)
+  -- Transport bits only. No floating arithmetic or comparison.
+  | floatBits (value : UInt64)
 
 def encodeOptionalRecord (id : Nat) (encode : α → Value) : Option α → Value
   | none => .optionalRecord id none
@@ -496,11 +499,11 @@ end
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
 def encodeVectorElement : VectorElement → String
-  | .i32 => "\"i32\""
+  | .i32 => "\"i32\"" | .f64 => "\"f64\""
   | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .record id => "{\"record\":" ++ toString id ++ "}"
 def encodeScalar : Scalar → String
-  | .i32 => "\"i32\""
+  | .i32 => "\"i32\"" | .f64 => "\"f64\""
   | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\""
   | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .str => "\"str\""

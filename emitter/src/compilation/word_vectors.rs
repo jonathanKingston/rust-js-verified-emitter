@@ -149,6 +149,43 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
     live_unit(manifest, actions)
 }
 
+/// Reconcile the specialized functional read with its concrete Rust type.
+/// The polymorphic Lean input alone cannot establish which ABI to use.
+pub fn compile_f64_reads(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err(ROOT.into());
+    }
+    let (source, reads) = crate::aeneas_core::live_index::lower_f64(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let roots = super::payloads::result_roots(&manifest.roots)?;
+    let witnesses = root_actions(&source, &roots, l::option_schema::identify(&source)?)?;
+    if witnesses.len() != reads.len()
+        || witnesses
+            .iter()
+            .zip(&reads)
+            .any(|((ty, action, shape), read)| {
+                *ty != Element::F64
+                    || read.element != *ty
+                    || *action != read.action
+                    || !matches!(shape, Shape::Direct)
+            })
+    {
+        return Err("Aeneas f64 read disagrees with Rust element or selector".into());
+    }
+    live_unit(manifest, reads)
+}
+
 /// Aeneas supplies the operations. The checked original Rust declaration
 /// distinguishes a move from a mutable reborrow with the same state result.
 pub fn compile_live_updates(input: &[u8], spec: &[u8]) -> Result<Unit, String> {

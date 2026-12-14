@@ -88,7 +88,7 @@ function fixedNative({names,file,source,ok,api}){
 }
 
 async function group(key) {
- const {names,mode,envelope,update,fixed,signed,optional,source:filename}=selection(key);
+ const {names,mode,envelope,update,fixed,signed,optional,real,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -169,6 +169,17 @@ async function group(key) {
     assert.equal(api.first(null),c);assert.equal(api.next(null),d);
    }
    record.native=rows.length*4;
+  }else if(real){
+   assert.equal(rows.length,13);
+   const values=rows.filter(r=>r[0]==='real');
+   assert.equal(values.length,8);
+   const fromBits=s=>Buffer.from(s,'hex').readDoubleBE();
+   for(const [,,x,read,first] of values){
+    const v=Object.freeze([-0,fromBits(x)]);
+    assert.equal(api.real_read(v,1),fromBits(read));
+    assert.equal(api.real_first(v),fromBits(first));
+   }
+   record.native=2*values.length;
   }else if(signed){
    record.native=signedOracle(update,api,rows);
   }else if(update){
@@ -317,8 +328,8 @@ function fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel
 }
 
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const {mode,envelope,update,fixed,signed,optional}=selection(key);
- const invalid=update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
+ const {mode,envelope,update,fixed,signed,optional,real}=selection(key);
+ const invalid=real?'expected direct f64 vector reads':update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
@@ -358,6 +369,28 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   malformed('not-a-local',u=>read(u)[2]=['param',0]);
   malformed('bad-slot',u=>read(u)[2]=['local',1]);
   malformed('swapped-arms',u=>root(u).body.splice(2,2,read(u),root(u).body[2]));
+ }else if(real){
+  const wrong='expected a closed live vector read with a checked u32 selector';
+  const mismatch='Aeneas f64 read disagrees with Rust element or selector';
+  reject('ordinary-vector',doc,manifest,wrong,['--live-vector-reads']);
+  const missing=structuredClone(policy);delete missing.source_artifacts;
+  reject('missing-artifacts',doc,save(file('missing.json'),missing),'pointer-aware Aeneas requires source_artifacts');
+  for(const field of ['lean_module','llbc']){
+   const stale=structuredClone(policy);stale.source_artifacts[field]+=' ';
+   reject('stale-'+field,doc,save(file('stale-'+field+'.json'),stale),'Aeneas source artifact byte binding mismatch');
+  }
+  malformed('swapped-type',u=>u.functions[0].parameters[0].vector='i32');
+  malformed('selector-type',u=>u.functions[0].parameters[1]='f64');
+  malformed('bad-cast',u=>u.functions[0].body[2][1][1]='u32',wrong);
+  malformed('rebound',u=>u.functions[0].body[3][3][1]=1,wrong);
+  malformed('changed-selector',u=>u.functions[1].body[3][2][1]=3,mismatch);
+  malformed('wrong-result-type',u=>u.functions[1].result='i32');
+  // Preserve the complete Rust witness and its hashes. A different Rust
+  // root with the same index but a signed payload must still fail.
+  const retag=JSON.parse(original),selection=structuredClone(policy);
+  selection.roots[0]=retag[envelope].functions[0].name='Live.signed_read';
+  reject('signed-witness',save(file('signed-witness.json'),JSON.stringify(retag)),
+    save(file('signed-manifest.json'),selection),mismatch);
  }else if(signed){
   const body=u=>u.functions[0].body;
   const op=u=>update?body(u):body(u)[3];
@@ -445,6 +478,10 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
   absent(failed);record.refusals.push(name);
  };
+ if(real){
+  refusedExport('Live.real_read',['--live-vector-reads'],'polymorphic source declaration');
+  refusedExport('Live.signed_read',[mode],'expected one implicit F64 type');
+ }
  if(signed){
   const document=JSON.parse(original)[envelope];
   const claims=read(cert).split('\n').filter(l=>l.startsWith('theorem source_eq'));
@@ -483,13 +520,13 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }
  // The first optional word arm uses zero for both the fallback and
  // selector. Alter the second selector alone, keeping both fallbacks.
- const slot=optional?1:0;
+ const slot=optional||real?1:0;
  const proof=read(cert),n=key==='offsets'||optional?1:0,other=key==='offsets'?2:3;
  const from=JSON.stringify(['literal',n]),to=JSON.stringify(['literal',other]);
  const forged=mutateProgramCertificate(proof,slot,'.literal ⟨'+n+', by decide⟩','.literal ⟨'+other+', by decide⟩',from,to);
  const bad=save(file('WrongIndex.lean'),forged);
  const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
- const first=JSON.stringify(JSON.parse(original).live_aeneas_index.functions[slot].body);
+ const first=JSON.stringify(JSON.parse(original)[envelope].functions[slot].body);
  const changed=replaceUnique(first,from,to,'selected index');
  writeFileSync(doc,replaceUnique(original,first,changed,'selected function'));
  try{

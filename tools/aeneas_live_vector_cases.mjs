@@ -3,6 +3,7 @@
 export const groups = {
   optionalWords: ['optional_vector', ['first','next']],
   optionalFlags: ['optional_bool_vector', ['first','next']],
+  realReads: ['numeric_vectors', ['real_read','real_first']],
   signedReads: ['numeric_vectors', ['signed_read','signed_first']],
   signedWrites: ['numeric_vectors', ['signed_put','signed_pack','signed_pass']],
   fixed: ['../llbc_temp_arrays', ['pair','repeat','arithmetic','offset','sum']],
@@ -17,11 +18,12 @@ export function selection(key) {
   const [stem,names] = groups[key];
   if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
   const update = key === 'transfers' || key === 'pushes' || key === 'signedWrites';
+  const real = key === 'realReads';
   const signed = key === 'signedReads' || key === 'signedWrites';
   return {
-    names, update, signed, source:stem+'.rs',
+    names, update, signed, real, source:stem+'.rs',
     optional:key==='optionalWords'||key==='optionalFlags',
-    mode:update?'--live-vector-updates':'--live-vector-reads',
-    envelope:update?'live_aeneas_update':'live_aeneas_index',
+    mode:real?'--live-f64-reads':update?'--live-vector-updates':'--live-vector-reads',
+    envelope:real?'live_aeneas_f64_index':update?'live_aeneas_update':'live_aeneas_index',
   };
 }

@@ -55,6 +55,7 @@ private structure ExportContext where
   optionResults : Bool := false
   resultInputs : Bool := false
   textResults : Bool := false
+  realReads : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -92,7 +93,7 @@ private def admitEnum (e : Expr) (declName : Name) : ExportM Scalar := do
   modify (fun state => {state with enums := state.enums.push ⟨declName,observer,constructors⟩})
   return .enumeration enums.size
 private def elementScalar : VectorElement → Scalar
-  | .i32 => .i32
+  | .i32 => .i32 | .f64 => .f64
   | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
 
 private def optionalShape (records : Array RecordInfo) (nested : Bool) :
@@ -142,6 +143,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       return .record records.size
   if e == mkConst ``Unit then return .unit
   let policy ← read
+  if policy.realReads && e == mkConst ``UInt64 then return .f64
   if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
@@ -198,6 +200,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       | .i32 =>
         unless policy.liveIndex || policy.liveUpdate do throwError "unsupported functional vector element type"
         pure .i32
+      | .f64 => pure .f64
       | .bool => pure .bool | .string => pure .string | .record id => pure (.record id)
       | _ => throwError "unsupported functional vector element type"
     return .vector element
@@ -999,11 +1002,11 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
 private def elementTerm : VectorElement → String
-  | .i32 => ".i32"
+  | .i32 => ".i32" | .f64 => ".f64"
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
   | .record id => s!"(.record {id})"
 private def typeTerm : Scalar → String
-  | .i32 => ".i32"
+  | .i32 => ".i32" | .f64 => ".f64"
   | .unit => ".unit" | .u8 => ".u8" | .u32 => ".u32" | .usize => ".usize" | .bytes => ".bytes"
   | .bool => ".bool" | .str => ".str" | .string => ".string" | .record id => s!"(.record {id})"
   | .vector element => s!"(.vector {elementTerm element})"
@@ -1131,7 +1134,7 @@ private def termEnumArms : List (Nat × Tree) → List String
 end
 
 private partial def typeName (records : Array RecordInfo) : Scalar → String
-  | .i32 => "I32"
+  | .i32 => "I32" | .f64 => "UInt64"
   | .unit => "Unit" | .u8 => "U8" | .u32 => "U32" | .usize => "Usize" | .bytes => "(Slice U8)" | .bool => "Bool"
   | .str => "Aeneas.Std.Str" | .string => "_root_.String"
   | .enumeration id => s!"EnumType{id}"
@@ -1147,11 +1150,11 @@ private partial def typeName (records : Array RecordInfo) : Scalar → String
       "(Aeneas.Std.core.result.Result " ++ typeName records ok ++ " " ++ typeName records err ++ ")"
   | .option payload => "(Option " ++ typeName records payload ++ ")"
 private def elementValueCtor : VectorElement → String
-  | .i32 => "Value.signed"
+  | .i32 => "Value.signed" | .f64 => "Value.floatBits"
   | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
 private def valueCtor : Scalar → String
-  | .i32 => "Value.signed"
+  | .i32 => "Value.signed" | .f64 => "Value.floatBits"
   | .unit => "Value.unit" | .u8 => "Value.byte" | .u32 => "Value.uint" | .usize => "Value.usize"
   | .bytes => "Value.bytes" | .str => "Value.str" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
@@ -1218,13 +1221,13 @@ private def isOption : Scalar → Bool | .option _ => true | _ => false
 
 -- Read an actual kernel theorem's right-hand side; validate that its left-hand
 -- side is this declaration applied to all binders in signature order.
-private partial def equationBody (callee : Name) (type : Expr) (depth := 0) : MetaM Expr := do
+private partial def equationBody (callee : Name) (type : Expr) (depth := 0) (levels : List Level := []) : MetaM Expr := do
   match type.consumeMData with
-  | .forallE binder ty rest info => return .lam binder ty (← equationBody callee rest (depth+1)) info
+  | .forallE binder ty rest info => return .lam binder ty (← equationBody callee rest (depth+1) levels) info
   | eq =>
       unless head eq ``Eq 3 do throwError "expected source unfolding equality"
       let lhs := eq.getAppArgs[1]!
-      unless lhs.getAppFn == mkConst callee && lhs.getAppArgs.toList == (List.range depth).reverse.map Expr.bvar do
+      unless lhs.getAppFn == mkConst callee levels && lhs.getAppArgs.toList == (List.range depth).reverse.map Expr.bvar do
         throwError "unfolding equation does not preserve source signature positions"
       return eq.getAppArgs[2]!
 
@@ -1738,6 +1741,7 @@ private structure ParameterPlan where
 
 private def vectorDecoderName : VectorElement → String
   | .i32 => "decodePrivateVectorI32"
+  | .f64 => "decodePrivateVectorF64"
   | .u32 => "decodePrivateVectorU32"
   | .u8 => "decodePrivateVectorU8"
   | .bool => "decodePrivateVectorBool"
@@ -2375,7 +2379,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedFields := false) (stringChoices := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
-    (textResults := false) : IO UInt32 := do
+    (textResults := false) (realReads := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2423,13 +2427,33 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless environment.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throwError "callee is outside selected source module: {callee}"
       let info ← getConstInfo callee
-      unless info.levelParams.isEmpty do throwError "polymorphic source declaration"
+      unless info.levelParams.isEmpty || realReads do throwError "polymorphic source declaration"
       let some eqn ← getUnfoldEqnFor? callee (nonRec := true) |
         if privateOptionalRecord then throwError "source has no unfolding theorem: {callee}"
         else throwError "source has no unfolding theorem"
-      let body ← equationBody callee (← getConstInfo eqn).type
-      unless ← isDefEq (← inferType body) info.type do throwError "source unfolding signature mismatch"
-      let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body info.type
+      let theoremInfo ← getConstInfo eqn
+      let (body, signatureType) ← if realReads then do
+        -- This toolchain elaborates the unresolved F64 name as one implicit
+        -- type binder. Instantiate its actual kernel equation. The concrete
+        -- element and exact read are also mandatory in the Rust witness.
+        unless info.levelParams.length == 1 && theoremInfo.levelParams.length == 1 do
+          throwError "expected one implicit F64 type"
+        let ty := info.type.instantiateLevelParams info.levelParams [.zero]
+        let equation := theoremInfo.type.instantiateLevelParams theoremInfo.levelParams [.zero]
+        let fn ← equationBody callee equation 0 [.zero]
+        unless ← isDefEq (← inferType fn) ty do throwError "source unfolding signature mismatch"
+        let .forallE binder sort rest .implicit := ty.consumeMData
+          | throwError "expected one implicit F64 type"
+        let .lam _ _ value .implicit := fn.consumeMData
+          | throwError "expected implicit F64 equation"
+        unless binder == `F64 && sort == mkSort (.succ .zero) do
+          throwError "expected one implicit F64 type"
+        let arg := mkConst ``UInt64
+        pure (value.instantiate1 arg, rest.instantiate1 arg)
+      else do
+        pure (← equationBody callee theoremInfo.type, info.type)
+      unless ← isDefEq (← inferType body) signatureType do throwError "source unfolding signature mismatch"
+      let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body signatureType
       let mut matchers := []
       let mut textCalls := []
       for used in body.getUsedConstants do
@@ -2456,7 +2480,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults,resultInputs,textResults⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults,resultInputs,textResults,realReads⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2465,10 +2489,19 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         hosted.isEmpty && records.isEmpty && enums.isEmpty && entries.length == roots.length &&
         entries.all (fun entry => (liveUpdateCount entry).isSome) do
       throw (IO.userError "expected closed live vector transfers or push chains")
+  if realReads then
+    unless liveIndex && records.isEmpty && entries.all (fun f =>
+        f.result == .f64 && f.loopInfo.isNone && match f.parameters, f.tree with
+        | [.vector .f64], .vectorIndex .f64 (.param 0) (.cast .usize (.literal k)) =>
+          k.val < 4294967295
+        | [.vector .f64, .u32], .bind .usize (.ret (.cast .usize (.param 1)))
+            (.vectorIndex .f64 (.param 0) (.local 0)) => true
+        | _, _ => false) do
+      throw (IO.userError "expected direct f64 vector reads")
   if liveIndex then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
         enums.isEmpty && entries.length == roots.length &&
-        entries.all (liveIndexBody records) do
+        (realReads || entries.all (liveIndexBody records)) do
       throw (IO.userError "expected a closed live vector read with a checked u32 selector")
   if stringChoices then
     -- The public projection copies immutable contents. Neither branch may
@@ -2756,7 +2789,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if textResults then "{\"live_aeneas_text_result\":"
+  let resultEnvelope := if realReads then "{\"live_aeneas_f64_index\":"
+    else if textResults then "{\"live_aeneas_text_result\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
     else if livePair then "{\"live_aeneas_pair\":"
@@ -2833,6 +2867,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (vectorAppend := true) (liveUpdate := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--live-f64-reads"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (liveIndex := true) (realReads := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--live-vector-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

@@ -46,6 +46,8 @@ pub(crate) struct LiveVector {
 enum Primitive {
     #[serde(skip)]
     I32,
+    #[serde(skip)]
+    F64,
     Unit,
     U32,
     U8,
@@ -63,6 +65,7 @@ impl Primitive {
         match self {
             Self::Unit => c::Type::Unit,
             Self::I32 => c::Type::I32,
+            Self::F64 => c::Type::F64,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::U8 => c::Type::UInt(c::UInt::U8),
             Self::Usize => c::Type::UInt(c::UInt::Usize),
@@ -79,6 +82,8 @@ impl Primitive {
 enum ElementPrimitive {
     #[serde(skip)]
     I32,
+    #[serde(skip)]
+    F64,
     U32,
     U8,
     Bool,
@@ -94,6 +99,7 @@ impl Element {
     fn core(self) -> c::VectorElement {
         match self {
             Self::Named(ElementPrimitive::I32) => c::VectorElement::I32,
+            Self::Named(ElementPrimitive::F64) => c::VectorElement::F64,
             Self::Named(ElementPrimitive::U32) => c::VectorElement::UInt(c::UInt::U32),
             Self::Named(ElementPrimitive::U8) => c::VectorElement::UInt(c::UInt::U8),
             Self::Named(ElementPrimitive::Bool) => c::VectorElement::Bool,
@@ -906,6 +912,8 @@ impl Lower<'_> {
                 let exit = mode.value()?;
                 let element = if matches!(self.features, Features::LiveReads) && element == "i32" {
                     Element::Named(ElementPrimitive::I32)
+                } else if matches!(self.features, Features::LiveReads) && element == "f64" {
+                    Element::Named(ElementPrimitive::F64)
                 } else {
                     serde_json::from_value(element.clone())
                         .map_err(|_| "unsupported vector index element type")?

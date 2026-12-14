@@ -39,10 +39,15 @@ import * as optionalWordsAeneas from '../target/browser-fixtures/aeneas-records/
 import * as optionalFlagsReference from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/reference.mjs';
 import * as optionalFlagsLlbc from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/llbc.mjs';
 import * as optionalFlagsAeneas from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/aeneas.mjs';
+import {realChecks} from '../tools/aeneas_real_vector_checks.mjs';
+import * as realLegacy from '../target/browser-fixtures/aeneas-records/live-index/realReads/reference.mjs';
+import * as realLlbc from '../target/browser-fixtures/aeneas-records/live-index/realReads/llbc.mjs';
+import * as realAeneas from '../target/browser-fixtures/aeneas-records/live-index/realReads/aeneas.mjs';
 const target=document.querySelector('#result');
 try {
   optionalChecks('optionalWords',optionalWordsReference,optionalWordsLlbc,optionalWordsAeneas);
   optionalChecks('optionalFlags',optionalFlagsReference,optionalFlagsLlbc,optionalFlagsAeneas);
+  realChecks('realReads',realLegacy,realLlbc,realAeneas);
   signedChecks('signedReads',signedReadLegacy,signedReadLLBC,signedReadAeneas);
   signedChecks('signedWrites',signedWriteLegacy,signedWriteLLBC,signedWriteAeneas);
   arrayChecks(fixedLegacy,fixedLLBC,fixedAeneas);
@@ -52,6 +57,6 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS';
 } catch(error) {target.textContent=String(error)}
 </script>
