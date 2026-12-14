@@ -6,7 +6,8 @@ Runs proof/ValidateAeneasJsMain.lean on mutated copies of counter-aeneas.mjs
 (the same edits as the counter-specific suite) and requires every one to be
 refused: by the untrusted driver when the module does not parse, otherwise by
 Lean's kernel refuting the certificate's claim that the symbolic executor
-computes the reading of the Aeneas tree. The unit JSON only selects exports:
+reads a tree from the export, or that the proved checker relates that tree to
+the Aeneas tree. The unit JSON only selects exports:
 every claim is about the artifact's own tree, which the artifact ties to the
 JSON and to the Rust function. Run with the build's oleans on LEAN_PATH.
 """
@@ -20,8 +21,8 @@ from test_validation import require_rejection
 
 MODULE = "counter-aeneas.mjs"
 KERNEL_REJECTION = re.compile(
-    r"Tactic `decide` proved that the proposition\s+Option\.map Tree\.canon \(symExport"
-    r"|\(kernel\) application type mismatch.*?decide \(Option\.map Tree\.canon", re.S)
+    r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
+    r"|\(kernel\) application type mismatch.*?decide \((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)", re.S)
 
 
 def main():
@@ -63,7 +64,7 @@ def main():
             outcomes[label] = "kernel"
     parsed = sum(1 for how in outcomes.values() if how == "parser")
     print(f"generic aeneas: {len(outcomes)} mutations rejected ({parsed} by the parser, "
-          f"{len(outcomes) - parsed} by the kernel-checked symbolic executor).", flush=True)
+          f"{len(outcomes) - parsed} by the kernel-checked executor and checker).", flush=True)
 
 
 if __name__ == "__main__":

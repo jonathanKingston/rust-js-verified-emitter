@@ -205,10 +205,14 @@ fn identity_cast(target: &Type, source: &Type) -> bool {
             && (source.unsigned("U8") || source.unsigned("U32") || source.i32() || source.f64()))
 }
 
-/// A numeric `as` cast that needs code: wrapping between `u32` and `i32`, and
-/// Rust's saturating float-to-integer conversion (`NaN` becomes 0).
+/// A numeric `as` cast that needs code: wrapping between `u32` and `i32`,
+/// truncation to `u8`, and Rust's saturating float-to-integer conversion
+/// (`NaN` becomes 0).
 fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
-    if target.unsigned("U32") && source.i32() {
+    if target.unsigned("U8") && (source.unsigned("U32") || source.i32()) {
+        // `&` reads the 32-bit pattern, so this keeps the low byte of either.
+        Some((format!("({value} & 255)"), None))
+    } else if target.unsigned("U32") && source.i32() {
         Some((format!("({value} >>> 0)"), None))
     } else if target.i32() && source.unsigned("U32") {
         Some((format!("({value} | 0)"), None))
@@ -1055,6 +1059,34 @@ impl<'a> FunctionEmitter<'a> {
                     self.operand(right)?
                 ))
             }
+            // Unsigned values are exact integer Numbers, so JavaScript's
+            // relational operators order them as Rust does (proof/ScalarCompare.lean).
+            // u32 `<` and `>` keep the Lean-generated `$lt`/`$gt` helpers.
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Ge | BinaryOp::Gt),
+                left,
+                right,
+            ) if target.boolean()
+                && ["U8", "U32", "Usize"]
+                    .into_iter()
+                    .any(|width| left.ty().unsigned(width) && right.ty().unsigned(width))
+                && !(matches!(op, BinaryOp::Lt | BinaryOp::Gt) && left.ty().unsigned("U32")) =>
+            {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let operator = match op {
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Ge => ">=",
+                    _ => ">",
+                };
+                Ok(format!(
+                    "({} {operator} {})",
+                    self.operand(left)?,
+                    self.operand(right)?
+                ))
+            }
             Rvalue::BinaryOp(
                 op @ (BinaryOp::BitAnd
                 | BinaryOp::BitOr
@@ -1157,9 +1189,7 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(format!("(~{})", self.operand(operand)?))
             }
             Rvalue::UnaryOp(UnaryOp::Not, operand)
-                if self.module.bindings.owned_collections
-                    && target.boolean()
-                    && operand.ty().boolean() =>
+                if target.boolean() && operand.ty().boolean() =>
             {
                 Ok(format!("!({})", self.operand(operand)?))
             }

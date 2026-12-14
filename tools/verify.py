@@ -386,6 +386,16 @@ def verify_wrapping_checked(bundle, rust_env, temp):
          temp / "wrapping_checked.llbc", native, output, temp / "shared-methods"])
 
 
+@timed("unsigned ordering and boolean negation")
+def verify_compare_not(bundle, rust_env, temp):
+    output = emit_fixture("compare_not", bundle, rust_env, temp)
+    native = temp / "compare-not-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/compare_not_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/compare_not.mjs", native, output])
+
+
 @timed("payload enums")
 def verify_payload_enum(bundle, rust_env, temp):
     output = emit_fixture("payload_enum", bundle, rust_env, temp)
@@ -900,6 +910,7 @@ def verify_all(args):
         verify_signed_float(bundle, native_env, temp)
         verify_bit_ops(bundle, native_env, temp)
         verify_wrapping_checked(bundle, native_env, temp)
+        verify_compare_not(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
