@@ -128,8 +128,12 @@ In the default profile, exported functions take and return `u32`, `i32`, `f64` o
 They can also return local records and `Result`. Inside the crate you can use:
 
 - Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,
-  `if`/`else`, `while` loops with `break` and `continue`, integer `match`,
-  local enums (fieldless, or with payloads) and `Result`.
+  `if`/`else`, `while` loops with `break` and `continue`, `for` loops over
+  `a..b` and `a..=b` on `u32`/`i32`, integer `match`, local enums (fieldless, or
+  with payloads) and `Result`.
+- Scalar `const` items, private `Option<u32>`/`Option<i32>` values (a private fn
+  can return one), and `.unwrap()`, `.expect()` and `.unwrap_or()` on those
+  Options and on `Result`.
 - Checked `u32`/`i32` arithmetic, which panics like Rust. Also `%`, bitwise ops,
   shifts, selected methods such as `wrapping_add` and `checked_add`, `f64` and
   supported numeric casts.
@@ -145,13 +149,13 @@ most likely to hit:
 
 | Rust | Error today | Workaround |
 | --- | --- | --- |
-| `for i in 0..n` | `only non-generic named records are supported` | `while i < n { …; i += 1 }` |
+| `for` over `.iter()`, `.rev()`, `step_by` or `usize` ranges | `foreign Rust call …` and similar | `while i < n { …; i += 1 }` |
 | `Option` match with a guard or `_` arm | `only exhaustive Option matches are supported` | `Some(x) => …, None => …` |
-| A private fn returning `Option` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
+| `Option` of anything but `u32`/`i32` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
 | `u8`/`u64`/`usize`, `&str`, `Vec`, structs as public parameters | `public inputs must be u32, i32, f64 or bool` | Pass scalars |
 | `String`, `Vec`, `&[u8]` in general code | `only local structs are supported` and similar | Not yet general; the demos use them through specific profiles |
-| `.unwrap()`, other std methods | `foreign Rust call "unwrap"` | `match` explicitly |
-| `const` items, tuples | `unknown variant Read`, `only non-generic named records…` | Inline the value, use a struct |
+| Other std methods (`map`, `unwrap_err`, …) | `foreign Rust call "NAME"` | `match` explicitly |
+| Non-scalar `const` items, tuples | `const items must be u8, u32, usize, i32, f64 or bool`, `only non-generic named records…` | Inline the value, use a struct |
 | Closures passed around, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
 
 Rust type and borrow errors come from `rustc` during the Charon step, as usual.
