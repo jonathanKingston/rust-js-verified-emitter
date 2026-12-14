@@ -25,8 +25,17 @@ import {arrayChecks} from '../tools/aeneas_fixed_array_checks.mjs';
 import * as fixedLegacy from '../target/browser-fixtures/aeneas-records/live-index/fixed/reference.mjs';
 import * as fixedLLBC from '../target/browser-fixtures/aeneas-records/live-index/fixed/llbc.mjs';
 import * as fixedAeneas from '../target/browser-fixtures/aeneas-records/live-index/fixed/aeneas.mjs';
+import {signedChecks} from '../tools/aeneas_signed_vector_checks.mjs';
+import * as signedReadLegacy from '../target/browser-fixtures/aeneas-records/live-index/signedReads/reference.mjs';
+import * as signedReadLLBC from '../target/browser-fixtures/aeneas-records/live-index/signedReads/llbc.mjs';
+import * as signedReadAeneas from '../target/browser-fixtures/aeneas-records/live-index/signedReads/aeneas.mjs';
+import * as signedWriteLegacy from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/reference.mjs';
+import * as signedWriteLLBC from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/llbc.mjs';
+import * as signedWriteAeneas from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/aeneas.mjs';
 const target=document.querySelector('#result');
 try {
+  signedChecks('signedReads',signedReadLegacy,signedReadLLBC,signedReadAeneas);
+  signedChecks('signedWrites',signedWriteLegacy,signedWriteLLBC,signedWriteAeneas);
   arrayChecks(fixedLegacy,fixedLLBC,fixedAeneas);
   liveChecks('offsets',offsetsLegacy,offsetsLLBC,offsetsAeneas);
   liveChecks('index',directLegacy,directLLBC,directAeneas);
@@ -34,6 +43,6 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

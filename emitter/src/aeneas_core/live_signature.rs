@@ -1,0 +1,91 @@
+//! Only the two live-vector entry points can read signed vector signatures.
+//! Ordinary scalar, record, render and private vector codecs stay closed.
+use super::*;
+
+#[derive(Deserialize)]
+#[serde(try_from = "String")]
+struct SignedWord;
+impl TryFrom<String> for SignedWord {
+    type Error = &'static str;
+    fn try_from(name: String) -> std::result::Result<Self, Self::Error> {
+        (name == "i32").then_some(Self).ok_or("expected i32")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum LiveType {
+    Ordinary(Scalar),
+    Signed(SignedWord),
+    SignedVector { vector: SignedWord },
+}
+
+impl LiveType {
+    fn scalar(self) -> Scalar {
+        match self {
+            Self::Ordinary(ty) => ty,
+            Self::Signed(SignedWord) => Scalar::Named(Primitive::I32),
+            Self::SignedVector { vector: SignedWord } => Scalar::Vector {
+                vector: Element::Named(ElementPrimitive::I32),
+            },
+        }
+    }
+}
+
+pub(super) fn read(input: &[u8]) -> Result<Document> {
+    let data: Document<Declaration<LiveType, LiveType>> =
+        serde_json::from_slice(input).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if data.version != 1 {
+        return Err("unsupported Aeneas scalar version".into());
+    }
+    Ok(Document {
+        version: data.version,
+        functions: data
+            .functions
+            .into_iter()
+            .map(|f| Declaration {
+                name: f.name,
+                parameters: f.parameters.into_iter().map(LiveType::scalar).collect(),
+                result: f.result.scalar(),
+                body: f.body,
+            })
+            .collect(),
+        records: data.records,
+        enums: data.enums,
+        hosts: data.hosts,
+        source_target: data.source_target,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn signed_vector_types_are_local_to_live_signatures() {
+        let mut raw = json!({"version":1,"functions":[{
+            "name":"M.get","parameters":[{"vector":"i32"},"u32"],"result":"i32",
+            "body":["bind","usize",["ret",["cast","usize",["param",1]]],
+                    ["vector_index","i32",["param",0],["local",0]]]
+        }]});
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        assert!(document(&bytes).is_err());
+        let doc = read(&bytes).unwrap();
+        let sig = &doc.functions[0];
+        assert_eq!(sig.result.core(), c::Type::I32);
+        assert_eq!(
+            sig.parameters[0].core(),
+            c::Type::Vector(c::VectorElement::I32)
+        );
+        for invalid in [
+            json!({"vector":"i32","record":0}),
+            json!({"vector":{"i32":null}}),
+            json!({"vector":"f64"}),
+            json!({"vector":{"vector":"i32"}}),
+        ] {
+            raw["functions"][0]["parameters"][0] = invalid;
+            assert!(read(&serde_json::to_vec(&raw).unwrap()).is_err());
+        }
+    }
+}

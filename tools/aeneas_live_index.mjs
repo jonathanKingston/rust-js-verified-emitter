@@ -19,6 +19,32 @@ const report={revision:success(run('git',['rev-parse','HEAD']),'revision').trim(
   compiler:hash(emit),exporter:hash(join(root,'proof/ExportAeneasScalar.lean')),complete:false,commands:[],groups:{}};
 mkdirSync(out);
 const checkpoint=()=>writeFileSync(join(out,'report.json'),JSON.stringify(report,null,2)+'\n');
+function signedOracle(update,api,rows) {
+ // Replay the signed columns of the unchanged numeric-vector source.
+ // remove has no checked functional decoder here. Feed its native output
+ // to pass and pack and leave the remove and float columns uncounted.
+ assert.equal(rows.length,13);
+ const signed=rows.filter(r=>r[0]==='signed');
+ assert.equal(signed.length,5);
+ for(const [,i,x,read,first,removed,packed] of signed){
+  assert.equal(x,[-2147483648,-4,0,1,2147483647][i]);
+  const receiver=[17,x];
+  if(update){
+   assert.equal(api.signed_put(receiver,x),undefined);
+   assert.equal(receiver[0],removed);
+   assert.deepEqual(receiver.slice(1),packed.slice(0,-1));
+   const after=packed.slice(0,-1);
+   assert.equal(api.signed_pass(after),after);
+   assert.equal(api.signed_pack(after,x),after);
+   assert.deepEqual(after,packed);
+  }else{
+   assert.equal(api.signed_read(receiver,1),read);
+   assert.equal(api.signed_first(receiver),first);
+   assert.deepEqual(receiver,[17,x]);
+  }
+ }
+ return signed.length*(update?3:2);
+}
 function updateOracle(key, api, names, rows) {
  const transfers=key==='transfers';
  assert.equal(rows.length,transfers?62:12);
@@ -62,7 +88,7 @@ function fixedNative({names,file,source,ok,api}){
 }
 
 async function group(key) {
- const {names,mode,envelope,update,fixed,source:filename}=selection(key);
+ const {names,mode,envelope,update,fixed,signed,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -135,7 +161,9 @@ async function group(key) {
   ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
   const rows=ok('native',file('native'),[]).trim().split('\n').map(JSON.parse);
   save(file('rows.json'),rows);
-  if(update){
+  if(signed){
+   record.native=signedOracle(update,api,rows);
+  }else if(update){
    record.native=updateOracle(key,api,names,rows);
   }else{
    assert.equal(rows.length,{index:36,offsets:48,field:12,paired:240}[key]);
@@ -244,7 +272,9 @@ function checkChangedOperand({file,doc,cert,original,document,invoke,env,kernel,
  const forged=mutateProgramCertificate(proof,0,'.param '+slot,'.param '+replacement,from,to);
  const bad=save(file('WrongInput.lean'),forged);
  const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
- const first=JSON.stringify(document.functions[0].body);
+ // A borrowed push and an owned push can share the exact same tree.
+ // Anchor the mutation to its declaration, including the unique root name.
+ const first=JSON.stringify(document.functions[0]);
  const changed=replaceUnique(first,from,to,'source argument');
  writeFileSync(doc,replaceUnique(original,first,changed,'first function'));
  try{
@@ -289,7 +319,7 @@ function fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel
 }
 
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const {mode,envelope,update,fixed}=selection(key);
+ const {mode,envelope,update,fixed,signed}=selection(key);
  const invalid=update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
@@ -315,7 +345,18 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  malformed('misordered',u=>u.functions.reverse());
  malformed('result',u=>u.functions[0].result='bool');
  const sink=u=>key==='index'?u.functions[0].body:u.functions[0].body[3];
- if(update){
+ if(signed){
+  const body=u=>u.functions[0].body;
+  const op=u=>update?body(u):body(u)[3];
+  malformed('unsigned-tag',u=>op(u)[1]='u32');
+  malformed('unsigned-array',u=>u.functions[0].parameters[0].vector='u32');
+  malformed('unsigned-payload',u=>u.functions[0].parameters[1]=update?'u32':'i32');
+  malformed('swapped-role',u=>op(u)[2]=['param',1]);
+  malformed('bad-index-or-item',u=>op(u)[3]=['param',0]);
+  malformed('float-vector',u=>u.functions[0].parameters[0].vector='f64','Aeneas scalar JSON:');
+  const plain=save(file('unwrapped.json'),JSON.parse(original)[envelope]);
+  reject('unwrapped',plain,manifest,'Aeneas scalar JSON:',[]);
+ }else if(update){
   reject('wrong-mode',doc,manifest,'expected a closed live vector read with a checked u32 selector',['--live-vector-reads']);
   malformed('unexpected-call',u=>u.functions[0].body=['call','Live.extra',[]]);
   malformed('element',u=>u.functions[0].parameters[0].vector='u8');
@@ -391,6 +432,16 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
   absent(failed);record.refusals.push(name);
  };
+ if(signed){
+  const document=JSON.parse(original)[envelope];
+  const claims=read(cert).split('\n').filter(l=>l.startsWith('theorem source_eq'));
+  assert.equal(claims.length,roots.length);
+  assert.deepEqual(claims.map(l=>l.includes('(capacity : p0.val.length + 1 ≤ 4294967295)')),
+    update?[true,true,false]:[false,false]);
+  if(update)assert.deepEqual(document.functions[0].body,document.functions[1].body);
+  checkChangedOperand({file,doc,cert,original,document,invoke,env,kernel,checked},1,0);
+  return;
+ }
  if(update){
   await updateControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject,refusedExport});
   return;

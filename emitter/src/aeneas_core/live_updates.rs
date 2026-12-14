@@ -47,6 +47,7 @@ fn schedule(decl: &Declaration) -> Result<Update> {
         c::Type::Vector(c::VectorElement::UInt(c::UInt::U32)) => {
             (Item::U32, "u32", c::Type::UInt(c::UInt::U32))
         }
+        c::Type::Vector(c::VectorElement::I32) => (Item::I32, "i32", c::Type::I32),
         c::Type::Vector(c::VectorElement::Bool) => (Item::Bool, "bool", c::Type::Bool),
         _ => return Err(BODY.into()),
     };
@@ -87,7 +88,9 @@ fn schedule(decl: &Declaration) -> Result<Update> {
             let Some(next) = next else { break };
             cursor = next;
         }
-        if !(0..scalars.len()).all(|slot| order.contains(&slot)) {
+        if (item == Item::I32 && order.len() != 1)
+            || !(0..scalars.len()).all(|slot| order.contains(&slot))
+        {
             return Err(BODY.into());
         }
     }
@@ -107,7 +110,7 @@ pub(crate) fn lower(
         .strip_prefix(br#"{"live_aeneas_update":"#)
         .and_then(|body| body.strip_suffix(b"}"))
         .ok_or(BODY)?;
-    let doc = document(inner)?;
+    let doc = live_signature::read(inner)?;
     if roots.is_empty()
         || roots.len() > 256
         || !doc.records.is_empty()
@@ -119,13 +122,7 @@ pub(crate) fn lower(
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
     let updates = doc.functions.iter().map(schedule).collect::<Result<_>>()?;
-    let (program, _) = lower_document(
-        &doc,
-        roots,
-        &mut host_calls::Linked::default(),
-        Features::LiveUpdates,
-        None,
-    )?;
+    let program = lower_scalar_document(doc, roots, Features::LiveUpdates)?;
     for function in program.functions {
         function
             .validate(c::PointerWidth::Bits64)

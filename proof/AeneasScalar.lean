@@ -7,7 +7,7 @@ open Aeneas Aeneas.Std
 -- Only existing fixed scalar and nominal-record element contracts are admitted.
 -- Pointer-width-dependent, nested-vector and reference elements remain refused.
 inductive VectorElement where
-  | u32 | u8 | bool | string | record (id : Nat)
+  | u32 | u8 | bool | string | record (id : Nat) | i32
   deriving Repr, Inhabited, BEq, DecidableEq
 -- This schema is part of private optional-record evidence. Nominal fields
 -- include the nested layout, and vector membership checks every row in order.
@@ -467,6 +467,7 @@ end
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
 def encodeVectorElement : VectorElement → String
+  | .i32 => "\"i32\""
   | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .record id => "{\"record\":" ++ toString id ++ "}"
 def encodeScalar : Scalar → String

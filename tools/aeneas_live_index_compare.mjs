@@ -4,6 +4,7 @@ import {join,resolve} from 'node:path';
 import {absent,hash,load,matchPair,moduleAt,pair,root,run,save,success} from './cli_parity/checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
 import {arrayChecks} from './aeneas_fixed_array_checks.mjs';
+import {signedChecks} from './aeneas_signed_vector_checks.mjs';
 import {liveChecks} from './aeneas_live_index_checks.mjs';
 import {updateChecks} from './aeneas_live_update_checks.mjs';
 
@@ -15,7 +16,7 @@ assert.equal(report.complete,true);
 assert.equal(report.revision,success(run('git',['rev-parse','HEAD']),'revision').trim());
 const checked={complete:false,reference:hash(reference),direct:hash(direct),runtime:hash(runtime),groups:{}};
 for (const key of Object.keys(groups)){
-  const {source,envelope,names,update,fixed}=selection(key);
+  const {source,envelope,names,update,fixed,signed}=selection(key);
   const file=x=>join(dir,key,x);
   const row=report.groups[key];
   assert.equal(hash(join(root,'tools/cli_equivalence',source)),row.source);
@@ -41,7 +42,8 @@ for (const key of Object.keys(groups)){
     }else matchPair(js,file(name==='reference'?'legacy.mjs':'aeneas.mjs'));
   }
   const modules=await Promise.all(['reference','llbc','aeneas'].map(s=>moduleAt(file(s+'.mjs'))));
-  const checks=fixed?arrayChecks(...modules):(update?updateChecks:liveChecks)(key,...modules);
+  const observe=signed?signedChecks:update?updateChecks:liveChecks;
+  const checks=fixed?arrayChecks(...modules):observe(key,...modules);
   checked.groups[key]={checks,pairs:Object.fromEntries(['reference','llbc','aeneas']
     .map(s=>[s,pair(file(s+'.mjs')).map(hash)]))};
   console.log('Indexed collections',key,checks);

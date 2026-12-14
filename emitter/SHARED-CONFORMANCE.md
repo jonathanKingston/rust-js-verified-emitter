@@ -289,3 +289,22 @@ differently. Their TypeScript declarations must match byte for byte.
 [Runtime checks](../tools/aeneas_fixed_array_checks.mjs) compare the
 frozen emitter, LLBC and Aeneas, including invalid scalars, signed zero,
 and Rust panics.
+
+### Signed elements on the live vector paths
+
+The two explicitly selected live modes also accept `Vec<i32>` at a
+top-level argument. The [signature reader](src/aeneas_core/live_signature.rs)
+keeps this type local to these modes. A read takes a constant or a checked
+u32 index and returns i32. An update transfers the input or appends one i32.
+The ownership check and capacity premise above apply to these operations too.
+Signed record vectors, signed arithmetic on two reads, multi-push chains
+over signed elements, removal and floating elements remain outside this path.
+
+The [unmodified numeric vector fixture](../tools/cli_equivalence/numeric_vectors.rs)
+provides five signed roots. Its native rows supply the original values
+before and after removal. Only the read, first element, push, owned push
+and transfer comparisons count. The [runtime checks](../tools/aeneas_signed_vector_checks.mjs)
+exercise signed endpoints, a changing element, negative zero, exact receiver
+identity and throws at each observed step. The source mutation chooses a
+declaration by its full identity because a borrowed and an owned push share
+the same functional body.

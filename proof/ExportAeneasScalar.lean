@@ -48,6 +48,7 @@ private structure ExportContext where
   privateNestedOptionalRecord : Bool := false
   signedFields : Bool := false
   liveIndex : Bool := false
+  liveUpdate : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -85,6 +86,7 @@ private def admitEnum (e : Expr) (declName : Name) : ExportM Scalar := do
   modify (fun state => {state with enums := state.enums.push ⟨declName,observer,constructors⟩})
   return .enumeration enums.size
 private def elementScalar : VectorElement → Scalar
+  | .i32 => .i32
   | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
 
 private def optionalShape (records : Array RecordInfo) (nested : Bool) :
@@ -133,7 +135,9 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
-  if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
+  let policy ← read
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate) && e == mkConst ``Aeneas.Std.I32 then
+    return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
@@ -172,6 +176,9 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let element ← scalar e.getAppArgs[0]! (fuel-1)
     let element ← match element with
       | .u32 => pure VectorElement.u32 | .u8 => pure .u8
+      | .i32 =>
+        unless policy.liveIndex || policy.liveUpdate do throwError "unsupported functional vector element type"
+        pure .i32
       | .bool => pure .bool | .string => pure .string | .record id => pure (.record id)
       | _ => throwError "unsupported functional vector element type"
     return .vector element
@@ -909,6 +916,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
 private def elementTerm : VectorElement → String
+  | .i32 => ".i32"
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
   | .record id => s!"(.record {id})"
 private def typeTerm : Scalar → String
@@ -1049,6 +1057,7 @@ private partial def typeName (records : Array RecordInfo) : Scalar → String
     else "_root_." ++ record.declName.toString
   | .option payload => "(Option " ++ typeName records payload ++ ")"
 private def elementValueCtor : VectorElement → String
+  | .i32 => "Value.signed"
   | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
 private def valueCtor : Scalar → String
@@ -1413,7 +1422,7 @@ private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaratio
       (element == .u32 || element == .bool) && item == element &&
       entry.result == elementScalar element && entry.loopInfo.isNone
   if let [.vector element] := entry.parameters then
-    unless (element == .u32 || element == .bool) && entry.result == elementScalar element &&
+    unless (element == .u32 || element == .bool || element == .i32) && entry.result == elementScalar element &&
         entry.loopInfo.isNone do return false
     let lookup : Tree → Bool := fun
       | .vectorIndex item (.param 0) (.cast .usize (.literal k)) => item == element && k.val < 4294967295
@@ -1425,7 +1434,7 @@ private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaratio
     | tree => return lookup tree
 
   let [.vector element, .u32] := entry.parameters | return false
-  unless (element == .u32 || element == .bool) && entry.result == elementScalar element &&
+  unless (element == .u32 || element == .bool || element == .i32) && entry.result == elementScalar element &&
       entry.loopInfo.isNone do return false
   let suffix := fun (input : ScalarExpr) (slot : Nat) (tail : Tree) =>
     match tail with
@@ -1461,12 +1470,13 @@ private def liveUpdateSteps (element : VectorElement) (slot : Nat) :
 
 private def liveUpdateCount (entry : ClosedDeclaration) : Option Nat := do
   let .vector element :: args := entry.parameters | none
-  guard ((element == .u32 || element == .bool) && entry.result == .vector element &&
+  guard ((element == .u32 || element == .bool || element == .i32) && entry.result == .vector element &&
     entry.loopInfo.isNone && args.all (· == elementScalar element))
   if args.isEmpty then
     let .ret (.param 0) := entry.tree | none
     return 0
   let order ← liveUpdateSteps element 0 entry.tree
+  guard (element != .i32 || order.length == 1)
   guard (order.all (fun i => i > 0 && i ≤ args.length) &&
     (List.range args.length).all (fun i => order.contains (i+1)))
   return order.length
@@ -1505,6 +1515,7 @@ private structure ParameterPlan where
   optionalRecordCodecs : List Nat := []
 
 private def vectorDecoderName : VectorElement → String
+  | .i32 => "decodePrivateVectorI32"
   | .u32 => "decodePrivateVectorU32"
   | .u8 => "decodePrivateVectorU8"
   | .bool => "decodePrivateVectorBool"
@@ -2146,7 +2157,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums

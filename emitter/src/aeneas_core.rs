@@ -7,6 +7,7 @@ mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
 pub(crate) mod live_index;
+mod live_signature;
 pub(crate) mod live_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
@@ -62,6 +63,8 @@ impl Primitive {
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum ElementPrimitive {
+    #[serde(skip)]
+    I32,
     U32,
     U8,
     Bool,
@@ -76,6 +79,7 @@ enum Element {
 impl Element {
     fn core(self) -> c::VectorElement {
         match self {
+            Self::Named(ElementPrimitive::I32) => c::VectorElement::I32,
             Self::Named(ElementPrimitive::U32) => c::VectorElement::UInt(c::UInt::U32),
             Self::Named(ElementPrimitive::U8) => c::VectorElement::UInt(c::UInt::U8),
             Self::Named(ElementPrimitive::Bool) => c::VectorElement::Bool,
@@ -149,17 +153,17 @@ struct Enumeration {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Declaration<T = Scalar> {
+struct Declaration<T = Scalar, P = Scalar> {
     name: String,
-    parameters: Vec<Scalar>,
+    parameters: Vec<P>,
     result: T,
     body: Value,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
+struct Document<D = Declaration> {
     version: u32,
-    functions: Vec<Declaration>,
+    functions: Vec<D>,
     #[serde(default)]
     records: Vec<Record>,
     #[serde(default)]
@@ -222,6 +226,7 @@ enum Features<'a> {
     Scalar,
     BoundScalar,
     FreshVectors,
+    LiveReads,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -238,7 +243,11 @@ impl Features<'_> {
     fn hosted(self) -> bool {
         !matches!(
             self,
-            Self::Scalar | Self::BoundScalar | Self::FreshVectors | Self::LiveUpdates
+            Self::Scalar
+                | Self::BoundScalar
+                | Self::FreshVectors
+                | Self::LiveReads
+                | Self::LiveUpdates
         )
     }
 }
@@ -818,7 +827,12 @@ impl Lower<'_> {
                 ) =>
             {
                 let exit = mode.value()?;
-                let element = render_replay::parse_element(element)?;
+                let element = if matches!(self.features, Features::LiveUpdates) && element == "i32"
+                {
+                    c::VectorElement::I32
+                } else {
+                    render_replay::parse_element(element)?
+                };
                 let first_operand = out.len();
                 let (vector, vector_type) = self.expression(vector, &frame, &mut out)?;
                 let (value, value_type) = self.expression(item, &frame, &mut out)?;
@@ -846,8 +860,12 @@ impl Lower<'_> {
             }
             ("vector_index", [element, vector, subscript]) => {
                 let exit = mode.value()?;
-                let element: Element = serde_json::from_value(element.clone())
-                    .map_err(|_| "unsupported vector index element type")?;
+                let element = if matches!(self.features, Features::LiveReads) && element == "i32" {
+                    Element::Named(ElementPrimitive::I32)
+                } else {
+                    serde_json::from_value(element.clone())
+                        .map_err(|_| "unsupported vector index element type")?
+                };
                 let (vector, actual) = self.expression(vector, &frame, &mut out)?;
                 let (index_value, index_type) = self.expression(subscript, &frame, &mut out)?;
                 if index_type != c::Type::UInt(c::UInt::Usize) {
@@ -1318,7 +1336,14 @@ fn lower_scalars(
     roots: &[String],
     features: Features<'_>,
 ) -> Result<crate::compilation::Program> {
-    let doc = document(bytes)?;
+    lower_scalar_document(document(bytes)?, roots, features)
+}
+
+fn lower_scalar_document(
+    doc: Document,
+    roots: &[String],
+    features: Features<'_>,
+) -> Result<crate::compilation::Program> {
     if !doc.hosts.is_empty() {
         return Err("functional hosts require explicit authorization".into());
     }

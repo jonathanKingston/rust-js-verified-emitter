@@ -65,6 +65,7 @@ fn element(ty: Scalar, result: Scalar) -> Result<(Item, &'static str)> {
         return Err(READ.into());
     };
     match (element, result) {
+        (ElementPrimitive::I32, Scalar::Named(Primitive::I32)) => Ok((Item::I32, "i32")),
         (ElementPrimitive::U32, Scalar::Named(Primitive::U32)) => Ok((Item::U32, "u32")),
         (ElementPrimitive::Bool, Scalar::Named(Primitive::Bool)) => Ok((Item::Bool, "bool")),
         _ => Err(READ.into()),
@@ -157,7 +158,7 @@ pub(crate) fn lower(
         .strip_prefix(br#"{"live_aeneas_index":"#)
         .and_then(|body| body.strip_suffix(b"}"))
         .ok_or(READ)?;
-    let doc = document(inner)?;
+    let doc = live_signature::read(inner)?;
     if doc.source_target.is_none()
         || roots.is_empty()
         || roots.len() > 256
@@ -168,7 +169,8 @@ pub(crate) fn lower(
     {
         return Err(READ.into());
     }
-    let profile = source_profile(inner, source)?;
+    source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+    let profile = c::PointerWidth::Bits64;
     let actions = doc
         .functions
         .iter()
@@ -187,7 +189,7 @@ pub(crate) fn lower(
     }
     // Validate the original functional operations and nominal layouts before
     // constructing their independently validated live word vector schedules.
-    let program = lower_program(inner, roots)?;
+    let program = lower_scalar_document(doc, roots, Features::LiveReads)?;
     let exports = roots
         .iter()
         .enumerate()
