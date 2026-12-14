@@ -571,8 +571,6 @@ function $checked_i32_rem(left, right) {
   return { value: iter.array[iter.index++] };
 }"#
             }
-            // `next` on `.enumerate()`: the inner item paired with a `usize`
-            // count. Counting past `u32::MAX` would need 2^32 items first.
             // `next` on `str::chars()`: well-formed text has no lone
             // surrogates, so each code point is one Rust `char`.
             Self::Chars => {
@@ -583,10 +581,14 @@ function $checked_i32_rem(left, right) {
   return { value };
 }"#
             }
+            // `next` on `.enumerate()`: the inner item paired with a `usize`
+            // count. Rust steps the inner iterator before checking overflow;
+            // an exhausted inner iterator never advances the count.
             Self::Enumerate => {
                 r#"function $enumerate_next(iter, next) {
   const item = next(iter.inner);
   if (item === null) return null;
+  if (iter.count === 0xffffffff) throw new Error("Rust panic");
   return { value: [iter.count++, item.value] };
 }"#
             }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const [native, emitted] = process.argv.slice(2);
@@ -50,4 +51,24 @@ for (const [index, [name, ...args]] of cases.entries()) {
 // native build would not, so they are not compared with it.
 assert.throws(() => js.usize_sum(92682 * 2), /^Error: Rust panic$/);
 assert.throws(() => js.usize_mixed(1431655766, 0), /^Error: Rust panic$/);
+// Seed the private emitted helper directly. Driving 2^32 Rust iterations
+// would otherwise be necessary to reach this exact 32-bit count boundary.
+const emittedSource = readFileSync(emitted, "utf8");
+const enumerateSource = emittedSource.match(/^function \$enumerate_next\(iter, next\) \{\n[\s\S]*?^\}/m);
+assert.ok(enumerateSource, "expected the emitted enumerate helper");
+const helperURL = "data:text/javascript," + encodeURIComponent(
+  enumerateSource[0] + "\nexport { $enumerate_next };",
+);
+const { $enumerate_next: enumerateNext } = await import(helperURL);
+const iter = { count: MAX - 1, inner: { reads: 0 } };
+const one = (inner) => ({ value: ++inner.reads });
+assert.deepEqual(enumerateNext(iter, one), { value: [MAX - 1, 1] });
+assert.equal(iter.count, MAX);
+assert.throws(() => enumerateNext(iter, one), /^Error: Rust panic$/);
+assert.equal(iter.inner.reads, 2, "overflow must happen after exactly one inner step");
+assert.equal(iter.count, MAX, "the count must not wrap or advance after a trap");
+assert.equal(enumerateNext(iter, (inner) => (inner.reads++, null)), null);
+assert.equal(iter.inner.reads, 3, "exhaustion still steps the inner iterator once");
+assert.equal(iter.count, MAX);
+
 console.log(`Rust and JavaScript agree on ${cases.length} iterator and Option cases.`);

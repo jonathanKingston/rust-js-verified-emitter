@@ -3,7 +3,7 @@
    `.enumerate()`. Each is a private JS object; the helpers below are
    line-for-line models of the emitted JavaScript (`$range_next_back`,
    `$range_inclusive_next_back`, `$step_by_next`, `$slice_next`,
-   `$enumerate_next`). Values are integers, modelled on Int, which covers u32,
+   `$enumerate_next` on its non-overflowing path). Values are integers, modelled on Int, which covers u32,
    i32 and the emitter's 32-bit usize. Rust's side follows core: `next_back` on
    ranges (core::iter::range), `StepBy` yielding `a, a + n, a + 2n, …` below
    `b`, and slice/enumerate yielding the items in order with their index.
@@ -191,8 +191,9 @@ structure Enumerate (α : Type) where
   inner : α
   count : Nat
 
-/-- `const item = next(iter.inner); if (item === null) return null;
-    return { value: [iter.count++, item.value] };` -/
+/-- Model the non-overflowing path of `$enumerate_next`. The emitter
+    additionally traps if an item is present at the 32-bit count limit.
+    That boundary is tested against the emitted helper in Node. -/
 def jsEnumerateNext (next : α → Option Int × α) (e : Enumerate α) :
     Option (Nat × Int) × Enumerate α :=
   match next e.inner with
