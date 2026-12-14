@@ -11,6 +11,12 @@ use std::collections::BTreeSet;
 const ROOT: &str = "expected an unhosted word vector root";
 pub struct Unit(pub(super) Vec<Entry>);
 
+fn selected(d: &l::Declaration, name: &str) -> bool {
+    d.src == "Normal"
+        && d.item_meta.is_local
+        && d.item_meta.name.last().and_then(l::PathPart::ident) == Some(name)
+}
+
 pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     let manifest = checked_manifest(spec)?;
     if !matches!(manifest.boundary, BoundarySpec::Scalars) {
@@ -20,83 +26,17 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     let t = &source.translated;
     let types = Intrinsics::type_metadata(&source)?;
     let option = l::option_schema::identify(&source)?;
-    let matches = |d: &l::Declaration, name: &str| {
-        d.src == "Normal"
-            && d.item_meta.is_local
-            && d.item_meta.name.last().and_then(l::PathPart::ident) == Some(name)
-    };
     if !t.fun_decls.iter().flatten().any(|d| {
         (types.word_element(d).is_some()
             || types.nested_element(d).is_some()
             || types.row_candidate(&source, d)
             || types.vector_field(&source, d).is_some()
             || types.optional_element(d, option).is_some())
-            && manifest.roots.iter().any(|r| matches(d, r))
+            && manifest.roots.iter().any(|r| selected(d, r))
     }) {
         return Ok(None);
     }
-    if t.fun_decls.iter().enumerate().any(|(i, d)| {
-        d.as_ref()
-            .is_some_and(|d| d.item_meta.is_extern || d.def_id != i)
-    }) || t
-        .type_decls
-        .iter()
-        .enumerate()
-        .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
-        || t.trait_decls
-            .iter()
-            .enumerate()
-            .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
-        || t.trait_impls.as_ref().is_none_or(|v| {
-            v.iter()
-                .enumerate()
-                .any(|(i, d)| !d.is_null() && d["def_id"] != i)
-        })
-    {
-        return Err(ROOT.into());
-    }
-    let intrinsics = Intrinsics::identify(&source)?;
-    enum Shape {
-        Direct,
-        Row(core_ir::word_vectors::Row),
-        Field(String),
-        Optional(Absent),
-    }
-    let mut actions = vec![];
-    for name in &manifest.roots {
-        let mut candidates = t.fun_decls.iter().flatten().filter(|d| matches(d, name));
-        let d = candidates.next().ok_or(ROOT)?;
-        if candidates.next().is_some()
-            || !nominals::closed_local(d)
-            || !d.item_meta.attr_info.public
-            || d.body.as_object().is_none_or(|m| m.len() != 1)
-            || !matches!(d.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
-        {
-            return Err(ROOT.into());
-        }
-        actions.push(if let Some(element) = intrinsics.word_element(d) {
-            (
-                element,
-                intrinsics.word_action(&source, d, element)?,
-                Shape::Direct,
-            )
-        } else if let Some(element) = intrinsics.nested_element(d) {
-            (
-                element,
-                intrinsics.nested_action(&source, d, element)?,
-                Shape::Direct,
-            )
-        } else if intrinsics.optional_element(d, option).is_some() {
-            let (kind, action, absent) = intrinsics.optional_read(&source, d)?;
-            (kind, action, Shape::Optional(absent))
-        } else if let Some(element) = intrinsics.vector_field(&source, d) {
-            let (action, name) = intrinsics.field_action(&source, d, element)?;
-            (element, action, Shape::Field(name))
-        } else {
-            let (element, action, row) = intrinsics.row_action(&source, d)?;
-            (element, action, Shape::Row(row))
-        });
-    }
+    let actions = root_actions(&source, &manifest.roots, option)?;
     let mut entries = vec![];
     let mut seen = BTreeSet::new();
     for e in manifest.exports {
@@ -120,6 +60,78 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     Ok(Some(Unit(entries)))
 }
 
+enum Shape {
+    Direct,
+    Row(core_ir::word_vectors::Row),
+    Field(String),
+    Optional(Absent),
+}
+
+fn root_actions(
+    source: &l::Source,
+    roots: &[String],
+    option: Option<l::Id>,
+) -> Result<Vec<(Element, Action, Shape)>, String> {
+    let t = &source.translated;
+    if t.fun_decls.iter().enumerate().any(|(i, d)| {
+        d.as_ref()
+            .is_some_and(|d| d.item_meta.is_extern || d.def_id != i)
+    }) || t
+        .type_decls
+        .iter()
+        .enumerate()
+        .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.trait_decls
+            .iter()
+            .enumerate()
+            .any(|(i, d)| d.as_ref().is_some_and(|d| d.def_id != i))
+        || t.trait_impls.as_ref().is_none_or(|v| {
+            v.iter()
+                .enumerate()
+                .any(|(i, d)| !d.is_null() && d["def_id"] != i)
+        })
+    {
+        return Err(ROOT.into());
+    }
+    let intrinsics = Intrinsics::identify(source)?;
+    let mut actions = vec![];
+    for name in roots {
+        let mut candidates = t.fun_decls.iter().flatten().filter(|d| selected(d, name));
+        let d = candidates.next().ok_or(ROOT)?;
+        if candidates.next().is_some()
+            || !nominals::closed_local(d)
+            || !d.item_meta.attr_info.public
+            || d.body.as_object().is_none_or(|m| m.len() != 1)
+            || !matches!(d.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
+        {
+            return Err(ROOT.into());
+        }
+        actions.push(if let Some(element) = intrinsics.word_element(d) {
+            (
+                element,
+                intrinsics.word_action(source, d, element)?,
+                Shape::Direct,
+            )
+        } else if let Some(element) = intrinsics.nested_element(d) {
+            (
+                element,
+                intrinsics.nested_action(source, d, element)?,
+                Shape::Direct,
+            )
+        } else if intrinsics.optional_element(d, option).is_some() {
+            let (kind, action, absent) = intrinsics.optional_read(source, d)?;
+            (kind, action, Shape::Optional(absent))
+        } else if let Some(element) = intrinsics.vector_field(source, d) {
+            let (action, name) = intrinsics.field_action(source, d, element)?;
+            (element, action, Shape::Field(name))
+        } else {
+            let (element, action, row) = intrinsics.row_action(source, d)?;
+            (element, action, Shape::Row(row))
+        });
+    }
+    Ok(actions)
+}
+
 /// One exported binding for each authenticated direct read. Caller-provided
 /// hosts, hidden helpers and alternative result layouts are outside this mode.
 pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
@@ -134,6 +146,61 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
     )?;
+    live_unit(manifest, actions)
+}
+
+/// Aeneas supplies the operations. The checked original Rust declaration
+/// distinguishes a move from a mutable reborrow with the same state result.
+pub fn compile_live_updates(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+    {
+        return Err(ROOT.into());
+    }
+    let (source, updates) = crate::aeneas_core::live_updates::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    // Only top-level roots in one selected extraction namespace. Rust
+    // resolution below checks crate, locality, visibility and uniqueness.
+    let mut namespace = None;
+    let mut roots = Vec::with_capacity(manifest.roots.len());
+    for root in &manifest.roots {
+        let (owner, name) = root.split_once('.').ok_or(ROOT)?;
+        if owner.is_empty()
+            || name.contains('.')
+            || name.is_empty()
+            || namespace.is_some_and(|prior| prior != owner)
+        {
+            return Err(ROOT.into());
+        }
+        namespace = Some(owner);
+        roots.push(name.to_owned());
+    }
+    let witnesses = root_actions(&source, &roots, l::option_schema::identify(&source)?)?;
+    let mut actions = Vec::with_capacity(updates.len());
+    for ((element, witness, shape), update) in witnesses.into_iter().zip(updates) {
+        if !matches!(shape, Shape::Direct) {
+            return Err(ROOT.into());
+        }
+        actions.push(crate::aeneas_core::LiveVector {
+            element,
+            action: update.authorize(element, &witness)?,
+            field: None,
+        });
+    }
+    live_unit(manifest, actions)
+}
+
+fn live_unit(
+    manifest: super::Manifest,
+    actions: Vec<crate::aeneas_core::LiveVector>,
+) -> Result<Unit, String> {
+    if actions.len() != manifest.roots.len() {
+        return Err(ROOT.into());
+    }
     let mut names = BTreeSet::new();
     let mut selected = BTreeSet::new();
     let mut entries = vec![];

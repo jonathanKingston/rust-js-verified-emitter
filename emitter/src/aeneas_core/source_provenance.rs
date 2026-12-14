@@ -102,9 +102,17 @@ pub(crate) fn source_profile(
         // Historical fixed-width units do not depend on this profile.
         return Ok(PointerWidth::Bits64);
     }
-    let target = doc
-        .source_target
-        .ok_or("pointer-aware Aeneas requires source_target")?;
+    bound_source(doc.source_target.as_ref(), artifacts)?;
+    Ok(PointerWidth::Bits64)
+}
+
+// Effect-sensitive entry points require the same source binding even
+// when the erased functional expression has no explicit usize operand.
+pub(super) fn bound_source(
+    target: Option<&SourceTarget>,
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<llbc::Source, String> {
+    let target = target.ok_or("pointer-aware Aeneas requires source_target")?;
     let artifacts = artifacts.ok_or("pointer-aware Aeneas requires source_artifacts")?;
     if target.version != 1 || target.pointer_bytes != 8 || target.lean_pointer_bits != 64 {
         return Err(
@@ -144,7 +152,7 @@ pub(crate) fn source_profile(
     {
         return Err("Aeneas source target identity/width mismatch".into());
     }
-    Ok(PointerWidth::Bits64)
+    Ok(source)
 }
 
 // Aeneas replaces the source crate name with the selected Lean namespace.

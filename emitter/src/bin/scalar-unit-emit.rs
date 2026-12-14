@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-vector-updates";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -48,13 +48,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])?;
         return Ok(());
     }
-    if frontend == "aeneas" && matches!(options, [flag] if flag == "--live-vector-reads") {
+    if frontend == "aeneas"
+        && let [flag] = options
+        && matches!(
+            flag.as_str(),
+            "--live-vector-reads" | "--live-vector-updates"
+        )
+    {
         let path = Path::new(output);
         if path.extension().is_none_or(|ext| ext != "mjs") {
             return Err("expected .mjs output".into());
         }
-        let (js, types) =
-            compilation::word_vectors::compile_live_aeneas(&input, &manifest)?.emit()?;
+        let unit = if flag == "--live-vector-reads" {
+            compilation::word_vectors::compile_live_aeneas(&input, &manifest)?
+        } else {
+            compilation::word_vectors::compile_live_updates(&input, &manifest)?
+        };
+        let (js, types) = unit.emit()?;
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
             (path.to_owned(), js),

@@ -7,6 +7,7 @@ mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
 pub(crate) mod live_index;
+pub(crate) mod live_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
 pub(crate) mod products;
@@ -18,6 +19,13 @@ pub(crate) use source_provenance::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
+
+pub(crate) struct LiveVector {
+    pub element: c::word_vectors::Element,
+    pub action: c::word_vectors::Action,
+    pub field: Option<String>,
+}
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Primitive {
@@ -213,6 +221,7 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 enum Features<'a> {
     Scalar,
     FreshVectors,
+    LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
     #[cfg(test)]
@@ -222,7 +231,7 @@ enum Features<'a> {
 
 impl Features<'_> {
     fn hosted(self) -> bool {
-        !matches!(self, Self::Scalar | Self::FreshVectors)
+        !matches!(self, Self::Scalar | Self::FreshVectors | Self::LiveUpdates)
     }
 }
 
@@ -758,7 +767,7 @@ impl Lower<'_> {
             ("vector_append", [element, vector, item])
                 if matches!(
                     self.features,
-                    Features::RenderReplay | Features::FreshVectors
+                    Features::RenderReplay | Features::FreshVectors | Features::LiveUpdates
                 ) =>
             {
                 let exit = mode.value()?;
@@ -769,6 +778,7 @@ impl Lower<'_> {
                 if out[first_operand..]
                     .iter()
                     .any(|instruction| !match self.features {
+                        Features::LiveUpdates => false,
                         Features::FreshVectors => matches!(
                             instruction.operation,
                             c::Operation::VectorEmpty(_) | c::Operation::Record { .. }
@@ -1567,7 +1577,9 @@ fn lower_document(
                 dependencies(value, remaining - 1, found, features)?;
                 dependencies(body, remaining - 1, found, features)?;
             }
-            ("vector_append", [_, vector, value]) if matches!(features, Features::RenderReplay) => {
+            ("vector_append", [_, vector, value])
+                if matches!(features, Features::RenderReplay | Features::LiveUpdates) =>
+            {
                 render_replay::check_operand(vector, remaining)?;
                 render_replay::check_operand(value, remaining)?;
             }

@@ -7,12 +7,6 @@ use serde_json::json;
 
 const READ: &str = "expected a closed live vector read with a checked u32 selector";
 
-pub(crate) struct Read {
-    pub element: Item,
-    pub action: Action,
-    pub field: Option<String>,
-}
-
 // As in LLBC, constant indices are below the largest possible array
 // length. Computed u32 selectors retain their full range, including MAX.
 fn literal_lookup(tree: &Value, tag: &str, receiver: &Value) -> Result<u32> {
@@ -77,7 +71,7 @@ fn element(ty: Scalar, result: Scalar) -> Result<(Item, &'static str)> {
     }
 }
 
-fn plan(decl: &Declaration, records: &[Record]) -> Result<Read> {
+fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
     match decl.parameters.as_slice() {
         [Scalar::Record { record }] => {
             let [field] = records.get(*record).ok_or(READ)?.fields.as_slice() else {
@@ -86,7 +80,7 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<Read> {
             let (element, tag) = element(field.ty, decl.result)?;
             let receiver = json!(["field", record, 0, ["param", 0]]);
             let index = literal_lookup(&decl.body, tag, &receiver)?;
-            Ok(Read {
+            Ok(LiveVector {
                 element,
                 action: Action::Read(index),
                 field: Some(field.name.clone()),
@@ -94,7 +88,7 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<Read> {
         }
         [ty] => {
             let (element, tag) = element(*ty, decl.result)?;
-            Ok(Read {
+            Ok(LiveVector {
                 element,
                 action: constant_action(&decl.body, tag)?,
                 field: None,
@@ -102,7 +96,7 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<Read> {
         }
         _ => {
             let (element, action) = schedule(decl)?;
-            Ok(Read {
+            Ok(LiveVector {
                 element,
                 action,
                 field: None,
@@ -156,7 +150,7 @@ pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     source: Option<&SourceArtifacts>,
-) -> Result<Vec<Read>> {
+) -> Result<Vec<LiveVector>> {
     // Preserve the exact document for the existing strict deserializer.
     // In particular, never parse a private envelope and relabel it.
     let inner = input
