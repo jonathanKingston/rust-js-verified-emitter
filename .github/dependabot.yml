@@ -1,0 +1,48 @@
+# Ordinary dependency updates. The Rust nightly, Charon, Aeneas and Lean are
+# not here: they move together with an Aeneas release, which
+# .github/workflows/upstream-toolchain-watch.yml tracks. See CI.md,
+# "Dependency updates".
+#
+# Every update PR runs the full pinned gate (~85 min), so updates are weekly
+# and grouped: one PR per ecosystem for minor and patch updates, and major
+# updates on their own. Green group PRs merge themselves
+# (.github/workflows/dependabot-merge.yml keys on these group names); majors
+# wait for review.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - "/"
+      - "/emitter"
+      - "/crates/backend-js"
+      - "/crates/core-ir"
+      - "/crates/js-tooling"
+      - "/browser-rust"
+      - "/tools/websys-parity"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
