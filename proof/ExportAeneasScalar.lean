@@ -2602,7 +2602,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
     (← optionalRecordDecoderDefinitions records decodedOptions) ++
-    (if resultInputs then (← resultPayloadDecoders records) else "") ++
+    (← if resultInputs then resultPayloadDecoders records else pure "") ++
     (← privateVectorDefinitions records decodedVectors expandedVectorProofs (!hosted.isEmpty)
       (decoderPlans.flatMap (·.optionalVectors))) ++ privateEnumDefinitions enums decodedEnums
   let mappedVectorRules := if expandedVectorProofs then
