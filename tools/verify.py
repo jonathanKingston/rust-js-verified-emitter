@@ -394,6 +394,18 @@ def verify_compare_not(bundle, rust_env, temp):
     run(["node", "tools/compare_not.mjs", native, output])
 
 
+@timed("scalar const items")
+def verify_const_items(bundle, rust_env, temp):
+    output = emit_fixture("const_items", bundle, rust_env, temp)
+    native = temp / "const-items-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/const_items_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/const_items.mjs", native, output])
+    verify_rejection("const_array", "first: const items must be u8, u32, usize, i32, f64 or bool",
+                     bundle, rust_env, temp)
+
+
 @timed("payload enums")
 def verify_payload_enum(bundle, rust_env, temp):
     output = emit_fixture("payload_enum", bundle, rust_env, temp)
@@ -909,6 +921,7 @@ def verify_all(args):
         verify_bit_ops(bundle, native_env, temp)
         verify_wrapping_checked(bundle, native_env, temp)
         verify_compare_not(bundle, native_env, temp)
+        verify_const_items(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)

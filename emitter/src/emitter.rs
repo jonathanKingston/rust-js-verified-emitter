@@ -205,6 +205,36 @@ fn identity_cast(target: &Type, source: &Type) -> bool {
             && (source.unsigned("U8") || source.unsigned("U32") || source.i32() || source.f64()))
 }
 
+/// The literal a `const` initializer returns, when its body is just
+/// `_0 = const value; return`. Reads inline it and the initializer is not emitted.
+fn const_literal(decl: &Declaration) -> Result<Option<String>> {
+    if decl.src.get("GlobalInitializer").is_none() {
+        return Ok(None);
+    }
+    let Body::Structured(body) = decode(&decl.body)? else {
+        return Ok(None);
+    };
+    let statements: Vec<_> = body
+        .body
+        .statements
+        .iter()
+        .filter(|s| {
+            !matches!(
+                s.kind,
+                StatementKind::StorageLive(_) | StatementKind::StorageDead(_)
+            )
+        })
+        .collect();
+    if let [assign, last] = statements.as_slice()
+        && let StatementKind::Assign(target, Rvalue::Use(Operand::Const(value), _)) = &assign.kind
+        && matches!(target.kind, PlaceKind::Local(0))
+        && matches!(last.kind, StatementKind::Return)
+    {
+        return constant(value.get()).map(Some);
+    }
+    Ok(None)
+}
+
 /// A numeric `as` cast that needs code: wrapping between `u32` and `i32`,
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
@@ -611,6 +641,10 @@ impl Module {
             .values()
             .filter(|d| d.item_meta.is_local && !d.item_meta.is_extern)
         {
+            // Every read of a literal `const` inlines it (`const_item`).
+            if matches!(const_literal(decl), Ok(Some(_))) {
+                continue;
+            }
             if self.bindings.owned_collections && decl.src.get("TraitImpl").is_some() {
                 if decl.item_meta.name.last().is_some_and(PathPart::drop_glue) {
                     continue;
@@ -901,8 +935,10 @@ impl<'a> FunctionEmitter<'a> {
                 if global.global_kind == "AnonConst" && ty.get().builtin("Str") {
                     let value: Untagged<Constant> = decode(&global.value)?;
                     constant(value.get())
+                } else if global.global_kind == "NamedConst" {
+                    self.const_item(global, ty.get())
                 } else {
-                    Err("only literal string globals are supported".into())
+                    Err("only literal string globals and scalar const items are supported".into())
                 }
             }
             PlaceKind::Projection(base, Projection::Deref)
@@ -986,10 +1022,54 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
+    /// A scalar `const` item. Rust evaluates its initializer at compile time,
+    /// so it cannot panic or depend on program state: a literal initializer
+    /// is inlined, and any other calls the emitted initializer, which is pure.
+    fn const_item(&self, global: &GlobalDeclaration, ty: &Type) -> Result<String> {
+        if !(ty.unsigned("U8")
+            || ty.unsigned("U32")
+            || ty.unsigned("Usize")
+            || ty.i32()
+            || ty.f64()
+            || ty.boolean())
+        {
+            return Err("const items must be u8, u32, usize, i32, f64 or bool".into());
+        }
+        if global.generics["types"]
+            .as_array()
+            .is_some_and(|t| !t.is_empty())
+            || global.generics["const_generics"]
+                .as_array()
+                .is_some_and(|c| !c.is_empty())
+        {
+            return Err("generic const items are outside the subset".into());
+        }
+        let call = &global.value["Untagged"]["kind"]["Call"];
+        let (Some(init), Some([])) = (
+            call[0]["kind"]["Fun"].as_u64(),
+            call[1].as_array().map(Vec::as_slice),
+        ) else {
+            return Err("const item initializer must be a local function".into());
+        };
+        let init = Id::try_from(init).map_err(|_| "invalid const item initializer")?;
+        let decl = lookup(&self.module.functions, init, "const initializer")?;
+        if !decl.item_meta.is_local || decl.src.get("GlobalInitializer").is_none() {
+            return Err("const item initializer must be a local function".into());
+        }
+        match const_literal(decl)? {
+            Some(literal) => Ok(literal),
+            None => Ok(format!("{}()", self.module.function_name(decl)?)),
+        }
+    }
+
     fn operand(&self, operand: &Operand) -> Result<String> {
         match operand {
             Operand::Const(value) => constant(value.get()),
             Operand::Move(place) => self.place(place, false),
+            Operand::Read(place) if matches!(place.kind, PlaceKind::Global(_)) => {
+                self.place(place, false)
+            }
+            Operand::Read(_) => Err("only const items can be read".into()),
             Operand::Copy(place, _) => {
                 let ty = place.ty.get();
                 if !(ty.unsigned("U32")
