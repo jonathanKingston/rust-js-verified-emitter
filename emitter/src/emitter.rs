@@ -354,6 +354,10 @@ enum Helper {
     Shift,
     Range,
     RangeInclusive,
+    Unwrap,
+    UnwrapOr,
+    UnwrapOk,
+    UnwrapOkOr,
     Checked,
     FloatCast,
     Text,
@@ -453,6 +457,31 @@ function $checked_i32_div(left, right) {
 }
 function $checked_i32_rem(left, right) {
   return right === 0 || (left === -0x80000000 && right === -1) ? null : { value: (left % right) | 0 };
+}"#
+            }
+            // `Option` is `null | { value }` (proof/LlbcOption.lean) and
+            // `Result` is `{ ok } | { err }` (proof/LlbcResult.lean); see
+            // proof/ScalarUnwrap.lean.
+            Self::Unwrap => {
+                r#"function $unwrap(option) {
+  if (option === null) throw new Error("Rust panic");
+  return option.value;
+}"#
+            }
+            Self::UnwrapOr => {
+                r#"function $unwrap_or(option, fallback) {
+  return option === null ? fallback : option.value;
+}"#
+            }
+            Self::UnwrapOk => {
+                r#"function $unwrap_ok(result) {
+  if (!Object.hasOwn(result, "ok")) throw new Error("Rust panic");
+  return result.ok;
+}"#
+            }
+            Self::UnwrapOkOr => {
+                r#"function $unwrap_ok_or(result, fallback) {
+  return Object.hasOwn(result, "ok") ? result.ok : fallback;
 }"#
             }
             // `Range::next` and `RangeInclusive::next` for u32 and i32
@@ -1418,12 +1447,14 @@ impl<'a> FunctionEmitter<'a> {
                         self.enum_result(adt, *variant, target, operands, &values)
                     }
                     Aggregate::Adt(adt, Some(variant), None)
-                        if module.bindings.owned_collections
-                            && module.is_option(adt)
-                            && matches!(
-                                module.owned_type(target),
-                                Ok(owned::OwnedType::Option(_))
-                            ) =>
+                        if module.is_option(adt)
+                            && (module.bindings.owned_collections
+                                && matches!(
+                                    module.owned_type(target),
+                                    Ok(owned::OwnedType::Option(_))
+                                )
+                                || !module.bindings.owned_collections
+                                    && module.scalar_option(target)) =>
                     {
                         match (*variant, values.as_slice()) {
                             (NONE_TAG, []) => Ok(NONE_VALUE.into()),
@@ -1657,6 +1688,48 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
+    /// `unwrap`, `expect` and `unwrap_or` on `Option<u32>`/`Option<i32>` and
+    /// on default-mode `Result<T, E>`. Rust's panic message is not observable
+    /// here (every panic is `Error("Rust panic")`), so `expect` ignores it.
+    fn unwrap_call(
+        &mut self,
+        meta: &ItemMeta,
+        name: &str,
+        operands: &[Operand],
+        args: &[String],
+    ) -> Option<String> {
+        let [root, owner, PathPart::Other(_), _] = meta.name.as_slice() else {
+            return None;
+        };
+        if root.ident() != Some("core") || self.module.bindings.owned_collections {
+            return None;
+        }
+        let receiver = operands.first()?.ty();
+        let option = owner.ident() == Some("option") && self.module.scalar_option(receiver);
+        let result = owner.ident() == Some("result")
+            && matches!(receiver, Type::Adt(adt) if self.module.owned_result(adt)
+                && matches!(self.module.result_sides(adt), Ok((result::Side::Unit | result::Side::Value(_), _))));
+        if !option && !result {
+            return None;
+        }
+        let (helper, function) = match (name, operands, option) {
+            ("unwrap", [_], true) => (Helper::Unwrap, "$unwrap"),
+            ("unwrap", [_], false) => (Helper::UnwrapOk, "$unwrap_ok"),
+            ("expect", [_, message], true) if message.ty().borrowed_str() => {
+                (Helper::Unwrap, "$unwrap")
+            }
+            ("expect", [_, message], false) if message.ty().borrowed_str() => {
+                (Helper::UnwrapOk, "$unwrap_ok")
+            }
+            ("unwrap_or", [_, _], true) => (Helper::UnwrapOr, "$unwrap_or"),
+            ("unwrap_or", [_, _], false) => (Helper::UnwrapOkOr, "$unwrap_ok_or"),
+            _ => return None,
+        };
+        self.emission.helpers.insert(helper);
+        let arguments = if name == "expect" { &args[..1] } else { args };
+        Some(format!("{function}({})", arguments.join(", ")))
+    }
+
     fn call(&mut self, call: &Call, destination: &Type) -> Result<String> {
         let llbc::Function::Regular(reference) = &call.func;
         let FunctionKind::Fun(id) = reference.kind;
@@ -1750,6 +1823,9 @@ impl<'a> FunctionEmitter<'a> {
         if self.module.bindings.owned_collections
             && let Some(code) = self.owned_call(meta, name, &call.args, &args, destination)?
         {
+            return Ok(code);
+        }
+        if let Some(code) = self.unwrap_call(meta, name, &call.args, &args) {
             return Ok(code);
         }
         if let Some(code) = self.try_call(meta, name, call, &args, destination)? {

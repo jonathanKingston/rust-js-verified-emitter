@@ -416,6 +416,16 @@ def verify_ranges(bundle, rust_env, temp):
     run(["node", "tools/ranges.mjs", native, output])
 
 
+@timed("unwrap, expect and unwrap_or")
+def verify_unwrap(bundle, rust_env, temp):
+    output = emit_fixture("unwrap", bundle, rust_env, temp)
+    native = temp / "unwrap-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/unwrap_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/unwrap.mjs", native, output])
+
+
 @timed("payload enums")
 def verify_payload_enum(bundle, rust_env, temp):
     output = emit_fixture("payload_enum", bundle, rust_env, temp)
@@ -933,6 +943,7 @@ def verify_all(args):
         verify_compare_not(bundle, native_env, temp)
         verify_const_items(bundle, native_env, temp)
         verify_ranges(bundle, native_env, temp)
+        verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
@@ -959,7 +970,7 @@ def verify_all(args):
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
-        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap"',
+        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap_err"',
                          bundle, native_env, temp)
         # Generate diagnostic call modules outside dist and production packaging.
         call_fixtures = ROOT / "target/browser-fixtures"

@@ -62,6 +62,7 @@ time (
     lean -DwarningAsError=true --root=proof proof/ScalarRanges.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/ScalarCompare.lean
+    lean -DwarningAsError=true --root=proof proof/ScalarUnwrap.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
