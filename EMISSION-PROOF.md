@@ -142,6 +142,28 @@ Rust. An invalid optional storage result becomes `None`. The build changes a
 generated result signature and checks that the emitter rejects it. Node also
 injects a wrong-type JS return value and tests malformed input and snapshots.
 
+The guards themselves are data. `proof/BrowserGuards.lean` describes each
+guard as a list of steps over a small set of JavaScript tests, prints
+`dom-checked.mjs`'s guard functions from that description, and runs it on
+`JsVal`, a model of the JavaScript values that can reach the boundary.
+`proof/BrowserGuardsSound.lean` proves `guard_sound`: for every shape a call
+uses, the guard returns the value unchanged when `decode` accepts the wire value
+it stands for and throws a `TypeError` otherwise. `optionalSnapshot_sound`
+proves that the storage read guard never throws and returns a value that
+decodes the same way, and `calls_guarded` checks that every call's arguments and
+result fall under one of the two. The proof found two places where the earlier
+hand-written guards and `decode` disagreed: the `u32` guard accepted `-0`, and
+one-field records were counted with `Object.keys`, so a non-enumerable own
+property could hide. The printed guards fix both.
+
+The proof covers the model. That each test prints to JavaScript meaning what
+the model says is checked, not proved: `tools/browser_guards_diff.mjs` runs the
+printed guards in Node and the Lean model on the same edge cases and random
+values, and `tools/test_browser_guards_mutants.py` plants 14 bugs in the
+printed guards and checks that the comparison catches each one. The model
+assumes boundary values are plain data: no getters, proxies or changed
+prototypes.
+
 The Lean result assumes Charon's LLBC is faithful, the emitter implements the
 decoded signatures, and the JS predicates implement modeled wire types for
 ordinary data objects. Browser classes, handle lifetime, array and string

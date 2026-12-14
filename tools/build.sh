@@ -192,8 +192,10 @@ time (
     python3 tools/test_result_mapping.py proof/LlbcResult.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuards.olean" proof/BrowserGuards.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
+    lean -DwarningAsError=true --root=proof proof/BrowserGuardsSound.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
     lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
@@ -215,6 +217,11 @@ time (
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
+    # The guards in dom-checked.mjs are printed from the model BrowserGuardsSound.lean proves
+    # against decode; check the printed JavaScript against that model in Node.
+    lean -DwarningAsError=true --run proof/BrowserBoundary.lean guards > "$staged/browser-guards.mjs"
+    node tools/browser_guards_diff.mjs "$staged/browser-guards.mjs"
+    python3 tools/test_browser_guards_mutants.py "$staged/browser-guards.mjs"
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
