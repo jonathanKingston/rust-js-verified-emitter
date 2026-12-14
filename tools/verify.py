@@ -933,6 +933,11 @@ def verify_all(args):
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
+        # The README's "Compile your own crate" walkthrough, run as an outside user would.
+        quickstart = temp / "quickstart" / "quickstart.mjs"
+        run(["bash", "tools/compile_crate.sh", bundle, ROOT / "examples/quickstart",
+             ROOT / "examples/quickstart/bindings.json", quickstart], env=native_env)
+        run(["node", "examples/quickstart/check.mjs", quickstart])
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
