@@ -583,6 +583,9 @@ def chkT (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) :
       chkS tab cal penv n init.length r [] (env ++ stateEnv n init.length) (n + init.length) body (skipJ [] body') &&
         retOk tab r after
     | none => false
+  -- A function that returns a call checks as `let x = call; return x`.
+  | env, n, .call f args, j =>
+    chkB tab cal penv fs env n (.call f args) j (fun env' _ j' => chkRet tab penv env' (.local env.length) j')
   | _, _, _, _ => false
 
 /-- A loop step: `next` for `continue`, and for `done` an `exit` with the state unchanged. -/
@@ -625,6 +628,16 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
       chkS tab cal penv n init.length r [] (env ++ stateEnv n init.length) (n + init.length) body (skipJ [] body') &&
         K (env ++ [r]) (n + init.length) after
     | none => false
+  -- A value chosen by a branch: the JavaScript runs the rest in each arm.
+  | .branch c y no, .branch c' y' n', K =>
+    (chkC penv env c c' && chkB tab cal penv (newFacts penv env c ++ fs) env n y
+        (skipJ (newFacts penv env c ++ fs) y') K &&
+      chkB tab cal penv fs env n no (skipJ fs n') K) ||
+    (match c' with
+      | .atom (.not e) => chkC penv env c (.atom e) &&
+          chkB tab cal penv (newFacts penv env c ++ fs) env n y (skipJ (newFacts penv env c ++ fs) n') K &&
+          chkB tab cal penv fs env n no (skipJ fs y') K
+      | _ => false)
   | .call f args, .loop init' body' after, K =>
     match readEs penv env args with
     | some penv' => match cal penv' n f init' body' with
@@ -1396,6 +1409,30 @@ theorem chkB_byte_sound {α : Type} {Q : α → Outcome → Prop} (sl i : AExpr)
     exact sim_byte (Q := Q) (lax := tab.lax) calls hP hL p q hq i si hi j' g (fun y w enc =>
       hK _ [w] j' y (by simpa using hk) (localsRel_push (localsRel_append [w] hL) (show EntRel ctx (JL ++ [w]) (.scalar (.local JL.length)) y from ⟨w, by simp [evalE], enc⟩)))
 
+theorem chkRet_sound (e : AExpr) (penv : List SExpr) (env : List Ent) (JL : List Value)
+    (P L : List AValue) (j : Tree) (h : chkRet tab penv env e j = true)
+    (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L) :
+    Sim tab.lax (VRel tab ctx) (AeneasScalar.evalCalls calls P L (.ret e))
+      fun f => evalT { ctx with fuel := f } JL j := by
+  simp only [chkRet] at h
+  cases hr : readR penv env e <;> simp [hr] at h
+  rename_i r
+  simp only [AeneasScalar.evalCalls]
+  cases hv : AeneasScalar.evalExpr P L e with
+  | none => exact sim_undef _ _ _
+  | some v =>
+    obtain ⟨o0, q, ho⟩ := retOk_sound tab h (readR_sound ctx P JL penv env L hP hL e r hr v hv)
+    exact ⟨fun v' hv' => by simp at hv'; subst hv'; exact ⟨o0, q, 0, fun f _ => ho f⟩,
+      fun e' he' => by simp at he'⟩
+
+theorem evalCalls_call_ret (P L : List AValue) (f : String) (args : List AExpr) :
+    AeneasScalar.evalCalls calls P L (.call f args) =
+      (do let y ← AeneasScalar.evalCalls calls P L (.call f args)
+          AeneasScalar.evalCalls calls P (L ++ [y]) (.ret (.local L.length))) := by
+  have : (fun y => AeneasScalar.evalCalls calls P (L ++ [y]) (.ret (.local L.length))) = Result.ok := by
+    funext y; simp [AeneasScalar.evalCalls, AeneasScalar.evalExpr]
+  rw [this]; exact (_root_.bind_pure _).symm
+
 end
 
 section
@@ -1510,12 +1547,17 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
         ⟨ws, [], by simp, by rw [hws.length_eq, hlen]⟩ hbelow
       exact sim_skip (facts_nil _ _) this) ty sts
     exact sim_tail out fun y ws' _ hr => retOk_sound tab hret hr
-  | .matchEnum .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
+  | .call f args, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
+    simp only [chkT] at h
+    rw [evalCalls_call_ret calls P L f args]
+    exact chkB_sound (.call f args) penv env JL P L j _ _ fs h hP hL hF
+      (fun env' X j' y hK hL' => by
+        rw [← hL.1]
+        exact chkRet_sound tab calls ctx _ _ env' (JL ++ X) P (L ++ [y]) j' hK (paramsRel_append X hP) hL')
   | .matchEnumResult .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOptionalU32 .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOptionalRecord .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .assertFail, _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
-  | .call .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .byteSliceGet .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorIndex .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorAppend .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
@@ -1665,7 +1707,50 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
       exact sim_after out fun y ws' hl hr' =>
         hK (env ++ [r]) ws' after y (by rw [List.length_append, hl]; exact h)
           (localsRel_push (localsRel_append ws' hL) hr')
-  | .branch .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by cases j <;> simp [chkB] at h
+  | .branch c y no, penv, env, JL, P, L, j, K, g, fs, h, hP, hL, hF, hK => by
+    cases j <;> try (simp [chkB] at h; done)
+    rename_i c' y' n'
+    simp only [chkB, Bool.or_eq_true, Bool.and_eq_true] at h
+    simp only [AeneasScalar.evalCalls]
+    cases hb : AeneasScalar.evalCondition P L c with
+    | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
+    | some b =>
+    rcases h with ⟨⟨hc, hy⟩, hn⟩ | hneg
+    · have ev := branch_cond hP hL hc hb
+      cases b
+      · simp only [Bool.false_eq_true, ite_false]
+        refine sim_congr_ev (sim_skip hF (chkB_sound no penv env JL P L _ K g fs hn hP hL hF hK)) ⟨0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT_branch_at f c' y' n' ev]; rfl
+      · simp only [ite_true]
+        have hF' := facts_branch hP hL hc hb hF
+        refine sim_congr_ev (sim_skip hF' (chkB_sound y penv env JL P L _ K g _ hy hP hL hF' hK))
+          ⟨0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT_branch_at f c' y' n' ev]; rfl
+    · cases c' with
+      | atom e' =>
+        cases e' with
+        | not e =>
+          simp only [Bool.and_eq_true] at hneg
+          obtain ⟨⟨hc, hy⟩, hn⟩ := hneg
+          have ev := branch_cond hP hL hc hb
+          have ev' : evalE ctx JL (Cond.atom (.not e)).expr = some (.bool !b) := by
+            simp only [Cond.expr] at ev ⊢; simp [evalE, ev]
+          cases b
+          · simp only [Bool.false_eq_true, ite_false]
+            refine sim_congr_ev (sim_skip hF (chkB_sound no penv env JL P L _ K g fs hn hP hL hF hK))
+              ⟨0, fun f _ => ?_⟩
+            show evalT _ _ _ = _
+            rw [evalT_branch_at f _ y' n' ev']; rfl
+          · simp only [ite_true]
+            have hF' := facts_branch hP hL hc hb hF
+            refine sim_congr_ev (sim_skip hF' (chkB_sound y penv env JL P L _ K g _ hy hP hL hF' hK))
+              ⟨0, fun f _ => ?_⟩
+            show evalT _ _ _ = _
+            rw [evalT_branch_at f _ y' n' ev']; rfl
+        | _ => simp at hneg
+      | _ => simp at hneg
   | .matchEnum .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .matchEnumResult .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .matchOptionalU32 .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h

@@ -413,6 +413,19 @@ checked add made plain, changed byte literals and phase updates, the index
 guard one short, a wrong loop bound, swapped results or record fields, and a
 dropped entry guard) and requires the kernel to refute each certificate.
 
+`tools/certify_aeneas_units.py` does the same for Aeneas fixture units:
+it compiles `tools/aeneas_loop_fixture.rs` with Charon and Aeneas, emits
+`rotate`, `flip`, `classify` and `record` with the compact-control emitter,
+and requires each certificate to pass the kernel. Then it applies edits to
+each module and requires the kernel to refute each certificate. The edits are
+a negation flipped, a loop bound or an assigned state changed, and swapped
+record fields. These exports need three more checker rules, each proved:
+
+- a function whose body is a call checks as `let x = call; return x`;
+- a value chosen by a branch (`let x = if c { a } else { b }; rest`) checks
+  against JavaScript that runs the rest in each arm;
+- `x === false` reads as `!x`; both are stuck unless `x` is a Boolean.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports
