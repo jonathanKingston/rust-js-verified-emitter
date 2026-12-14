@@ -785,4 +785,21 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
   · rw [R.2 e hf ne nb] at hres
     exact hres
 
+/-- With the unit's `source_eq` (the tree computes the Aeneas model), the export
+agrees with a Rust function that returns a `u32`. -/
+theorem export_agrees_u32 {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+    {src : AeneasScalar.Tree} (ht : readT [] 0 src = some target)
+    (args : List AValue) (good : ∀ v ∈ args, Good v) (htys : args.map tyOf = tys)
+    {model : Result U32} (source : AeneasScalar.eval src args = (do return .uint (← model))) :
+    (∀ n, model = .ok n →
+      ∃ fuel h, callExport fuel prog path exported (args.map input) = .ok (.num n.val, h)) ∧
+    (∀ e, model = .fail e → e ≠ .undef → e ≠ .arrayOutOfBounds →
+      ∃ fuel, callExport fuel prog path exported (args.map input) = .error .thrown) := by
+  obtain ⟨hok, hfail⟩ := export_sound hc ht args good htys
+  refine ⟨fun n hn => ?_, fun e he ne nb => hfail e (by rw [source, he]; simp [Functor.map]) ne nb⟩
+  obtain ⟨w, fuel, h, hcall, hw⟩ := hok (.uint n) (by rw [source, hn]; simp [Functor.map])
+  rw [hw n.val rfl] at hcall
+  exact ⟨fuel, h, hcall⟩
+
 end AeneasJsCoreRead
