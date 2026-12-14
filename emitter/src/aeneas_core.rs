@@ -220,6 +220,7 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 #[derive(Clone, Copy)]
 enum Features<'a> {
     Scalar,
+    BoundScalar,
     FreshVectors,
     LiveUpdates,
     Hosted,
@@ -230,8 +231,15 @@ enum Features<'a> {
 }
 
 impl Features<'_> {
+    fn is_scalar(self) -> bool {
+        matches!(self, Self::Scalar | Self::BoundScalar)
+    }
+
     fn hosted(self) -> bool {
-        !matches!(self, Self::Scalar | Self::FreshVectors | Self::LiveUpdates)
+        !matches!(
+            self,
+            Self::Scalar | Self::BoundScalar | Self::FreshVectors | Self::LiveUpdates
+        )
     }
 }
 
@@ -533,7 +541,7 @@ impl Lower<'_> {
                 };
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
             }
-            ("none", [payload]) if matches!(self.features, Features::Scalar) => {
+            ("none", [payload]) if self.features.is_scalar() => {
                 let payload: OptionPayload = serde_json::from_value(payload.clone())
                     .map_err(|_| "unsupported option payload")?;
                 let payload = payload.core();
@@ -542,7 +550,7 @@ impl Lower<'_> {
                     c::Type::Option(payload),
                 ))
             }
-            ("some", [value]) if matches!(self.features, Features::Scalar) => {
+            ("some", [value]) if self.features.is_scalar() => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
                     c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
@@ -748,6 +756,45 @@ impl Lower<'_> {
     ) -> Result<()> {
         let mut out = vec![];
         let terminator = match parts(t)? {
+            ("word_array_get", [items, subscript])
+                if matches!(self.features, Features::BoundScalar) =>
+            {
+                let exit = mode.value()?;
+                let items = items
+                    .as_array()
+                    .filter(|xs| (1..=256).contains(&xs.len()))
+                    .ok_or("expected 1 to 256 private u32 array elements")?;
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    if !matches!(parts(item)?, ("literal" | "param" | "local", [_])) {
+                        return Err("expected a literal, parameter or local array element".into());
+                    }
+                    let (value, ty) = self.expression(item, &frame, &mut out)?;
+                    if ty != c::Type::UInt(c::UInt::U32) {
+                        return Err("fixed array element must be u32".into());
+                    }
+                    values.push(value);
+                }
+                let array = self.push(
+                    &mut out,
+                    c::Operation::Array {
+                        element: c::UInt::U32,
+                        values,
+                    },
+                );
+                let (subscript, ty) = self.expression(subscript, &frame, &mut out)?;
+                if ty != c::Type::UInt(c::UInt::Usize) {
+                    return Err("fixed array index must be usize".into());
+                }
+                let value = self.push(
+                    &mut out,
+                    c::Operation::ArrayGet {
+                        array,
+                        index: subscript,
+                    },
+                );
+                self.finish_value(index, value, &frame, exit)
+            }
             ("byte_slice_get", [slice, subscript]) => {
                 let exit = mode.value()?;
                 let (slice, slice_type) = self.expression(slice, &frame, &mut out)?;
@@ -973,7 +1020,7 @@ impl Lower<'_> {
                 }
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
-            ("match_option", [subject, no, yes]) if matches!(self.features, Features::Scalar) => {
+            ("match_option", [subject, no, yes]) if self.features.is_scalar() => {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Option(payload) = ty else {
                     return Err("option match requires an option subject".into());
@@ -1245,6 +1292,32 @@ pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
 }
 
 pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
+    lower_scalars(bytes, roots, Features::Scalar)
+}
+
+/// Only whole-unit compilation with validated source artifacts may create
+/// a private, pointer-indexed array. Keep standalone value readers closed.
+pub(crate) fn lower_with_profile(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::compilation::Program, c::PointerWidth)> {
+    let features = if artifacts.is_some() {
+        Features::BoundScalar
+    } else {
+        Features::Scalar
+    };
+    Ok((
+        lower_scalars(bytes, roots, features)?,
+        source_profile(bytes, artifacts)?,
+    ))
+}
+
+fn lower_scalars(
+    bytes: &[u8],
+    roots: &[String],
+    features: Features<'_>,
+) -> Result<crate::compilation::Program> {
     let doc = document(bytes)?;
     if !doc.hosts.is_empty() {
         return Err("functional hosts require explicit authorization".into());
@@ -1266,7 +1339,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
         &doc,
         roots,
         &mut host_calls::Linked::default(),
-        Features::Scalar,
+        features,
         None,
     )
     .map(|(program, _)| program)
@@ -1555,6 +1628,7 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
+            ("word_array_get", [_, _]) if matches!(features, Features::BoundScalar) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
                 name.as_str()
                     .ok_or("expected functional callee name")?
@@ -1584,7 +1658,7 @@ fn lower_document(
                 render_replay::check_operand(value, remaining)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
-            ("match_option", [_, none, some]) if matches!(features, Features::Scalar) => {
+            ("match_option", [_, none, some]) if features.is_scalar() => {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;
             }

@@ -108,10 +108,11 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         return Err("checked Option inputs require LLBC".into());
     }
     let (program, profile) = match frontend {
-        "aeneas" => (
-            aeneas_core::lower_program(input, &manifest.roots)?,
-            aeneas_core::source_profile(input, manifest.source_artifacts.as_ref())?,
-        ),
+        "aeneas" => aeneas_core::lower_with_profile(
+            input,
+            &manifest.roots,
+            manifest.source_artifacts.as_ref(),
+        )?,
         "llbc" => {
             let (source, profile) = checked_llbc(input, &manifest)?;
             let source = crate::llbc_specialization::prepare(source, input, &manifest.roots)?;

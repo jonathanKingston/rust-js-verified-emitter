@@ -37,7 +37,7 @@ fn pointer_body(body: &Value) -> bool {
         return false;
     };
     match values.first().and_then(Value::as_str) {
-        Some("byte_slice_len" | "byte_slice_get") => return true,
+        Some("byte_slice_len" | "byte_slice_get" | "word_array_get") => return true,
         Some("cast" | "bind") if values.get(1).and_then(Value::as_str) == Some("usize") => {
             return true;
         }
@@ -245,6 +245,59 @@ mod tests {
     fn profile(doc: &Value, artifacts: Option<&SourceArtifacts>) -> Result<PointerWidth, String> {
         source_profile(doc.to_string().as_bytes(), artifacts)
     }
+    #[test]
+    fn private_arrays_use_the_full_bound_index_and_require_a_verified_profile() {
+        use crate::aeneas_core::{lower_unit, lower_with_profile};
+        use core_ir::{ExecutionError, Trap, UInt, Value};
+        let (mut doc, artifacts) = fixture(8);
+        let roots = ["Source.scan".to_owned()];
+        doc["functions"][0]["parameters"] = json!(["usize"]);
+        doc["functions"][0]["body"] = json!([
+            "word_array_get",
+            [["literal", 7], ["literal", 9]],
+            ["param", 0]
+        ]);
+        // The public ABI still refuses usize. Inspect the private helper
+        // behind a public wrapper that widens a u32 before calling it.
+        assert!(matches!(
+            lower_with_profile(doc.to_string().as_bytes(), &roots, Some(&artifacts)),
+            Err(message) if message.contains("public Aeneas usize")
+        ));
+        let mut helper = doc["functions"][0].clone();
+        helper["name"] = json!("Source.lookup");
+        doc["functions"][0]["parameters"] = json!(["u32"]);
+        doc["functions"][0]["body"] =
+            json!(["call", "Source.lookup", [["cast", "usize", ["param", 0]]]]);
+        doc["functions"].as_array_mut().unwrap().push(helper);
+        let input = doc.to_string();
+        assert!(lower_unit(input.as_bytes(), &roots).is_err());
+        assert!(lower_with_profile(input.as_bytes(), &roots, None).is_err());
+        let (mut program, width) =
+            lower_with_profile(input.as_bytes(), &roots, Some(&artifacts)).unwrap();
+        assert_eq!(program.functions.len(), 2);
+        let checked = program.functions.pop().unwrap().validate(width).unwrap();
+        let call = |value| {
+            checked.execute(&[Value::UInt {
+                ty: UInt::Usize,
+                value,
+            }])
+        };
+        for (index, value) in [(0, 7), (1, 9)] {
+            assert_eq!(
+                call(index),
+                Ok(Value::UInt {
+                    ty: UInt::U32,
+                    value
+                })
+            );
+        }
+        for i in [2, 1u64 << 32, (1u64 << 53) + 1, u64::MAX] {
+            assert_eq!(call(i), Err(ExecutionError::Trap(Trap::IndexOutOfBounds)));
+        }
+        doc["source_target"]["target_key"] = json!("different");
+        assert!(lower_with_profile(doc.to_string().as_bytes(), &roots, Some(&artifacts)).is_err());
+    }
+
     #[test]
     fn exact_artifacts_and_explicit_64_target_are_required() {
         let (doc, mut artifacts) = fixture(8);
