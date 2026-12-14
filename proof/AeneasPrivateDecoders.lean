@@ -37,6 +37,43 @@ theorem decodeMaybe_refuses {α : Type} (decode : Value → Option α)
 #print axioms decodeMaybe_sound
 #print axioms decodeMaybe_refuses
 
+def decodeWord : Value → Option U32
+  | .uint x => some x
+  | _ => none
+
+def decodeFlag : Value → Option Bool
+  | .boolean x => some x
+  | _ => none
+
+theorem decodeWord_roundtrip (x : Option U32) :
+    decodeMaybe decodeWord (encodeOption Value.uint x) = some x :=
+  decodeMaybe_roundtrip Value.uint decodeWord (fun _ => rfl) x
+
+theorem decodeFlag_roundtrip (x : Option Bool) :
+    decodeMaybe decodeFlag (encodeOption Value.boolean x) = some x :=
+  decodeMaybe_roundtrip Value.boolean decodeFlag (fun _ => rfl) x
+
+theorem decodeWord_sound (v : Value) (x : Option U32)
+    (h : decodeMaybe decodeWord v = some x) : encodeOption Value.uint x = v := by
+  apply decodeMaybe_sound Value.uint decodeWord _ v x h
+  intro raw item good
+  cases raw <;> simp [decodeWord] at good
+  subst item
+  rfl
+
+theorem decodeFlag_sound (v : Value) (x : Option Bool)
+    (h : decodeMaybe decodeFlag v = some x) : encodeOption Value.boolean x = v := by
+  apply decodeMaybe_sound Value.boolean decodeFlag _ v x h
+  intro raw item good
+  cases raw <;> simp [decodeFlag] at good
+  subst item
+  rfl
+
+#print axioms decodeWord_roundtrip
+#print axioms decodeWord_sound
+#print axioms decodeFlag_roundtrip
+#print axioms decodeFlag_sound
+
 def decodeVector {α : Type} (element : VectorElement) (decode : Value → Option α) :
     Value → Option (alloc.vec.Vec α)
   | .vector actual values =>

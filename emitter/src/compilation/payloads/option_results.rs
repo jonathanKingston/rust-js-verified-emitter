@@ -13,6 +13,58 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         return Ok(None);
     }
     let (source, profile) = checked_llbc(input, &manifest)?;
+    checked(input, manifest, source, profile)
+}
+
+/// Aeneas selects the Rust Result constructors and operands. Require the
+/// corresponding Rust projection evidence before exposing a live receiver.
+pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
+    const INVALID: &str = "expected a checked Aeneas Option to Result root";
+    let mut manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, super::super::BoundarySpec::Options) {
+        return Err(INVALID.into());
+    }
+    let (source, plans) = crate::aeneas_core::option_results::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let artifacts = manifest.source_artifacts.take().ok_or(INVALID)?;
+    let mut namespace = None;
+    let mut names = Vec::with_capacity(manifest.roots.len());
+    for root in &manifest.roots {
+        let (owner, name) = root.split_once('.').ok_or(INVALID)?;
+        if owner.is_empty()
+            || name.is_empty()
+            || name.contains('.')
+            || namespace.is_some_and(|prior| prior != owner)
+        {
+            return Err(INVALID.into());
+        }
+        namespace = Some(owner);
+        names.push(name.to_owned());
+    }
+    manifest.roots = names;
+    let profile = c::PointerWidth::Bits64;
+    let Inputs(witnesses) =
+        checked(artifacts.llbc.as_bytes(), manifest, source, profile)?.ok_or(INVALID)?;
+    if witnesses.len() != plans.len() {
+        return Err(INVALID.into());
+    }
+    let mut entries = Vec::with_capacity(plans.len());
+    for (witness, plan) in witnesses.into_iter().zip(plans) {
+        let name = witness.core().exports()[0].name.clone();
+        entries.push(OptionEntry::new(name, plan.build(&witness)?, profile)?);
+    }
+    Ok(Inputs(entries))
+}
+
+fn checked(
+    input: &[u8],
+    manifest: super::super::Manifest,
+    source: l::Source,
+    profile: c::PointerWidth,
+) -> Result<Option<Inputs>> {
     let Some(standard) = l::result_schema::identify(&source)? else {
         return Ok(None);
     };

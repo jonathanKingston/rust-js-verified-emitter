@@ -7,6 +7,7 @@ mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
 pub(crate) mod live_index;
+pub(crate) mod option_results;
 mod option_values;
 mod signed_casts;
 mod signed_signature;

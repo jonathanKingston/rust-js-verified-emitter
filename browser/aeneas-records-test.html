@@ -32,6 +32,10 @@ import {checkTextStore,checkSignedStore,checkUpdates} from '../tools/aeneas_reco
 import * as originalUpdates from '../target/browser-fixtures/aeneas-records/updates/reference.mjs';
 import * as llbcUpdates from '../target/browser-fixtures/aeneas-records/updates/llbc.mjs';
 import * as aeneasUpdates from '../target/browser-fixtures/aeneas-records/updates/aeneas.mjs';
+import {checkOptionResults} from '../tools/aeneas_option_result_checks.mjs';
+import * as oldResults from '../target/browser-fixtures/aeneas-records/results/reference.mjs';
+import * as llbcResults from '../target/browser-fixtures/aeneas-records/results/packaged.mjs';
+import * as functionalResults from '../target/browser-fixtures/aeneas-records/results/aeneas.mjs';
 import {checkOptionFields} from '../tools/aeneas_option_field_checks.mjs';
 import * as originalFields from '../target/browser-fixtures/aeneas-records/fields/reference.mjs';
 import * as packagedFields from '../target/browser-fixtures/aeneas-records/fields/packaged.mjs';
@@ -58,6 +62,7 @@ try {
   checkTextStore(originalTextStore,llbcTextStore,aeneasTextStore);
   for(const role of pairRoles)checkPair(role,pairReference,pairLLBC,{transfer,advance}[role.name]);
   for(const api of [originalFields,packagedFields,aeneasFields])checkOptionFields(api);
+  for(const api of [llbcResults,functionalResults])checkOptionResults(oldResults,api);
   checkChoices(ints,text);
   checkChoices(oldInts,oldText);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';

@@ -27,6 +27,7 @@ inductive Scalar where
   | optionalRecord (id : Nat)
   | enumResult (id : Nat)
   | option (payload : Scalar)
+  | dataResult (success failure : Scalar)
   | i32
   deriving Repr, Inhabited, BEq
 inductive Value where
@@ -47,6 +48,9 @@ inductive Value where
   | enumResult (id : Nat) (okTag : Option U32)
   | optNone
   | optSome (value : Value)
+  -- An Err payload is an ordinary Rust value inside a successful evaluation.
+  | dataOk (value : Value)
+  | dataErr (value : Value)
   | signed (value : I32)
 
 def encodeOptionalRecord (id : Nat) (encode : α → Value) : Option α → Value
@@ -98,6 +102,8 @@ inductive ScalarExpr where
   | enumTag (id : Nat) (value : ScalarExpr)
   | none (payload : Scalar)
   | some (value : ScalarExpr)
+  | dataOk (failure : Scalar) (value : ScalarExpr)
+  | dataErr (success : Scalar) (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -293,6 +299,8 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       | _ => none
   | .none _ => some .optNone
   | .some value => do return .optSome (← evalExpr params locals value)
+  | .dataOk _ value => do return .dataOk (← evalExpr params locals value)
+  | .dataErr _ value => do return .dataErr (← evalExpr params locals value)
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -489,6 +497,13 @@ def encodeScalar : Scalar → String
   | .optionalRecord id => "{\"optional_record\":" ++ toString id ++ "}"
   | .enumResult id => "{\"enum_result\":" ++ toString id ++ "}"
   | .option payload => "{\"option\":" ++ encodeScalar payload ++ "}"
+  | .dataResult success failure =>
+      "{\"result\":[" ++ encodeScalar success ++ "," ++ encodeScalar failure ++ "]}"
+
+def encodeDataResult {α β : Type} (ok : α → Value) (err : β → Value) :
+    core.result.Result α β → Value
+  | .Ok x => .dataOk (ok x)
+  | .Err y => .dataErr (err y)
 
 -- Source values of `Option T`, given the value codec of the payload.
 def encodeOption {α : Type} (payload : α → Value) : Option α → Value
@@ -559,6 +574,10 @@ def encodeExprRuntime : ScalarExpr → String
   | .enumTag id value => "[\"enum_tag\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
   | .none payload => "[\"none\"," ++ encodeScalar payload ++ "]"
   | .some value => "[\"some\"," ++ encodeExprRuntime value ++ "]"
+  | .dataOk failure value =>
+      "[\"result_ok\"," ++ encodeScalar failure ++ "," ++ encodeExprRuntime value ++ "]"
+  | .dataErr success value =>
+      "[\"result_err\"," ++ encodeScalar success ++ "," ++ encodeExprRuntime value ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -596,6 +615,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun id _ value => "[\"enum_tag\"," ++ toString id ++ "," ++ value ++ "]")
     (fun payload => "[\"none\"," ++ encodeScalar payload ++ "]")
     (fun _ value => "[\"some\"," ++ value ++ "]")
+    (fun failure _ value => "[\"result_ok\"," ++ encodeScalar failure ++ "," ++ value ++ "]")
+    (fun success _ value => "[\"result_err\"," ++ encodeScalar success ++ "," ++ value ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

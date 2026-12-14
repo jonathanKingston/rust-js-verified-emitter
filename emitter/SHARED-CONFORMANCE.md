@@ -387,6 +387,29 @@ mutate individual results and verify argument failure order. The
 [allocation model](../proof/OptionalRecordBoundary.lean) describes
 the returned values and fresh identities independently of JS printing.
 
+### Scalar Option inputs returning Rust Result data
+
+Select `--option-results` on the closed Aeneas exporter with its 64-bit
+source target and on `scalar-unit-emit aeneas` under `checked_rust_options`.
+The admitted shape is one direct match on the first parameter, a scalar
+Option, with direct Ok or Err constructors carrying a u32 or bool literal,
+payload or scalar argument. Rust Err is a successful evaluation carrying
+data. The ordinary mode still refuses these inputs.
+
+The functional branch values determine the new Core body. Its live receiver
+also needs the matching Charon declaration. In particular, Some(_) does
+not read the payload after validation. Bound Some(x) reads it again after
+the other arguments have been validated. Both the Rust control flow and
+the typed operands have to match before emission. Invalid late payloads
+can be rejected more strictly than in the original emitter.
+
+The option_results.rs comparison checks native Rust, the original emitter,
+packaged LLBC and Aeneas outputs, separate repeat bytes, declarations,
+reentrant getters and exact exception prefixes. The LLBC branch may carry
+extra unused parameters. Lean checks the extracted pure source, callees
+and exact interchange bytes. These claims exclude arbitrary JavaScript
+getters and do not prove the Charon or Oxc lowering.
+
 ### Live record updates through Aeneas with a Charon witness
 
 Use the existing closed-call exporter with the checked 64-bit source

@@ -321,6 +321,8 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
   | .optionalRecordSome .., _, hs, _, _ => by simp [readE] at hs
   | .enumTag .., _, hs, _, _ => by simp [readE] at hs
   | .none .., _, hs, _, _ => by simp [readE] at hs
+  | .dataOk .., _, hs, _, _ => by simp [readE] at hs
+  | .dataErr .., _, hs, _, _ => by simp [readE] at hs
   | .some .., _, hs, _, _ => by simp [readE] at hs
 
 end
