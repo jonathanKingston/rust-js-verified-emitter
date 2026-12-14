@@ -46,7 +46,9 @@ const outcomes=file('outcomes.json');
 success(run('lean',['-j1','-DwarningAsError=true','--run','proof/RunAeneasScalar.lean','--batch','Options',
   save(file('batch.json'),requests),outcomes],env),'Result exports');
 assert.deepEqual(load(outcomes),[
-  {exit_code:1,error:'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.U32 Bool'},
+  {exit_code:1,error:suite==='signed_results'?
+    'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.I32 Aeneas.Std.U32':
+    'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.U32 Bool'},
   {exit_code:0,error:''},
 ]);
 absent([file('Plain.json'),file('Plain.lean')]);
@@ -99,6 +101,8 @@ const report={source:hash(source),revision:success(run('git',['rev-parse','HEAD'
 // that only the original source theorem (then the stale bytes) fails.
 const [index,from,to,old,next]=option?
   [0,'.boolean false','.boolean true','["boolean",false]','["boolean",true]']:
+  suite==='signed_results'?
+    [0,'.signedLiteral (-1)','.signedLiteral (-2)','["signed_literal",-1]','["signed_literal",-2]']:
   suite==='result_inputs'?
     [0,'.literal ⟨3, by decide⟩','.literal ⟨4, by decide⟩','["literal",3]','["literal",4]']:
     [2,'.local 0','.param 1','["local",0]','["param",1]'];
@@ -171,6 +175,7 @@ change('wrong-width','Aeneas pointer admission requires explicit matching 64-bit
 change('wrong-root',shape,(_,s)=>s.roots.reverse());
 change('extra-body',shape,u=>u.functions.push(u.functions[0]));
 if(option){
+  change('signed-option',shape,u=>u.functions[0].parameters[0].option='i32');
   change('wrong-arm-type',shape,u=>u.functions[0].body[2][1][1]='bool');
   change('absent-binder',shape,u=>u.functions[0].body[2][1]=['result_ok','bool',['local',0]]);
   change('wrong-local',shape,u=>u.functions[0].body[3][1][2][1]=1);
@@ -190,7 +195,15 @@ if(option){
     const arg=u.functions[0].body[2][1];
     (suite==='returned_results'?arg[2]:arg)[1]=1;
   });
-  if(suite==='returned_results'){
+  if(suite==='signed_results'){
+    change('wrong-literal',mismatch,u=>u.functions[0].body[3][1][1]=0);
+    change('wrong-type',shape,u=>u.functions[0].body[3][1]=['literal',1]);
+    change('underflow',shape,u=>u.functions[1].body[2][1][1]=-2147483649);
+    change('overflow',shape,u=>u.functions[0].body[3][1][1]=2147483648);
+    change('fractional',shape,u=>u.functions[0].body[3][1][1]=-1.5);
+    change('wrong-parameter',shape,u=>u.functions[3].body[3][1][1]=2);
+    change('signed-output',shape,u=>u.functions[0].result={result:['i32','bool']});
+  }else if(suite==='returned_results'){
     change('wrong-result-tag',mismatch,u=>u.functions[2].body[3][1][0]='result_ok');
     change('wrong-parameter',shape,u=>u.functions[2].body[3][1][2][1]=2);
     change('wrong-opposite',shape,u=>u.functions[0].body[2][1][1]='u32');

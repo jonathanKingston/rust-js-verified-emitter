@@ -976,7 +976,7 @@ def verify_all(args):
         run(["node", "tools/aeneas_option_results_compare.mjs",
              call_fixtures / "aeneas-records/results", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js"])
-        for suite in ("result_inputs", "returned_results"):
+        for suite in ("result_inputs", "returned_results", "signed_results"):
             run(["node", "tools/aeneas_option_results_compare.mjs",
                  call_fixtures / "aeneas-records" / suite, retirement / "cli/build/package",
                  retirement / "cli/target-reference/debug/llbc-emit-js", suite])

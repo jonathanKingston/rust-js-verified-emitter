@@ -41,6 +41,21 @@ def decodeWord : Value → Option U32
   | .uint x => some x
   | _ => none
 
+def decodeSigned : Value → Option I32
+  | .signed x => some x
+  | _ => none
+
+theorem decodeSigned_roundtrip (x : I32) : decodeSigned (.signed x) = some x := rfl
+
+theorem decodeSigned_sound (v : Value) (x : I32)
+    (h : decodeSigned v = some x) : Value.signed x = v := by
+  cases v <;> simp [decodeSigned] at h
+  subst x
+  rfl
+
+#print axioms decodeSigned_roundtrip
+#print axioms decodeSigned_sound
+
 def decodeFlag : Value → Option Bool
   | .boolean x => some x
   | _ => none

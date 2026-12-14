@@ -16,12 +16,14 @@ const MISMATCH: &str = "Aeneas Option match disagrees with the checked Rust proj
 pub(super) enum Leaf {
     U32,
     Bool,
+    I32,
 }
 impl Leaf {
     pub(super) fn payload(self) -> c::OptionPayload {
         match self {
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::Bool => c::OptionPayload::Bool,
+            Self::I32 => c::OptionPayload::I32,
         }
     }
 }
@@ -76,6 +78,11 @@ impl Operand {
                     .filter(|&n| u32::try_from(n).is_ok())
                     .ok_or(INVALID)?,
             }),
+            ("signed_literal", [n]) if expected == Leaf::I32 => Operand::Literal(c::Value::I32(
+                n.as_i64()
+                    .and_then(|x| i32::try_from(x).ok())
+                    .ok_or(INVALID)?,
+            )),
             ("boolean", [b]) if expected == Leaf::Bool => {
                 Operand::Literal(c::Value::Bool(b.as_bool().ok_or(INVALID)?))
             }
@@ -170,11 +177,18 @@ impl Plan {
         let [Parameter::Optional { option }, tail @ ..] = decl.parameters.as_slice() else {
             return Err(INVALID.into());
         };
+        // Signed values are admitted only by the separate Result input mode.
+        if *option == Leaf::I32 || decl.result.result.contains(&Leaf::I32) {
+            return Err(INVALID.into());
+        }
         let mut parameters = vec![Type::Option(option.payload())];
         for p in tail {
             let Parameter::Scalar(s) = p else {
                 return Err(INVALID.into());
             };
+            if *s == Leaf::I32 {
+                return Err(INVALID.into());
+            }
             parameters.push(s.payload().ty());
         }
         let ("match_option", [subject, no, yes]) = parts(&decl.body)? else {

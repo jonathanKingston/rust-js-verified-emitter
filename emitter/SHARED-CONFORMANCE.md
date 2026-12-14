@@ -414,9 +414,11 @@ getters and do not prove the Charon or Oxc lowering.
 
 Select `--result-inputs` on the closed exporter with the 64-bit source
 target and on `scalar-unit-emit aeneas` under `checked_rust_scalars`.
-The first argument must be a Rust Result. Each arm can return a u32 or
-bool, or construct another scalar Result from a literal, the arm's payload
-or a scalar argument. The outer Aeneas evaluation can still fail. The
+The first argument must be a Rust Result with u32, i32 or bool payloads.
+A branch can return a scalar or construct a Result with u32 or bool
+payloads. Its operand is a checked literal, the arm's payload or a scalar
+argument. Signed literals carry their i32 bounds in Lean. The reader checks
+the signed range before constructing a Core constant. The outer Aeneas evaluation can still fail. The
 [decoder](../proof/AeneasPrivateDecoders.lean) checks only the active
 payload and has round-trip and soundness lemmas.
 
@@ -428,7 +430,7 @@ observes the current tag. A wildcard can skip a late read that a bound
 payload requires. A changed tag, projection or branch in the document
 must agree with the source witness before any output is written.
 
-The `result_inputs.rs` and `returned_results.rs` comparisons retain both
+The `result_inputs.rs`, `returned_results.rs` and `signed_results.rs` tests cover both
 Rust arms, reentrancy, getter exceptions, strict declarations and repeated
 emission. Source, callee and exact document claims cover the extracted
 pure program. The live observation checks and browser replay are separate

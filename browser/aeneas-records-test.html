@@ -39,6 +39,9 @@ import * as functionalMatch from '../target/browser-fixtures/aeneas-records/resu
 import * as oldFlip from '../target/browser-fixtures/aeneas-records/returned_results/reference.mjs';
 import * as llbcFlip from '../target/browser-fixtures/aeneas-records/returned_results/packaged.mjs';
 import * as functionalFlip from '../target/browser-fixtures/aeneas-records/returned_results/aeneas.mjs';
+import * as oldSignedArms from '../target/browser-fixtures/aeneas-records/signed_results/reference.mjs';
+import * as llbcSignedArms from '../target/browser-fixtures/aeneas-records/signed_results/packaged.mjs';
+import * as functionalSignedArms from '../target/browser-fixtures/aeneas-records/signed_results/aeneas.mjs';
 import {checkOptionResults} from '../tools/aeneas_option_result_checks.mjs';
 import * as oldResults from '../target/browser-fixtures/aeneas-records/results/reference.mjs';
 import * as llbcResults from '../target/browser-fixtures/aeneas-records/results/packaged.mjs';
@@ -69,6 +72,7 @@ try {
   checkTextStore(originalTextStore,llbcTextStore,aeneasTextStore);
   for(const role of pairRoles)checkPair(role,pairReference,pairLLBC,{transfer,advance}[role.name]);
   for(const api of [originalFields,packagedFields,aeneasFields])checkOptionFields(api);
+  for(const api of [llbcSignedArms,functionalSignedArms])checkInputs('signed_results',oldSignedArms,api);
   for(const api of [llbcResults,functionalResults])checkOptionResults(oldResults,api);
   for(const api of [llbcMatch,functionalMatch])checkInputs('result_inputs',oldMatch,api);
   for(const api of [llbcFlip,functionalFlip])checkInputs('returned_results',oldFlip,api);

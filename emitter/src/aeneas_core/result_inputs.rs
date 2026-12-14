@@ -158,6 +158,9 @@ impl Plan {
         if !tail.iter().all(|t| matches!(t, Shape::Scalar(_))) {
             return Err(INVALID.into());
         }
+        if matches!(d.result, Shape::Result {result} if result.contains(&Leaf::I32)) {
+            return Err(INVALID.into());
+        }
         let parameters = d.parameters.iter().map(|s| s.ty()).collect::<Vec<_>>();
         let ("match_result", [subject, ok, err]) = parts(&d.body)? else {
             return Err(INVALID.into());

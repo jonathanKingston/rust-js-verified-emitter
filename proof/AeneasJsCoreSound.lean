@@ -245,6 +245,7 @@ theorem expr_sound (henv : Env ctx P) (hL : ∀ v ∈ L, Good v) :
   | .enumResultErr _, _, hs, _, _ | .strLiteral _ _, _, hs, _, _ | .optionalRecordNone _, _, hs, _, _
   | .optionalRecordSome _ _ _, _, hs, _, _ | .enumTag _ _, _, hs, _, _ | .none _, _, hs, _, _
   | .dataOk .., _, hs, _, _ | .dataErr .., _, hs, _, _
+  | .signedLiteral .., _, hs, _, _
   | .some _, _, hs, _, _ => by simp [toExpr] at hs
 
 /-- The Aeneas expression a condition reads as. -/

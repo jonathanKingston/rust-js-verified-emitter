@@ -141,7 +141,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       return .record records.size
   if e == mkConst ``Unit then return .unit
   let policy ← read
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts || policy.optionValues || policy.signedStores) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -176,7 +176,8 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if (policy.optionResults || policy.resultInputs) && head e ``Aeneas.Std.core.result.Result 2 then
     let success ← scalar e.getAppArgs[0]! (fuel-1)
     let failure ← scalar e.getAppArgs[1]! (fuel-1)
-    unless [success, failure].all (fun ty => ty == .u32 || ty == .bool) do
+    unless [success, failure].all (fun ty =>
+        ty == .u32 || ty == .bool || (policy.resultInputs && ty == .i32)) do
       throwError "expected scalar Rust Result arms"
     return .dataResult success failure
   if (← read).privateEnumResult && head e ``Aeneas.Std.core.result.Result 2 then
@@ -281,6 +282,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
     return field.ty
   | .unit => return .unit
   | .literal _ => return .u32
+  | .signedLiteral .. => return .i32
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
   | .byteSliceLength _ | .vectorLength _ _ => return .usize
@@ -451,6 +453,13 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
+  if (← read).resultInputs && head e ``Aeneas.Std.I32.ofInt 2 then
+    let raw := e.getAppArgs[0]!
+    let some n ← Lean.Meta.getIntValue? raw | throwError "expected i32 literal"
+    unless expected.all (· == .i32) && (← isDefEq raw (Lean.toExpr n)) do
+      throwError "unexpected i32 literal type or instance"
+    if h : -2147483648 ≤ n ∧ n < 2147483648 then return .signedLiteral n h
+    else throwError "i32 literal out of range"
   if head e ``Aeneas.Std.U8.ofNat 2 then
     let n := e.getAppArgs[0]!
     let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
@@ -1037,6 +1046,7 @@ private def termExpr : ScalarExpr → String
   | .param i => s!"(.param {i})"
   | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
+  | .signedLiteral n _ => s!"(.signedLiteral ({n}) (by decide))"
   | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
   | .cast target value => s!"(.cast {typeTerm target} {termExpr value})"
   | .byteSliceLength slice => s!"(.byteSliceLength {termExpr slice})"
@@ -1548,16 +1558,18 @@ private def directReturn (parameters : List Scalar) (bound : Option Scalar)
     | .local 0 => bound == some ty
     | .param i => parameters[i]? == some ty
     | .literal _ => ty == .u32
+    | .signedLiteral .. => ty == .i32
     | .boolean _ => ty == .bool
     | _ => false
   let .ret x := tree | return false
   match result, x with
   | .dataResult ok err, .dataOk other v => return other == err && argument ok v
   | .dataResult ok err, .dataErr other v => return other == ok && argument err v
-  | .u32, _ | .bool, _ => return argument result x
+  | .u32, _ | .bool, _ | .i32, _ => return argument result x
   | _, _ => return false
 
 private def isLeaf (x : Scalar) := x == .u32 || x == .bool
+private def isResultInputLeaf (x : Scalar) := isLeaf x || x == .i32
 
 -- Charon distinguishes a wildcard from an unused payload binding at the ABI.
 private def optionResultBody (entry : ClosedDeclaration) : Bool := Id.run do
@@ -1573,8 +1585,8 @@ private def resultInputBody (entry : ClosedDeclaration) : Bool := Id.run do
   let .matchDataResult (.param 0) yes no := entry.tree | return false
   let output := match entry.result with
     | .dataResult a b => isLeaf a && isLeaf b
-    | ty => isLeaf ty
-  return entry.loopInfo.isNone && output && (ok :: err :: rest).all isLeaf &&
+    | ty => isResultInputLeaf ty
+  return entry.loopInfo.isNone && output && (ok :: err :: rest).all isResultInputLeaf &&
     directReturn entry.parameters (some ok) entry.result yes &&
     directReturn entry.parameters (some err) entry.result no
 
@@ -1739,11 +1751,13 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       optionalScalars := [decoder ++ "_roundtrip"]
       checks := [⟨stem, raw, "AeneasPrivateDecoders.decodeMaybe " ++ decoder⟩] }
   | .dataResult a b =>
-    unless resultInputs && isLeaf a && isLeaf b do
-      throw (IO.userError "Rust Result inputs require a separate decoder")
-    let decoder := fun (t : Scalar) => if t == .u32 then
-      "AeneasPrivateDecoders.decodeWord" else "AeneasPrivateDecoders.decodeFlag"
-    let pair := decoder a ++ " " ++ decoder b
+    unless resultInputs do throw (IO.userError "Rust Result inputs require a separate decoder")
+    let decoder : Scalar → IO String
+      | .u32 => pure "AeneasPrivateDecoders.decodeWord"
+      | .bool => pure "AeneasPrivateDecoders.decodeFlag"
+      | .i32 => pure "AeneasPrivateDecoders.decodeSigned"
+      | _ => throw (IO.userError "unsupported Rust Result payload")
+    let pair := (← decoder a) ++ " " ++ (← decoder b)
     let codec := "AeneasPrivateDecoders.decodeDataResult"
     let raw := stem ++ "raw"
     return {
@@ -2182,6 +2196,7 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .param i => params[i]!
   | .local i => locals[i]!
   | .literal n => s!"({n.val}#u32)"
+  | .signedLiteral n _ => s!"(({n})#i32)"
   | .byteLiteral n => s!"({n.val}#u8)"
   | .byteSliceLength slice => "(Aeneas.Std.Slice.len " ++ sourceOperand records params locals slice ++ ")"
   | .vectorLength _ vector => "(Aeneas.Std.alloc.vec.Vec.len " ++ sourceOperand records params locals vector ++ ")"

@@ -104,6 +104,7 @@ inductive ScalarExpr where
   | some (value : ScalarExpr)
   | dataOk (failure : Scalar) (value : ScalarExpr)
   | dataErr (success : Scalar) (value : ScalarExpr)
+  | signedLiteral (value : Int) (bounds : -2147483648 ≤ value ∧ value < 2147483648)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -302,6 +303,14 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .some value => do return .optSome (← evalExpr params locals value)
   | .dataOk _ value => do return .dataOk (← evalExpr params locals value)
   | .dataErr _ value => do return .dataErr (← evalExpr params locals value)
+  | .signedLiteral n h => some (.signed (I32.ofIntCore n h))
+
+theorem signedLiteral_eval (params locals : List Value) (n : Int)
+    (h : -2147483648 ≤ n ∧ n < 2147483648) :
+    evalExpr params locals (.signedLiteral n h) = some (.signed (I32.ofIntCore n h)) := by
+  simp [evalExpr]
+
+#print axioms signedLiteral_eval
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -583,6 +592,7 @@ def encodeExprRuntime : ScalarExpr → String
       "[\"result_ok\"," ++ encodeScalar failure ++ "," ++ encodeExprRuntime value ++ "]"
   | .dataErr success value =>
       "[\"result_err\"," ++ encodeScalar success ++ "," ++ encodeExprRuntime value ++ "]"
+  | .signedLiteral n _ => "[\"signed_literal\"," ++ toString n ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -622,6 +632,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun _ value => "[\"some\"," ++ value ++ "]")
     (fun failure _ value => "[\"result_ok\"," ++ encodeScalar failure ++ "," ++ value ++ "]")
     (fun success _ value => "[\"result_err\"," ++ encodeScalar success ++ "," ++ value ++ "]")
+    (fun n _ => "[\"signed_literal\"," ++ toString n ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

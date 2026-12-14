@@ -268,6 +268,7 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
   | .some .., _, hs, _, _ => by simp [readE] at hs
   | .dataOk .., _, hs, _, _ => by simp [readE] at hs
   | .dataErr .., _, hs, _, _ => by simp [readE] at hs
+  | .signedLiteral .., _, hs, _, _ => by simp [readE] at hs
 
 theorem readEs_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L) :
     ∀ (es : List AExpr) (ss : List SExpr), readEs penv env es = some ss → ∀ vs,
