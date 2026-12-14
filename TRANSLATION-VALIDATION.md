@@ -318,36 +318,65 @@ checked index, so there the certificate claims nothing, and emitted code must
 guard the read itself. `AeneasJsCoreCalls.evalCalls_eq_read` carries the
 theorem to multi-function units.
 
-The generic driver uses this reading. Loops, records and calls are not read
-yet.
+The generic driver now uses the checker below instead of this reading.
+
+### Loops, records and calls: the checker
+
+`proof/AeneasJsCoreCheck.lean` relates an Aeneas tree to the tree the executor
+reads from an export, instead of computing one from the other. `chkT` walks
+both trees together, keeping an environment from each Aeneas local to a JsCore
+expression or record. It compares expressions up to `SExpr.canon`, which keeps
+their value (`canon_eval`), so `a > b` matches `b < a`. It covers the reading
+above plus the following:
+
+- records, record fields and record results (returned as a fresh object with
+  the record's field names, given by the unit);
+- Aeneas loops (`continue` and `done`) against JsCore loops (`next` and
+  `exit`), including a loop in a called function, which the emitter inlines;
+- JavaScript `+` for a checked Rust addition, only when the table says `lax`.
+  Then overflow is not claimed to throw, because `+` does not check.
+
+`chkT_sound` is proved once, by fixpoint induction on the Aeneas loop
+(`AeneasLoop.loop_pc`, partial correctness, so no termination measure is
+needed) and with the fact that more fuel never changes a JsCore outcome that
+is not stuck (`JsCoreScalarFuel.evalT_fuel`). `export_agrees` gives, for any
+export the checker accepts: when the Rust function returns `r`, the export
+returns the encoding of `r` (`Returns`). When it panics with an error that
+`Claim` covers, the export throws. `Claim` excludes undefined behaviour,
+out-of-bounds reads, and overflow when `lax` is set.
 
 ### Any Aeneas unit: the generic driver
 
 `proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
 source artifact (with `source_eq`), its unit JSON and manifest, and the emitted
 modules. It selects every export whose Rust function takes `u32`, Boolean or
-byte-slice arguments, returns a `u32`, and has a tree inside the wider
-reading. For each
-one it writes theorems into one certificate, checked by Lean's kernel:
+byte-slice arguments, returns a `u32`, a Boolean or a record, and has a tree
+the checker covers. The certificate states a table `tab`: the record field
+names, the functions a call may inline, and `lax`. For a multi-function unit,
+`fns_ok` proves from each function's `source_eq` that the table's functions
+compute as the artifact's trees. For each export the certificate has these
+theorems, checked by Lean's kernel:
 
-- `_translates`: `toTree` reads the artifact's tree.
-- `_computes`: the executor computes that reading from the export's exact
-  bytes.
+- `_computes`: the executor reads a tree from the export's exact bytes.
+- `_checks`: `chkT` relates that tree to the artifact's tree.
 - `_agrees`: the export returns what the Rust function returns, and throws
-  where it panics, except at an out-of-bounds read.
+  where it panics, as `Claim tab.lax` allows.
 - `_rejects`: other arguments throw.
 
-`_agrees` is `export_agrees_u32` applied to the artifact's `source_eq`, so the
-certificate has no proof specific to the program. For multi-function units
-(`AeneasCallsArtifact`), `proof/AeneasJsCoreCalls.lean` shows that the
-call-resolving evaluator agrees with the plain one on every tree the reading
-covers. Exports outside the subset are listed in the certificate and are not
-certified.
+`_agrees` is `export_agrees` applied to the artifact's `source_eq`, so the
+certificate has no proof specific to the program. Exports outside the subset
+are listed in the certificate and are not certified.
 
 The build runs the driver on `counter-aeneas.mjs`, giving
-`GenericAeneasCounter.lean`. `tools/test_aeneas_generic.py` applies the
-counter suite's 12 edits, plus trailing and duplicated code. Every one is
-refused, by the parser or by the kernel refuting `_computes`.
+`GenericAeneasCounter.lean`, and on the shipped `scanner.mjs` (with
+`scalar-add.mjs`) against the unit Aeneas exports for `src/scanner.rs`, giving
+`GenericAeneasScanner.lean` in the staging folder (its artifact is too large to
+commit). The scanner certificate needs `lax`: the emitted offset step uses
+plain `+`. So it does not claim that heading-count overflow throws; the
+scanner-specific `ScannerCheck` proof below still does.
+`tools/test_aeneas_generic.py` applies the counter suite's 12 edits, plus
+trailing and duplicated code. Every one is refused, by the parser or by the
+kernel refuting `_computes` or `_checks`.
 
 ### The scanner build
 
