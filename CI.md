@@ -59,6 +59,15 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped PRs for the
   Cargo lockfiles, `package-lock.json` and the pinned GitHub Actions. Each PR
   runs the full gate like any other.
+- **Green Dependabot updates merge themselves.**
+  `.github/workflows/dependabot-merge.yml` runs when "Verify compiler" finishes
+  on a Dependabot PR. If the run passed, including the full pinned gate (not
+  skipped), and the PR is one of the grouped updates (`cargo-minor-and-patch`,
+  `npm-minor-and-patch`, `github-actions`) still at the verified commit, it
+  squash-merges it and dispatches the gate on `main` (a merge made with
+  `GITHUB_TOKEN` starts no push workflow). Major updates arrive as separate PRs
+  and wait for review, as does the Aeneas toolchain bump. `main` has no
+  required checks, which is why this does not use GitHub's auto-merge.
 - **The Rust nightly is not updated on its own.** Charon links against rustc
   internals (`rustc-dev`), so the nightly must be exactly the one the pinned
   Charon was built for (`charon toolchain-version`, checked by

@@ -5,7 +5,9 @@
 #
 # Every update PR runs the full pinned gate (~85 min), so updates are weekly
 # and grouped: one PR per ecosystem for minor and patch updates, and major
-# updates on their own.
+# updates on their own. Green group PRs merge themselves
+# (.github/workflows/dependabot-merge.yml keys on these group names); majors
+# wait for review.
 version: 2
 updates:
   - package-ecosystem: cargo
