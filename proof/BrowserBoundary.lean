@@ -1,6 +1,7 @@
 import Lean
 import BrowserPlatform
 import TodoSnapshot
+import BrowserJson
 
 namespace BrowserBoundary
 
@@ -387,10 +388,27 @@ def runGuardCase (line : String) : Except String Lean.Json := do
     | some (.accept out) => Lean.Json.mkObj [("accept", out.toJson)]
     | none => Lean.Json.mkObj [("stuck", Lean.Json.bool true)]
 
+/-- One case for `tools/browser_storage_diff.mjs`: `{"print": v}` gives
+    `{"text": t}` or `{"none": true}`; `{"parse": t}` gives `{"value": v}`,
+    `{"syntax": true}` or `{"unmodelled": true}`. -/
+def runJsonCase (j : Lean.Json) : Except String Lean.Json := do
+  match j.getObjVal? "print" with
+  | .ok v =>
+    return match Storage.print (← JsVal.fromJson v) with
+      | some text => Lean.Json.mkObj [("text", Lean.Json.str (String.ofList text))]
+      | none => Lean.Json.mkObj [("none", Lean.Json.bool true)]
+  | .error _ =>
+    let text ← j.getObjValAs? String "parse"
+    return match Storage.parse text.toList with
+      | .ok v => Lean.Json.mkObj [("value", v.toJson)]
+      | .error .syntax => Lean.Json.mkObj [("syntax", Lean.Json.bool true)]
+      | .error .unmodelled => Lean.Json.mkObj [("unmodelled", Lean.Json.bool true)]
+
 partial def guardLoop (stdin stdout : IO.FS.Stream) : IO UInt32 := do
   let line ← stdin.getLine
   if line.isEmpty then return 0
-  let out := match runGuardCase line with
+  let out := match (if line.startsWith "{\"shape\"" then runGuardCase line
+      else Lean.Json.parse line >>= runJsonCase) with
     | .ok out => out
     | .error err => Lean.Json.mkObj [("error", Lean.Json.str err)]
   stdout.putStrLn out.compress

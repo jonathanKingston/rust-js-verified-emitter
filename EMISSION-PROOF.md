@@ -164,6 +164,20 @@ printed guards and checks that the comparison catches each one. The model
 assumes boundary values are plain data: no getters, proxies or changed
 prototypes.
 
+TodoMVC's storage round trip is proved too. `proof/BrowserJson.lean` models
+`JSON.stringify` (`print`) and a fail-closed `JSON.parse` (`parse`) on `JsVal`;
+`proof/BrowserStorage.lean` proves `snapshot_roundtrip`: for every snapshot,
+the text `dom_write_json` stores parses back to the same object, and the
+`optionalSnapshot` guard on `dom_read_json`'s result hands Rust `Some` of the
+same snapshot. The JSON model leaves out what a snapshot never contains
+(fractions, exponents, integers past 2^53, escaped surrogates) and says so
+rather than guessing. `tools/browser_storage_diff.mjs` checks `print` and
+`parse` against V8 on random values, their printed text and mutated text,
+including syntax errors. It found that V8 prints integers from 10^21 up with
+an exponent, which the model now leaves out. Trusted: that `localStorage`
+returns the text it was given, and that emitted code builds the stored object
+in the shape `encodeSnapshot` describes.
+
 The Lean result assumes Charon's LLBC is faithful, the emitter implements the
 decoded signatures, and the JS predicates implement modeled wire types for
 ordinary data objects. Browser classes, handle lifetime, array and string

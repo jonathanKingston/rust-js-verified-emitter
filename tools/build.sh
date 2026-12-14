@@ -194,8 +194,10 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuards.olean" proof/BrowserGuards.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserJson.olean" proof/BrowserJson.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
-    lean -DwarningAsError=true --root=proof proof/BrowserGuardsSound.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuardsSound.olean" proof/BrowserGuardsSound.lean
+    lean -DwarningAsError=true --root=proof proof/BrowserStorage.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
     lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
@@ -222,6 +224,8 @@ time (
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean guards > "$staged/browser-guards.mjs"
     node tools/browser_guards_diff.mjs "$staged/browser-guards.mjs"
     python3 tools/test_browser_guards_mutants.py "$staged/browser-guards.mjs"
+    # BrowserStorage.lean proves stored snapshots read back; check its JSON model against V8.
+    node tools/browser_storage_diff.mjs
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
