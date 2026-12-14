@@ -406,6 +406,16 @@ def verify_const_items(bundle, rust_env, temp):
                      bundle, rust_env, temp)
 
 
+@timed("range loops")
+def verify_ranges(bundle, rust_env, temp):
+    output = emit_fixture("ranges", bundle, rust_env, temp)
+    native = temp / "ranges-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/ranges_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/ranges.mjs", native, output])
+
+
 @timed("payload enums")
 def verify_payload_enum(bundle, rust_env, temp):
     output = emit_fixture("payload_enum", bundle, rust_env, temp)
@@ -922,6 +932,7 @@ def verify_all(args):
         verify_wrapping_checked(bundle, native_env, temp)
         verify_compare_not(bundle, native_env, temp)
         verify_const_items(bundle, native_env, temp)
+        verify_ranges(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)

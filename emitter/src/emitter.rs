@@ -352,6 +352,8 @@ enum Helper {
     I32Ops,
     U32Ops,
     Shift,
+    Range,
+    RangeInclusive,
     Checked,
     FloatCast,
     Text,
@@ -451,6 +453,23 @@ function $checked_i32_div(left, right) {
 }
 function $checked_i32_rem(left, right) {
   return right === 0 || (left === -0x80000000 && right === -1) ? null : { value: (left % right) | 0 };
+}"#
+            }
+            // `Range::next` and `RangeInclusive::next` for u32 and i32
+            // (proof/ScalarRanges.lean). `start` only advances while it is
+            // below `end`, so `++` never leaves the element type.
+            Self::Range => {
+                r#"function $range_next(range) {
+  if (range.start >= range.end) return null;
+  return { value: range.start++ };
+}"#
+            }
+            Self::RangeInclusive => {
+                r#"function $range_inclusive_next(range) {
+  if (range.exhausted || range.start > range.end) return null;
+  if (range.start < range.end) return { value: range.start++ };
+  range.exhausted = true;
+  return { value: range.start };
 }"#
             }
             Self::Shift => {
@@ -562,6 +581,27 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
 }
 
 impl Module {
+    /// `Range<T>` (`Some(false)`) or `RangeInclusive<T>` (`Some(true)`) of
+    /// `u32` or `i32`. Ranges are private JS objects `{ start, end }`, plus
+    /// `exhausted` for inclusive ranges; they never cross the boundary.
+    fn range_kind(&self, ty: &Type) -> Option<bool> {
+        let Type::Adt(adt) = ty else { return None };
+        let decl = self.records.get(&adt.id)?;
+        if decl.item_meta.is_local {
+            return None;
+        }
+        let inclusive = match decl.item_meta.lang_item.as_deref() {
+            Some("Range") => false,
+            Some("RangeInclusiveStruct") => true,
+            _ => return None,
+        };
+        let [element] = adt.generics.get("types").map(Vec::as_slice)? else {
+            return None;
+        };
+        let element: Untagged<Type> = decode(element).ok()?;
+        (element.get().unsigned("U32") || element.get().i32()).then_some(inclusive)
+    }
+
     fn function_name(&self, decl: &Declaration) -> Result<String> {
         if !self.bindings.compact_locals {
             return Ok(format!("$f{}", decl.def_id));
@@ -1314,6 +1354,23 @@ impl<'a> FunctionEmitter<'a> {
                     {
                         return self.place(&borrow.place, false);
                     }
+                    // A mutable borrow of a range iterator passes its JS object,
+                    // which `next` advances in place.
+                    if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
+                        && *mutability == Mutability::Mut
+                        && module.range_kind(ty).is_some()
+                    {
+                        match &borrow.place.kind {
+                            PlaceKind::Local(_) => return self.place(&borrow.place, false),
+                            PlaceKind::Projection(base, Projection::Deref)
+                                if matches!(base.ty.get(), Type::Ref(_, inner, Mutability::Mut)
+                                    if module.range_kind(inner.get()).is_some()) =>
+                            {
+                                return self.place(base, false);
+                            }
+                            _ => {}
+                        }
+                    }
                     // A shared borrow of a local record passes the JS object: the
                     // accepted record fields have no interior mutability, so the
                     // callee cannot observe or cause a write through it.
@@ -1383,6 +1440,15 @@ impl<'a> FunctionEmitter<'a> {
                     }
                     Aggregate::Array(ty, _, _) if ty.get().unsigned("U32") => {
                         Ok(format!("[{}]", values.join(", ")))
+                    }
+                    Aggregate::Adt(adt, None, None)
+                        if module.range_kind(target) == Some(false)
+                            && matches!(target, Type::Adt(t) if t == adt) =>
+                    {
+                        let [start, end] = values.as_slice() else {
+                            return Err("a range has a start and an end".into());
+                        };
+                        Ok(format!("{{ start: {start}, end: {end} }}"))
                     }
                     Aggregate::Adt(adt, None, None) => {
                         if adt.builtin.as_deref() == Some("Tuple")
@@ -1542,6 +1608,55 @@ impl<'a> FunctionEmitter<'a> {
         self.module.owned_public_arg(ty)?.contract()
     }
 
+    /// `for` loops over `a..b` and `a..=b`: `RangeInclusive::new`, the
+    /// identity `IntoIterator::into_iter` on an iterator, and `next`.
+    fn range_call(
+        &mut self,
+        meta: &ItemMeta,
+        name: &str,
+        operands: &[Operand],
+        args: &[String],
+        destination: &Type,
+    ) -> Option<String> {
+        if meta.name.first().and_then(PathPart::ident) != Some("core") {
+            return None;
+        }
+        let module = self.module;
+        match (name, operands, args) {
+            ("new", [start, end], [a, b])
+                if meta.lang_item.as_deref() == Some("RangeInclusiveNew")
+                    && module.range_kind(destination) == Some(true)
+                    && (start.ty().unsigned("U32") && end.ty().unsigned("U32")
+                        || start.ty().i32() && end.ty().i32()) =>
+            {
+                Some(format!("{{ start: {a}, end: {b}, exhausted: false }}"))
+            }
+            ("into_iter", [range], [value])
+                if module.range_kind(range.ty()).is_some()
+                    && matches!((range.ty(), destination), (Type::Adt(a), Type::Adt(b)) if a == b) =>
+            {
+                Some(value.clone())
+            }
+            ("next", [receiver], [value])
+                if module.scalar_option(destination)
+                    && matches!(receiver.ty(), Type::Ref(_, range, Mutability::Mut)
+                        if module.range_kind(range.get()).is_some()) =>
+            {
+                let Type::Ref(_, range, _) = receiver.ty() else {
+                    return None;
+                };
+                let (helper, function) = if module.range_kind(range.get())? {
+                    (Helper::RangeInclusive, "$range_inclusive_next")
+                } else {
+                    (Helper::Range, "$range_next")
+                };
+                self.emission.helpers.insert(helper);
+                Some(format!("{function}({value})"))
+            }
+            _ => None,
+        }
+    }
+
     fn call(&mut self, call: &Call, destination: &Type) -> Result<String> {
         let llbc::Function::Regular(reference) = &call.func;
         let FunctionKind::Fun(id) = reference.kind;
@@ -1661,6 +1776,9 @@ impl<'a> FunctionEmitter<'a> {
                 return Ok(format!("$index({}, {})", args[1], args[0]));
             }
             _ => {}
+        }
+        if let Some(code) = self.range_call(meta, name, &call.args, &args, destination) {
+            return Ok(code);
         }
         if let [root, owner, PathPart::Other(_), _] = meta.name.as_slice()
             && root.ident() == Some("core")
