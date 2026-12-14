@@ -507,4 +507,61 @@ theorem arith_rel (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) (op : Op)
 
 end
 
+/-! ## Binding -/
+
+theorem bind_rel (ctx : Ctx) (op : Op) (sa sb : SExpr) (body : Tree) (JL : List Value)
+    (x : Result AValue) (f : AValue → Result AValue)
+    (R : Rel ctx x (checked op (evalE ctx JL sa) (evalE ctx JL sb)))
+    (IH : ∀ y w, Enc ctx y w → Rel ctx (f y) (evalT ctx (JL ++ [w]) body)) :
+    Rel ctx (do let y ← x; f y) (evalT ctx JL (.bind op sa sb body)) := by
+  rw [evalT.eq_4]
+  generalize checked op (evalE ctx JL sa) (evalE ctx JL sb) = o at R ⊢
+  constructor
+  · intro v hv
+    obtain ⟨y, hx, hf⟩ := AeneasJsCoreSound.bind_eq_ok x f v hv
+    obtain ⟨w, ho, enc⟩ := R.1 y hx
+    subst ho
+    exact (IH y w enc).1 v hf
+  · intro e he ne nb
+    rcases AeneasJsCoreSound.bind_eq_fail x f e he with hx | ⟨y, hx, hf⟩
+    · rw [R.2 e hx ne nb]
+    · obtain ⟨w, ho, enc⟩ := R.1 y hx
+      subst ho
+      exact (IH y w enc).2 e hf ne nb
+
+theorem byteGet_rel (ctx : Ctx) (P : List AValue) (JL : List Value) (env : List SExpr) (L : List AValue)
+    (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) (p : Nat) (i : AeneasScalar.ScalarExpr) (si : SExpr)
+    (hi : readE env i = some si) (body : Tree) (f : AValue → Result AValue)
+    (IH : ∀ y w, Enc ctx y w → Rel ctx (f y) (evalT ctx (JL ++ [w]) body)) :
+    Rel ctx (do let y ← AeneasScalar.evalWith P L (.byteSliceGet (.param p) i); f y)
+      (evalT ctx JL (.let_ (.byteAt p si) body)) := by
+  simp only [AeneasScalar.evalWith, AeneasScalar.evalExpr]
+  cases hpp : P[p]? with
+  | none => simp only [bind_tc_fail]; exact rel_undef _ _
+  | some pv =>
+  cases hvi : AeneasScalar.evalExpr P L i with
+  | none => cases pv <;> simp only [bind_tc_fail] <;> exact rel_undef _ _
+  | some vi =>
+  cases pv <;> cases vi <;> (try (simp only [bind_tc_fail]; exact rel_undef _ _))
+  rename_i sl ix
+  obtain ⟨w, hw, a, rfl, ha, hlen⟩ := hP p _ hpp
+  obtain ⟨wi, ewi, enci⟩ := readE_sound ctx P JL env L hP hL i si hi _ hvi
+  simp [Enc] at enci
+  obtain ⟨rfl, -⟩ := enci
+  simp only [Slice.index_usize, Slice.getElem?_Usize_eq]
+  cases hx : sl.val[ix.val]? with
+  | none =>
+    simp only [bind_tc_fail]
+    exact ⟨fun v hv => by simp at hv, fun e he _ nb => by simp at he; exact absurd he.symm nb⟩
+  | some x =>
+    simp only [bind_tc_ok, Functor.map, pure_tc_eq]
+    have hb : (List.map (·.val) sl.val)[ix.val]? = some x.val := by simp [hx]
+    have hx255 : x.val ≤ 255 := by have := x.hBounds; simp [U8.size] at this; omega
+    have ev : evalE ctx JL (.byteAt p si) = some (.num x.val) := by
+      rw [evalE.eq_14]
+      simp [bytesOf, hw, ha, ewi, hb, hx255]
+    rw [evalT.eq_10, ev]
+    simp only [bind_tc_ok]
+    exact IH (.byte x) (.num x.val) rfl
+
 end AeneasJsCoreRead
