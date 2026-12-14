@@ -853,5 +853,6 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         "FrameRequestCallback",
         ("request_animation_frame", "cancel_animation_frame"),
     )?);
+    bindings.push(table::resolve_fetch_text(idl, "fetch_text_with_str")?);
     Ok(bindings)
 }

@@ -148,6 +148,7 @@ unsafe extern "Rust" {
     safe fn dom_clear_timeout(handle: u32);
     safe fn dom_request_animation_frame(callback: u32) -> Result<u32, DomError>;
     safe fn dom_cancel_animation_frame(handle: u32) -> Result<(), DomError>;
+    safe fn dom_fetch_text(input: &str, callback: u32);
 }
 
 pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
@@ -598,6 +599,10 @@ impl Window {
 
     pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError> {
         dom_cancel_animation_frame(handle)
+    }
+
+    pub fn fetch_text_with_str(&self, input: &str, callback: &Function) {
+        dom_fetch_text(input, callback.raw);
     }
 }
 

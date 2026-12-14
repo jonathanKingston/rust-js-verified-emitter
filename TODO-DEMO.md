@@ -141,6 +141,21 @@ and frames that are still registered, and stopping the application removes or
 cancels them. Rust callbacks are named functions. Closure literals are refused
 by the emitter, even when they capture nothing.
 
+Fetch generation resolves `Window.fetch` (from the pinned `fetch.idl`) and
+`Response.text` as `Window::fetch_text_with_str(&self, input: &str, callback:
+&Function)`. js-dom has no `Promise` yet, so where web-sys's
+`fetch_with_str` returns one, js-dom takes the callback a `.then` would: a
+`fetch_function(handler)` from `callbacks!`, where `handler` is a named
+`fn(&mut State, Result<String, DomError>)`. A response body reaches Rust as
+`Ok`, including for an HTTP error status, as with `fetch`. A rejection, such
+as a network `TypeError` or an `AbortError`, reaches Rust as `Err` with the
+error's name. Stopping the application aborts pending requests, and their
+callbacks never run. The emitted callback checks the `{ ok }` or
+`{ err: { name } }` value it receives, as an export checks its arguments.
+[`examples/fetch-dom`](examples/fetch-dom) is a small app that uses it, and
+`tools/verify_fetch_dom.py` runs it in Chromium. The differing name is
+tracked in `tools/websys_parity_gaps.json`.
+
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
 `EventListenerOptions` and `ScrollIntoViewOptions` with `ScrollBehavior`,

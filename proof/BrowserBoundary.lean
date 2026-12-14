@@ -13,6 +13,9 @@ inductive Shape where
   | eventCallback
   /-- A Rust `fn(&mut State)` that the host calls when a timer fires. -/
   | timerCallback
+  /-- A Rust `fn(&mut State, Result<String, DomError>)` that the host calls
+      when a fetch settles. -/
+  | fetchCallback
   /-- A `Function` handle `{ raw }` naming a registered callback. -/
   | functionHandle
 
@@ -37,6 +40,7 @@ def Shape.RustValue : Shape → Type
   | .result ok => Except DomError ok.RustValue
   | .eventCallback => Unit
   | .timerCallback => Unit
+  | .fetchCallback => Unit
   | .functionHandle => U32
 
 /-- Decode a value that is not itself a `result`. -/
@@ -59,6 +63,8 @@ def decodeBase : (shape : Shape) → Wire → Option shape.RustValue
   | .eventCallback, _ => none
   | .timerCallback, .callable => some ()
   | .timerCallback, _ => none
+  | .fetchCallback, .callable => some ()
+  | .fetchCallback, _ => none
   | .functionHandle, .object [(key, value)] => if key = "raw" then decodeU32 value else none
   | .functionHandle, _ => none
   | .result _, _ => none
@@ -290,10 +296,13 @@ def calls : List Call := [
   ⟨"dom_clear_timeout", [.u32], .unit, .generated⟩,
   ⟨"dom_request_animation_frame", [.u32], .result .u32, .generated⟩,
   ⟨"dom_cancel_animation_frame", [.u32], .result .unit, .generated⟩,
+  ⟨"dom_fetch_text", [.text, .u32], .unit, .generated⟩,
   ⟨"dom_event_function", [.eventCallback], .functionHandle,
     .statements ["handler"] "  return eventFunction(handler);"⟩,
   ⟨"dom_timer_function", [.timerCallback], .functionHandle,
     .statements ["handler"] "  return timerFunction(handler);"⟩,
+  ⟨"dom_fetch_function", [.fetchCallback], .functionHandle,
+    .statements ["handler"] "  return fetchFunction(handler);"⟩,
   ⟨"dom_read_json", [.text], .optionalSnapshot,
     .statements ["key"] r#"  try {
     const json = localStorage.getItem(key);
@@ -322,6 +331,7 @@ def Shape.contract : Shape → String
   | .result ok => "result(" ++ ok.contract ++ ",{name:text})"
   | .eventCallback => "fn(&mut state,{raw:u32})"
   | .timerCallback => "fn(&mut state)"
+  | .fetchCallback => "fn(&mut state,result(text,{name:text}))"
   | .functionHandle => "{raw:u32}"
 
 def Shape.guardName : Shape → String
@@ -337,6 +347,7 @@ def Shape.guardName : Shape → String
   | .result ok => "result(" ++ ok.guardName ++ ")"
   | .eventCallback => "eventCallback"
   | .timerCallback => "timerCallback"
+  | .fetchCallback => "fetchCallback"
   | .functionHandle => "functionHandle"
 
 def Call.wrapper (call : Call) : String :=
@@ -401,6 +412,7 @@ function eventCallback(value) {
   return checked(value, typeof value === "function", "callback");
 }
 const timerCallback = eventCallback;
+const fetchCallback = eventCallback;
 function functionHandle(value) {
   record(value, ["raw"]);
   checked(value, Object.keys(value).length === 1, "function handle");

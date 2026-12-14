@@ -43,6 +43,7 @@ const CAPABILITIES: &[&str] = &[
     "unlisten",
     "schedule",
     "cancel",
+    "fetchText",
     "dictionary",
 ];
 
@@ -439,6 +440,13 @@ fn lower(
             binding,
             "cancel",
             vec![local(0), Expr::string(set), Expr::string(clear)],
+            None,
+        ),
+        Plan::FetchText { fetch, text } => emit(
+            caps,
+            binding,
+            "fetchText",
+            vec![local(0), local(1), Expr::string(fetch), Expr::string(text)],
             None,
         ),
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),

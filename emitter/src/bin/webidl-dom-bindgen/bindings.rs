@@ -267,6 +267,14 @@ pub enum Plan {
         set: &'static str,
         clear: &'static str,
     },
+    /// Fetch a resource and read its body as text, as
+    /// `fetch(input).then(response => response.text())`, then call the
+    /// callback with `Ok(text)` or `Err(DomError)`. The runtime aborts the
+    /// request if the application stops first.
+    FetchText {
+        fetch: &'static str,
+        text: &'static str,
+    },
     TextEq,
 }
 

@@ -315,6 +315,44 @@ pub fn resolve_timer_pair(
     Ok([schedule, cancel])
 }
 
+/// `Window.fetch` followed by `Response.text`, delivered to a callback as
+/// `Result<String, DomError>`. web-sys returns a `Promise` from
+/// `fetch_with_str`; js-dom has no promises yet, so it takes the callback
+/// that a `.then` would. Network errors (a `TypeError`) and aborts reach Rust
+/// as `Err` with the error's name. An HTTP error status still has a body, as
+/// with `fetch`, so it reaches Rust as `Ok`.
+pub fn resolve_fetch_text(idl: &Idl<'_>, rust_name: &str) -> Result<Binding, String> {
+    let Signature::Method { inputs, .. } = idl.member("Window", "fetch")?.signature else {
+        return Err("Window.fetch must be an operation".into());
+    };
+    if !matches!(inputs.as_slice(), [input, init] if input.name == "input" && !input.optional && init.optional)
+    {
+        return Err("Window.fetch must take an input and optional init".into());
+    }
+    let Signature::Method { inputs, .. } = idl.member("Response", "text")?.signature else {
+        return Err("Response.text must be an operation".into());
+    };
+    if !inputs.is_empty() {
+        return Err("Response.text must take no arguments".into());
+    }
+    let mut binding = Binding::new(
+        rust_name,
+        Some("dom_fetch_text"),
+        Scope::Window,
+        vec![
+            ("input".into(), Rust::Str),
+            ("callback".into(), Rust::FunctionRef),
+        ],
+        Rust::Unit,
+        Plan::FetchText {
+            fetch: "fetch",
+            text: "text",
+        },
+    );
+    binding.idl = Some(("Window", "fetch"));
+    Ok(binding)
+}
+
 fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<Rust, String> {
     let definition = idl.member(receiver, member)?;
     if let Signature::Method { inputs, output } = &definition.signature

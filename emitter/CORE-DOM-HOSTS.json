@@ -34,6 +34,7 @@
   "dom_element_id": {"needs":"strings"},
   "dom_elements_by_class_name": {"needs":"strings"},
   "dom_event_type": {"needs":"strings"},
+  "dom_fetch_text": {"needs":"strings"},
   "dom_first_child": {"core":[["u32"],"u32"]},
   "dom_focus": {"needs":"result"},
   "dom_get_attribute": {"needs":"strings"},
