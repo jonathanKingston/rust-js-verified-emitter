@@ -25,7 +25,7 @@
         <div class="tools">
           <label>Backend<select id="backend"></select></label>
           <label>Input<select id="example"></select></label>
-          <button id="next">Next mismatch →</button>
+          <button id="next">Inspect limits →</button>
         </div>
         <div class="editors">
           <div>
@@ -46,8 +46,9 @@
         <span>Local worker · 16 KiB input limit · HTML shown as text only</span> <strong id="pass"></strong>
       </div>
       <p class="note">
-        The four Rust routes share a partial renderer. Complex links, tabs, nested containers and raw HTML can
-        differ. Use <b>Next mismatch</b> to inspect those cases on any backend.
+        All four Rust routes run the same experimental parser and HTML writer. <b>Inspect limits</b>
+        shows two extra inputs where the Rust output differs from the references. These examples are excluded
+        from spec scores and timings.
       </p>
 
       <section id="results">
@@ -57,8 +58,8 @@
         </div>
         <p>
           Only the eight <a href="cases.json">synthetic documents</a> with identical outputs are timed. Spec
-          scores cover all 652 official examples separately. Smaller transfers here come with different
-          feature coverage.
+          scores cover all 652 official examples separately. Passing the examples does not establish complete
+          conformance.
         </p>
         <div class="controls">
           <label
@@ -92,8 +93,8 @@
           <p>
             Each cold total includes the minified worker, loader, runtime, program and required Wasm.
             Compression is per response. Only reusable VM files are cacheable on the second worker load. The
-            shared JS writer, entry and worker still count. Reusing every URL from a fresh cache entry would
-            cost zero body bytes.
+            entity and Unicode dictionary, entry and worker still count. Reusing every URL from a fresh cache
+            entry would cost zero body bytes.
           </p>
           <p>
             First result includes worker startup, loopback gzip delivery and rendering “Field notes”. Warm
@@ -111,21 +112,22 @@
       <section id="source">
         <h2>Inside the renderer</h2>
         <p>
-          Rust reads UTF-8 and returns block and inline operations. A shared JavaScript host assembles
-          containers, resolves emphasis and references, decodes entities and writes HTML. The experimental
-          compiler in
+          Rust handles block structure, inline delimiters, references, entities and HTML output. The project
+          emitter translates the parser to JavaScript. Its host provides only word storage, UTF-8 transport
+          and checked scalar operations. Direct Wasm uses rustc. Both VMs run the same CM01 program assembled
+          from the same Charon output. They extend the interpreters from
           <a
             href="https://github.com/jonathanKingston/rust-js-verified-emitter/tree/62c16beb92b83f68c9924c5bb05eff1d684e1c0a/experiments/shared-bytecode"
             >#328</a
           >
-          emits JS and a program shared by two interpreters. Direct Wasm uses rustc.
+          with recursive calls, memory, literals and arithmetic. Stock #328 cannot compile this parser.
         </p>
         <details open>
-          <summary>renderer.rs · Rust</summary>
+          <summary>engine.rs · Parser and HTML writer</summary>
           <pre id="rust" tabindex="0"></pre>
         </details>
         <details>
-          <summary>writer.mjs · Shared JS host</summary>
+          <summary>renderer.rs · Block and inline scanner</summary>
           <pre id="writer" tabindex="0"></pre>
         </details>
       </section>

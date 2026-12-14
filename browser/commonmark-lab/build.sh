@@ -16,21 +16,24 @@ mkdir -p "$t/$pin"
 git -C ../.. archive "$pin" experiments/shared-bytecode crates emitter Cargo.toml Cargo.lock counter-host-bindings.json |
     tar -x -C "$t/$pin"
 vm="$t/$pin/experiments/shared-bytecode"
-cargo build --locked --manifest-path "$vm/Cargo.toml" --target-dir "$t/compiler"
+cargo build --locked --manifest-path ../../emitter/Cargo.toml --bin llbc-emit-js --target-dir "$t/compiler"
 charon rustc --preset=aeneas --sysroot=default --no-dedup-serialized-ast \
-    --dest-file="$t/md.llbc" -- --crate-type=lib --edition=2024 -C overflow-checks=on renderer.rs
-"$t/compiler/debug/shared-bytecode" "$t/md.llbc" "$t/md" block inline
-cp "$t/md.bin" "$site/"
-rustc --edition 2024 -O -C overflow-checks=on native.rs -o "$t/native"
+    --dest-file="$t/engine.llbc" -- --crate-type=lib --edition=2024 -C overflow-checks=on engine/engine.rs
+"$t/compiler/debug/llbc-emit-js" "$t/engine.llbc" "$t/engine.mjs" engine/bindings.json
+cp engine/{memory,scalar,vm}.mjs "$t/"
+python3 engine/entities.py "$site/entities.bin"
+echo "4c5b0e7b3f537a0e8ce7867bd7456f01c2abf57551dbd16eb09c8cd1665b81f6  $site/entities.bin" | shasum -a 256 -c -
+python3 engine/assemble.py "$t/engine.llbc" "$site/engine.bin"
+python3 engine/extend.py "$vm/runtime" "$t"
+rustc --edition 2024 -O -C overflow-checks=on engine/native.rs -o "$t/native"
 wasm() {
     rustc --edition 2024 --target wasm32-unknown-unknown --crate-type cdylib \
-        -C opt-level=z -C panic=abort -C strip=symbols -C lto -C link-arg=-zstack-size=16384 "$@"
+        -C opt-level=z -C panic=abort -C strip=symbols -C lto "$@"
 }
-wasm -C overflow-checks=on bridge.rs -o "$t/direct.wasm"
-wasm "$vm/runtime/wasm.rs" -o "$t/runtime.wasm"
+wasm -C overflow-checks=on engine/native.rs -o "$t/direct.wasm"
+wasm "$t/wasm.rs" -o "$t/runtime.wasm"
 wasm-opt -Oz --all-features --converge "$t/direct.wasm" -o "$site/direct.wasm"
-wasm-opt -Oz --all-features "$t/runtime.wasm" -o "$t/vm.wasm"
-wasm-opt -Oz --all-features --converge --minify-imports-and-exports "$t/vm.wasm" -o "$site/vm.wasm"
+wasm-opt -Oz --all-features --converge "$t/runtime.wasm" -o "$site/vm.wasm"
 
 download() {
     if [[ ! -f "$t/$1" ]]; then curl -fsSL --retry 3 "$2" -o "$t/$1"; fi
@@ -52,6 +55,7 @@ tar -xzf "$t/cmark.tar.gz" -C "$t"
         node.c references.c scanners.c utf8.c -o "$t/cmark.wasm"
 )
 wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --converge "$t/cmark.wasm" -o "$site/cmark.wasm"
-cp receipt.json "$t/spec.json" renderer.rs writer.mjs index.html app.mjs style.css cases.json "$site/"
-cat "$t/cmark-0.31.1/COPYING" node_modules/{commonmark,entities,mdurl}/LICENSE ../../LICENSE > "$site/licenses.txt"
-node bundle.mjs "$t" "$site" "$vm"
+cp receipt.json "$t/spec.json" renderer.rs engine/engine.rs engine/native.rs index.html app.mjs style.css cases.json limits.json "$site/"
+cat "$t/cmark-0.31.1/COPYING" node_modules/{commonmark,entities,mdurl}/LICENSE ../../LICENSE engine/LICENSE-UNICODE > "$site/licenses.txt"
+cat "$(python3 -c 'import sysconfig;print(sysconfig.get_path("stdlib"))')/LICENSE.txt" >> "$site/licenses.txt"
+node bundle.mjs "$t" "$site"

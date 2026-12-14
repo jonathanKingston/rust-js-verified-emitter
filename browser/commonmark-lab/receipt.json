@@ -4,12 +4,14 @@
     "cmark": "0.31.1",
     "spec": "0.31.2"
   },
-  "compiler": "62c16beb92b83f68c9924c5bb05eff1d684e1c0a",
+  "emitterBase": "09905f641209c2dae30dbc1c5085dda7802e3bd2",
+  "program": "CM01 demo extension",
+  "interpreterBase": "62c16beb92b83f68c9924c5bb05eff1d684e1c0a",
   "native": {
-    "documents": 794,
-    "operations": 9371,
-    "inputsSHA256": "b9a1e413385283427115248893c9b958b3747b5464b859e3471f61b04fd3a82f",
-    "htmlSHA256": "3f352616fd6890e24861e878c294515e3ae77bbc0da126afae70cb9140924d63"
+    "documents": 796,
+    "bytesWithLengths": 84710,
+    "inputsSHA256": "5e3c217368665b3e9e8ac9413c0d3a96e4829a27d8177b390e141dcda787ad04",
+    "htmlSHA256": "3b4c7f000d500150ba2d6661852425e67439c6af160362215672f422814e1e46"
   },
   "files": {
     "worker.mjs": {
@@ -19,64 +21,64 @@
       "sha256": "3047919ec75d10f203d292e6f3194510365de8ae406e003340c27344772264e9"
     },
     "emitted.mjs": {
-      "raw": 13611,
-      "gzip9": 2572,
-      "br11": 2215,
-      "sha256": "a15e84da009e97b974f0ca16f440e9f7509aeeaaafe71b356ecbd6079fa7513c"
+      "raw": 70673,
+      "gzip9": 18844,
+      "br11": 15882,
+      "sha256": "6dc79e37aeff12aeba3273d8a866d91fdb107d819e5c31046d2c1af7442a52cb"
     },
-    "host.mjs": {
-      "raw": 91353,
-      "gzip9": 27333,
-      "br11": 21980,
-      "sha256": "aa330dfaf2d25917395364561ba0fdf6d48eca004a042190dfd26eb8205b4f54"
+    "entities.bin": {
+      "raw": 55496,
+      "gzip9": 25740,
+      "br11": 18922,
+      "sha256": "4c5b0e7b3f537a0e8ce7867bd7456f01c2abf57551dbd16eb09c8cd1665b81f6"
     },
     "direct.mjs": {
-      "raw": 487,
-      "gzip9": 365,
-      "br11": 305,
-      "sha256": "1b8211f2b8f27d706d77011dfcecaefa547ba6b399782b59803839b05b0d72e5"
+      "raw": 635,
+      "gzip9": 422,
+      "br11": 357,
+      "sha256": "defeb0754a1826133e8a964cddd2d508bfcb4cbef513e12d8c339a0e522ac214"
     },
     "direct.wasm": {
-      "raw": 2793,
-      "gzip9": 1454,
-      "br11": 1364,
-      "sha256": "7ad7f326b9a7a58af86fc8043dcc6bd7ef14c00bb2d2e2dee4f3ec5b260b793d"
+      "raw": 34231,
+      "gzip9": 15620,
+      "br11": 13489,
+      "sha256": "8db1e3d96f064a689bca97b3450f3a7a5daff40d139b74047276029be5966505"
     },
     "js-vm.mjs": {
-      "raw": 258,
-      "gzip9": 205,
-      "br11": 171,
-      "sha256": "02958518807a7d68b31b284a7d0f5879191578ff56d515bcdf3fbebe8c4cf4e3"
+      "raw": 564,
+      "gzip9": 379,
+      "br11": 327,
+      "sha256": "f2f90e734589f2cf508080c8a16c6f75aa5cd92cd40d839fca5c1c3502ef0702"
     },
-    "md.bin": {
-      "raw": 2313,
-      "gzip9": 1516,
-      "br11": 1474,
-      "sha256": "9ac5e624f82e51fb5f8b13d56b06443c58425db7ed6172ca1ff2fae31abd753d"
+    "engine.bin": {
+      "raw": 51502,
+      "gzip9": 25324,
+      "br11": 22394,
+      "sha256": "a10ee6f44831115bf76611b609587e776e61533e53e7f3a7de80f26f4462c079"
     },
     "js-runtime.mjs": {
-      "raw": 2733,
-      "gzip9": 1472,
-      "br11": 1366,
-      "sha256": "e9c1a56b20556060222d9d603751b21d7cbf643b568ee4c620b1c06be0b37c27"
+      "raw": 1842,
+      "gzip9": 958,
+      "br11": 892,
+      "sha256": "66061ac59c49eb66bac65abb92f0fd0037a06be971712c5c3224855656a0e4bc"
     },
     "wasm-vm.mjs": {
-      "raw": 260,
-      "gzip9": 206,
-      "br11": 178,
-      "sha256": "70aa9a905d1b3bc1e40446fef1c1c420a36d472ea99ca72b63c9ea9551d5f7a3"
+      "raw": 566,
+      "gzip9": 380,
+      "br11": 326,
+      "sha256": "2682abadc548e3b6fd77df94d1ae7b12cc6cd05b23438fd28e4b52b1eaecf247"
     },
     "wasm-runtime.mjs": {
-      "raw": 2177,
-      "gzip9": 1229,
-      "br11": 1147,
-      "sha256": "453eaf9be6f869be196024b8e2d46db8b895c8591970a75a6c31afb7a5afbf34"
+      "raw": 684,
+      "gzip9": 458,
+      "br11": 398,
+      "sha256": "1c32e0581e46de6d22f653e584b4c35d82bb6a106789882915f8f899d05a9b03"
     },
     "vm.wasm": {
-      "raw": 1634,
-      "gzip9": 877,
-      "br11": 860,
-      "sha256": "d265d9d7b6459c439cdc6e2ab874a49e0cb74b63f5f2a345d8c7953902c06dbe"
+      "raw": 2133,
+      "gzip9": 1130,
+      "br11": 1084,
+      "sha256": "5b256197da9fdcadebb5888ef0cddd0dd74a0c4a3f37814e59f721a9109e8625"
     },
     "commonmark.mjs": {
       "raw": 152412,
@@ -102,74 +104,74 @@
       "paths": [
         "worker.mjs",
         "emitted.mjs",
-        "host.mjs"
+        "entities.bin"
       ],
       "cold": {
-        "raw": 105246,
-        "gzip9": 30129,
-        "br11": 24369
+        "raw": 126451,
+        "gzip9": 44808,
+        "br11": 34978
       },
       "vmCached": {
-        "raw": 105246,
-        "gzip9": 30129,
-        "br11": 24369
+        "raw": 126451,
+        "gzip9": 44808,
+        "br11": 34978
       }
     },
     "direct": {
       "paths": [
         "worker.mjs",
         "direct.mjs",
-        "host.mjs",
+        "entities.bin",
         "direct.wasm"
       ],
       "cold": {
-        "raw": 94915,
-        "gzip9": 29376,
-        "br11": 23823
+        "raw": 90644,
+        "gzip9": 42006,
+        "br11": 32942
       },
       "vmCached": {
-        "raw": 94915,
-        "gzip9": 29376,
-        "br11": 23823
+        "raw": 90644,
+        "gzip9": 42006,
+        "br11": 32942
       }
     },
     "js-vm": {
       "paths": [
         "worker.mjs",
         "js-vm.mjs",
-        "host.mjs",
-        "md.bin",
+        "entities.bin",
+        "engine.bin",
         "js-runtime.mjs"
       ],
       "cold": {
-        "raw": 96939,
-        "gzip9": 30750,
-        "br11": 25165
+        "raw": 109686,
+        "gzip9": 52625,
+        "br11": 42709
       },
       "vmCached": {
-        "raw": 94206,
-        "gzip9": 29278,
-        "br11": 23799
+        "raw": 107844,
+        "gzip9": 51667,
+        "br11": 41817
       }
     },
     "wasm-vm": {
       "paths": [
         "worker.mjs",
         "wasm-vm.mjs",
-        "host.mjs",
-        "md.bin",
+        "entities.bin",
+        "engine.bin",
         "wasm-runtime.mjs",
         "vm.wasm"
       ],
       "cold": {
-        "raw": 98019,
-        "gzip9": 31385,
-        "br11": 25813
+        "raw": 110663,
+        "gzip9": 53256,
+        "br11": 43298
       },
       "vmCached": {
-        "raw": 94208,
-        "gzip9": 29279,
-        "br11": 23806
+        "raw": 107846,
+        "gzip9": 51668,
+        "br11": 41816
       }
     },
     "commonmark": {
@@ -207,232 +209,175 @@
     }
   },
   "casesSHA256": "91995c75bd4f5ca576fb0ee8035222f3bee99298e3f856fabce073adfc8f4400",
+  "limitsSHA256": "4f8d7f2049dfc112b64eb7b502cb4eedd52f6456c851b817a9f7ef9b693d7943",
   "specSHA256": "d431b29d97b6f73e69d547109cf5081578fac931e72afe95639ebe766c1b2a20",
   "results": {
     "emitted": {
       "firstMs": [
-        22,
-        12.4,
-        10.6,
-        10.3,
-        10.3
+        22.1,
+        10.2,
+        10.1,
+        10.4,
+        10.1
       ],
       "docsPerSecond": [
-        22222.222,
-        23188.406,
-        24615.385,
-        23188.406,
-        24242.424
+        32653.061,
+        33333.333,
+        33333.333,
+        32653.061,
+        32653.061
       ],
-      "misses": [
-        4,
-        5,
-        6,
-        7,
-        9,
-        93,
-        196,
-        208,
-        518,
-        519,
-        520,
-        532,
-        533,
-        541,
-        549,
-        574,
-        616,
-        629
+      "misses": [],
+      "additionalMismatches": [
+        "Tab in fenced code",
+        "26 nested quotes"
       ],
-      "pass": 634,
+      "pass": 652,
       "total": 652,
       "vmCachedRequests": [
         "emitted.mjs",
-        "host.mjs",
+        "entities.bin",
         "worker.mjs"
       ],
-      "medianFirstMs": 10.6,
-      "medianDocsPerSecond": 23188.406
+      "medianFirstMs": 10.2,
+      "medianDocsPerSecond": 32653.061
     },
     "direct": {
       "firstMs": [
-        13.3,
-        10,
-        10.9,
-        10.9,
-        10.4
+        8.8,
+        7,
+        7,
+        6.7,
+        6.7
       ],
       "docsPerSecond": [
-        25396.825,
-        27118.644,
-        25000,
-        25000,
-        25806.452
+        106666.667,
+        123076.923,
+        133333.333,
+        123076.923,
+        114285.714
       ],
-      "misses": [
-        4,
-        5,
-        6,
-        7,
-        9,
-        93,
-        196,
-        208,
-        518,
-        519,
-        520,
-        532,
-        533,
-        541,
-        549,
-        574,
-        616,
-        629
+      "misses": [],
+      "additionalMismatches": [
+        "Tab in fenced code",
+        "26 nested quotes"
       ],
-      "pass": 634,
+      "pass": 652,
       "total": 652,
       "vmCachedRequests": [
         "direct.mjs",
         "direct.wasm",
-        "host.mjs",
+        "entities.bin",
         "worker.mjs"
       ],
-      "medianFirstMs": 10.9,
-      "medianDocsPerSecond": 25396.825
+      "medianFirstMs": 7,
+      "medianDocsPerSecond": 123076.923
     },
     "js-vm": {
       "firstMs": [
-        12.5,
-        11.9,
-        12,
-        12.8,
-        12.1
+        15.3,
+        14.1,
+        13.9,
+        13.8,
+        9.3
       ],
       "docsPerSecond": [
-        10526.316,
-        10596.026,
-        10526.316,
-        9937.888,
-        10958.904
+        955.795,
+        988.264,
+        987.045,
+        984.01,
+        982.198
       ],
-      "misses": [
-        4,
-        5,
-        6,
-        7,
-        9,
-        93,
-        196,
-        208,
-        518,
-        519,
-        520,
-        532,
-        533,
-        541,
-        549,
-        574,
-        616,
-        629
+      "misses": [],
+      "additionalMismatches": [
+        "Tab in fenced code",
+        "26 nested quotes"
       ],
-      "pass": 634,
+      "pass": 652,
       "total": 652,
       "vmCachedRequests": [
-        "host.mjs",
+        "engine.bin",
+        "entities.bin",
         "js-vm.mjs",
-        "md.bin",
         "worker.mjs"
       ],
-      "medianFirstMs": 12.1,
-      "medianDocsPerSecond": 10526.316
+      "medianFirstMs": 13.9,
+      "medianDocsPerSecond": 984.01
     },
     "wasm-vm": {
       "firstMs": [
-        13.3,
-        12.8,
-        12.7,
-        12.8,
-        11.5
+        9.3,
+        8.2,
+        7.4,
+        8.2,
+        8.2
       ],
       "docsPerSecond": [
-        13445.378,
-        12500,
-        13333.333,
-        13223.14,
-        13333.333
+        1746.725,
+        1754.386,
+        1752.464,
+        1735.358,
+        1760.176
       ],
-      "misses": [
-        4,
-        5,
-        6,
-        7,
-        9,
-        93,
-        196,
-        208,
-        518,
-        519,
-        520,
-        532,
-        533,
-        541,
-        549,
-        574,
-        616,
-        629
+      "misses": [],
+      "additionalMismatches": [
+        "Tab in fenced code",
+        "26 nested quotes"
       ],
-      "pass": 634,
+      "pass": 652,
       "total": 652,
       "vmCachedRequests": [
-        "host.mjs",
-        "md.bin",
+        "engine.bin",
+        "entities.bin",
         "wasm-vm.mjs",
         "worker.mjs"
       ],
-      "medianFirstMs": 12.8,
-      "medianDocsPerSecond": 13333.333
+      "medianFirstMs": 8.2,
+      "medianDocsPerSecond": 1752.464
     },
     "commonmark": {
       "firstMs": [
-        12.4,
-        12.7,
-        12.8,
-        12.3,
-        13
+        12.2,
+        11.8,
+        11.3,
+        11.3,
+        10.9
       ],
       "docsPerSecond": [
+        76190.476,
+        64000,
         69565.217,
-        61538.462,
-        61538.462,
-        59259.259,
-        59259.259
+        69565.217,
+        66666.667
       ],
       "misses": [],
+      "additionalMismatches": [],
       "pass": 652,
       "total": 652,
       "vmCachedRequests": [
         "commonmark.mjs",
         "worker.mjs"
       ],
-      "medianFirstMs": 12.7,
-      "medianDocsPerSecond": 61538.462
+      "medianFirstMs": 11.3,
+      "medianDocsPerSecond": 69565.217
     },
     "cmark": {
       "firstMs": [
-        8.3,
-        7.9,
-        7.9,
-        7.5,
-        7.5
+        8.7,
+        6.2,
+        7,
+        6.8,
+        7.7
       ],
       "docsPerSecond": [
+        84210.526,
         88888.889,
-        88888.889,
-        72727.273,
-        66666.667,
-        76190.476
+        80000,
+        76190.476,
+        88888.889
       ],
       "misses": [],
+      "additionalMismatches": [],
       "pass": 652,
       "total": 652,
       "vmCachedRequests": [
@@ -440,12 +385,12 @@
         "cmark.wasm",
         "worker.mjs"
       ],
-      "medianFirstMs": 7.9,
-      "medianDocsPerSecond": 76190.476
+      "medianFirstMs": 7,
+      "medianDocsPerSecond": 84210.526
     }
   },
   "measurement": {
-    "dateUTC": "2026-12-14T18:22:22.215Z",
+    "dateUTC": "2026-12-14T18:49:25.945Z",
     "browser": "149.0.7827.55",
     "node": "v26.7.0",
     "platform": [

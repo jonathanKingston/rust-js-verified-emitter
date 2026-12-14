@@ -1,6 +1,4 @@
-// Byte offsets into normalized UTF-8. The host owns the output string and
-// container stack. Each call decides one block opening or inline operation.
-// The stream backend accepts one slice, scalar arguments and flat results.
+// Block and inline scanning over normalized UTF-8 in the word arena.
 #[repr(C)]
 pub struct Op {
     pub kind: u32,
@@ -20,15 +18,15 @@ fn op(kind: u32, start: u32, end: u32, next: u32, arg: u32) -> Op {
     }
 }
 
-fn at(b: &[u8], i: u32) -> u32 {
-    if (i as usize) < b.len() {
-        b[i as usize] as u32
+fn at(b: u32, i: u32) -> u32 {
+    if b + i < super::load_word(1) {
+        super::load_word(b + i)
     } else {
         0
     }
 }
 
-fn run(b: &[u8], i: u32, c: u32) -> u32 {
+fn run(b: u32, i: u32, c: u32) -> u32 {
     let mut j = i;
     while at(b, j) == c && c != 0 {
         j += 1;
@@ -40,7 +38,7 @@ fn space(c: u32) -> bool {
     c == 32 || c == 9
 }
 
-fn skip(b: &[u8], i: u32) -> u32 {
+fn skip(b: u32, i: u32) -> u32 {
     let mut j = i;
     while space(at(b, j)) {
         j += 1;
@@ -48,7 +46,7 @@ fn skip(b: &[u8], i: u32) -> u32 {
     j
 }
 
-fn trim(b: &[u8], i: u32, end: u32) -> u32 {
+fn trim(b: u32, i: u32, end: u32) -> u32 {
     let mut j = end;
     while j > i && space(at(b, j - 1)) {
         j -= 1;
@@ -63,7 +61,7 @@ fn digit(c: u32) -> bool {
 // 0 blank, 1 paragraph, 2 ATX, 3 rule, 4 setext candidate, 5 fence,
 // 6 indented code, 7 quote, 8 bullet, 9 ordered, 10 possible HTML.
 // Input is a single physical line. arg holds level, rule count or marker.
-pub fn block(b: &[u8], len: u32) -> Op {
+pub fn block(b: u32, len: u32) -> Op {
     let i = skip(b, 0);
     if i == len {
         return op(0, i, i, len, 0);
@@ -84,7 +82,7 @@ pub fn block(b: &[u8], len: u32) -> Op {
     other_block(b, len, i, end, c, j, n)
 }
 
-fn other_block(b: &[u8], len: u32, i: u32, end: u32, c: u32, j: u32, n: u32) -> Op {
+fn other_block(b: u32, len: u32, i: u32, end: u32, c: u32, j: u32, n: u32) -> Op {
     if c == 35 && n < 7 && (j == end || space(at(b, j))) {
         let start = skip(b, j);
         let mut stop = end;
@@ -111,7 +109,7 @@ fn other_block(b: &[u8], len: u32, i: u32, end: u32, c: u32, j: u32, n: u32) -> 
     rule(b, len, i, end, c, j, n)
 }
 
-fn rule(b: &[u8], len: u32, i: u32, end: u32, c: u32, j: u32, n: u32) -> Op {
+fn rule(b: u32, len: u32, i: u32, end: u32, c: u32, j: u32, n: u32) -> Op {
     if (c == 45 || c == 61) && j == end {
         return op(4, i, end, n, c);
     }
@@ -139,7 +137,7 @@ fn rule(b: &[u8], len: u32, i: u32, end: u32, c: u32, j: u32, n: u32) -> Op {
     item(b, len, i, c)
 }
 
-fn item(b: &[u8], len: u32, i: u32, c: u32) -> Op {
+fn item(b: u32, len: u32, i: u32, c: u32) -> Op {
     let mut marker = i;
     let mut kind = 8u32;
     if digit(c) {
@@ -185,7 +183,7 @@ fn special(c: u32) -> bool {
 // 0 escaped text, 1 hard break, 2 code span, 3 emphasis delimiter,
 // 4 angle construct, 5 link, 6 image, 7 possible entity, 8 soft break.
 // next points beyond the consumed bytes, arg carries delimiter or target.
-pub fn inline(b: &[u8], i: u32) -> Op {
+pub fn inline(b: u32, i: u32) -> Op {
     let c = at(b, i);
     let after = i + 1;
     let d = at(b, after);
@@ -213,7 +211,7 @@ pub fn inline(b: &[u8], i: u32) -> Op {
     span(b, i, c, after, d)
 }
 
-fn span(b: &[u8], i: u32, c: u32, after: u32, d: u32) -> Op {
+fn span(b: u32, i: u32, c: u32, after: u32, d: u32) -> Op {
     if c == 42 || c == 95 {
         let j = run(b, i, c);
         return op(3, i, j, j, c);
@@ -231,7 +229,7 @@ fn span(b: &[u8], i: u32, c: u32, after: u32, d: u32) -> Op {
 
 // Only an equal-length backtick run closes a code span. The same rule
 // shields closing brackets inside the span while looking for a label.
-fn code_end(b: &[u8], i: u32, start: u32) -> u32 {
+fn code_end(b: u32, i: u32, start: u32) -> u32 {
     let mut j = start;
     while at(b, j) != 0 {
         if at(b, j) == 96 {
@@ -247,7 +245,7 @@ fn code_end(b: &[u8], i: u32, start: u32) -> u32 {
     start
 }
 
-fn angle_end(b: &[u8], start: u32, escapes: bool) -> u32 {
+fn angle_end(b: u32, start: u32, escapes: bool) -> u32 {
     let mut j = start;
     while at(b, j) != 0 {
         let x = at(b, j);
@@ -265,8 +263,12 @@ fn angle_end(b: &[u8], start: u32, escapes: bool) -> u32 {
     start
 }
 
-fn angle(b: &[u8], i: u32, c: u32, after: u32, d: u32) -> Op {
+fn angle(b: u32, i: u32, c: u32, after: u32, d: u32) -> Op {
     if c == 60 {
+        let tag = super::tag_end(b + after, super::load_word(1));
+        if tag != 0 {
+            return op(4, after, tag - b - 1, tag - b, 0);
+        }
         let stop = angle_end(b, after, false);
         if stop > after {
             return op(4, after, stop - 1, stop, 0);
@@ -288,7 +290,7 @@ fn angle(b: &[u8], i: u32, c: u32, after: u32, d: u32) -> Op {
     bracket(b, i, c, after, d)
 }
 
-fn bracket(b: &[u8], i: u32, c: u32, after: u32, d: u32) -> Op {
+fn bracket(b: u32, i: u32, c: u32, after: u32, d: u32) -> Op {
     if c == 91 || (c == 33 && d == 91) {
         let mut start = after;
         let mut kind = 5u32;

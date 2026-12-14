@@ -2,13 +2,13 @@ const el = (id) => document.getElementById(id);
 const labels = {
   emitted: "Emitted JS",
   direct: "Direct Rust Wasm",
-  "js-vm": "Bytecode · JS VM",
-  "wasm-vm": "Bytecode · Wasm VM",
+  "js-vm": "CM01 · JS VM",
+  "wasm-vm": "CM01 · Wasm VM",
   commonmark: "commonmark.js 0.31.2",
   cmark: "cmark 0.31.1 · Wasm",
 };
 const names = Object.keys(labels);
-const groups = ["Same Rust + shared JS host", "Reference implementations"];
+const groups = ["Same Rust parser and HTML writer", "Reference implementations"];
 const format = (n) => Math.round(n).toLocaleString("en-US");
 const read = async (path) => {
   const response = await fetch(path);
@@ -21,7 +21,8 @@ const backend = el("backend"),
   input = el("input");
 const [cases, spec, receipt] = await Promise.all(["cases.json", "spec.json", "receipt.json"].map(json));
 const { results, measurement: m } = receipt;
-const items = cases.concat(spec);
+const limits = await json("limits.json");
+const items = cases.concat(spec, limits);
 function optionGroup(select, label) {
   const group = document.createElement("optgroup");
   group.label = label;
@@ -36,6 +37,8 @@ const samples = optionGroup(example, "Synthetic samples");
 cases.forEach((x, i) => samples.append(new Option(x.name, i)));
 const corpus = optionGroup(example, "CommonMark 0.31.2");
 spec.forEach((x, i) => corpus.append(new Option("#" + x.example + " · " + x.section, i + cases.length)));
+const scope = optionGroup(example, "Outside the spec corpus");
+limits.forEach((x, i) => scope.append(new Option(x.name, i + cases.length + spec.length)));
 example.add(new Option("Custom Markdown", "custom"));
 
 function run(route, inputs, signal) {
@@ -103,9 +106,9 @@ input.oninput = () => {
   render(150);
 };
 el("next").onclick = () => {
-  const current = items[example.value]?.example || 0;
-  const ids = results.emitted.misses;
-  example.value = cases.length + (ids.find((i) => i > current) || ids[0]) - 1;
+  const offset = cases.length + spec.length;
+  example.value =
+    offset + (Number(example.value) >= offset ? (Number(example.value) - offset + 1) % limits.length : 0);
   select();
 };
 select();
@@ -181,5 +184,5 @@ el("verify").onclick = async () => {
     el("verify").disabled = false;
   }
 };
-el("rust").textContent = await (await read("renderer.rs")).text();
-el("writer").textContent = await (await read("writer.mjs")).text();
+el("rust").textContent = await (await read("engine.rs")).text();
+el("writer").textContent = await (await read("renderer.rs")).text();

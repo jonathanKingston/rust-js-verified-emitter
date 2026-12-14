@@ -1,0 +1,17 @@
+[package]
+name = "lab-pulldown"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
+
+[lib]
+path = "lib.rs"
+
+[workspace]
+
+[features]
+str = []

@@ -3,12 +3,10 @@ import { execFileSync } from "node:child_process";
 import { readFileSync as read } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync, brotliCompressSync, constants } from "node:zlib";
-import * as kernel from "../../target/commonmark/md.mjs";
-import { renderer } from "./writer.mjs";
-
 export const site = "../../dist/commonmark-lab/";
 const data = (path) => JSON.parse(read(site + path));
 export const cases = data("cases.json"),
+  limits = data("limits.json"),
   spec = data("spec.json"),
   routes = data("routes.json");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -22,8 +20,7 @@ assert.equal(
   "d431b29d97b6f73e69d547109cf5081578fac931e72afe95639ebe766c1b2a20",
 );
 
-// Repeat every operation in native Rust, then replay the writer driven only
-// by the native answers. Verify its entire call sequence, including inputs.
+// Independent native executable. Send and receive length-prefixed UTF-8.
 export function parity() {
   const extra = [
     "",
@@ -38,39 +35,25 @@ export function parity() {
       ).join(""),
     ),
   ];
-  const inputs = [...cases, ...spec].map((x) => x.markdown).concat(extra);
-  const tape = [],
-    operations = [];
-  const record = (tag, op) => (bytes, index) => {
-    const args = Buffer.alloc(9);
-    args[0] = tag;
-    args.writeUInt32LE(index, 1);
-    args.writeUInt32LE(bytes.length, 5);
-    tape.push(args, bytes);
-    const result = op(bytes, index);
-    operations.push(result);
-    return result;
-  };
-  const outputs = inputs.map(renderer({ block: record(0, kernel.block), inline: record(1, kernel.inline) }));
-  const native = execFileSync("../../target/commonmark/native", [], {
+  const inputs = [...cases, ...spec, ...limits].map((x) => x.markdown).concat(extra);
+  const tape = inputs.flatMap((text) => {
+    const bytes = Buffer.from(text);
+    const header = Buffer.alloc(4);
+    header.writeUInt32LE(bytes.length);
+    return [header, bytes];
+  });
+  const native = execFileSync("../../target/commonmark/native", [site + "entities.bin"], {
     input: Buffer.concat(tape),
     maxBuffer: 64 << 20,
   });
-  let p = 0,
-    n = 0;
-  const replay = (tag) => (bytes, index) => {
-    const args = tape[n++];
-    assert.equal(args[0], tag);
-    assert.equal(args.readUInt32LE(1), index);
-    assert.deepEqual(bytes, tape[n++]);
-    const word = () => native.readUInt32LE((p += 4) - 4);
-    const answer = { kind: word(), start: word(), end: word(), next: word(), arg: word() };
-    assert.deepEqual(answer, operations[n / 2 - 1]);
-    return answer;
-  };
-  const expected = inputs.map(renderer({ block: replay(0), inline: replay(1) }));
-  assert.deepEqual(outputs, expected);
-  assert.equal(n, tape.length);
+  let p = 0;
+  const expected = inputs.map(() => {
+    const length = native.readUInt32LE(p);
+    p += 4;
+    const html = native.subarray(p, p + length);
+    p += length;
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(html);
+  });
   assert.equal(p, native.length);
   assert.deepEqual(
     expected.slice(0, cases.length),
@@ -81,7 +64,7 @@ export function parity() {
     expected,
     summary: {
       documents: inputs.length,
-      operations: p / 20,
+      bytesWithLengths: p,
       inputsSHA256: hash(JSON.stringify(inputs)),
       htmlSHA256: hash(JSON.stringify(expected)),
     },
@@ -109,7 +92,7 @@ export function delivery() {
         ["raw", "gzip9", "br11"].map((k) => [k, list.reduce((n, path) => n + files[path][k], 0)]),
       );
     // New package, only the generic VM files cached. Keep charging renderer,
-    // writer, entry, worker and program. Check the cache with a second worker.
+    // dictionary, entry, worker and program. Check the cache with a second worker.
     const marginal = paths.filter((p) => !runtimeFile(p));
     bytes[name] = { paths, cold: sum(paths), vmCached: sum(marginal) };
   }
@@ -117,6 +100,7 @@ export function delivery() {
     files,
     bytes,
     casesSHA256: hash(read(site + "cases.json")),
+    limitsSHA256: hash(read(site + "limits.json")),
     specSHA256: hash(read(site + "spec.json")),
   };
 }

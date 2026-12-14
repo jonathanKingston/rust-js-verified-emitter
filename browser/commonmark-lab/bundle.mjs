@@ -1,7 +1,7 @@
 import { buildSync } from "esbuild";
 import { writeFileSync } from "node:fs";
 
-const [, , build, site, vm] = process.argv;
+const [, , build, site] = process.argv;
 function bundle(name, contents, wasm = false) {
   buildSync({
     stdin: { contents, resolveDir: import.meta.dirname },
@@ -12,38 +12,38 @@ function bundle(name, contents, wasm = false) {
     target: "es2024",
     legalComments: "none",
     define: { WASM: String(wasm) },
-    external: ["./host.mjs", "./js-runtime.mjs", "./wasm-runtime.mjs"],
+    external: ["./js-runtime.mjs", "./wasm-runtime.mjs"],
     outfile: site + "/" + name + ".mjs",
   });
 }
 
-const host = 'import {renderer} from "./host.mjs";';
-bundle("host", 'export {renderer} from "./writer.mjs";');
+const io = 'import {bind} from "./engine/io.mjs";';
 bundle(
   "emitted",
-  host + "import * as api from " + JSON.stringify(build + "/md.mjs") + ";export default renderer(api);",
+  io +
+    "import {render} from " +
+    JSON.stringify(build + "/engine.mjs") +
+    ";" +
+    "import {words} from " +
+    JSON.stringify(build + "/memory.mjs") +
+    ";" +
+    "export default await bind(words,render);",
 );
-bundle("direct", host + 'import {api} from "./direct.mjs"; export default renderer(api);');
+bundle("direct", 'export {default} from "./direct.mjs";');
 for (const engine of ["js", "wasm"]) {
-  const wasm = engine === "wasm";
-  const mod = wasm ? 'await WebAssembly.compileStreaming(fetch(new URL("vm.wasm", import.meta.url)))' : "";
   bundle(
     engine + "-runtime",
-    "import {createRuntime} from " +
-      JSON.stringify(vm + "/runtime/runtime.mjs") +
-      ";export const vm=createRuntime(" +
-      mod +
-      ");",
-    wasm,
+    "export {load} from " + JSON.stringify(build + "/vm.mjs") + ";",
+    engine === "wasm",
   );
   bundle(
     engine + "-vm",
-    host +
-      'import {vm} from "./' +
+    io +
+      'import {load} from "./' +
       engine +
       '-runtime.mjs";' +
-      'const res=await fetch(new URL("md.bin",import.meta.url)); if(!res.ok) throw Error("Program unavailable");' +
-      "export default renderer(vm.load(new Uint8Array(await res.arrayBuffer())).exports);",
+      'const {words,render}=await load(new URL("engine.bin",import.meta.url));' +
+      "export default await bind(words,render);",
   );
 }
 
@@ -57,10 +57,10 @@ bundle("cmark", 'export {default} from "./cmark.mjs";');
 
 // Same entry modules for the page, parity tests and timings.
 const files = {
-  emitted: ["host.mjs"],
-  direct: ["host.mjs", "direct.wasm"],
-  "js-vm": ["host.mjs", "md.bin", "js-runtime.mjs"],
-  "wasm-vm": ["host.mjs", "md.bin", "wasm-runtime.mjs", "vm.wasm"],
+  emitted: ["entities.bin"],
+  direct: ["entities.bin", "direct.wasm"],
+  "js-vm": ["entities.bin", "engine.bin", "js-runtime.mjs"],
+  "wasm-vm": ["entities.bin", "engine.bin", "wasm-runtime.mjs", "vm.wasm"],
   commonmark: [],
   cmark: ["cmark.wasm"],
 };

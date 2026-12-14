@@ -4,13 +4,15 @@ import { gzipSync } from "node:zlib";
 import { readFileSync, writeFileSync } from "node:fs";
 import { cpus, platform, arch, release } from "node:os";
 import assert from "node:assert/strict";
-import { site, cases, spec, routes, parity, delivery, runtimeFile } from "./check.mjs";
+import { site, cases, spec, limits, routes, parity, delivery, runtimeFile } from "./check.mjs";
 
 const { inputs, expected, summary } = parity();
 const names = Object.keys(routes);
 const report = {
   references: { commonmark: "0.31.2", cmark: "0.31.1", spec: "0.31.2" },
-  compiler: "62c16beb92b83f68c9924c5bb05eff1d684e1c0a",
+  emitterBase: "09905f641209c2dae30dbc1c5085dda7802e3bd2",
+  program: "CM01 demo extension",
+  interpreterBase: "62c16beb92b83f68c9924c5bb05eff1d684e1c0a",
   native: summary,
   ...delivery(),
   results: {},
@@ -112,6 +114,13 @@ try {
         );
         if (!["cmark", "commonmark"].includes(route)) assert.deepEqual(outputs, expected);
         entry.misses = spec.filter((x, i) => x.html !== outputs[i + cases.length]).map((x) => x.example);
+        entry.additionalMismatches = limits
+          .filter((x, i) => x.html !== outputs[cases.length + spec.length + i])
+          .map((x) => x.name);
+        assert.deepEqual(
+          entry.additionalMismatches,
+          ["commonmark", "cmark"].includes(route) ? [] : limits.map((x) => x.name),
+        );
         entry.pass = spec.length - entry.misses.length;
         entry.total = spec.length;
         console.log(route, entry.pass, "/", entry.total);

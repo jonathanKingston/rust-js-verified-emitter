@@ -1,7 +1,7 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { cases, spec, routes, site, delivery, parity } from "./check.mjs";
+import { cases, spec, limits, routes, site, delivery, parity } from "./check.mjs";
 
 const url = new URL(process.argv[2] ?? "http://127.0.0.1:8754/commonmark-lab/");
 const report = JSON.parse(readFileSync(site + "receipt.json"));
@@ -9,6 +9,12 @@ const { inputs, expected, summary } = parity();
 assert.deepEqual(report.native, summary);
 for (const [key, value] of Object.entries(delivery())) assert.deepEqual(report[key], value);
 
+for (const route of ["emitted", "js-vm"]) {
+  for (const path of routes[route]) {
+    assert.ok(!path.endsWith(".wasm"));
+    if (path.endsWith(".mjs")) assert.doesNotMatch(readFileSync(site + path, "utf8"), /WebAssembly/);
+  }
+}
 const browser = await chromium.launch();
 try {
   for (const mobile of [false, true]) {
@@ -30,8 +36,8 @@ try {
       page.waitForFunction((s) => document.getElementById("status").textContent === s, text);
     await status("Exact match");
     assert.equal(await page.textContent("#html"), cases[0].html);
-    assert.equal(await page.textContent("#rust"), readFileSync("renderer.rs", "utf8"));
-    assert.equal(await page.textContent("#writer"), readFileSync("writer.mjs", "utf8"));
+    assert.equal(await page.textContent("#rust"), readFileSync("engine/engine.rs", "utf8"));
+    assert.equal(await page.textContent("#writer"), readFileSync("renderer.rs", "utf8"));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({
       path: "../../target/commonmark/" + (mobile ? "mobile" : "desktop") + ".png",
@@ -39,7 +45,7 @@ try {
     });
     await page.click("#next");
     await status("Differs from expected");
-    const mismatch = spec[report.results.emitted.misses[0] - 1];
+    const mismatch = limits[0];
     assert.equal(await page.inputValue("#input"), mismatch.markdown);
     assert.equal(await page.textContent("#answer"), mismatch.html);
     assert.equal(await page.locator("#answer").isVisible(), true);
@@ -68,7 +74,17 @@ try {
     await page.click("#verify");
     await page.waitForFunction(() => document.querySelector("#checked").textContent.startsWith("All six"));
     if (!mobile) {
-      for (const route of Object.keys(routes)) {
+      // Verify both JS-only paths can run with WebAssembly unavailable in the worker.
+      await page.route("**/worker.mjs", async (intercept) => {
+        await intercept.fulfill({
+          contentType: "text/javascript",
+          body:
+            "Object.defineProperty(globalThis,'WebAssembly',{value:undefined});\n" +
+            readFileSync(site + "worker.mjs", "utf8"),
+        });
+      });
+      for (const route of ["emitted", "js-vm", "direct", "wasm-vm", "commonmark", "cmark"]) {
+        if (route === "direct") await page.unroute("**/worker.mjs");
         const answers = await page.evaluate(
           ({ route, inputs }) =>
             new Promise((resolve, reject) => {
@@ -84,8 +100,8 @@ try {
         );
         if (["cmark", "commonmark"].includes(route))
           assert.deepEqual(
-            answers.slice(0, cases.length + spec.length),
-            [...cases, ...spec].map((x) => x.html),
+            answers.slice(0, cases.length + spec.length + limits.length),
+            [...cases, ...spec, ...limits].map((x) => x.html),
           );
         else assert.deepEqual(answers, expected);
       }
