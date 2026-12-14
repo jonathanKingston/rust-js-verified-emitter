@@ -52,7 +52,7 @@ def JsVal.denote : JsVal → Wire
   | .null => .null
   | .bool b => .bool b
   | .num (.int z) => if 0 ≤ z then .nat z.toNat else .negative (-z).toNat
-  | .num .negZero => .float (-0.0)
+  | .num .negZero => .negZero
   | .num (.frac f) => .float f
   | .str s => .text s
   | .lone => .other
@@ -342,7 +342,8 @@ def check (tests : List Test) (label : String) : Step := .check [] tests label
 
 def entries (gs : List GuardFn) : Table := gs.map fun g => (g.name, g)
 
-def u32Guard := guardFn "u32" [check [.isInteger, .ge 0, .le 4294967295, .notNegZero] "u32"]
+/-- Admits `-0`, as `decodeU32` does; `i32` does not. -/
+def u32Guard := guardFn "u32" [check [.isInteger, .ge 0, .le 4294967295] "u32"]
 def i32Guard :=
   guardFn "i32" [check [.isInteger, .ge (-2147483648), .le 2147483647, .notNegZero] "i32"]
 def f64Guard := guardFn "f64" [check [.isNumber] "f64"]

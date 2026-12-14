@@ -97,14 +97,17 @@ theorem call_rejects_bad_args (call : Call) (args : List Wire) (value : Wire)
   simp [checkResult, bad]
 
 theorem checked_u32_preserves_exact_value (raw : Wire) (n : U32)
-    (h : decodeU32 raw = some n) : raw = .nat n.val := by
+    (h : decodeU32 raw = some n) :
+    raw = .nat n.val ∨ (raw = .negZero ∧ n = 0) := by
   cases raw <;> simp only [decodeU32] at h
   all_goals try contradiction
-  rename_i value
-  split at h
+  · rename_i value
+    split at h
+    · injection h with eq
+      exact .inl (congrArg Wire.nat (congrArg Fin.val eq))
+    · contradiction
   · injection h with eq
-    exact congrArg Wire.nat (congrArg Fin.val eq)
-  · contradiction
+    exact .inr ⟨rfl, eq.symm⟩
 
 /-- An admitted `i32` is the exact integer the host sent, never a rounded or
     wrapped one. -/

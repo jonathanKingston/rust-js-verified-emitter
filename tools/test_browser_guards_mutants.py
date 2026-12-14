@@ -11,8 +11,9 @@ from pathlib import Path
 
 # (description, text in the printed guards, replacement)
 MUTANTS = [
-    ("u32 accepts -0, as the hand-written guard did",
-     'value <= 4294967295 && !Object.is(value, -0), "u32"', 'value <= 4294967295, "u32"'),
+    ("u32 rejects -0, which storage keeps",
+     'value <= 4294967295, "u32"', 'value <= 4294967295 && !Object.is(value, -0), "u32"'),
+    ("i32 accepts -0", '&& !Object.is(value, -0), "i32"', ', "i32"'),
     ("counts enumerable keys only, as the hand-written guards did",
      "Object.getOwnPropertyNames(value).length === 1", "Object.keys(value).length === 1"),
     ("text accepts lone surrogates",

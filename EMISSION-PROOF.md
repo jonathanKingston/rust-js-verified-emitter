@@ -127,7 +127,7 @@ one stream per served file.
 the types admitted by each DOM call, and decoders into Rust-shaped values. Its
 `admitted_call` theorem relates an accepted result to both argument and result
 decoding. `checked_u32_preserves_exact_value` identifies the exact bounded
-integer, and `malformed_snapshot_recovers` checks the optional snapshot
+integer (or `-0` for zero), and `malformed_snapshot_recovers` checks the optional snapshot
 fallback. The platform contract covers arity, `u32`, Boolean, well-formed
 text, unit, and the todo snapshot and its optional form.
 
@@ -151,15 +151,17 @@ uses, the guard returns the value unchanged when `decode` accepts the wire value
 it stands for and throws a `TypeError` otherwise. `optionalSnapshot_sound`
 proves that the storage read guard never throws and returns a value that
 decodes the same way, and `calls_guarded` checks that every call's arguments and
-result fall under one of the two. The proof found two places where the earlier
-hand-written guards and `decode` disagreed: the `u32` guard accepted `-0`, and
-one-field records were counted with `Object.keys`, so a non-enumerable own
-property could hide. The printed guards fix both.
+result fall under one of the two. The proof found one place where the earlier
+hand-written guards and `decode` disagreed: one-field records were counted
+with `Object.keys`, so a non-enumerable own property could hide. The printed
+guards fix it. The `u32` guard admits `-0` on purpose, because stored
+snapshots keep it; the wire model has a `negZero` value that `decodeU32` reads
+as `0`, while `i32` rejects it.
 
 The proof covers the model. That each test prints to JavaScript meaning what
 the model says is checked, not proved: `tools/browser_guards_diff.mjs` runs the
 printed guards in Node and the Lean model on the same edge cases and random
-values, and `tools/test_browser_guards_mutants.py` plants 14 bugs in the
+values, and `tools/test_browser_guards_mutants.py` plants 15 bugs in the
 printed guards and checks that the comparison catches each one. The model
 assumes boundary values are plain data: no getters, proxies or changed
 prototypes.

@@ -96,6 +96,7 @@ theorem isSome_decodeI32_negative (v : Nat) :
   · simp only [Option.isSome_none]; exact (decide_eq_false (by omega)).symm
 
 theorem decodeI32_float (f) : decodeI32 (.float f) = none := rfl
+theorem decodeI32_negZero : decodeI32 .negZero = none := rfl
 theorem decodeI32_unit : decodeI32 .unit = none := rfl
 theorem decodeI32_null : decodeI32 .null = none := rfl
 theorem decodeI32_bool (b) : decodeI32 (.bool b) = none := rfl
@@ -108,7 +109,7 @@ theorem decodeI32_callable : decodeI32 .callable = none := rfl
 /-- Decide a single-check guard on one kind of value. -/
 macro "prim_simp" : tactic => `(tactic| (simp only [evalAll, Test.eval, verdict, JsVal.denote,
   decodeU32, isSome_decodeI32_nat, isSome_decodeI32_negative,
-  decodeI32_float, decodeI32_unit, decodeI32_null, decodeI32_bool, decodeI32_text, decodeI32_other,
+  decodeI32_float, decodeI32_negZero, decodeI32_unit, decodeI32_null, decodeI32_bool, decodeI32_text, decodeI32_other,
   decodeI32_array, decodeI32_object, decodeI32_callable, decodeF64, decodeBase, decodeBool, decodeText, Option.map_some, Option.bind_some,
   Option.pure_def, Option.isSome_some, Option.isSome_none, Bool.false_eq_true, ite_true,
   ite_false] <;> (try split) <;> (try split) <;> simp_all <;> (try omega) <;> (try rfl)))
@@ -274,7 +275,7 @@ theorem functionHandle_spec : Spec functionHandleGuard (decodeBase .functionHand
     match w with
     | .object [(k, x)] => simp [decodeBase]; by_cases hk : k = "raw" <;> simp [hk] <;> rfl
     | .object [] | .object (_ :: _ :: _) => rfl
-    | .unit | .nat _ | .negative _ | .float _ | .bool _ | .text _ | .null | .array _ | .callable
+    | .unit | .nat _ | .negative _ | .negZero | .float _ | .bool _ | .text _ | .null | .array _ | .callable
     | .other => rfl
 
 theorem domError_spec : Spec domErrorGuard decodeDomError 1 :=
@@ -285,7 +286,7 @@ theorem domError_spec : Spec domErrorGuard decodeDomError 1 :=
       cases x <;> simp [decodeDomError, decodeText] <;> by_cases hk : k = "name" <;> simp [hk]
     | .object [] => rfl
     | .object (_ :: _ :: _) => simp [decodeDomError]
-    | .unit | .nat _ | .negative _ | .float _ | .bool _ | .text _ | .null | .array _ | .callable
+    | .unit | .nat _ | .negative _ | .negZero | .float _ | .bool _ | .text _ | .null | .array _ | .callable
     | .other => rfl
 
 /-! ### Records -/
