@@ -26,10 +26,16 @@ pub(crate) use source_provenance::{
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
 
+pub(crate) enum LiveReceiver {
+    Direct,
+    Field(String),
+    Optional(c::word_vectors::Absent),
+}
+
 pub(crate) struct LiveVector {
     pub element: c::word_vectors::Element,
     pub action: c::word_vectors::Action,
-    pub field: Option<String>,
+    pub receiver: LiveReceiver,
 }
 
 #[derive(Deserialize, Clone, Copy)]

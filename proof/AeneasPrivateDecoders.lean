@@ -3,6 +3,40 @@ import AeneasScalar
 namespace AeneasPrivateDecoders
 open Aeneas.Std AeneasScalar
 
+-- A valid None decodes successfully. An ill-typed Some fails the whole decode.
+def decodeMaybe {α : Type} (decode : Value → Option α) : Value → Option (Option α)
+  | .optNone => some none
+  | .optSome raw => Option.map some (decode raw)
+  | _ => none
+
+theorem decodeMaybe_roundtrip {α : Type} (encode : α → Value) (decode : Value → Option α)
+    (roundtrip : ∀ item, decode (encode item) = some item) (item : Option α) :
+    decodeMaybe decode (encodeOption encode item) = some item := by
+  cases item <;> simp [encodeOption, decodeMaybe, roundtrip]
+
+theorem decodeMaybe_sound {α : Type} (encode : α → Value) (decode : Value → Option α)
+    (sound : ∀ value item, decode value = some item → encode item = value)
+    (value : Value) (item : Option α) (decoded : decodeMaybe decode value = some item) :
+    encodeOption encode item = value := by
+  cases value <;> simp only [decodeMaybe] at decoded <;> try contradiction
+  case optNone => cases decoded; rfl
+  case optSome raw =>
+    cases h : decode raw with
+    | none => simp [h] at decoded
+    | some x =>
+      simp [h] at decoded
+      subst item
+      exact congrArg Value.optSome (sound raw x h)
+
+theorem decodeMaybe_refuses {α : Type} (decode : Value → Option α)
+    (raw : Value) (invalid : decode raw = none) :
+    decodeMaybe decode (.optSome raw) = none := by
+  simp [decodeMaybe, invalid]
+
+#print axioms decodeMaybe_roundtrip
+#print axioms decodeMaybe_sound
+#print axioms decodeMaybe_refuses
+
 def decodeVector {α : Type} (element : VectorElement) (decode : Value → Option α) :
     Value → Option (alloc.vec.Vec α)
   | .vector actual values =>

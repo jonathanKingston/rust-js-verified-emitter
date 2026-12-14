@@ -32,8 +32,17 @@ import * as signedReadAeneas from '../target/browser-fixtures/aeneas-records/liv
 import * as signedWriteLegacy from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/reference.mjs';
 import * as signedWriteLLBC from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/llbc.mjs';
 import * as signedWriteAeneas from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/aeneas.mjs';
+import {optionalChecks} from '../tools/aeneas_optional_vector_checks.mjs';
+import * as optionalWordsReference from '../target/browser-fixtures/aeneas-records/live-index/optionalWords/reference.mjs';
+import * as optionalWordsLlbc from '../target/browser-fixtures/aeneas-records/live-index/optionalWords/llbc.mjs';
+import * as optionalWordsAeneas from '../target/browser-fixtures/aeneas-records/live-index/optionalWords/aeneas.mjs';
+import * as optionalFlagsReference from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/reference.mjs';
+import * as optionalFlagsLlbc from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/llbc.mjs';
+import * as optionalFlagsAeneas from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/aeneas.mjs';
 const target=document.querySelector('#result');
 try {
+  optionalChecks('optionalWords',optionalWordsReference,optionalWordsLlbc,optionalWordsAeneas);
+  optionalChecks('optionalFlags',optionalFlagsReference,optionalFlagsLlbc,optionalFlagsAeneas);
   signedChecks('signedReads',signedReadLegacy,signedReadLLBC,signedReadAeneas);
   signedChecks('signedWrites',signedWriteLegacy,signedWriteLLBC,signedWriteAeneas);
   arrayChecks(fixedLegacy,fixedLLBC,fixedAeneas);
@@ -43,6 +52,6 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

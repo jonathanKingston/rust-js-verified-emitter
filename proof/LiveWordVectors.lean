@@ -537,6 +537,56 @@ theorem field_short (i n : Nat) (s t u v : σ) (receiver : ρ)
 #print axioms field_short
 end FieldRead
 
+-- The outer tag is the null test on the argument itself. A present
+-- wrapper reuses fieldIndex, so a getter during validation cannot stand
+-- in for the later borrow. Its fallback never handles an indexing error.
+section OptionalRead
+variable (guard : Step σ ε Unit) (project : Step σ ε ρ)
+    (size : ρ → Step σ ε Nat) (get : ρ → Nat → Step σ ε α)
+    (bounds : ε) (fallback : α)
+
+def optionalIndex (present : Bool) (i : Nat) : Step σ ε α :=
+  bindStep guard fun _ =>
+    if present then bindStep project fun receiver =>
+      readAt (size receiver) (get receiver) bounds i
+    else fun t => (.ok fallback, t)
+
+theorem optional_guard_error (present : Bool) (i : Nat) (s t : σ) (e : ε)
+    (failed : guard s = (.error e, t)) :
+    optionalIndex guard project size get bounds fallback present i s = (.error e, t) := by
+  simp [optionalIndex, bindStep, failed]
+
+theorem optional_absent (i : Nat) (s t : σ) (ok : guard s = (.ok (), t)) :
+    optionalIndex guard project size get bounds fallback false i s = (.ok fallback, t) := by
+  simp [optionalIndex, bindStep, ok]
+
+theorem optional_present (i : Nat) :
+    optionalIndex guard project size get bounds fallback true i =
+      fieldIndex guard project size get bounds i := by
+  simp [optionalIndex, fieldIndex]
+
+theorem optional_stable (xs : List α) (i : Nat) (s t u v w : σ) (receiver : ρ)
+    (ok : guard s = (.ok (), t)) (borrow : project t = (.ok receiver, u))
+    (len : size receiver u = (.ok xs.length, v)) (inside : i < xs.length)
+    (item : get receiver i v = (.ok xs[i], w)) :
+    optionalIndex guard project size get bounds fallback true i s = (.ok xs[i], w) := by
+  rw [optional_present, field_receiver guard project size get bounds i xs.length s t u v
+    receiver ok borrow len inside, item]
+
+theorem optional_short (i n : Nat) (s t u v : σ) (receiver : ρ)
+    (ok : guard s = (.ok (), t)) (borrow : project t = (.ok receiver, u))
+    (len : size receiver u = (.ok n, v)) (short : n ≤ i) :
+    optionalIndex guard project size get bounds fallback true i s = (.error bounds, v) := by
+  rw [optional_present]
+  exact field_short guard project size get bounds i n s t u v receiver ok borrow len short
+
+#print axioms optional_guard_error
+#print axioms optional_absent
+#print axioms optional_present
+#print axioms optional_stable
+#print axioms optional_short
+end OptionalRead
+
 -- Stable observations give the pure pair. Each length and element still
 -- has its own state transition in the live interpretation.
 theorem stable_pair (length : Step σ ε Nat) (read : Nat → Step σ ε α)

@@ -88,7 +88,7 @@ function fixedNative({names,file,source,ok,api}){
 }
 
 async function group(key) {
- const {names,mode,envelope,update,fixed,signed,source:filename}=selection(key);
+ const {names,mode,envelope,update,fixed,signed,optional,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -161,7 +161,15 @@ async function group(key) {
   ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
   const rows=ok('native',file('native'),[]).trim().split('\n').map(JSON.parse);
   save(file('rows.json'),rows);
-  if(signed){
+  if(optional){
+   assert.equal(rows.length,key==='optionalWords'?12:4);
+   for(const [n,m,a,b,c,d] of rows){
+    const wrapper=Object.freeze({value:Object.freeze([n,m])});
+    assert.equal(api.first(wrapper),a);assert.equal(api.next(wrapper),b);
+    assert.equal(api.first(null),c);assert.equal(api.next(null),d);
+   }
+   record.native=rows.length*4;
+  }else if(signed){
    record.native=signedOracle(update,api,rows);
   }else if(update){
    record.native=updateOracle(key,api,names,rows);
@@ -309,7 +317,7 @@ function fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel
 }
 
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const {mode,envelope,update,fixed,signed}=selection(key);
+ const {mode,envelope,update,fixed,signed,optional}=selection(key);
  const invalid=update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
@@ -333,9 +341,24 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  malformed('bad-width',u=>u.source_target.pointer_bytes=4,'Aeneas pointer admission requires explicit matching 64-bit');
  malformed('hidden',u=>u.functions.push({...u.functions[0],name:'Live.extra'}));
  malformed('misordered',u=>u.functions.reverse());
- malformed('result',u=>u.functions[0].result='bool');
+ malformed('result',u=>u.functions[0].result=key==='optionalFlags'?'u32':'bool');
  const sink=u=>key==='index'?u.functions[0].body:u.functions[0].body[3];
- if(signed){
+ if(optional){
+  const root=u=>u.functions[0],read=u=>root(u).body[3];
+  malformed('bare',u=>root(u).parameters[0]=root(u).parameters[0].option);
+  malformed('extra',u=>root(u).parameters.push('u32'));
+  malformed('wrong-vector',u=>root(u).parameters[0].option.vector=key==='optionalFlags'?'u32':'bool');
+  malformed('extra-payload',u=>root(u).parameters[0].option.other=1,'Aeneas scalar JSON:');
+  malformed('wrong-fallback',u=>root(u).body[2][1]=key==='optionalFlags'?['literal',0]:['boolean',false]);
+  malformed('bad-fallback',u=>root(u).body[2][1][1]=key==='optionalFlags'?1:2**32);
+  malformed('wrong-subject',u=>root(u).body[1]=['local',0]);
+  malformed('outside',u=>read(u)[3][2][1]=2**32);
+  malformed('max-index',u=>read(u)[3][2][1]=0xffffffff);
+  malformed('wrong-index-width',u=>read(u)[3][1]='u32');
+  malformed('not-a-local',u=>read(u)[2]=['param',0]);
+  malformed('bad-slot',u=>read(u)[2]=['local',1]);
+  malformed('swapped-arms',u=>root(u).body.splice(2,2,read(u),root(u).body[2]));
+ }else if(signed){
   const body=u=>u.functions[0].body;
   const op=u=>update?body(u):body(u)[3];
   malformed('unsigned-tag',u=>op(u)[1]='u32');
@@ -436,6 +459,9 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   await updateControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject,refusedExport});
   return;
  }
+ if(optional){
+  refusedExport('Live.first',[],'unsupported option payload type');
+ }
  if(key==='paired'){
   // A single pure binder cannot determine how often JavaScript should read.
   const source=read(file('IndexInput.lean')).split('def twice ')[1].split('def difference ')[0];
@@ -455,17 +481,20 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   malformed('negative',u=>u.functions[0].body[2][2][1]=-1);
   malformed('unexpected-call',u=>u.functions[0].body[2]=['call','Live.after',[]]);
  }
- const proof=read(cert),n=key==='offsets'?1:0,other=key==='offsets'?2:3;
+ // The first optional word arm uses zero for both the fallback and
+ // selector. Alter the second selector alone, keeping both fallbacks.
+ const slot=optional?1:0;
+ const proof=read(cert),n=key==='offsets'||optional?1:0,other=key==='offsets'?2:3;
  const from=JSON.stringify(['literal',n]),to=JSON.stringify(['literal',other]);
- const forged=mutateProgramCertificate(proof,0,'.literal ⟨'+n+', by decide⟩','.literal ⟨'+other+', by decide⟩',from,to);
+ const forged=mutateProgramCertificate(proof,slot,'.literal ⟨'+n+', by decide⟩','.literal ⟨'+other+', by decide⟩',from,to);
  const bad=save(file('WrongIndex.lean'),forged);
  const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
- const first=JSON.stringify(JSON.parse(original).live_aeneas_index.functions[0].body);
- const changed=replaceUnique(first,from,to,'first selector');
- writeFileSync(doc,replaceUnique(original,first,changed,'first function'));
+ const first=JSON.stringify(JSON.parse(original).live_aeneas_index.functions[slot].body);
+ const changed=replaceUnique(first,from,to,'selected index');
+ writeFileSync(doc,replaceUnique(original,first,changed,'selected function'));
  try{
   checked('coherent-bytes',coherent,'callee-only');
-  falseClaim(invoke('forged-source','lean',[...kernel,bad],env),'wrong selector',bad,'source_eq0');
+  falseClaim(invoke('forged-source','lean',[...kernel,bad],env),'wrong selector',bad,'source_eq'+slot);
   falseClaim(invoke('stale-bytes','lean',[...kernel,cert],env),'stale selector document',cert,'json_matches');
  }finally{writeFileSync(doc,original)}
  checked('restored',cert);

@@ -188,7 +188,7 @@ pub fn compile_live_updates(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
         actions.push(crate::aeneas_core::LiveVector {
             element,
             action: update.authorize(element, &witness)?,
-            field: None,
+            receiver: crate::aeneas_core::LiveReceiver::Direct,
         });
     }
     live_unit(manifest, actions)
@@ -220,9 +220,11 @@ fn live_unit(
             core_ir::PointerWidth::Bits64,
         )
         .map_err(|e| e.to_string())?;
-        entries.push(match &read.field {
-            Some(field) => entry.with_vector_field(field.clone())?,
-            None => entry,
+        use crate::aeneas_core::LiveReceiver;
+        entries.push(match &read.receiver {
+            LiveReceiver::Field(field) => entry.with_vector_field(field.clone())?,
+            LiveReceiver::Optional(value) => entry.with_optional_vector(*value)?,
+            LiveReceiver::Direct => entry,
         });
     }
     Ok(Unit(entries))

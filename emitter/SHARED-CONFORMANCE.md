@@ -224,6 +224,24 @@ outputs against the frozen compiler, including reentry through the same
 proxy. The generator, the source of arbitrary input documents and JS
 execution remain outside these model proofs.
 
+### Optional vector inputs
+
+The same live reader also accepts a single `Option<Vec<u32>>` or
+`Option<Vec<bool>>` input. The None branch must return a literal of
+the element type. The Some branch must index the bound vector once
+with a constant below u32::MAX. Both the exporter and the consumer check
+the subject, first binder, branch order, element type and index.
+The [decoder](../proof/AeneasPrivateDecoders.lean) distinguishes
+a well-formed None from a malformed payload.
+
+Null returns the fallback. The public guard validates a present wrapper,
+then the borrow reads its value again. Length and the selected element
+come from that second array. If it is too short, the result is a Rust
+panic. The [model](../proof/LiveWordVectors.lean) reduces this case to
+the same field-read schedule as a record. The [browser replay](../tools/aeneas_optional_vector_checks.mjs)
+checks changing getters, same-array aliases, reentry, a length of
+2^32 and exceptions at each step. It tracks late invalid elements separately.
+
 ### Aeneas live vector transfers and pushes
 
 Select `--live-vector-updates` in place of `--live-vector-reads` on both

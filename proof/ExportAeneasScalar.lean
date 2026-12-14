@@ -167,6 +167,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       return .optionalRecord id
     let payload ← scalar payloadType (fuel-1)
     unless payload == .u32 || payload == .u8 || payload == .bool ||
+        (policy.liveIndex && (payload == .vector .u32 || payload == .vector .bool)) ||
         (policy.optionValues && (payload == .i32 || payload == .string)) do
       throwError "unsupported option payload type"
     return .option payload
@@ -1479,6 +1480,14 @@ private def optionFields (records : Array RecordInfo) (entry : ClosedDeclaration
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
 -- It does not authorize copying the array at the JavaScript boundary.
 private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  if let [.option (.vector element)] := entry.parameters then
+    let .matchOption (.param 0) (.ret fallback)
+        (.vectorIndex item (.local 0) (.cast .usize (.literal k))) := entry.tree | return false
+    unless item == element && entry.result == elementScalar element &&
+        entry.loopInfo.isNone && k.val < 4294967295 do return false
+    return match element, fallback with
+      | .u32, .literal _ | .bool, .boolean _ => true
+      | _, _ => false
   if let [.record id] := entry.parameters then
     let some layout := records[id]? | return false
     let [field] := layout.fields.toList | return false
@@ -1579,6 +1588,7 @@ private structure ParameterPlan where
   checks : List DecodeCheck := []
   recordCodecs : List Nat := []
   vectorCodecs : List VectorElement := []
+  optionalVectors : List VectorElement := []
   enumCodecs : List Nat := []
   optionalRecordCodecs : List Nat := []
 
@@ -1598,10 +1608,21 @@ private def enumLiteralDecoderName (id index : Nat) : String :=
 private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOptionalRecord{id}"
 
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
-    (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false) : IO ParameterPlan := do
+    (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false)
+    (liveIndex := false) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .enumResult _ => throw (IO.userError "functional enum result parameters require a separate decoder")
+  | .option (.vector element) =>
+    unless liveIndex && (element == .u32 || element == .bool) do
+      throw (IO.userError "Aeneas option parameters are outside current admission")
+    let raw := stem ++ "raw"
+    return {
+      pattern := raw
+      source := stem
+      patternIsBinding := true
+      optionalVectors := [element]
+      checks := [⟨stem, raw, vectorDecoderName element ++ "Option"⟩] }
   | .option _ => throw (IO.userError "Aeneas option parameters are outside current admission")
   | .optionalRecord id =>
     unless optionalRecords && records[id]!.fields.all (fun field =>
@@ -1651,6 +1672,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
 private def aggregateRoundtripRules (plans : List ParameterPlan) : List String :=
   (plans.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++
     (plans.flatMap (·.vectorCodecs)).eraseDups.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
+    (plans.flatMap (·.optionalVectors)).eraseDups.map (fun element => vectorDecoderName element ++ "Option_roundtrip") ++
     (plans.flatMap (·.enumCodecs)).eraseDups.map (fun id => enumDecoderName id ++ "_roundtrip") ++
     (plans.flatMap (·.optionalRecordCodecs)).eraseDups.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
 
@@ -1840,7 +1862,7 @@ private partial def calleeProof (records : Array RecordInfo) (bindings : List (S
     | _ => calleeProof records rest indent finish
 
 private def privateVectorDefinitions (records : Array RecordInfo) (elements : List VectorElement)
-    (expanded hosted : Bool) : IO String := do
+    (expanded hosted : Bool) (optional : List VectorElement) : IO String := do
   let mut code := ""
   for element in elements do
     let ty := elementScalar element
@@ -1864,6 +1886,17 @@ private def privateVectorDefinitions (records : Array RecordInfo) (elements : Li
       s!"  encodeVector {term} {encoder} vec = value :=\n" ++
       s!"  AeneasPrivateDecoders.decodeVector_sound {term} {encoder} {checkedElement} {checkedElement}_sound value vec decoded\n" ++
       s!"#print axioms {label}_roundtrip\n#print axioms {label}_sound\n"
+    if optional.contains element then
+      let opt := label ++ "Option"
+      let encoded := valueCtor (.option (.vector element))
+      code := code ++
+        s!"def {opt} : Value → Option (Option {vectorType}) := AeneasPrivateDecoders.decodeMaybe {label}\n" ++
+        s!"theorem {opt}_roundtrip (item : Option {vectorType}) : {opt} ({encoded} item) = some item :=\n" ++
+        s!"  AeneasPrivateDecoders.decodeMaybe_roundtrip (encodeVector {term} {encoder}) {label} {label}_roundtrip item\n" ++
+        s!"theorem {opt}_sound (value : Value) (item : Option {vectorType}) (decoded : {opt} value = some item) :\n" ++
+        s!"  {encoded} item = value :=\n" ++
+        s!"  AeneasPrivateDecoders.decodeMaybe_sound (encodeVector {term} {encoder}) {label} {label}_sound value item decoded\n" ++
+        s!"#print axioms {opt}_roundtrip\n#print axioms {opt}_sound\n"
     if hosted then
       code := code ++ s!"theorem {label}_empty : {label} (.vector {term} []) = some (Aeneas.Std.alloc.vec.Vec.new {elementType}) := by\n" ++
         s!"  rw [← AeneasScalar.encodeVector_new {term} {encoder}]\n" ++
@@ -2336,9 +2369,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
       throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
   -- Only the explicitly checked output constructors above can expose a
-  -- scalar Option field. Option parameters and loop states remain excluded.
+  -- scalar Option field. Only liveIndexBody checks an input Option.
   for entry in entries do
-    if entry.parameters.any isOption then
+    if !liveIndex && entry.parameters.any isOption then
       throw (IO.userError "Aeneas option parameters are outside current admission")
     if entry.loopInfo.isSome && (isOption entry.result || hasOptionMatch entry.tree ||
         ((encode entry.tree).splitOn "{\"option\":").length > 1) then
@@ -2362,13 +2395,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throw (IO.userError "enum observation is outside selected source module")
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
-    parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
+    parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords) (liveIndex := liveIndex)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
   let loopPlans ← entries.mapM fun entry => entry.loopInfo.mapM fun info =>
     parameterPlan records info.result "result" privateVectors privateEnums (optionalRecords := hostWireRecords)
   let decoderPlans := plans.flatten ++ loopPlans.filterMap id
-  let decodedVectors := ((decoderPlans ++ hostPlans.flatten).flatMap (·.vectorCodecs)).eraseDups
+  let decodedVectors := ((decoderPlans ++ hostPlans.flatten).flatMap
+    (fun plan => plan.vectorCodecs ++ plan.optionalVectors)).eraseDups
   let decodedEnums := (decoderPlans.flatMap (·.enumCodecs)).eraseDups
   let decodedOptions := (decoderPlans.flatMap (·.optionalRecordCodecs)).eraseDups
   let expandedVectorProofs := privateNestedOptionalRecord || (vectorAppend && (privateVectorLength || privateVectorIndex))
@@ -2382,7 +2416,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
     (← optionalRecordDecoderDefinitions records decodedOptions) ++
-    (← privateVectorDefinitions records decodedVectors expandedVectorProofs (!hosted.isEmpty)) ++ privateEnumDefinitions enums decodedEnums
+    (← privateVectorDefinitions records decodedVectors expandedVectorProofs (!hosted.isEmpty)
+      (decoderPlans.flatMap (·.optionalVectors))) ++ privateEnumDefinitions enums decodedEnums
   let mappedVectorRules := if expandedVectorProofs then
       "AeneasScalar.evalVectorLength_mapped" ::
         decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip_mapped")
@@ -2480,7 +2515,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++ domain ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ facts ++ sourceProofTactic entry.tree program (room ++ simps) ++
+        unfold ++ facts ++
+        (if liveIndex && entry.parameters.any isOption then
+          "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+        else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.

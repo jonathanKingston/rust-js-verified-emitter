@@ -2,8 +2,9 @@
 //! schedule. No LLBC function body or private result envelope is accepted
 //! as the implementation. Source artifacts bind the target and input bytes.
 use super::*;
-use core_ir::word_vectors::{Action, Element as Item, Offset};
+use core_ir::word_vectors::{Absent, Action, Element as Item, Offset};
 use serde_json::json;
+use signed_signature::SignedType;
 
 const READ: &str = "expected a closed live vector read with a checked u32 selector";
 
@@ -72,6 +73,92 @@ fn element(ty: Scalar, result: Scalar) -> Result<(Item, &'static str)> {
     }
 }
 
+// Only this reader admits Option<Vec<_>>. The wrapper is checked at
+// the public boundary and is never confused with an owned Core vector.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Payload {
+    vector: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Parameter {
+    Ordinary(SignedType),
+    Optional { option: Payload },
+}
+
+// Split the exact match into a typed absent result and a single vector
+// read. In the present arm the sole binder becomes the vector parameter.
+// No other free variable, operation or use of the binder can survive.
+fn optional_read(
+    payload: &Payload,
+    result: Scalar,
+    body: &Value,
+) -> Result<(Scalar, Absent, Value)> {
+    let ("match_option", [subject, missing, present]) = parts(body)? else {
+        return Err(READ.into());
+    };
+    if *subject != json!(["param", 0]) {
+        return Err(READ.into());
+    }
+    let ("ret", [fallback]) = parts(missing)? else {
+        return Err(READ.into());
+    };
+    let (kind, absent) = match (payload.vector.as_str(), result, parts(fallback)?) {
+        ("u32", Scalar::Named(Primitive::U32), ("literal", [n])) => (
+            ElementPrimitive::U32,
+            Absent::Word(n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(READ)?),
+        ),
+        ("bool", Scalar::Named(Primitive::Bool), ("boolean", [b])) => (
+            ElementPrimitive::Bool,
+            Absent::Flag(b.as_bool().ok_or(READ)?),
+        ),
+        _ => return Err(READ.into()),
+    };
+    let i = literal_lookup(present, &payload.vector, &json!(["local", 0]))?;
+    let vector = Scalar::Vector {
+        vector: Element::Named(kind),
+    };
+    let read = json!([
+        "vector_index",
+        payload.vector,
+        ["param", 0],
+        ["cast", "usize", ["literal", i]]
+    ]);
+    Ok((vector, absent, read))
+}
+
+fn separate(decl: Declaration<SignedType, Parameter>) -> Result<(Declaration, Option<Absent>)> {
+    let result = decl.result.scalar();
+    let (parameters, body, absent) = match decl.parameters.as_slice() {
+        [Parameter::Optional { option }] => {
+            let (vector, fallback, read) = optional_read(option, result, &decl.body)?;
+            (vec![vector], read, Some(fallback))
+        }
+        _ => {
+            let params = decl
+                .parameters
+                .into_iter()
+                .map(|p| match p {
+                    Parameter::Ordinary(ty) => Ok(ty.scalar()),
+                    Parameter::Optional { .. } => Err(READ.to_string()),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            (params, decl.body, None)
+        }
+    };
+    Ok((
+        Declaration {
+            name: decl.name,
+            parameters,
+            result,
+            body,
+        },
+        absent,
+    ))
+}
+
 fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
     match decl.parameters.as_slice() {
         [Scalar::Record { record }] => {
@@ -84,7 +171,7 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
             Ok(LiveVector {
                 element,
                 action: Action::Read(index),
-                field: Some(field.name.clone()),
+                receiver: LiveReceiver::Field(field.name.clone()),
             })
         }
         [ty] => {
@@ -92,7 +179,7 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
             Ok(LiveVector {
                 element,
                 action: constant_action(&decl.body, tag)?,
-                field: None,
+                receiver: LiveReceiver::Direct,
             })
         }
         _ => {
@@ -100,7 +187,7 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
             Ok(LiveVector {
                 element,
                 action,
-                field: None,
+                receiver: LiveReceiver::Direct,
             })
         }
     }
@@ -158,7 +245,11 @@ pub(crate) fn lower(
         .strip_prefix(br#"{"live_aeneas_index":"#)
         .and_then(|body| body.strip_suffix(b"}"))
         .ok_or(READ)?;
-    let doc = signed_signature::read(inner)?;
+    let doc: Document<Declaration<SignedType, Parameter>> =
+        serde_json::from_slice(inner).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if doc.version != 1 {
+        return Err("unsupported Aeneas scalar version".into());
+    }
     if doc.source_target.is_none()
         || roots.is_empty()
         || roots.len() > 256
@@ -171,11 +262,25 @@ pub(crate) fn lower(
     }
     source_provenance::bound_source(doc.source_target.as_ref(), source)?;
     let profile = c::PointerWidth::Bits64;
-    let actions = doc
-        .functions
-        .iter()
-        .map(|decl| plan(decl, &doc.records))
-        .collect::<Result<_>>()?;
+    let mut actions = Vec::with_capacity(roots.len());
+    let mut functions = Vec::with_capacity(roots.len());
+    for raw in doc.functions {
+        let (decl, absent) = separate(raw)?;
+        let mut action = plan(&decl, &doc.records)?;
+        if let Some(fallback) = absent {
+            action.receiver = LiveReceiver::Optional(fallback);
+        }
+        actions.push(action);
+        functions.push(decl);
+    }
+    let doc = Document {
+        version: doc.version,
+        functions,
+        records: doc.records,
+        enums: doc.enums,
+        hosts: doc.hosts,
+        source_target: doc.source_target,
+    };
     let used = doc
         .functions
         .iter()
@@ -187,8 +292,8 @@ pub(crate) fn lower(
     if used.len() != doc.records.len() {
         return Err(READ.into());
     }
-    // Validate the original functional operations and nominal layouts before
-    // constructing their independently validated live word vector schedules.
+    // Validate every vector operation (including the projected Some arm)
+    // and nominal layout before constructing the live word schedules.
     let program = lower_scalar_document(doc, roots, Features::LiveReads)?;
     let exports = roots
         .iter()
@@ -309,11 +414,66 @@ mod tests {
             .unwrap()
         };
         let valid = plan(&read(1, 0), &records).unwrap();
-        assert_eq!(valid.field.as_deref(), Some("right"));
+        assert!(matches!(valid.receiver, LiveReceiver::Field(name) if name == "right"));
         assert_eq!(valid.action, Action::Read(1));
         assert!(plan(&read(0, 0), &records).is_err());
         assert!(plan(&read(1, 1), &records).is_err());
         assert!(plan(&read(1, 0), &records[..1]).is_err());
+    }
+
+    #[test]
+    fn optional_reads_check_both_branches_and_the_bound_receiver() {
+        for (tag, literal, result, absent) in [
+            (
+                "u32",
+                json!(["literal", u32::MAX]),
+                Primitive::U32,
+                Absent::Word(u32::MAX),
+            ),
+            (
+                "bool",
+                json!(["boolean", false]),
+                Primitive::Bool,
+                Absent::Flag(false),
+            ),
+        ] {
+            let valid = json!([
+                "match_option",
+                ["param", 0],
+                ["ret", literal],
+                [
+                    "vector_index",
+                    tag,
+                    ["local", 0],
+                    ["cast", "usize", ["literal", 2]]
+                ]
+            ]);
+            let payload = Payload { vector: tag.into() };
+            let check = |body: &Value| optional_read(&payload, Scalar::Named(result), body);
+            let (_, fallback, read) = check(&valid).unwrap();
+            assert_eq!(fallback, absent);
+            assert_eq!(constant_action(&read, tag).unwrap(), Action::Read(2));
+            for (path, bad) in [
+                ("/1", json!(["local", 0])),
+                ("/2/1", json!(["literal", 4294967296u64])),
+                ("/2/1", json!(["param", 0])),
+                ("/3/2", json!(["param", 0])),
+                ("/3/2", json!(["local", 1])),
+                ("/3/3/2/1", json!(u32::MAX)),
+                ("/3/3/2/1", json!(-1)),
+            ] {
+                let mut mutated = valid.clone();
+                *mutated.pointer_mut(path).unwrap() = bad;
+                assert!(check(&mutated).is_err());
+            }
+            for raw in [
+                json!({"option":{"vector":tag,"extra":0}}),
+                json!({"option":{"vector":tag},"vector":tag}),
+                json!({"option":{"vector":{"bool":null}}}),
+            ] {
+                assert!(serde_json::from_value::<Parameter>(raw).is_err());
+            }
+        }
     }
 
     #[test]
