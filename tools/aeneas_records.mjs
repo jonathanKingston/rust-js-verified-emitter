@@ -129,5 +129,5 @@ run('node',[join(root,'tools/aeneas_pair_updates.mjs'),bundle,join(root,'target/
 run('node',[join(root,'tools/aeneas_option_values.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'choices')]);
 run('node',[join(root,'tools/aeneas_option_fields.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'fields')]);
 run('node',[join(root,'tools/aeneas_option_results.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'results')]);
-for(const suite of ['result_inputs','returned_results','signed_results','result_records'])
+for(const suite of ['result_inputs','returned_results','signed_results','result_records','text_result_flow'])
   run('node',[join(root,'tools/aeneas_option_results.mjs'),bundle,join(root,'target/emitter/debug'),join(out,suite),suite]);

@@ -18,6 +18,8 @@ mod returned_text;
 mod string_arguments;
 pub mod word_vectors;
 pub use returned_text::compile_returned_text;
+pub use string_arguments::results::compile_aeneas_text_results;
+pub(crate) use string_arguments::results::{ErrorInput as TextResultError, Plan as TextResultPlan};
 pub use string_arguments::{compile_string_arguments, results::compile_string_results};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

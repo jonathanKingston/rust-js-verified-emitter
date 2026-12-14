@@ -1,7 +1,8 @@
 // Check Rust Result as data separately from the outer Aeneas evaluation.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync} from 'node:fs';
+import {mkdirSync,renameSync} from 'node:fs';
+import {bindBorrowedText} from './aeneas_borrowed_text_externals.mjs';
 import {join,resolve} from 'node:path';
 import {suites,checkInputs,nativeCases} from './aeneas_result_input_checks.mjs';
 import {names as optionNames,checkOptionResults} from './aeneas_option_result_checks.mjs';
@@ -12,14 +13,14 @@ import {absent,Contracts,hash,load,matchPair,moduleAt,pair,read,refusal,root,run
 
 const [bundle,bin,out]=process.argv.slice(2).map(s=>resolve(s));
 const suite=process.argv[5]??'option_results';
-const option=suite==='option_results';
+const option=suite==='option_results',text=suite==='text_result_flow';
 assert(option||Object.hasOwn(suites,suite));
 assert.equal(process.argv.length,option?5:6);
 const names=option?optionNames:suites[suite];
-const envelope=option?'live_aeneas_option_result':'live_aeneas_result_input';
+const envelope=text?'live_aeneas_text_result':option?'live_aeneas_option_result':'live_aeneas_result_input';
 mkdirSync(out);
 const file=name=>join(out,name);
-const source='tools/cli_equivalence/'+suite+'.rs',mode=option?'--option-results':'--result-inputs';
+const source='tools/cli_equivalence/'+suite+'.rs',mode=text?'--text-results':option?'--option-results':'--result-inputs';
 const rust={RUSTUP_TOOLCHAIN:read(join(root,'rust-toolchain.toml')).match(/channel = "([^"]+)"/)[1]};
 const opts=['--edition=2024','-C','overflow-checks=on'];
 const kernel=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true','--root='+out];
@@ -28,6 +29,15 @@ const llbc=file('Options.llbc'),lean=file('Options.lean');
 success(run(join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast',
   '--dest-file='+llbc,'--','--crate-type=lib','--out-dir='+out,...opts,source],rust),'Result Charon');
 success(run(join(bundle,'aeneas'),['-backend','lean',llbc,'-dest',out,'-namespace','Optional'],rust),'Result Aeneas');
+if(text){
+  const raw=file('Pristine.lean');
+  renameSync(lean,raw);
+  const bound=bindBorrowedText(read(raw));
+  assert.notEqual(bound,read(raw));
+  assert.equal(bound.split(':= AeneasBorrowedText.toOwned').length,2);
+  assert.doesNotMatch(bound,/^\s*axiom\b/m);
+  save(lean,bound);
+}
 success(run('lean',[...kernel,'-o',file('Options.olean'),lean],env),'Result source');
 const width=save(file('Width.lean'),'def main : IO Unit := IO.println System.Platform.numBits\n');
 const bits=Number(success(run('lean',[...kernel,'--run',width],env),'target width').trim());
@@ -41,12 +51,17 @@ const target=save(file('header.json'),header);
 const roots=names.map(n=>'Optional.'+n);
 const request=(key,flags)=>['Options',roots.join(','),file(key+'.json'),file(key+'.lean'),key+'.json',
   '--closed-calls','--source-target64',target,llbc,lean,...flags];
-const requests=[request('Plain',[]),request('Artifact',[mode])];
+const requests=text?[
+  ['Options',roots.join(','),file('Plain.json'),file('Plain.lean'),'Plain.json','--closed-calls','--borrowed-text'],
+  request('Artifact',['--borrowed-text',mode]),
+]:[request('Plain',[]),request('Artifact',[mode])];
 const outcomes=file('outcomes.json');
 success(run('lean',['-j1','-DwarningAsError=true','--run','proof/RunAeneasScalar.lean','--batch','Options',
   save(file('batch.json'),requests),outcomes],env),'Result exports');
 assert.deepEqual(load(outcomes),[
-  {exit_code:1,error:suite==='result_records'?
+  {exit_code:1,error:text?
+    'unsupported functional type: Aeneas.Std.core.result.Result String Aeneas.Std.U32':
+    suite==='result_records'?
     'unsupported functional type: Aeneas.Std.core.result.Result Optional.Point Bool':
     suite==='signed_results'?
     'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.I32 Aeneas.Std.U32':
@@ -72,7 +87,7 @@ function checkProof(p,scope='whole'){
   save(p+'.log',log);
 }
 checkProof(cert);
-const selection={roots,exports:names.map((name,i)=>({name,function:i})),boundary:option?'checked_rust_options':'checked_rust_scalars',
+const selection={roots,exports:names.map((name,i)=>({name,function:i})),boundary:text?'checked_rust_text':option?'checked_rust_options':'checked_rust_scalars',
   source_artifacts:{module_name:'Options',llbc:read(llbc),lean_module:read(lean)}};
 const spec=save(file('aeneas.json'),selection);
 const emit=(input,manifest,path,flags=[mode])=>run(join(bin,'scalar-unit-emit'),['aeneas',input,manifest,path,...flags],{PATH:''});
@@ -108,6 +123,7 @@ const report={source:hash(source),revision:success(run('git',['rev-parse','HEAD'
 // that only the original source theorem (then the stale bytes) fails.
 const [index,from,to,old,next]=option?
   [0,'.boolean false','.boolean true','["boolean",false]','["boolean",true]']:
+  text?[6,'.literal ⟨4, by decide⟩','.literal ⟨5, by decide⟩','["literal",4]','["literal",5]']:
   suite==='result_records'?
     [0,'.literal ⟨0, by decide⟩','.literal ⟨1, by decide⟩','["literal",0]','["literal",1]']:
   suite==='signed_results'?
@@ -140,15 +156,15 @@ function change(tag,reason,mutate){
   assert.notDeepEqual([u,s],[unit,selection]);
   reject(tag,reason,save(file(tag+'.json'),JSON.stringify({[envelope]:u})),save(file(tag+'-selection.json'),s));
 }
-const shape=option?'expected a scalar Option match returning a Rust Result':'expected a direct scalar Rust Result match';
-const mismatch=option?'Aeneas Option match disagrees with the checked Rust projections':
+const shape=text?'expected a conditional borrowed text Rust Result':option?'expected a scalar Option match returning a Rust Result':'expected a direct scalar Rust Result match';
+const mismatch=text?'Aeneas text Result disagrees with the original Rust branches':option?'Aeneas Option match disagrees with the checked Rust projections':
   'Aeneas Result match disagrees with the original Rust branches';
 const binding='Aeneas source artifact byte binding mismatch';
 // Recompute the LLBC header too, so these cannot stop at the hash check.
-function rebound(tag,reason,alter){
+function rebound(tag,reason,alter,selected=0){
   change(tag,reason,(u,s)=>{
     const source=JSON.parse(s.source_artifacts.llbc);
-    const item=source.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]===names[0]);
+    const item=source.translated.fun_decls.find(d=>d?.item_meta.name.at(-1).Ident?.[0]===names[selected]);
     alter(item,source.translated);
     const bytes=JSON.stringify(source);
     s.source_artifacts.llbc=bytes;
@@ -156,7 +172,7 @@ function rebound(tag,reason,alter){
     u.source_target.llbc_sha256=createHash('sha256').update(bytes).digest('hex');
   });
 }
-rebound('hidden','expected a unique public monomorphic payload root',d=>d.item_meta.attr_info.public=false);
+rebound('hidden',text?'expected an exact conditional text Result':'expected a unique public monomorphic payload root',d=>d.item_meta.attr_info.public=false);
 if(option){
   rebound('disagrees',mismatch,d=>{
     d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'"Bool":false','"Bool":true','bound Err value'));
@@ -165,6 +181,13 @@ if(option){
   reject('ordinary','checked Option inputs require LLBC',doc,spec,[]);
   reject('option-values','expected ordered scalar Option roots',doc,spec,['--option-values']);
   change('wrong-boundary','expected a checked Aeneas Option to Result root',(_,s)=>s.boundary='checked_rust_scalars');
+}else if(text){
+  const roots='expected ordered text Result roots';
+  change('wrong-export',roots,(_,s)=>s.exports[1].function=0);
+  change('wrong-boundary',roots,(_,s)=>s.boundary='checked_rust_scalars');
+  reject('result-inputs','expected ordered scalar Rust Result roots',doc,spec,['--result-inputs']);
+  reject('ordinary','Aeneas scalar JSON: unknown field `live_aeneas_text_result`, expected one of `version`, `functions`, `records`, `enums`, `hosts`, `source_target` at line 1 column 26',doc,spec,[]);
+  reject('borrowed','text values require a plain checked text boundary',doc,spec,['--text-values']);
 }else{
   if(suite==='result_inputs')rebound('disagrees',mismatch,d=>{
     d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'["U32","3"]','["U32","4"]','bound Err fallback'));
@@ -193,6 +216,35 @@ if(option){
   change('wrong-binder',mismatch,u=>u.functions[0].body[3][1][2]=['literal',0]);
   change('wrong-result',mismatch,u=>u.functions[0].body[2][1]=['result_ok','bool',['literal',0]]);
   change('too-large',shape,u=>u.functions[2].body[2][1][2][1]=2**32);
+}else if(text){
+  const schedule='expected an exact conditional text Result';
+  const cleanup='expected exact text Result cleanup';
+  const steps=d=>d.body.Structured.body.statements.map(s=>s.kind);
+  const no=d=>steps(d)[3].Switch.branches[1].statements.map(s=>s.kind);
+  rebound('wrong-copy',schedule,d=>no(d)[1].Assign[1].Use[0].Copy[0].kind.Local=2);
+  rebound('wrong-release',cleanup,d=>steps(d)[7].Call.on_unwind.statements[0].kind.StorageDead=2,2);
+  rebound('wrong-drop',cleanup,d=>no(d)[6].Drop.on_unwind.statements[2].kind.StorageDead=2,3);
+  rebound('wrong-code',mismatch,d=>{
+    steps(d)[4].Assign[1].Aggregate[1][0].Const.Untagged.kind.Integer.Unsigned[1]='7';
+  },6);
+  change('mixed-namespace','expected a single top-level extraction namespace',(u,s)=>{
+    s.roots[1]=u.functions[1].name='Rebound.'+names[1];
+  });
+  change('reversed',mismatch,u=>{
+    const b=u.functions[0].body;
+    [b[2],b[3]]=[b[3],b[2]];
+  });
+  change('flag',shape,u=>u.functions[0].body[1][1]=2);
+  change('moved',shape,u=>u.functions[0].parameters[0]='string');
+  change('foreign',shape,u=>u.functions[0].body[2][2][1][1]=3);
+  change('local',shape,u=>u.functions[0].body[2][3][1][2][1]=1);
+  change('no-transfer',shape,u=>u.functions[0].body[2]=u.functions[0].body[2][3]);
+  change('unused-word',shape,u=>u.functions[0].body[3][1][2]=['literal',0]);
+  change('out-of-range',shape,u=>u.functions[6].body[2][1][2][1]=2**32);
+  change('wrong-target',shape,u=>u.functions[0].result.result[0]='str');
+  change('wrong-opposite',shape,u=>u.functions[0].body[3][1][1]='u32');
+  change('borrow',shape,u=>u.functions[0].body[2][2][0]='string_as_str');
+  report.inputs['Pristine.lean']=hash(file('Pristine.lean'));
 }else{
   change('wrong-receiver',shape,u=>u.functions[0].body[1][1]=1);
   change('unknown-slot',shape,u=>u.functions[0].body[1]=['local',0]);

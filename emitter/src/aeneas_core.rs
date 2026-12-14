@@ -12,6 +12,7 @@ mod option_values;
 pub(crate) mod result_inputs;
 mod signed_casts;
 mod signed_signature;
+pub(crate) mod text_results;
 pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
 pub(crate) mod live_updates;

@@ -446,6 +446,27 @@ different rows. The `result_records.rs` tests change the tag, replace the
 row, reenter from a field getter and throw at each observation. Lean checks
 both per-record codecs in addition to the source and document claims.
 
+### Borrowed text returning a Rust Result
+
+Pass `--borrowed-text --text-results` after the closed 64-bit source target.
+The scalar unit uses `--text-results`, `checked_rust_text` and both original
+LLBC and bound Lean source bytes. A boolean selects either an owned copy
+of the borrowed string or a u32 error from a literal or argument. The
+[reader](src/aeneas_core/text_results.rs) checks the argument positions,
+branch order, single successful transfer and error value. Charon still
+authorizes the borrow, standard conversion, release and unwind schedule.
+Moved String inputs remain outside this mode.
+
+The [test](../tools/aeneas_option_results.mjs) keeps the pristine extraction
+and binds the exact standard conversion declaration to the existing
+[UTF-8 model](../proof/AeneasBorrowedText.lean). Conversion failure is an
+outer evaluation failure, separate from the Rust error returned as data.
+Lean checks the bound callees, source equations and exact document bytes.
+Native, browser and strict declaration tests exercise the eight existing
+[text cases](../tools/cli_equivalence/text_result_flow.rs), including
+guard order and negative zero. These tests do not establish correctness
+of the standard library binding, extraction or JavaScript printing.
+
 ### Live record updates through Aeneas with a Charon witness
 
 Use the existing closed-call exporter with the checked 64-bit source
