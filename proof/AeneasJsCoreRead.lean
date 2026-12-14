@@ -564,4 +564,103 @@ theorem byteGet_rel (ctx : Ctx) (P : List AValue) (JL : List Value) (env : List 
     simp only [bind_tc_ok]
     exact IH (.byte x) (.num x.val) rfl
 
+/-! ## Trees -/
+
+/-- **The wider reading preserves meaning**, for every tree. -/
+theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
+    ∀ (t : AeneasScalar.Tree) (env : List SExpr) (JL : List Value) (L : List AValue) (t' : Tree),
+      readT env JL.length t = some t' → LocalsRel ctx JL env L →
+      Rel ctx (AeneasScalar.evalWith P L t) (evalT ctx JL t')
+  | .ret e, env, JL, L, t', h, hL => by
+    cases he : readE env e <;> simp [readT, he] at h
+    subst h; rename_i se
+    cases hv : AeneasScalar.evalExpr P L e with
+    | none => simp only [AeneasScalar.evalWith, hv]; exact rel_undef _ _
+    | some v =>
+      obtain ⟨w, ew, enc⟩ := readE_sound ctx P JL env L hP hL e se he v hv
+      simp only [AeneasScalar.evalWith, hv, evalT.eq_1, ew]
+      exact ⟨fun u hu => by simp at hu; subst hu; exact ⟨w, rfl, enc⟩, fun e' he' _ _ => by simp at he'⟩
+  | .add a b, env, JL, L, t', h, hL => by
+    cases ha : readE env a <;> cases hb : readE env b <;> simp [readT, ha, hb] at h
+    subst h; rename_i sa sb
+    rw [evalT.eq_2]
+    have := arith_rel ctx P JL env L hP hL .add a b sa sb ha hb
+    simpa only [↓reduceIte] using this
+  | .sub a b, env, JL, L, t', h, hL => by
+    cases ha : readE env a <;> cases hb : readE env b <;> simp [readT, ha, hb] at h
+    subst h; rename_i sa sb
+    rw [evalT.eq_2]
+    have := arith_rel ctx P JL env L hP hL .sub a b sa sb ha hb
+    simpa only [reduceCtorEq, ↓reduceIte] using this
+  | .branch c yes no, env, JL, L, t', h, hL => by
+    cases hc : readC env c <;> cases hy : readT env JL.length yes <;> cases hn : readT env JL.length no <;>
+      simp [readT, hc, hy, hn] at h
+    subst h; rename_i c' y' n'
+    cases hb : AeneasScalar.evalCondition P L c with
+    | none => simp only [AeneasScalar.evalWith, hb]; exact rel_undef _ _
+    | some bb =>
+      have ec := readC_sound ctx P JL env L hP hL c c' hc bb hb
+      rw [evalT.eq_3, ec]
+      cases bb
+      · simp only [AeneasScalar.evalWith, hb, Bool.false_eq_true, ↓reduceIte]
+        exact readT_sound ctx P hP no env JL L n' hn hL
+      · simp only [AeneasScalar.evalWith, hb, ↓reduceIte]
+        exact readT_sound ctx P hP yes env JL L y' hy hL
+  | .bind ty value body, env, JL, L, t', h, hL => by
+    cases value
+    case ret e =>
+      cases he : readE env e <;> simp [readT, he] at h
+      rename_i se
+      cases hv : AeneasScalar.evalExpr P L e with
+      | none =>
+        simp only [AeneasScalar.evalWith, hv, bind_tc_fail]; exact rel_undef _ _
+      | some v =>
+        obtain ⟨w, ew, enc⟩ := readE_sound ctx P JL env L hP hL e se he v hv
+        simp only [AeneasScalar.evalWith, hv, bind_tc_ok]
+        exact readT_sound ctx P hP body (env ++ [se]) JL (L ++ [v]) t' h (localsRel_pure hL ew enc)
+    case add a b =>
+      cases ty <;> try (simp [readT] at h; done)
+      cases ha : readE env a <;> cases hb : readE env b <;> cases hbody : readT (env ++ [.local JL.length]) (JL.length + 1) body <;>
+        simp [readT, ha, hb, hbody] at h
+      subst h; rename_i sa sb body'
+      have R := arith_rel ctx P JL env L hP hL .add a b sa sb ha hb
+      simp only [↓reduceIte] at R
+      exact bind_rel ctx .add sa sb body' JL _ _ R (fun y w enc =>
+        readT_sound ctx P hP body _ (JL ++ [w]) (L ++ [y]) body' (by simpa using hbody) (localsRel_push hL enc))
+    case sub a b =>
+      cases ty <;> try (simp [readT] at h; done)
+      cases ha : readE env a <;> cases hb : readE env b <;> cases hbody : readT (env ++ [.local JL.length]) (JL.length + 1) body <;>
+        simp [readT, ha, hb, hbody] at h
+      subst h; rename_i sa sb body'
+      have R := arith_rel ctx P JL env L hP hL .sub a b sa sb ha hb
+      simp only [reduceCtorEq, ↓reduceIte] at R
+      exact bind_rel ctx .sub sa sb body' JL _ _ R (fun y w enc =>
+        readT_sound ctx P hP body _ (JL ++ [w]) (L ++ [y]) body' (by simpa using hbody) (localsRel_push hL enc))
+    case byteSliceGet sl i =>
+      cases ty <;> try (simp [readT] at h; done)
+      cases sl <;> try (simp [readT] at h; done)
+      rename_i p
+      cases hi : readE env i <;> cases hbody : readT (env ++ [.local JL.length]) (JL.length + 1) body <;>
+        simp [readT, hi, hbody] at h
+      subst h; rename_i si body'
+      exact byteGet_rel ctx P JL env L hP hL p i si hi body' _ (fun y w enc =>
+        readT_sound ctx P hP body _ (JL ++ [w]) (L ++ [y]) body' (by simpa using hbody) (localsRel_push hL enc))
+    all_goals (cases ty <;> simp [readT] at h)
+  | .panic, env, JL, L, t', h, _ => by
+    simp [readT] at h; subst h
+    refine ⟨fun v hv => by simp [AeneasScalar.evalWith] at hv, fun e _ _ _ => ?_⟩
+    rw [evalT.eq_5]
+  | .matchEnum .., _, _, _, _, h, _ => by simp [readT] at h
+  | .matchEnumResult .., _, _, _, _, h, _ => by simp [readT] at h
+  | .matchOptionalU32 .., _, _, _, _, h, _ => by simp [readT] at h
+  | .matchOptionalRecord .., _, _, _, _, h, _ => by simp [readT] at h
+  | .assertFail .., _, _, _, _, h, _ => by simp [readT] at h
+  | .call .., _, _, _, _, h, _ => by simp [readT] at h
+  | .byteSliceGet .., _, _, _, _, h, _ => by simp [readT] at h
+  | .vectorIndex .., _, _, _, _, h, _ => by simp [readT] at h
+  | .vectorAppend .., _, _, _, _, h, _ => by simp [readT] at h
+  | .text .., _, _, _, _, h, _ => by simp [readT] at h
+  | .loop .., _, _, _, _, h, _ => by simp [readT] at h
+  | .matchOption .., _, _, _, _, h, _ => by simp [readT] at h
+
 end AeneasJsCoreRead
