@@ -1,5 +1,4 @@
 import JsCoreParse
-import JsCoreSym
 import Lean.Data.Json
 
 /- This IO driver is not trusted. For a unit compiled from Aeneas trees it
@@ -19,7 +18,13 @@ is rechecked by Lean's kernel:
 Exports outside that subset are listed, not certified. No proof in the
 certificate is specific to the program.
 
-usage: ValidateAeneasJsMain.lean NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json
+With `--lax`, JavaScript `+` may stand for any checked Rust addition, and the
+certificate then claims nothing about overflow. Without it (the default), `+`
+is accepted only where a comparison the code has just made bounds the left
+operand below `u32::MAX` and the right one is `1`, so overflow is still claimed
+to throw everywhere.
+
+usage: ValidateAeneasJsMain.lean [--lax] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json
          MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+ -/
 
 open Lean
@@ -79,15 +84,14 @@ partial def treeOk : Json → Bool
 
 structure Param where
   ty : String     -- JsCore type
-  sym : JsCore.Scalar.Ty
   lean : String   -- Lean binder type
   value : String  -- AeneasScalar value constructor
   bytes : Bool := false
 
 def param? : Json → Option Param
-  | .str "u32" => some ⟨".u32", .u32, "U32", "AeneasScalar.Value.uint", false⟩
-  | .str "bool" => some ⟨".bool", .bool, "Bool", "AeneasScalar.Value.boolean", false⟩
-  | .str "byte_slice" => some ⟨".bytes", .bytes, "Slice U8", "AeneasScalar.Value.bytes", true⟩
+  | .str "u32" => some ⟨".u32", "U32", "AeneasScalar.Value.uint", false⟩
+  | .str "bool" => some ⟨".bool", "Bool", "AeneasScalar.Value.boolean", false⟩
+  | .str "byte_slice" => some ⟨".bytes", "Slice U8", "AeneasScalar.Value.bytes", true⟩
   | _ => none
 
 /-- How the artifact encodes a result, when the checker relates it. -/
@@ -129,7 +133,7 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   "  decide +kernel\n\n" ++
   s!"/-- The checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
   s!"theorem {id}_checks : AeneasJsCoreCheck.chkT tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
-  s!"    (AeneasJsCoreCheck.params {params.length}) [] 0 {program} {id}_tree = true := by\n" ++
+  s!"    (AeneasJsCoreCheck.params {params.length}) [] [] 0 {program} {id}_tree = true := by\n" ++
   "  decide +kernel\n\n" ++
   s!"/-- Calling `{exported}` returns what `{callee}` returns, and throws where it panics. -/\n" ++
   s!"theorem {id}_agrees {binders} :\n" ++
@@ -180,8 +184,10 @@ def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) : String :
   "  simp [tab, " ++ ", ".intercalate (functions.map fun (_, i, _) => s!"h{i}") ++ "] at h\n\n"
 
 def main (args : List String) : IO UInt32 := do
+  let lax := args.head? == some "--lax"
+  let args := if lax then args.drop 1 else args
   let ns :: output :: artModule :: artFile :: unitFile :: manifestFile :: entry :: rest := args
-    | throw (IO.userError "usage: ValidateAeneasJsMain.lean NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+")
+    | throw (IO.userError "usage: ValidateAeneasJsMain.lean [--lax] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+")
   let some modules := triples rest
     | throw (IO.userError "modules are given as SPECIFIER FILE INCLUDE_PATH triples")
   let artText ← IO.FS.readFile artFile
@@ -206,15 +212,14 @@ def main (args : List String) : IO UInt32 := do
   let mut texts : List (String × String × String) := []
   for (spec, file, incl) in modules do
     texts := texts ++ [(spec, ← IO.FS.readFile file, incl)]
-  let some parsed := JsCore.Parse.parseProgram (texts.map fun (s, t, _) => (s, t))
-    | IO.eprintln "Aeneas translation validation rejected the JavaScript modules: they do not parse as JsCore."
-      return 1
+  if (JsCore.Parse.parseProgram (texts.map fun (s, t, _) => (s, t))).isNone then
+    IO.eprintln "Aeneas translation validation rejected the JavaScript modules: they do not parse as JsCore."
+    return 1
   let depth := functions.size
   let mut body := ""
   let mut certified : List String := []
   let mut skipped : List String := []
   let mut axioms : List String := []
-  let mut lax := false
   for ex in exports do
     let exported ← IO.ofExcept (ex.getObjValAs? String "name")
     let index ← IO.ofExcept (ex.getObjValAs? Nat "function")
@@ -230,9 +235,6 @@ def main (args : List String) : IO UInt32 := do
       if !treeOk tree then
         skipped := skipped ++ [s!"{exported}: the tree uses something the checker does not cover yet"]
       else
-        -- Untrusted: JavaScript `+` needs `lax`; the certificate states it in `tab`.
-        if let some t := JsCore.Sym.symExport 1000 parsed entry exported (params.map (·.sym)) then
-          if ((reprStr t).splitOn "SExpr.plus").length > 1 then lax := true
         body := body ++ certificateFor art multi depth entry exported callee index params enc
         certified := certified ++ [exported]
         let id := ident index exported
@@ -257,7 +259,10 @@ def main (args : List String) : IO UInt32 := do
   let certificate :=
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++
-    "set_option maxRecDepth 100000\n\n" ++
+    "set_option maxRecDepth 100000\n" ++
+    -- A refuted `decide +kernel` makes the elaborator re-reduce the claim to word its error,
+    -- which can exhaust memory; a heartbeat cap makes it fall back to the kernel error.
+    "set_option maxHeartbeats 50000\n\n" ++
     s!"namespace {ns}\n" ++
     "open Aeneas Aeneas.Std JsCore JsCore.Parse JsCore.Scalar JsCore.Sym AeneasJsCoreScalar\n\n" ++
     "-- Exact module bytes read by the driver; everything below is kernel-checked.\n" ++
