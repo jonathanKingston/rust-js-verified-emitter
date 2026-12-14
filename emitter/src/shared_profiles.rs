@@ -4,8 +4,8 @@ use super::{Bindings, Result};
 use core_ir::{
     Arithmetic, Comparison, CompilationUnit, Operation, Overflow, PointerWidth, Type, UInt,
 };
+use llbc_emit_js::sha256_hex;
 use llbc_emit_js::{llbc, scalar_core};
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
@@ -80,8 +80,7 @@ pub(super) fn option_policy(bindings: &Bindings, policy: &[u8]) -> Result<()> {
 // independent build commands. Only its exact contents have this scope.
 // It never authorizes imports. Altered or unrelated tables are per-job.
 pub(super) fn project_map(bytes: &[u8]) -> bool {
-    format!("{:x}", Sha256::digest(bytes))
-        == "defd1a68ba4f2d0c1714edd131fc16cdb91fb2f3c4790422da3e0de5e8e391b6"
+    sha256_hex(bytes) == "defd1a68ba4f2d0c1714edd131fc16cdb91fb2f3c4790422da3e0de5e8e391b6"
 }
 
 // The legacy scalar-root check operates at 64 bits. Validate that request
@@ -158,7 +157,7 @@ const CHECKED_HOST_TABLES: &[&str] = &[
 ];
 
 fn checked_dom(bytes: &[u8]) -> bool {
-    CHECKED_HOST_TABLES.contains(&format!("{:x}", Sha256::digest(bytes)).as_str())
+    CHECKED_HOST_TABLES.contains(&sha256_hex(bytes).as_str())
 }
 
 /// Only the reviewed three-argument package can select these authorities.
