@@ -43,13 +43,24 @@
         </details>
       </section>
       <div class="foot">
-        <span>Local worker · 16 KiB input limit · HTML shown as text only</span> <strong id="pass"></strong>
+        <span>Local worker · 16 KiB normalized limit · HTML shown as text only</span>
+        <strong id="pass"></strong>
       </div>
       <p class="note">
         All four Rust routes run the same experimental parser and HTML writer. <b>Inspect limits</b>
         shows two extra inputs where the Rust output differs from the references. These examples are excluded
         from spec scores and timings.
       </p>
+
+      <details>
+        <summary>How input limits work</summary>
+        <p>
+          The four Rust routes accept up to 32,768 raw UTF-8 bytes at the worker boundary. Rust counts up to
+          16,384 bytes after converting CRLF or CR to LF and each NUL to the three-byte replacement character.
+          Indentation tabs count as one byte each, even when expanded to several spaces for parsing. The
+          editor already uses LF line endings and shows the normalized byte count for all six routes.
+        </p>
+      </details>
 
       <section id="results">
         <div class="title">
@@ -92,9 +103,10 @@
           <summary>What these numbers include</summary>
           <p>
             Each cold total includes the minified worker, loader, runtime, program and required Wasm.
-            Compression is per response. Only reusable VM files are cacheable on the second worker load. The
-            entity and Unicode dictionary, entry and worker still count. Reusing every URL from a fresh cache
-            entry would cost zero body bytes.
+            Compression is per response. All four Rust routes include the same entity and Unicode dictionary
+            (55,496 raw bytes, 25,740 gzip 9 bytes, 18,922 Brotli 11 bytes). Only reusable VM files are cached
+            for the second worker. The dictionary, program, entry and worker still count. Warm throughput
+            reuses a running worker.
           </p>
           <p>
             First result includes worker startup, loopback gzip delivery and rendering “Field notes”. Warm
@@ -120,7 +132,8 @@
             href="https://github.com/jonathanKingston/rust-js-verified-emitter/tree/62c16beb92b83f68c9924c5bb05eff1d684e1c0a/experiments/shared-bytecode"
             >#328</a
           >
-          with recursive calls, memory, literals and arithmetic. Stock #328 cannot compile this parser.
+          with recursive calls, memory, literals and arithmetic. CM01 is incompatible with stock #328, which
+          cannot compile this parser.
         </p>
         <details open>
           <summary>engine.rs · Parser and HTML writer</summary>

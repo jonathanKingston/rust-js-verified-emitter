@@ -67,7 +67,11 @@ function render(delay = 0) {
   const route = backend.value,
     text = input.value;
   const expected = items[example.value]?.html;
-  const size = new TextEncoder().encode(text.replace(/\r\n?/g, "\n").replaceAll("\0", "\ufffd")).length;
+  // Textarea.value already has LF line endings. Count the two extra UTF-8
+  // bytes per NUL for display only. Send the original value to the worker.
+  const bytes = new TextEncoder().encode(text);
+  let size = bytes.length;
+  for (const byte of bytes) if (byte === 0) size += 2;
   el("size").textContent = format(size) + " B";
   el("pass").textContent = results[route].pass + " / " + spec.length + " spec examples";
   el("html").textContent = "";
@@ -75,8 +79,8 @@ function render(delay = 0) {
   el("answer").textContent = expected ?? "";
   const status = el("status");
   status.className = "";
-  if (size > 16384) {
-    status.textContent = "Exceeds 16 KiB";
+  if (bytes.length > 32768 || size > 16384) {
+    status.textContent = bytes.length > 32768 ? "Exceeds 32 KiB raw" : "Exceeds 16 KiB normalized";
     return;
   }
   status.textContent = "Rendering…";

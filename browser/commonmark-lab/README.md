@@ -119,8 +119,38 @@ from commonmark.js cross-checked against cmark, show real discrepancies.
 Leading tab expansion changes tabs inside fenced code, and deep nesting
 falls back to escaped text after 24 block or inline levels. Other untested
 combinations of lazy continuations, HTML, autolinks and references may differ.
-The page allows 16 KiB of normalized UTF-8 and terminates workers after
-ten seconds. Complex inputs may exhaust bounded scratch or output space.
+
+### Input boundaries
+
+The four Rust routes preflight **32,768 raw UTF-8 bytes** in the transport
+before copying input. Rust enforces **16,384 normalized UTF-8 bytes**. CRLF
+and lone CR become a single LF. Each NUL becomes U+FFFD (three UTF-8 bytes).
+A tab counts as one byte even if expanded into several indentation spaces.
+An internal final newline also stays outside the count. Complex inputs may
+exhaust bounded scratch or output space. The page stops workers after ten seconds.
+
+The editor already supplies LF line endings. It counts UTF-8 bytes plus two
+extra bytes per NUL for display and applies the same limits for every route.
+It passes the original textarea value to the worker. [Browser tests](test.mjs)
+also bypass the editor to exercise the four Rust workers directly.
+
+| Input | Raw B | Normalized B | Worker outcome |
+|---|---:|---:|---|
+| 10,000 CRLF pairs | 20,000 | 10,000 | Empty HTML |
+| 16,384 CRLF pairs | 32,768 | 16,384 | Empty HTML |
+| 16,385 CRLF pairs | 32,770 | — | Preflight rejects with `RangeError: Input too large` |
+| 5,461 NULs | 5,461 | 16,383 | Paragraph with 5,461 replacement characters |
+| 5,462 NULs | 5,462 | 16,386 | Rust rejects the normalized length |
+| 16,384 indentation tabs | 16,384 | 16,384 | Empty HTML |
+
+The editor reports which size limit was exceeded. For the normalized
+overflow case, Chromium worker diagnostics remain `Error: Rust panic` for
+emitted JS, `RuntimeError: unreachable` for direct Wasm and
+`Error: Rust panic or VM limit` for both CM01 interpreters. Those diagnostics
+can also indicate unrelated failures, so the UI never translates a generic
+panic or trap into a size error.
+
+### Measurement scope
 
 **Matched timings.** All six routes produced identical HTML for the eight
 [original samples](cases.json), totaling 1,141 input and 1,727 output
@@ -141,8 +171,11 @@ individual samples, file hashes, pass sets, environment and sizes.
 | cmark Wasm | 126521 / 61467 / 50419 | 7.0 | 84211 |
 
 Body sizes sum individually compressed minified responses, including worker,
-glue, dictionary, program and runtime. Only generic VM files get a fresh cache
-lifetime. A second worker checks the actual remaining gzip requests and
+glue, dictionary, program and runtime. All four Rust routes include the
+same entities.bin (HTML entities and Unicode data) at **55,496 raw /
+25,740 gzip 9 / 18,922 Brotli 11 bytes**. The VM-cached measurement caches
+only generic VM files. It charges the dictionary again, along with the worker,
+entry and program. A second worker checks the actual remaining gzip requests and
 the first result. Raw and Brotli use the same file sets. No VM files apply
 to the references. Common UI, source display, headers and test data are excluded.
 

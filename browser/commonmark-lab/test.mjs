@@ -15,6 +15,60 @@ for (const route of ["emitted", "js-vm"]) {
     if (path.endsWith(".mjs")) assert.doesNotMatch(readFileSync(site + path, "utf8"), /WebAssembly/);
   }
 }
+// Bypass the editor for byte-exact inputs. A textarea folds CRLF before
+// the worker sees it. Keep each intentional trap in its own fresh worker.
+function replay(page, route, inputs) {
+  return page.evaluate(
+    ({ route, inputs }) =>
+      new Promise((resolve, reject) => {
+        const worker = new Worker("./worker.mjs", { type: "module" });
+        const timer = setTimeout(() => {
+          worker.terminate();
+          reject(Error(route + " timed out"));
+        }, 20000);
+        worker.onmessage = ({ data }) => {
+          clearTimeout(timer);
+          worker.terminate();
+          resolve(data);
+        };
+        worker.onerror = (event) => {
+          clearTimeout(timer);
+          worker.terminate();
+          reject(Error(event.message));
+        };
+        worker.postMessage({ route, inputs });
+      }),
+    { route, inputs },
+  );
+}
+
+const normalizedErrors = {
+  emitted: "Error: Rust panic",
+  direct: "RuntimeError: unreachable",
+  "js-vm": "Error: Rust panic or VM limit",
+  "wasm-vm": "Error: Rust panic or VM limit",
+};
+async function checkBoundaries(page, route) {
+  assert.ok(routes[route].includes("entities.bin"));
+  assert.ok(report.results[route].vmCachedRequests.includes("entities.bin"));
+  assert.deepEqual(
+    await replay(page, route, [
+      "\r\n".repeat(10000),
+      "\0".repeat(5461),
+      "\r\n".repeat(16384),
+      "\t".repeat(16384),
+    ]),
+    { outputs: ["", "<p>" + "\ufffd".repeat(5461) + "</p>\n", "", ""] },
+    route,
+  );
+  assert.deepEqual(await replay(page, route, ["\0".repeat(5462)]), { error: normalizedErrors[route] }, route);
+  assert.deepEqual(
+    await replay(page, route, ["\r\n".repeat(16385)]),
+    { error: "RangeError: Input too large" },
+    route,
+  );
+}
+
 const browser = await chromium.launch();
 try {
   for (const mobile of [false, true]) {
@@ -43,6 +97,11 @@ try {
       path: "../../target/commonmark/" + (mobile ? "mobile" : "desktop") + ".png",
       fullPage: true,
     });
+    assert.ok(
+      (await page.textContent("#results")).includes(
+        report.files["entities.bin"].br11.toLocaleString("en-US") + " Brotli 11 bytes",
+      ),
+    );
     await page.click("#next");
     await status("Differs from expected");
     const mismatch = limits[0];
@@ -65,7 +124,19 @@ try {
       assert.equal(page.url(), url.href);
     }
     await page.fill("#input", "😀".repeat(4097));
-    await status("Exceeds 16 KiB");
+    await status("Exceeds 16 KiB normalized");
+    await page.fill("#input", "a".repeat(32770));
+    await status("Exceeds 32 KiB raw");
+    await page.locator("#input").evaluate((input) => {
+      input.value = "\0".repeat(5462);
+      input.dispatchEvent(new Event("input"));
+    });
+    for (const route of Object.keys(normalizedErrors)) {
+      await page.selectOption("#backend", route);
+      await status("Exceeds 16 KiB normalized");
+      assert.equal(await page.textContent("#size"), "16,386 B");
+      assert.equal(await page.textContent("#html"), "");
+    }
     await page.selectOption("#example", "2");
     await status("Exact match");
     const vm = page.locator("#rows tr").nth(3).locator("td").nth(1);
@@ -85,19 +156,9 @@ try {
       });
       for (const route of ["emitted", "js-vm", "direct", "wasm-vm", "commonmark", "cmark"]) {
         if (route === "direct") await page.unroute("**/worker.mjs");
-        const answers = await page.evaluate(
-          ({ route, inputs }) =>
-            new Promise((resolve, reject) => {
-              const worker = new Worker("./worker.mjs", { type: "module" });
-              worker.onmessage = ({ data }) => {
-                worker.terminate();
-                resolve(data.outputs);
-              };
-              worker.onerror = reject;
-              worker.postMessage({ route, inputs });
-            }),
-          { route, inputs },
-        );
+        if (route in normalizedErrors) await checkBoundaries(page, route);
+        const { outputs: answers, error } = await replay(page, route, inputs);
+        assert.equal(error, undefined, route);
         if (["cmark", "commonmark"].includes(route))
           assert.deepEqual(
             answers.slice(0, cases.length + spec.length + limits.length),
