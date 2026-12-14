@@ -12,6 +12,9 @@ computes what the model computes.
 This is a research prototype. The accepted Rust subset is small, and only some
 outputs carry a proof. [What is verified](#what-is-verified) says exactly which.
 
+[How it works](HOW-IT-WORKS.md) follows one counter click from Rust to the
+generated JavaScript and explains what Lean checks.
+
 ## Status
 
 - **Public, AGPL-3.0-or-later.** See [License](#license).
