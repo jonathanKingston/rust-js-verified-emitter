@@ -83,7 +83,13 @@ async function group(key) {
  assert.deepEqual(Object.keys(unit()),[envelope]);
  assert.deepEqual(body.source_target,binding);
  assert.deepEqual(body.functions.map(x=>x.name),roots);
- const policy={roots,exports:names.map((name,i)=>({name,function:i})),boundary:'checked_rust_scalars',
+ // The packaged LLBC path emits in declaration order, independent of
+ // the export filter order. Keep proof slots fixed and select the same
+ // public order by original declaration identity for both byte comparisons.
+ const declared=translated.fun_decls.filter(d=>d?.src==='Normal'&&d.item_meta.is_local)
+   .map(d=>d.item_meta.name.at(-1).Ident?.[0]).filter(name=>names.includes(name));
+ assert.deepEqual([...declared].sort(),[...names].sort());
+ const policy={roots,exports:declared.map(name=>({name,function:names.indexOf(name)})),boundary:'checked_rust_scalars',
    source_artifacts:{module_name:'IndexInput',llbc:read(input),lean_module:read(lean)}};
  save(manifest,policy);
  const config=save(file('bindings.json'),{owned_collections:true,export_only:names});
@@ -293,7 +299,7 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   ['wrong-module',m=>m.source_artifacts.module_name='Other','Aeneas source module identity mismatch'],
   ['stale-source',m=>m.source_artifacts.lean_module+=' ','Aeneas source artifact byte binding mismatch'],
   ['stale-llbc',m=>m.source_artifacts.llbc+=' ','Aeneas source artifact byte binding mismatch'],
-  ['repeated-export',m=>m.exports[1].function=0],['unused-root',m=>m.exports.pop()],
+  ['repeated-export',m=>m.exports[1].function=m.exports[0].function],['unused-root',m=>m.exports.pop()],
   ['wrong-boundary',m=>m.boundary='checked_rust_text']
  ];
  for(const [tag,alter,reason='expected an unhosted word vector root'] of manifestCases){
