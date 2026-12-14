@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Install the pinned Linux x86-64 verification tools into a caller-owned folder.
+# --quick installs only Rust and Lean (no Aeneas bundle or Chromium), which is all
+# the quick CI tier needs.
 set -euo pipefail
 
+quick=0
+if [[ ${1-} == --quick ]]; then
+    quick=1
+    shift
+fi
 if [[ $# != 1 || $(uname -sm) != "Linux x86_64" ]]; then
-    echo "usage: $0 /path/to/toolchains (Linux x86-64 only)" >&2
+    echo "usage: $0 [--quick] /path/to/toolchains (Linux x86-64 only)" >&2
     exit 2
 fi
 app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -24,21 +31,22 @@ download() {
 }
 
 download \
-    https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.06-7d2dc39/aeneas-linux-x86_64.tar.gz \
-    c9f6cd72aa7c83dee711df34cea76002f34b03729bc60b7f74166725226c6225 \
-    "$root/downloads/aeneas.tar.gz"
-download \
     https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz \
     797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4 \
     "$root/downloads/elan.tar.gz"
-download \
-    https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.85/linux64/chrome-headless-shell-linux64.zip \
-    a39e418d96afbc982cfd36432c775b9cbc2ae9a34703db6b0310326cb366057c \
-    "$root/downloads/chrome.zip"
-
-tar -xzf "$root/downloads/aeneas.tar.gz" -C "$root/aeneas-bundle"
+if (( ! quick )); then
+    download \
+        https://github.com/AeneasVerif/aeneas/releases/download/nightly-2026.12.06-7d2dc39/aeneas-linux-x86_64.tar.gz \
+        c9f6cd72aa7c83dee711df34cea76002f34b03729bc60b7f74166725226c6225 \
+        "$root/downloads/aeneas.tar.gz"
+    download \
+        https://storage.googleapis.com/chrome-for-testing-public/131.0.6778.85/linux64/chrome-headless-shell-linux64.zip \
+        a39e418d96afbc982cfd36432c775b9cbc2ae9a34703db6b0310326cb366057c \
+        "$root/downloads/chrome.zip"
+    tar -xzf "$root/downloads/aeneas.tar.gz" -C "$root/aeneas-bundle"
+    unzip -oq "$root/downloads/chrome.zip" -d "$root/chrome"
+fi
 tar -xzf "$root/downloads/elan.tar.gz" -C "$root/elan-installer"
-unzip -oq "$root/downloads/chrome.zip" -d "$root/chrome"
 
 # Read the project's pins rather than duplicating Rust/Lean versions here.
 python3 - "$app/rust-toolchain.toml" <<'PY'
@@ -66,11 +74,16 @@ elan toolchain install "$(cat "$app/lean-toolchain")"
 {
     printf 'export ELAN_HOME=%q\n' "$ELAN_HOME"
     printf 'export PATH=%q:"$PATH"\n' "$ELAN_HOME/bin"
-    printf 'export AENEAS_DIR=%q\n' "$root/aeneas-bundle"
-    printf 'export CHROME=%q\n' "$root/chrome/chrome-headless-shell-linux64/chrome-headless-shell"
+    if (( ! quick )); then
+        printf 'export AENEAS_DIR=%q\n' "$root/aeneas-bundle"
+        printf 'export CHROME=%q\n' "$root/chrome/chrome-headless-shell-linux64/chrome-headless-shell"
+    fi
 } > "$root/env.sh"
 
 lean --version
+if (( quick )); then
+    exit 0
+fi
 "$root/aeneas-bundle/charon" version
 "$root/aeneas-bundle/aeneas" -version
 "$root/chrome/chrome-headless-shell-linux64/chrome-headless-shell" --version
