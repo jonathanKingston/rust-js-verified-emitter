@@ -663,4 +663,126 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
   | .loop .., _, _, _, _, h, _ => by simp [readT] at h
   | .matchOption .., _, _, _, _, h, _ => by simp [readT] at h
 
+/-! ## Exports -/
+
+/-- Argument kinds a JavaScript export takes. -/
+def Good : AValue → Prop
+  | .uint _ => True
+  | .boolean _ => True
+  | .bytes s => (s.val.length : Int) ≤ u32Max
+  | _ => False
+
+def input : AValue → Input
+  | .uint x => .num x.val
+  | .boolean b => .bool b
+  | .bytes s => .bytes (s.val.map (·.val))
+  | _ => .undef
+
+def tyOf : AValue → Ty
+  | .uint _ => .u32
+  | .boolean _ => .bool
+  | _ => .bytes
+
+/-- `Enc` depends only on the heap, and only on cells already there. -/
+theorem enc_mono {c c' : Ctx} (hh : ∀ (a : Nat) x, c.heap[a]? = some x → c'.heap[a]? = some x)
+    {v : AValue} {w : Value} (he : Enc c v w) : Enc c' v w := by
+  cases v <;> simp [Enc] at he ⊢ <;> try exact he
+  obtain ⟨a, rfl, ha, hl⟩ := he
+  exact ⟨a, rfl, hh a _ ha, hl⟩
+
+theorem alloc_rel : ∀ (args : List AValue) (h : Heap), (∀ v ∈ args, Good v) →
+    ∃ ws h', allocateAll h (args.map input) = (ws, h ++ h') ∧ ws.length = args.length ∧
+      ∀ (i : Nat) v, args[i]? = some v → ∃ w, ws[i]? = some w ∧
+        ∀ c : Ctx, (∀ (a : Nat) x, (h ++ h')[a]? = some x → c.heap[a]? = some x) → Enc c v w
+  | [], h, _ => ⟨[], [], by simp [allocateAll], rfl, fun i v hv => by simp at hv⟩
+  | v :: rest, h, good => by
+    have gv := good v (by simp)
+    have grest : ∀ u ∈ rest, Good u := fun u hu => good u (by simp [hu])
+    cases v <;> simp [Good] at gv
+    case uint x =>
+      obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest h grest
+      refine ⟨.num x.val :: ws, h', by simp [allocateAll, allocate, input, ha], by simp [hlen], ?_⟩
+      intro i u hu
+      cases i with
+      | zero => simp at hu; subst hu; exact ⟨_, rfl, fun c _ => by simp [Enc]⟩
+      | succ i => simpa using hr i u (by simpa using hu)
+    case boolean b =>
+      obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest h grest
+      refine ⟨.bool b :: ws, h', by simp [allocateAll, allocate, input, ha], by simp [hlen], ?_⟩
+      intro i u hu
+      cases i with
+      | zero => simp at hu; subst hu; exact ⟨_, rfl, fun c _ => by simp [Enc]⟩
+      | succ i => simpa using hr i u (by simpa using hu)
+    case bytes sl =>
+      obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest (h ++ [.bytes (sl.val.map (·.val))]) grest
+      refine ⟨.ref h.length :: ws, [.bytes (sl.val.map (·.val))] ++ h',
+        by simp [allocateAll, allocate, input, ha], by simp [hlen], ?_⟩
+      intro i u hu
+      cases i with
+      | zero =>
+        simp at hu; subst hu
+        refine ⟨_, rfl, fun c hc => ?_⟩
+        exact ⟨h.length, rfl, hc _ _ (by simp), gv⟩
+      | succ i =>
+        obtain ⟨w, hw, he⟩ := hr i u (by simpa using hu)
+        exact ⟨w, by simpa using hw, fun c hc => he c (fun a x hx => hc a x (by simpa using hx))⟩
+
+theorem okTy_tyOf (c : Ctx) (v : AValue) (w : Value) (g : Good v) (e : Enc c v w) :
+    okTy c.heap w (tyOf v) = true := by
+  cases v <;> simp [Good] at g <;> simp [Enc] at e
+  · subst e; simp [okTy, tyOf, u32_val_le]
+  · subst e; simp [okTy, tyOf]
+  · obtain ⟨a, rfl, ha, -⟩ := e; simp [okTy, tyOf, ha, g]
+
+theorem allOk_of (c : Ctx) : ∀ (args : List AValue) (ws : List Value), ws.length = args.length →
+    (∀ v ∈ args, Good v) → (∀ (i : Nat) v, args[i]? = some v → ∃ w, ws[i]? = some w ∧ Enc c v w) →
+    allOk c.heap ws (args.map tyOf) = true
+  | [], [], _, _, _ => rfl
+  | v :: vs, w :: ws, hl, g, hr => by
+    obtain ⟨w', hw, e⟩ := hr 0 v rfl
+    simp at hw; subst hw
+    simp only [List.map_cons, allOk, okTy_tyOf c v _ (g v (by simp)) e, Bool.true_and]
+    exact allOk_of c vs ws (by simpa using hl) (fun u hu => g u (by simp [hu]))
+      (fun i u hu => by simpa using hr (i + 1) u (by simpa using hu))
+  | [], _ :: _, hl, _, _ => by simp at hl
+  | _ :: _, [], hl, _, _ => by simp at hl
+
+/-- **Generic export theorem for the wider reading.** If the executor computes
+the reading of an Aeneas tree from an export, then on every argument list of
+`u32`, Boolean and byte-slice arguments (of at most `u32::MAX` bytes), calling
+the export returns what the tree returns, and throws where the tree panics,
+except at an out-of-bounds read. -/
+theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+    {src : AeneasScalar.Tree} (ht : readT [] 0 src = some target)
+    (args : List AValue) (good : ∀ v ∈ args, Good v) (htys : args.map tyOf = tys) :
+    (∀ v, AeneasScalar.eval src args = .ok v →
+      ∃ w fuel h, callExport fuel prog path exported (args.map input) = .ok (w, h) ∧
+        ∀ x : Nat, numOf v = some x → w = .num x) ∧
+    (∀ e, AeneasScalar.eval src args = .fail e → e ≠ .undef → e ≠ .arrayOutOfBounds →
+      ∃ fuel, callExport fuel prog path exported (args.map input) = .error .thrown) := by
+  subst htys
+  obtain ⟨t, hts, he⟩ := AeneasJsCoreScalar.computes hc
+  obtain ⟨ws, h', hal, hlen, hr⟩ := alloc_rel args [] good
+  let ctx : Ctx := ⟨ws, [] ++ h', 0⟩
+  have hP : ArgsRel ctx args := fun i v hv => by
+    obtain ⟨w, hw, e⟩ := hr i v hv
+    exact ⟨w, hw, e ctx (fun a x hx => hx)⟩
+  have typed : allOk (allocateAll [] (args.map input)).2
+      (pad (args.map tyOf).length (allocateAll [] (args.map input)).1) (args.map tyOf) = true := by
+    rw [hal]
+    simp only [List.length_map]
+    rw [← hlen, AeneasJsCoreSound.pad_length]
+    exact allOk_of ctx args ws hlen good hP
+  have hres := (symExport_sound hts (args.map input)).1 typed 0
+  rw [he, hal] at hres
+  have R := readT_sound ctx args hP src [] [] [] target (by simpa using ht) ⟨rfl, fun i v s hv => by simp at hv⟩
+  refine ⟨fun v hv => ?_, fun e hf ne nb => ?_⟩
+  · obtain ⟨w, hw, enc⟩ := R.1 v hv
+    rw [hw] at hres
+    obtain ⟨f, hh, hcall⟩ := hres
+    exact ⟨w, f, hh, hcall, fun x hx => enc_num enc hx⟩
+  · rw [R.2 e hf ne nb] at hres
+    exact hres
+
 end AeneasJsCoreRead
