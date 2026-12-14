@@ -67,7 +67,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const livePairs=JSON.parse(fs.readFileSync(new URL('./fixtures/live-pair-enum-replay.json',import.meta.url)));
  assert.equal(livePairs.previousSha256,'acb51a43f6b97258b25bf12fe9d1038bbcf595d4fa3bf98ca9c843e96d70c9a6');
  assert.equal(hash(new URL('./fixtures/text-store-enum-replay.json',import.meta.url)),livePairs.previousSha256);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),livePairs.exporterSha256);
+ const newFieldsProof=JSON.parse(fs.readFileSync(new URL('./fixtures/option-field-enum-replay.json',import.meta.url)));
+ assert.equal(newFieldsProof.previousSha256,'63ee74004bd575ca1b4396ebdd4fa428ef671358eb8e0e2d92d82e6417e7573a');
+ assert.equal(hash(new URL('./fixtures/live-pair-enum-replay.json',import.meta.url)),newFieldsProof.previousSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),newFieldsProof.exporterSha256);
+ assert.equal(newFieldsProof.generatedSourceSha256,livePairs.generatedSourceSha256);
+ assert.deepEqual(newFieldsProof.cases,livePairs.cases);
  assert.equal(livePairs.generatedSourceSha256,textStore.generatedSourceSha256);
  assert.deepEqual(livePairs.cases,textStore.cases);
  assert.equal(textStore.generatedSourceSha256,stores.generatedSourceSha256);
