@@ -142,7 +142,7 @@ declarations and parameters, jump targets, exports and imports).
   of the statements it ran.
 
 `tools/js_core_mutants.mjs` first checks the unchanged specification, then
-plants 21 semantic bugs one at a time. Run the complete set after changing
+plants 22 semantic bugs one at a time. Run the complete set after changing
 the specification or generator.
 
 ```sh

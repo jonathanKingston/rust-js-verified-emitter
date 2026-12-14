@@ -1010,7 +1010,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
         · cases hv
     · cases hv
-  | .null, v, hv | .index _ _, v, hv | .object _ _, v, hv | .call _ _, v, hv | .isInteger _, v, hv
+  | .null, v, hv | .index _ _, v, hv | .object _ _, v, hv | .call _ _, v, hv | .isInteger _, v, hv | .toNumber _, v, hv
   | .isBytes _, v, hv | .newError _ _, v, hv | .typeOf _, v, hv | .and _ _, v, hv | .or _ _, v, hv => by
     simp [pureE] at hv
 
