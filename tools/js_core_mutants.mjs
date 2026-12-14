@@ -38,6 +38,7 @@ const MUTANTS = [
   ['typeof a number is "string"', '| .num _ => "number"', '| .num _ => "string"'],
   ['Number.isInteger rejects negatives', 'return (.bool (match v with | .num _ => true | _ => false), h)',
     'return (.bool (match v with | .num n => n ≥ 0 | _ => false), h)'],
+  ['Number(x) negates', '| .num n => return (.num n, h)', '| .num n => return (.num (-n), h)'],
   ['an index past the end reads 0', 'else .ok .undef', 'else .ok (.num 0)'],
   ['missing arguments are 0', '| p :: ps, [] => ⟨p, false, .undef⟩ :: bindParams ps []', '| p :: ps, [] => ⟨p, false, .num 0⟩ :: bindParams ps []'],
   ['falling off a function returns null', '| .next => return (.undef, h)', '| .next => return (.null, h)'],
