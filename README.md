@@ -30,9 +30,9 @@ outputs carry a proof. [What is verified](#what-is-verified) says exactly which.
   148. See [emitter/SHARED-CONFORMANCE.md](emitter/SHARED-CONFORMANCE.md).
 - **A proved checker runs on every build of the Aeneas counter.** One theorem,
   proved once, covers every export a generic Lean driver can read. No proof is
-  written for that program. The driver currently reads `u32`/`bool` functions
-  returning `u32`. Widening it to loops, bytes and records (the scanner first) is
-  in progress.
+  written for that program. The driver certifies `u32`/`bool` functions
+  returning `u32`. The proved reading now also covers `u8`/`usize` values, casts,
+  `<=`/`>=` and byte slices. Loops and records are next, with the scanner first.
 - **CI** runs a ~7 minute quick tier, then the ~85 minute pinned full gate, on
   every pull request and every push to `main`. Docs-only changes skip both. See
   [CI.md](CI.md).
@@ -123,7 +123,7 @@ host import.
 Public functions take and return `u32`, `i32`, `f64` or `bool`. They can also
 return local records and `Result`. Inside the crate you can use:
 
-- Boolean logic, `if`/`else`, `while` loops with `break` and `continue`, `match`
+- Boolean logic including `!`, comparisons on `u8`/`u32`/`usize`, `if`/`else`, `while` loops with `break` and `continue`, `match`
   on integers, local enums (fieldless, or with payloads) and `Result`.
 - Checked `u32`/`i32` arithmetic, which panics like Rust. Also `%`, bitwise ops,
   shifts, `wrapping_*`/`checked_*`, IEEE `f64` and casts.
@@ -139,8 +139,6 @@ most likely to hit:
 
 | Rust | Error today | Workaround |
 | --- | --- | --- |
-| `a <= b`, `a >= b` on `u32` | `unsupported rvalue: BinaryOp` | `a < b \|\| a == b`, or swap the branches of `a > b` |
-| `!x` on `bool` | `unsupported rvalue: UnaryOp` | Swap the `if` branches |
 | `for i in 0..n` | `only non-generic named records are supported` | `while i < n { …; i += 1 }` |
 | `Option` match with a guard or `_` arm | `only exhaustive Option matches are supported` | `Some(x) => …, None => …` |
 | A private fn returning `Option` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
@@ -213,7 +211,9 @@ Set `JS_BACKEND=shared` to ship TodoMVC and the counter from the shared backend.
 | Browser verification | Chrome for Testing `131.0.6778.85`, Linux x86-64 |
 
 The Rust nightly is pinned to the one Charon is built against, so the pins
-move together.
+move together. A weekly workflow compares them with the newest Aeneas release
+and opens a draft bump PR when they fall behind. Dependabot handles the other
+dependencies.
 
 ## What is verified
 

@@ -56,7 +56,7 @@ A working example is `examples/quickstart` (run it with
 
 Public (exported) functions take `u32`, `i32`, `f64` or `bool`. They return
 those, a local struct of them, or `Result`. Inside the crate, these work:
-`if`/`else`, `while` with `break`/`continue`, integer `match`, local structs and
+Boolean logic including `!`, comparisons on `u8`/`u32`/`usize`, `if`/`else`, `while` with `break`/`continue`, integer `match`, local structs and
 enums (with or without payloads), `&mut` borrows, methods, direct calls,
 checked arithmetic (panics like Rust), `%`, bitwise ops and shifts,
 `wrapping_*`/`checked_*` (match the `Option` right away), `f64`, `Result` with
@@ -66,8 +66,6 @@ Rewrite these before compiling. They are rejected today:
 
 | Instead of | Write |
 | --- | --- |
-| `a <= b` / `a >= b` on `u32` | `a < b \|\| a == b`, or swap the branches of `a > b` |
-| `!flag` as a value | Swap the `if` branches |
 | `for i in 0..n` | `let mut i = 0; while i < n { …; i += 1; }` |
 | `match opt { Some(x) if … => …, _ => … }` | Exactly two arms, `Some(x) => …` and `None => …`, with an `if` inside |
 | A private function returning `Option<T>` | A local enum such as `enum Found { Yes(u32), No }` |
