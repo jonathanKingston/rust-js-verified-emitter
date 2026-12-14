@@ -148,7 +148,8 @@ for (const row of signedRows) {
   const arg = name === 'read' ? {x:Number(x), y:JSON.parse(y)} : {first:Number(x), second:Number(y)};
   for (const api of [before, after]) assert.equal(api[name](Object.freeze(arg)), Number(out));
 }
-reject('ordinary-signed', signedDoc, signedSpec, [], 'Aeneas scalar JSON: data did not match any variant of untagged enum Scalar at line 1 column 87');
+const signedFieldError = 'Aeneas scalar JSON: data did not match any variant of untagged enum Scalar at line 1 column 87';
+reject('ordinary-signed', signedDoc, signedSpec, [], signedFieldError);
 const changed = load(signedDoc);
 changed.functions[0].body = ['branch', ['field', 0, 1, ['param', 0]], changed.functions[0].body, changed.functions[0].body];
 reject('signed-branch', save(file('branch.json'), changed), signedSpec, live, unsupported);
@@ -205,7 +206,8 @@ for (const [name, change] of [
 }
 reject('cast-options',castDoc,save(file('cast-options.json'),{...castSpec,boundary:'checked_rust_options'}),
   castMode,'signed casts require ordered roots with a checked scalar boundary');
-reject('cast-field',signedDoc,signedSpec,castMode,shape);
+// The restricted signature reader rejects signed record fields before operation selection.
+reject('cast-field',signedDoc,signedSpec,castMode,signedFieldError);
 save(file('cast-report.json'),{native:nativeCast.length,...observationsCast,legacy:artifacts(originalWord),shared:artifacts(word)});
 console.log('Signed cast source, callee, byte, forgery, refusal, native and repeat checks passed.');
 const types = save(file('check.mts'), `import * as before from './legacy.mjs';

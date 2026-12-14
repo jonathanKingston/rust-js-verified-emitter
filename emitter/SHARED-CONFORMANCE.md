@@ -308,3 +308,21 @@ exercise signed endpoints, a changing element, negative zero, exact receiver
 identity and throws at each observed step. The source mutation chooses a
 declaration by its full identity because a borrowed and an owned push share
 the same functional body.
+
+### Signed word conversion through Aeneas
+
+Use `--closed-calls --signed-casts` on the exporter and
+`--signed-casts` on `scalar-unit-emit aeneas`. Each public root must
+take one i32 and return its direct conversion to u32. The checked scalar
+boundary rejects negative zero and non-integer values before the cast.
+The [functional model](../proof/AeneasScalar.lean) uses the pinned
+`IScalar.hcast` and proves reduction modulo 2³², so an input of −1
+produces 4,294,967,295. The [reader](src/aeneas_core/signed_casts.rs)
+checks the argument, width, result, complete function list and operation.
+Lowering reuses Core’s signed numeric cast and Oxc.
+
+The [fixture](../tools/aeneas_live_product_fixture.rs) still refuses a
+cast as a signed field projection. The explicit cast mode has separate
+source, callee, exact document, forged argument and invalid selection
+checks. The proof concerns the functional model. JavaScript and its
+public guard have separate differential checks.
