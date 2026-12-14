@@ -2,6 +2,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -97,6 +100,74 @@ class InstallBackend(unittest.TestCase):
                     self.assertEqual(self.snapshot(), before)
                     self.assertEqual((self.app / "dist/default").exists(), old == "shared")
                     self.run_install(new)
+
+    def test_interrupted_fallback_recovery(self):
+        # Signal the real command on its first line handling a failed swap.
+        # Select the event rather than a source line number. Exercise a second
+        # interrupt too, when the initial failure itself is a signal.
+        driver = """
+import os, runpy, signal, sys
+from pathlib import Path
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+first = sys.argv[1]
+sys.argv = sys.argv[2:]
+app = Path(sys.argv[2])
+replace = os.replace
+def stop_swap(src, dest):
+    if dest != app / 'dist/default':
+        return replace(src, dest)
+    assert not dest.exists()
+    if first == 'interrupt':
+        os.kill(os.getpid(), signal.SIGINT)
+    src.parent.chmod(0o555)
+    try:
+        if os.access(src.parent, os.W_OK):  # elevated test runner
+            raise PermissionError('simulated denial')
+        replace(src, dest)
+    finally:
+        src.parent.chmod(0o755)
+
+def trace(frame, event, arg):
+    if frame.f_code.co_name == 'publish_locked':
+        if event == 'exception' and isinstance(arg[1], (PermissionError, KeyboardInterrupt)):
+            return interrupt_recovery
+    return trace
+
+def interrupt_recovery(frame, event, arg):
+    if event == 'line':
+        os.kill(os.getpid(), signal.SIGTERM)
+    return interrupt_recovery
+
+os.replace = stop_swap
+sys.settrace(trace)
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        self.run_install("shared")
+        before = self.snapshot()
+        for name in ("counter-shared-llbc.mjs", "counter-shared-llbc.d.mts"):
+            (self.stage / "dist" / name).write_text("next")
+        for first in ("denial", "interrupt"):
+            with self.subTest(first=first):
+                app = self.app.with_name(first)
+                shutil.copytree(self.app, app)
+                result = subprocess.run(
+                    [sys.executable, "-c", driver, first, Path(__file__).with_name("install_backend.py"),
+                     "shared", app, self.stage, self.revised, *self.names],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 143, result.stderr)
+                retained = list(app.glob(".install-*"))
+                self.assertEqual(len(retained), 1, result.stderr)
+                work = retained[0]
+                self.assertIn(str(work), result.stderr)
+                for rel, (data, mode) in before.items():
+                    if rel.parts[:2] == ("dist", "default"):
+                        path = work / "fallback" / rel.name
+                    else:
+                        path = work / "old" / rel
+                        if not path.exists():
+                            path = app / rel
+                    self.assertEqual((path.read_bytes(), path.stat().st_mode), (data, mode))
 
     def test_rollback_failure_retains_recovery_files(self):
         self.run_install("shared")

@@ -95,14 +95,15 @@ def publish_locked(app, outputs):
             pending.append((replacement, fallback, None))
 
         undo = []
+        # An interrupt can arrive before the first line of the exception
+        # handler. Protect the old generation before any rename is attempted.
+        keep = True
         try:
             for src, dest, backup in pending:
                 # Register before the syscall so an interrupt just after it is safe.
                 undo.append((src, dest, backup))
                 os.replace(src, dest)
         except BaseException:
-            # Never clean up recovery data if rollback itself is interrupted.
-            keep = True
             failures = []
             for src, dest, backup in reversed(undo):
                 try:
@@ -118,8 +119,12 @@ def publish_locked(app, outputs):
                 raise RuntimeError(f"Rollback incomplete, retained {work}: {failures}")
             keep = False
             raise
+        else:
+            keep = False
     finally:
-        if not keep:
+        if keep:
+            print(f"Installation interrupted, recovery files retained at {work}", file=sys.stderr)
+        else:
             shutil.rmtree(work, ignore_errors=True)
 
 
