@@ -34,7 +34,7 @@ bash tools/compile_crate.sh AENEAS_BUNDLE CRATE_DIR BINDINGS.json OUT_DIR/NAME.m
 This builds the emitter, writes `scalar.mjs` (the Lean-generated runtime the
 module imports) next to the output, extracts LLBC with overflow checks on and
 emits `NAME.mjs` and `NAME.d.mts`. It also keeps `NAME.llbc` for debugging.
-Ship `scalar.mjs` alongside the module.
+Reserve `scalar.mjs` for the runtime and ship it alongside the module.
 
 `BINDINGS.json`:
 
@@ -45,8 +45,8 @@ Ship `scalar.mjs` alongside the module.
 }
 ```
 
-Only functions listed in `exports` are exported. Imports are Rust functions
-declared in `unsafe extern "Rust" { safe fn name(...) -> ...; }`, as in
+`exports` renames public functions. Use `export_only` to restrict the Rust names.
+Imports are Rust functions declared in `unsafe extern "Rust" { safe fn name(...) -> ...; }`, as in
 `src/host.rs`. The emitter trusts the JS import to honour the Rust signature.
 
 A working example is `examples/quickstart` (run it with
@@ -56,10 +56,12 @@ A working example is `examples/quickstart` (run it with
 
 Public (exported) functions take `u32`, `i32`, `f64` or `bool`. They return
 those, a local struct of them, or `Result`. Inside the crate, these work:
-Boolean logic including `!`, comparisons on `u8`/`u32`/`usize`, `if`/`else`, `while` with `break`/`continue`, integer `match`, local structs and
+Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,
+`if`/`else`, `while` with `break`/`continue`, integer `match`, local structs and
 enums (with or without payloads), `&mut` borrows, methods, direct calls,
 checked arithmetic (panics like Rust), `%`, bitwise ops and shifts,
-`wrapping_*`/`checked_*` (match the `Option` right away), `f64`, `Result` with
+selected methods such as `wrapping_add` and `checked_add` (match the `Option`
+right away), `f64`, `Result` with
 `?` and a local error type, and generic functions and traits (static dispatch).
 
 Rewrite these before compiling. They are rejected today:
@@ -82,26 +84,26 @@ Don't derive `Debug` or other formatting traits. Charon extracts the derived
 
 - Rust type and borrow errors come from `rustc` inside Charon. Fix them as usual.
 - `LLBC emission failed: FN: MESSAGE` names the Rust function and the construct.
-  No output files are written. Use the table above. Search `emitter/src/` for the
-  message to see the exact rule.
+  The runtime and LLBC may remain after failure. Use the table above.
+  Search `emitter/src/` for the message to see the exact rule.
   - `unsupported rvalue: BinaryOp` / `UnaryOp`: an operator or operand type
     outside the subset.
   - `public inputs must be u32, i32, f64 or bool`: an exported signature.
   - `foreign Rust call "NAME"`: a std or other-crate function.
   - `unsupported LLBC shape: …`: a construct the decoder doesn't model, often a
     `const` or a promoted constant such as `&A`.
-- At runtime, an argument that isn't a valid Rust value throws `RangeError`
-  (for example `Expected a Rust u32`). A Rust panic throws `Error("Rust panic")`.
+- At runtime, invalid `u32` inputs throw `RangeError` and invalid Booleans throw
+  `TypeError`. A Rust panic throws `Error("Rust panic")`.
   There is no unwinding and `Drop` doesn't run.
 
 ## 5. Check the output and report honestly
 
 - Test the module against native Rust on the same inputs, including
-  boundaries and overflow, as `examples/quickstart/check.mjs` does. Run
+  boundaries and overflow. The quickstart checks fixed expectations only. Run
   `node_modules/typescript/bin/tsc --noEmit` on a consumer if types matter.
-- When you report results, be exact about verification. `scalar.mjs` and the
-  scalar lowering rules are proved in Lean. The repository's counter builds and
-  scanner carry kernel-checked certificates. **A user's own crate gets no proof
+- When you report results, be exact about verification. Lean proves properties of
+  the scalar expression language described in `EMISSION-PROOF.md`. The repository's
+  counter builds and scanner carry kernel-checked certificates. **A user's own crate gets no proof
   or certificate.** The emitter isn't verified in general. Don't call the output
   "verified" or "proved". Say it was compiled by the default emitter and tested.
 - The shared backend (`llbc-emit-js --shared`, `scalar-unit-emit`) is opt-in and

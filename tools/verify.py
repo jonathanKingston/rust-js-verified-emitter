@@ -946,8 +946,15 @@ def verify_all(args):
         verify_records(bundle, native_env, temp)
         # The README's "Compile your own crate" walkthrough, run as an outside user would.
         quickstart = temp / "quickstart" / "quickstart.mjs"
-        run(["bash", "tools/compile_crate.sh", bundle, ROOT / "examples/quickstart",
-             ROOT / "examples/quickstart/bindings.json", quickstart], env=native_env)
+        compile_crate = ["bash", "tools/compile_crate.sh", bundle, ROOT / "examples/quickstart",
+                         ROOT / "examples/quickstart/bindings.json"]
+        runtime = quickstart.with_name("scalar.mjs")
+        collision = subprocess.run([*compile_crate, runtime], cwd=ROOT, env=native_env,
+                                   text=True, capture_output=True)
+        if collision.returncode != 2 or "scalar.mjs is reserved" not in collision.stderr:
+            raise SystemExit(f"Expected reserved runtime name refusal: {collision.stderr}")
+        require_no_emitter_outputs(runtime, "Reserved runtime name")
+        run([*compile_crate, quickstart], env=native_env)
         run(["node", "examples/quickstart/check.mjs", quickstart])
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,

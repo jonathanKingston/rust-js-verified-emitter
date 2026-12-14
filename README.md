@@ -4,8 +4,8 @@ Compile a subset of ordinary Rust to JavaScript ES modules, with Lean proofs and
 translation validation for the parts that are verified.
 
 The compiler reads Charon's structured LLBC (Rust's MIR after borrow checking)
-and writes an ES module plus TypeScript declarations. The same LLBC goes to
-Aeneas, which produces a Lean model of the Rust program. Lean then checks
+and writes an ES module plus TypeScript declarations. For selected demos,
+Aeneas turns the same LLBC into a Lean model of the Rust program. Lean checks
 properties of that model and, for selected builds, that the emitted JavaScript
 computes what the model computes.
 
@@ -28,11 +28,10 @@ outputs carry a proof. [What is verified](#what-is-verified) says exactly which.
   shared LLBC path emits all 148 of 148 interfaces in the existing emitter's
   fixtures (18 of 18 whole modules). The plain `--shared` selection covers 114 of
   148. See [emitter/SHARED-CONFORMANCE.md](emitter/SHARED-CONFORMANCE.md).
-- **A proved checker runs on every build of the Aeneas counter.** One theorem,
-  proved once, covers every export a generic Lean driver can read. No proof is
-  written for that program. The driver certifies `u32`/`bool` functions
-  returning `u32`. The proved reading now also covers `u8`/`usize` values, casts,
-  `<=`/`>=` and byte slices. Loops and records are next, with the scanner first.
+- **Generic checker.** The full build checks the Aeneas counter and shipped
+  scanner with the [generic driver](TRANSLATION-VALIDATION.md#any-aeneas-unit-the-generic-driver).
+  It supports selected loops, calls and records. The scanner-specific proof
+  also covers heading-count overflow, which the generic check leaves out.
 - **CI** runs a ~7 minute quick tier, then the ~85 minute pinned full gate, on
   every pull request and every push to `main`. Docs-only changes skip both. See
   [CI.md](CI.md).
@@ -76,6 +75,7 @@ bash tools/compile_crate.sh ../aeneas-bundle \
 node examples/quickstart/check.mjs out/quickstart.mjs
 ```
 
+Use a fresh output directory and reserve `scalar.mjs` for the runtime.
 The first run builds the emitter (about a minute). After that a compile takes a
 few seconds. The output looks like this:
 
@@ -89,8 +89,11 @@ export function clampAdd(a: number, b: number, max: number): number;
 import { play, clampAdd } from "./out/quickstart.mjs";
 play(3, 10);              // 60
 clampAdd(0xffffffff, 1, 7); // 7: checked_add returned None
-play(-1, 2);              // throws RangeError("Expected a Rust u32")
-play(100000, 100000);     // throws Error("Rust panic"): u32 overflow
+for (const args of [[-1, 2], [100000, 100000]]) {
+  try { play(...args); } catch (error) { console.log(error.message); }
+}
+// Expected a Rust u32
+// Rust panic
 ```
 
 `tools/compile_crate.sh` runs four steps, which you can also run by hand:
@@ -112,7 +115,8 @@ play(100000, 100000);     // throws Error("Rust panic"): u32 overflow
 }
 ```
 
-`exports` maps public Rust functions to JS export names. `imports` maps Rust
+`exports` renames public functions. Unlisted functions keep their Rust names.
+Use `"export_only": ["play"]` to expose just that function. `imports` maps Rust
 functions declared in an `unsafe extern "Rust" { safe fn … }` block to a module
 and export. The emitter trusts imported JS to honour the Rust signature. See
 [`src/host.rs`](src/host.rs) and [`bindings.json`](bindings.json) for a working
@@ -120,18 +124,20 @@ host import.
 
 ### 4. What compiles today
 
-Public functions take and return `u32`, `i32`, `f64` or `bool`. They can also
-return local records and `Result`. Inside the crate you can use:
+In the default profile, exported functions take and return `u32`, `i32`, `f64` or `bool`.
+They can also return local records and `Result`. Inside the crate you can use:
 
-- Boolean logic including `!`, comparisons on `u8`/`u32`/`usize`, `if`/`else`, `while` loops with `break` and `continue`, `match`
-  on integers, local enums (fieldless, or with payloads) and `Result`.
+- Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,
+  `if`/`else`, `while` loops with `break` and `continue`, integer `match`,
+  local enums (fieldless, or with payloads) and `Result`.
 - Checked `u32`/`i32` arithmetic, which panics like Rust. Also `%`, bitwise ops,
-  shifts, `wrapping_*`/`checked_*`, IEEE `f64` and casts.
+  shifts, selected methods such as `wrapping_add` and `checked_add`, `f64` and
+  supported numeric casts.
 - Local structs, `&mut` borrows of locals and fields, methods, direct calls, and
   `?` on `Result` with a local error type.
 - Generic functions and traits with static dispatch (monomorphised).
 
-Each emitted function checks its JS arguments on entry. Rust panics become a
+The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
 
 Some things are rejected with a message naming the function. The ones you are
@@ -149,14 +155,13 @@ most likely to hit:
 | Closures passed around, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
 
 Rust type and borrow errors come from `rustc` during the Charon step, as usual.
-Emission errors start with `LLBC emission failed:` and write no output.
+On `LLBC emission failed:`, the runtime and LLBC may already exist.
 [ROADMAP.md](ROADMAP.md) tracks the full subset and what comes next.
 
-**What you get for your own crate.** The scalar runtime (`scalar.mjs`) and the
-scalar lowering rules are proved in Lean. Your crate's emitted module is not
-proved. The emitter is not verified in general, and no certificate is produced
-for code outside the checked demo builds. Test your output against native Rust,
-as `check.mjs` does.
+**What you get for your own crate.** Lean proves properties of the
+[scalar expression language](EMISSION-PROOF.md). The quickstart checks
+fixed expectations in Node. It does not run native Rust or certify the
+generated module. Compare your own module with native Rust on the same inputs.
 
 ### Using an agent
 
@@ -221,7 +226,7 @@ The goal is to verify the compiler and what users depend on: the emitter, the
 runtime, the DOM boundary and the JavaScript model. The demo apps exercise
 those parts. Proving the apps themselves is not the goal.
 
-Proved or kernel-checked on every build:
+The full verification suite includes these proofs and tests.
 
 - **Scalar emission.** Lean proves that scalar expression lowering preserves
   evaluation, and that parsing the printed JS gives back the AST. `scalar.mjs` is
@@ -232,14 +237,12 @@ Proved or kernel-checked on every build:
   `proof/JsCoreSym.lean` is a symbolic executor over it, proved sound once.
 - **Counter, four builds** (default emitter, Core/Oxc, Aeneas scalar unit, shared
   two-root LLBC). The kernel parses the exact generated bytes and checks that each
-  export computes the Aeneas model, including the `0..=10` bound. Mutation tests
-  require 13–16 planted bugs per build to be refused.
-- **Generic Aeneas certificates.** For the Aeneas counter, `proof/ValidateAeneasJsMain.lean`
-  certifies every readable export from the theorem proved once in
-  `proof/AeneasJsCoreSound.lean`. There is no per-program proof.
-- **Scanner.** The same executor checks `scanner.mjs`. A proof written for the
-  scanner (`proof/ScannerCheck.lean`) links its loop to the Aeneas model, and 23
-  mutations must be refused. It is not on the generic driver yet.
+  export computes the Aeneas model, preserving the `0..=10` bound for counts
+  that start in range. Mutation tests require 13–16 planted bugs per build to be refused.
+- **Generic Aeneas certificates.** `proof/AeneasJsCoreCheck.lean` proves the
+  checker sound. Each build still links its tree to the Aeneas model.
+- **Scanner.** Alongside the generic check, `proof/ScannerCheck.lean` links
+  the scanner loop to its model. The suite requires 23 mutations to be refused.
 - **TodoMVC model.** Lean proves invariants of the Aeneas model of `src/todo.rs`,
   such as unique task IDs that are never reused. The shipped TodoMVC JavaScript has
   no source-to-JS proof.

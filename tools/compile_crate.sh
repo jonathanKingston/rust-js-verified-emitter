@@ -25,6 +25,13 @@ if [[ $output != *.mjs ]]; then
     exit 2
 fi
 
+# The generated module imports this exact sibling. Never replace it with itself.
+case ${output##*/} in
+    [sS][cC][aA][lL][aA][rR].mjs)
+        echo "Choose another output name. scalar.mjs is reserved for the runtime." >&2
+        exit 2 ;;
+esac
+
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$app/rust-toolchain.toml")
 if [[ $("$aeneas/charon" toolchain-version) != "$toolchain" ]]; then
     echo "The bundle's Charon expects $("$aeneas/charon" toolchain-version), this repository pins $toolchain." >&2
