@@ -221,6 +221,7 @@ python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py wrapping_checked --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py compare_not --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py generics --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
@@ -231,7 +232,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps and ScalarWrapping in
+CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps, ScalarWrapping and ScalarCompare in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout
