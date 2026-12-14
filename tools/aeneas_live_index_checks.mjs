@@ -57,9 +57,89 @@ function reenter(api) {
   return log;
 }
 
+// Let the validation walk see an empty array. Each source index has its
+// own later length and value observation, even for v[1] + v[1].
+function constantTrace(api, name, mode, cut = 0) {
+  const token={}, log=[];
+  const [left,right]={shared:['0'],sum:['0','1'],difference:['2','0']}[name];
+  const live=new Proxy([], {get(_target,key) {
+    log.push(key);
+    if (log.length===cut) throw token;
+    if (key==='length') {
+      if (log.length===1 || mode==='first' || (mode==='second' && log.length===4)) return 0;
+      return 2**32;
+    }
+    if (log.length===3) return mode==='overflow'?(name==='difference'?0:max):7;
+    return 3;
+  }});
+  const result=observe(api[name],live,undefined,token);
+  const full=['length','length',...(mode==='first'?[]:[left]),
+    ...(right && mode!=='first'?['length',...(mode==='second'?[]:[right])]:[])];
+  equal(log,cut?full.slice(0,cut):full,name+' constant order');
+  const value=name==='shared'?7:name==='difference'?4:10;
+  equal(result,cut?['token']:mode==='read'?['ok',value]:panic,name+' constant result');
+  return {result,log};
+}
+
+// The getter returns a different array at the original borrow. A reentrant
+// call during the length read must leave that receiver selected.
+function fieldTrace(api,name,mode,cut=0) {
+  const token={},log=[],flag=name==='enabled',key=flag?'bits':'numbers';
+  const step=k=>{log.push(k);if (log.length===cut) throw token;};
+  const before=flag?[false,false]:[9];
+  const next=mode==='shrink'?[]:flag?[false,true]:[43];
+  let gets=0;
+  const observed=(xs,label)=>new Proxy(xs,{get(a,k){
+    step(label+' '+k);
+    if(label==='borrow' && k==='length'){
+      equal(api[name]({[key]:before}),flag?false:9,name+' nested');
+      step('return');
+    }
+    return a[k];
+  }});
+  const record=new Proxy({[key]:observed(before,'guard')},{
+    getOwnPropertyDescriptor(o,k){step('own '+k);return Reflect.getOwnPropertyDescriptor(o,k);},
+    get(o,k){step('get '+k);return ++gets===1?o[k]:observed(next,'borrow');}
+  });
+  const result=observe(api[name],record,undefined,token);
+  const full=['own '+key,'get '+key,'guard length','guard 0','guard length',
+    ...(flag?['guard 1','guard length']:[]),'get '+key,'borrow length','return',
+    ...(mode==='read'?['borrow '+(flag?1:0)]:[])];
+  equal(log,cut?full.slice(0,cut):full,name+' field order');
+  equal(result,cut?['token']:mode==='shrink'?panic:['ok',flag?true:43],name+' field result');
+  return {result,log};
+}
+
+function checkConstants(apis,key,totals) {
+  const names={index:['shared'],paired:['sum','difference'],field:['head','enabled']}[key];
+  if(!names)return;
+  if(key==='paired')for(const api of apis)equal(Object.keys(api),['difference','sum'],'selected roots');
+  const run=key==='field'?fieldTrace:constantTrace;
+  for(const name of names) {
+    const modes=key==='field'?['read','shrink']:key==='paired'?['read','first','second','overflow']:['read','first'];
+    for (const mode of modes) {
+      const ref=run(apis[0],name,mode);
+      for(const api of apis.slice(1))equal(run(api,name,mode),ref,name);
+      totals.histories++;
+      if(key==='field')totals.nested++;
+      for(let cut=1;cut<=ref.log.length;cut++){
+        const expected=run(apis[0],name,mode,cut);
+        for(const api of apis.slice(1))equal(run(api,name,mode,cut),expected,name);
+        totals.cuts++;
+      }
+    }
+    const field=name==='enabled'?'bits':'numbers';
+    const bad=key==='field'?[null,{},[],Object.create({[field]:[]}),{[field]:[null]}]:[null,{},[null],[1n],[-1]];
+    for(const arg of bad) {
+      for(const api of apis)equal(observe(api[name],arg),invalid,name+' bad receiver');
+      totals.invalid++;
+    }
+  }
+}
+
 export function liveChecks(key, legacy, llbc, aeneas) {
   const apis=[legacy,llbc,aeneas];
-  const names=key==='index'?['lookup','at']:['after','before','far','flag'];
+  const names=key==='index'?['lookup','at']:key==='offsets'?['after','before','far','flag']:[];
   const totals={histories:0,cuts:0,invalid:0,wide:0,late:0,nested:0};
   for (const name of names) {
     const modes=['read','shrink','invalid',...(key==='index'?[]:['overflow'])];
@@ -105,5 +185,6 @@ export function liveChecks(key, legacy, llbc, aeneas) {
     }
     totals.late++;
   }
+  checkConstants(apis,key,totals);
   return totals;
 }

@@ -145,16 +145,18 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
         {
             return Err(ROOT.into());
         }
-        let (element, action) = actions.get(export.function).ok_or(ROOT)?;
-        entries.push(
-            Entry::typed(
-                export.name,
-                action.clone(),
-                *element,
-                core_ir::PointerWidth::Bits64,
-            )
-            .map_err(|e| e.to_string())?,
-        );
+        let read = actions.get(export.function).ok_or(ROOT)?;
+        let entry = Entry::typed(
+            export.name,
+            read.action.clone(),
+            read.element,
+            core_ir::PointerWidth::Bits64,
+        )
+        .map_err(|e| e.to_string())?;
+        entries.push(match &read.field {
+            Some(field) => entry.with_vector_field(field.clone())?,
+            None => entry,
+        });
     }
     Ok(Unit(entries))
 }

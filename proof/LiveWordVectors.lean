@@ -505,4 +505,50 @@ theorem changed_length (s t u : σ) (i k n : Nat)
 #print axioms changed_length
 end FunctionalRead
 
+-- A record guard can itself call a getter. Project the field again after
+-- validation, then retain that particular array through its length and read.
+section FieldRead
+variable (guard : Step σ ε Unit) (project : Step σ ε ρ)
+    (size : ρ → Step σ ε Nat) (get : ρ → Nat → Step σ ε α) (bounds : ε)
+
+def fieldIndex (i : Nat) : Step σ ε α :=
+  bindStep guard fun _ => bindStep project fun receiver =>
+    readAt (size receiver) (get receiver) bounds i
+
+theorem field_throw (i : Nat) (s t u : σ) (e : ε)
+    (ok : guard s = (.ok (), t)) (failed : project t = (.error e, u)) :
+    fieldIndex guard project size get bounds i s = (.error e, u) := by
+  simp [fieldIndex, bindStep, ok, failed]
+
+theorem field_receiver (i n : Nat) (s t u v : σ) (receiver : ρ)
+    (ok : guard s = (.ok (), t)) (borrow : project t = (.ok receiver, u))
+    (len : size receiver u = (.ok n, v)) (inside : i < n) :
+    fieldIndex guard project size get bounds i s = get receiver i v := by
+  simp [fieldIndex, readAt, bindStep, ok, borrow, len, inside]
+
+theorem field_short (i n : Nat) (s t u v : σ) (receiver : ρ)
+    (ok : guard s = (.ok (), t)) (borrow : project t = (.ok receiver, u))
+    (len : size receiver u = (.ok n, v)) (short : n ≤ i) :
+    fieldIndex guard project size get bounds i s = (.error bounds, v) := by
+  simp [fieldIndex, readAt, bindStep, ok, borrow, len, Nat.not_lt.mpr short]
+
+#print axioms field_throw
+#print axioms field_receiver
+#print axioms field_short
+end FieldRead
+
+-- Stable observations give the pure pair. Each length and element still
+-- has its own state transition in the live interpretation.
+theorem stable_pair (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+    (bounds : ε) (op : α → α → Except ε α) (xs : List α)
+    (i j : Nat) (s t u v w : σ) (left : i < xs.length) (right : j < xs.length)
+    (size₁ : length s = (.ok xs.length, t)) (first : read i t = (.ok xs[i], u))
+    (size₂ : length u = (.ok xs.length, v)) (second : read j v = (.ok xs[j], w)) :
+    pairRead length read bounds op i j s = (op xs[i] xs[j], w) := by
+  apply checked_after_reads length read bounds op i j s u w xs[i] xs[j]
+  · rw [checked_read length read bounds i xs.length s t size₁ left, first]
+  · rw [checked_read length read bounds j xs.length u v size₂ right, second]
+
+#print axioms stable_pair
+
 end LiveWordVectors

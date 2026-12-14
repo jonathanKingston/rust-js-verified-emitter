@@ -156,4 +156,16 @@ theorem decodeEnum_sound {α : Type} (layout : Nat) (table : List (U32 × α)) (
     · simp [decodeEnum, exactLayout] at decoded
 
 #print axioms decodeEnum_sound
+
+-- A constant subscript is kept as an exact bounded source value. Even
+-- though the compact document reuses its u32 literal, the lookup and
+-- comparison are still performed at the full usize width.
+theorem castLiteralIndex (n : Nat) (h : n < 4294967296) :
+    UScalar.cast .Usize (U32.ofNatCore n h) =
+      Usize.ofNat n (Nat.le_of_lt_succ h) := by
+  apply UScalar.eq_of_val_eq
+  rw [U32.cast_Usize_val_eq, U32.ofNatCore_val_eq]
+  exact (Usize.ofNatCore_val_eq (UScalar.bound_suffices .Usize n (Nat.le_of_lt_succ h))).symm
+
+#print axioms castLiteralIndex
 end AeneasPrivateDecoders

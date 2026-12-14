@@ -11,10 +11,10 @@ const report=load(join(dir,'report.json'));
 assert.equal(report.complete,true);
 assert.equal(report.revision,success(run('git',['rev-parse','HEAD']),'revision').trim());
 const checked={complete:false,reference:hash(reference),direct:hash(direct),runtime:hash(runtime),groups:{}};
-for (const key of ['offsets','index']){
+for (const key of ['offsets','index','paired','field']){
   const file=x=>join(dir,key,x);
   const row=report.groups[key];
-  assert.equal(hash(join(root,'tools/cli_equivalence/vector_'+key+'.rs')),row.source);
+  assert.equal(hash(join(root,'tools/cli_equivalence',key==='paired'?'paired_reads.rs':'vector_'+key+'.rs')),row.source);
   assert.equal(hash(file('unit.json')),row.document);
   assert.equal(hash(file('Artifact.lean')),row.certificate);
   const doc=load(file('unit.json')).live_aeneas_index;

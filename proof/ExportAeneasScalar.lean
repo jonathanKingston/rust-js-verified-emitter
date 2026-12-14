@@ -46,6 +46,7 @@ private structure ExportContext where
   privateVectorIndex : Bool := false
   privateNestedOptionalRecord : Bool := false
   signedFields : Bool := false
+  liveIndex : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -837,7 +838,14 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let .vector element := vectorType | throwError "expected typed functional Vec::index"
     unless expected == some (elementScalar element) do throwError "functional Vec::index result type mismatch"
     let vector ← expression ctx fuel a[4]! (some vectorType)
-    let index ← expression ctx fuel a[5]! (some .usize)
+    let index ← if (← read).liveIndex && head a[5]! ``Aeneas.Std.Usize.ofNat 2 then do
+      let n := a[5]!.getAppArgs[0]!
+      let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+      let .lit (.natVal value) := n | throwError "expected a constant vector index"
+      if h : value < 4294967296 then
+        pure (ScalarExpr.cast .usize (.literal ⟨value,h⟩))
+      else throwError "constant vector index exceeds the u32 domain"
+    else expression ctx fuel a[5]! (some .usize)
     unless (← operandType ctx vector) == vectorType && (← operandType ctx index) == .usize do
       throwError "functional Vec::index operand type mismatch"
     return .vectorIndex element vector index
@@ -1359,10 +1367,32 @@ private structure ClosedDeclaration where
   textCalls : List Name
   loopInfo : Option SourceLoopProof
 
--- A live read can only observe a single parameter after its u32 selector
--- succeeds. The vector decoder below is for the pure source obligation.
+-- Only a checked selector or one or two ordered constant reads from
+-- one receiver are admitted. The vector decoder below is for the pure source obligation.
 -- It does not authorize copying the array at the JavaScript boundary.
-private def liveIndexBody (entry : ClosedDeclaration) : Bool := Id.run do
+private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  if let [.record id] := entry.parameters then
+    let some layout := records[id]? | return false
+    let [field] := layout.fields.toList | return false
+    let .vector element := field.ty | return false
+    let .vectorIndex item (.field parent 0 (.param 0)) (.cast .usize (.literal k)) := entry.tree
+      | return false
+    return layout.complete && !layout.erased && !layout.product && id == parent &&
+      field.label != "__proto__" && !field.label.isEmpty && k.val < 4294967295 &&
+      (element == .u32 || element == .bool) && item == element &&
+      entry.result == elementScalar element && entry.loopInfo.isNone
+  if let [.vector element] := entry.parameters then
+    unless (element == .u32 || element == .bool) && entry.result == elementScalar element &&
+        entry.loopInfo.isNone do return false
+    let lookup : Tree → Bool := fun
+      | .vectorIndex item (.param 0) (.cast .usize (.literal k)) => item == element && k.val < 4294967295
+      | _ => false
+    match entry.tree with
+    | .bind .u32 first (.bind .u32 second (.add (.local 0) (.local 1)))
+    | .bind .u32 first (.bind .u32 second (.sub (.local 0) (.local 1))) =>
+        return element == .u32 && lookup first && lookup second
+    | tree => return lookup tree
+
   let [.vector element, .u32] := entry.parameters | return false
   unless (element == .u32 || element == .bool) && entry.result == elementScalar element &&
       entry.loopInfo.isNone do return false
@@ -2039,14 +2069,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
   if liveIndex then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
-        records.isEmpty && enums.isEmpty && entries.length == roots.length &&
-        entries.all liveIndexBody do
+        enums.isEmpty && entries.length == roots.length &&
+        entries.all (liveIndexBody records) do
       throw (IO.userError "expected a closed live vector read with a checked u32 selector")
   if stringChoices then
     -- The public projection copies immutable contents. Neither branch may
@@ -2189,6 +2219,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
       (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++
+      (if liveIndex then ["AeneasPrivateDecoders.castLiteralIndex"] else []) ++
       (if privateVectorIndex then
         ["AeneasScalar.evalVectorIndex_encodeVector", "AeneasScalar.evalVectorIndex_mapped", "Aeneas.Std.bind_assoc"]
       else []) ++

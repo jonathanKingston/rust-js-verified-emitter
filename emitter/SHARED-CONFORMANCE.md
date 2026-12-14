@@ -184,12 +184,22 @@ still stops at the upstream Rust Pattern interface.
 
 ### Aeneas live vector reads
 
-An explicit mode compiles one public read of a Boolean or u32 vector. The
-selector is a u32 parameter, optionally followed by checked addition or
-subtraction of a literal u32. Only the successful result widens to the
-64-bit source usize. Each selected declaration must be exported exactly
-once. The mode rejects calls, extra declarations, private proof envelopes,
-writes and returned aliases.
+The opt-in mode accepts a Boolean or u32 vector and a u32 selector,
+optionally followed by checked addition or subtraction of a literal u32.
+Only the successful result widens to the 64-bit source usize. Constant
+indices must be below u32::MAX, as for LLBC. They can select a vector
+element directly or through a record with one vector field. A pair of
+explicit constant u32 reads may feed a checked addition or subtraction.
+Every selected declaration must be exported exactly once. The mode
+rejects calls, extra declarations, private proof envelopes, writes and
+returned aliases.
+
+Each index operation observes a fresh length. A record field is read
+again after validation and its result stays selected through the lookup.
+Aeneas can coalesce identical subscripts. In the extracted `twice` example
+one binding supplies both operands of the addition. That representation
+does not tell us whether Rust read once or twice. The live exporter refuses
+this case because each getter can return a different value or throw.
 
 Use the [exporter](../proof/ExportAeneasScalar.lean) with
 `--closed-calls --source-target64 HEADER SOURCE.llbc MODULE.lean --live-vector-reads`.
