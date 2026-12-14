@@ -1,5 +1,5 @@
 import JsCoreParse
-import AeneasJsCoreCalls
+import AeneasJsCoreCheck
 import AeneasScalarArtifact
 
 set_option Aeneas.customDoElab false
@@ -127,25 +127,34 @@ def program : Program := (parseProgramChars modules).getD []
 theorem parses : parseProgramChars modules = some program :=
   eq_some_getD (by decide +kernel)
 
-/-- The reading of the tree Aeneas exported for `CounterModel.update_count`. -/
-def e0_update_tree : Tree := (AeneasJsCoreRead.readT [] 0 AeneasScalarArtifact.program).getD Tree.panic
+/-- Record field names, the functions calls may inline, and whether JavaScript `+`
+may stand for a checked Rust addition (then overflow is not claimed to throw). -/
+def tab : AeneasJsCoreCheck.Tab where
+  names := fun _ => none
+  fns := fun _ => none
+  lax := false
 
-theorem e0_update_translates : AeneasJsCoreRead.readT [] 0 AeneasScalarArtifact.program = some e0_update_tree :=
-  eq_some_getD (by decide +kernel)
+/-- The tree the symbolic executor reads from the export `update`. -/
+def e0_update_tree : Tree := ((symExport 1000 program "counter-aeneas.mjs" "update" [.u32, .bool]).map Tree.canon).getD Tree.panic
 
-/-- The export `update` computes that reading. -/
 theorem e0_update_computes :
     (symExport 1000 program "counter-aeneas.mjs" "update" [.u32, .bool]).map Tree.canon = some e0_update_tree.canon := by
   decide +kernel
 
+/-- The checker relates that tree to the tree Aeneas exported for `CounterModel.update_count`. -/
+theorem e0_update_checks : AeneasJsCoreCheck.chkT tab (AeneasJsCoreCheck.calleeAt tab 1)
+    (AeneasJsCoreCheck.params 2) [] [] 0 AeneasScalarArtifact.program e0_update_tree = true := by
+  decide +kernel
+
 /-- Calling `update` returns what `CounterModel.update_count` returns, and throws where it panics. -/
 theorem e0_update_agrees (p0 : U32) (p1 : Bool) :
-    (∀ n, _root_.CounterModel.update_count p0 p1 = .ok n →
-      ∃ fuel h, callExport fuel program "counter-aeneas.mjs" "update" [.num p0.val, .bool p1] = .ok (.num n.val, h)) ∧
-    (∀ err, _root_.CounterModel.update_count p0 p1 = .fail err → err ≠ .undef → err ≠ .arrayOutOfBounds →
-      ∃ fuel, callExport fuel program "counter-aeneas.mjs" "update" [.num p0.val, .bool p1] = .error .thrown) :=
-  AeneasJsCoreRead.export_agrees_u32 e0_update_computes e0_update_translates [.uint p0, .boolean p1]
-    (by simp [AeneasJsCoreRead.Good]) rfl (AeneasScalarArtifact.source_eq p0 p1)
+    (∀ r, _root_.CounterModel.update_count p0 p1 = .ok r →
+      ∃ fuel w h, callExport fuel program "counter-aeneas.mjs" "update" ([AeneasScalar.Value.uint p0, AeneasScalar.Value.boolean p1].map AeneasJsCoreRead.input) = .ok (w, h) ∧
+        AeneasJsCoreCheck.Returns tab (AeneasScalar.Value.uint r) w h) ∧
+    (∀ err, _root_.CounterModel.update_count p0 p1 = .fail err → AeneasJsCoreCheck.Claim tab.lax err →
+      ∃ fuel, callExport fuel program "counter-aeneas.mjs" "update" ([AeneasScalar.Value.uint p0, AeneasScalar.Value.boolean p1].map AeneasJsCoreRead.input) = .error .thrown) :=
+  AeneasJsCoreCheck.export_agrees_single e0_update_computes tab (fun _ => rfl) 1 e0_update_checks [AeneasScalar.Value.uint p0, AeneasScalar.Value.boolean p1]
+    (by simp [AeneasJsCoreRead.Good]) rfl AeneasScalar.Value.uint (AeneasScalarArtifact.source_eq p0 p1)
 
 /-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/
 theorem e0_update_rejects (inputs : List Input)
@@ -153,25 +162,27 @@ theorem e0_update_rejects (inputs : List Input)
     ∃ fuel, callExport fuel program "counter-aeneas.mjs" "update" inputs = .error .thrown :=
   rejects_of e0_update_computes inputs bad
 
-/-- The reading of the tree Aeneas exported for `CounterModel.update_count`. -/
-def e0_update_mut_tree : Tree := (AeneasJsCoreRead.readT [] 0 AeneasScalarArtifact.program).getD Tree.panic
+/-- The tree the symbolic executor reads from the export `update_mut`. -/
+def e0_update_mut_tree : Tree := ((symExport 1000 program "counter-aeneas.mjs" "update_mut" [.u32, .bool]).map Tree.canon).getD Tree.panic
 
-theorem e0_update_mut_translates : AeneasJsCoreRead.readT [] 0 AeneasScalarArtifact.program = some e0_update_mut_tree :=
-  eq_some_getD (by decide +kernel)
-
-/-- The export `update_mut` computes that reading. -/
 theorem e0_update_mut_computes :
     (symExport 1000 program "counter-aeneas.mjs" "update_mut" [.u32, .bool]).map Tree.canon = some e0_update_mut_tree.canon := by
   decide +kernel
 
+/-- The checker relates that tree to the tree Aeneas exported for `CounterModel.update_count`. -/
+theorem e0_update_mut_checks : AeneasJsCoreCheck.chkT tab (AeneasJsCoreCheck.calleeAt tab 1)
+    (AeneasJsCoreCheck.params 2) [] [] 0 AeneasScalarArtifact.program e0_update_mut_tree = true := by
+  decide +kernel
+
 /-- Calling `update_mut` returns what `CounterModel.update_count` returns, and throws where it panics. -/
 theorem e0_update_mut_agrees (p0 : U32) (p1 : Bool) :
-    (∀ n, _root_.CounterModel.update_count p0 p1 = .ok n →
-      ∃ fuel h, callExport fuel program "counter-aeneas.mjs" "update_mut" [.num p0.val, .bool p1] = .ok (.num n.val, h)) ∧
-    (∀ err, _root_.CounterModel.update_count p0 p1 = .fail err → err ≠ .undef → err ≠ .arrayOutOfBounds →
-      ∃ fuel, callExport fuel program "counter-aeneas.mjs" "update_mut" [.num p0.val, .bool p1] = .error .thrown) :=
-  AeneasJsCoreRead.export_agrees_u32 e0_update_mut_computes e0_update_mut_translates [.uint p0, .boolean p1]
-    (by simp [AeneasJsCoreRead.Good]) rfl (AeneasScalarArtifact.source_eq p0 p1)
+    (∀ r, _root_.CounterModel.update_count p0 p1 = .ok r →
+      ∃ fuel w h, callExport fuel program "counter-aeneas.mjs" "update_mut" ([AeneasScalar.Value.uint p0, AeneasScalar.Value.boolean p1].map AeneasJsCoreRead.input) = .ok (w, h) ∧
+        AeneasJsCoreCheck.Returns tab (AeneasScalar.Value.uint r) w h) ∧
+    (∀ err, _root_.CounterModel.update_count p0 p1 = .fail err → AeneasJsCoreCheck.Claim tab.lax err →
+      ∃ fuel, callExport fuel program "counter-aeneas.mjs" "update_mut" ([AeneasScalar.Value.uint p0, AeneasScalar.Value.boolean p1].map AeneasJsCoreRead.input) = .error .thrown) :=
+  AeneasJsCoreCheck.export_agrees_single e0_update_mut_computes tab (fun _ => rfl) 1 e0_update_mut_checks [AeneasScalar.Value.uint p0, AeneasScalar.Value.boolean p1]
+    (by simp [AeneasJsCoreRead.Good]) rfl AeneasScalar.Value.uint (AeneasScalarArtifact.source_eq p0 p1)
 
 /-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/
 theorem e0_update_mut_rejects (inputs : List Input)

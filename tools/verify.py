@@ -341,6 +341,22 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+def verify_quickstart(bundle, rust_env, temp):
+    """The README's "Compile your own crate" walkthrough, run as an outside user would."""
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    quickstart = temp / "quickstart" / "quickstart.mjs"
+    compile_crate = ["bash", "tools/compile_crate.sh", bundle, ROOT / "examples/quickstart",
+                     ROOT / "examples/quickstart/bindings.json"]
+    runtime = quickstart.with_name("scalar.mjs")
+    collision = subprocess.run([*compile_crate, runtime], cwd=ROOT, env=rust_env,
+                               text=True, capture_output=True)
+    if collision.returncode != 2 or "scalar.mjs is reserved" not in collision.stderr:
+        raise SystemExit(f"Expected reserved runtime name refusal: {collision.stderr}")
+    require_no_emitter_outputs(runtime, "Reserved runtime name")
+    run([*compile_crate, quickstart], env=rust_env)
+    run(["node", "examples/quickstart/check.mjs", quickstart])
+
+
 def verify_shared_numeric(output, native, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["node", "tools/verify_shared_signed_float.mjs", ROOT / "target/emitter/debug",
@@ -392,6 +408,38 @@ def verify_compare_not(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/compare_not_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/compare_not.mjs", native, output])
+
+
+@timed("scalar const items")
+def verify_const_items(bundle, rust_env, temp):
+    output = emit_fixture("const_items", bundle, rust_env, temp)
+    native = temp / "const-items-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/const_items_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/const_items.mjs", native, output])
+    verify_rejection("const_array", "first: const items must be u8, u32, usize, i32, f64 or bool",
+                     bundle, rust_env, temp)
+
+
+@timed("range loops")
+def verify_ranges(bundle, rust_env, temp):
+    output = emit_fixture("ranges", bundle, rust_env, temp)
+    native = temp / "ranges-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/ranges_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/ranges.mjs", native, output])
+
+
+@timed("unwrap, expect and unwrap_or")
+def verify_unwrap(bundle, rust_env, temp):
+    output = emit_fixture("unwrap", bundle, rust_env, temp)
+    native = temp / "unwrap-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/unwrap_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/unwrap.mjs", native, output])
 
 
 @timed("payload enums")
@@ -658,11 +706,15 @@ def verify_dom_rust_types(rust_env, temp):
     print("Rust rejected using an Event where an Element operation is required.")
 
 
+def stage_scalar_runtimes(temp):
+    for runtime in ("scalar.mjs", "scalar-add.mjs"):
+        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+
+
 @timed("todo")
 def verify_todo(bundle, rust_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
-    for runtime in ["scalar.mjs", "scalar-add.mjs"]:
-        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+    stage_scalar_runtimes(temp)
     native = temp / "todo-native"
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/todo_native.rs", "-o", native], env=rust_env)
@@ -896,8 +948,7 @@ def verify_all(args):
         run(["rustc", "--edition=2021", "tools/native.rs", "-o", native], env=native_env)
         run(["node", "tools/compare.mjs", native])
         bundle = args.aeneas_dir.resolve()
-        shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
-        shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
+        stage_scalar_runtimes(temp)
         verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         with TIMINGS.stage("scalar Core integration"):
@@ -909,6 +960,9 @@ def verify_all(args):
         verify_bit_ops(bundle, native_env, temp)
         verify_wrapping_checked(bundle, native_env, temp)
         verify_compare_not(bundle, native_env, temp)
+        verify_const_items(bundle, native_env, temp)
+        verify_ranges(bundle, native_env, temp)
+        verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
@@ -935,7 +989,7 @@ def verify_all(args):
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
-        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap"',
+        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap_err"',
                          bundle, native_env, temp)
         # Generate diagnostic call modules outside dist and production packaging.
         call_fixtures = ROOT / "target/browser-fixtures"
@@ -944,6 +998,7 @@ def verify_all(args):
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
+        verify_quickstart(bundle, native_env, temp)
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
