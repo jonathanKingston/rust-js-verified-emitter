@@ -225,10 +225,37 @@ class FocusedTests(unittest.TestCase):
         for suite in ("scanner", "branching", "records", "calls"):
             events = []
             with self.subTest(suite=suite), patch.object(validate.TIMINGS, "run", side_effect=lambda *a, **k: events.append("build")):
-                with patch.object(verify, f"verify_{suite}", side_effect=lambda *a: events.append("suite")):
+                with patch.object(verify, "stage_scalar_runtimes", side_effect=lambda *a: events.append("stage")), \
+                        patch.object(verify, f"verify_{suite}", side_effect=lambda *a: events.append("suite")):
                     with redirect_stdout(io.StringIO()):
                         validate.main([suite, "--aeneas-dir", "/test/bundle"])
-            self.assertEqual(events, ["build", "suite"])
+            self.assertEqual(events, ["build", "stage", "suite"])
+
+    def test_focused_syntax_suites_can_import_fresh_scalar_runtime(self):
+        for suite in ("const_items", "ranges", "unwrap"):
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "rust-toolchain.toml").write_text('channel = "test-nightly"\n')
+                events = []
+
+                def build(*args, **kwargs):
+                    events.append("build")
+                    dist = root / "dist"
+                    dist.mkdir()
+                    for name in ("scalar.mjs", "scalar-add.mjs"):
+                        (dist / name).write_text(name)
+
+                def run_suite(bundle, env, output):
+                    events.append("suite")
+                    for name in ("scalar.mjs", "scalar-add.mjs"):
+                        self.assertEqual((output / name).read_text(), name)
+
+                with patch.object(validate, "ROOT", root), patch.object(verify, "ROOT", root), \
+                        patch.object(validate.TIMINGS, "run", side_effect=build), \
+                        patch.object(verify, f"verify_{suite}", side_effect=run_suite), \
+                        redirect_stdout(io.StringIO()):
+                    validate.main([suite, "--aeneas-dir", "/test/bundle"])
+                self.assertEqual(events, ["build", "suite"])
 
     def test_build_failure_prevents_suite_and_writes_failed_report(self):
         with tempfile.TemporaryDirectory() as folder:

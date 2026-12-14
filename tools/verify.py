@@ -690,11 +690,15 @@ def verify_dom_rust_types(rust_env, temp):
     print("Rust rejected using an Event where an Element operation is required.")
 
 
+def stage_scalar_runtimes(temp):
+    for runtime in ("scalar.mjs", "scalar-add.mjs"):
+        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+
+
 @timed("todo")
 def verify_todo(bundle, rust_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
-    for runtime in ["scalar.mjs", "scalar-add.mjs"]:
-        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+    stage_scalar_runtimes(temp)
     native = temp / "todo-native"
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/todo_native.rs", "-o", native], env=rust_env)
@@ -928,8 +932,7 @@ def verify_all(args):
         run(["rustc", "--edition=2021", "tools/native.rs", "-o", native], env=native_env)
         run(["node", "tools/compare.mjs", native])
         bundle = args.aeneas_dir.resolve()
-        shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
-        shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
+        stage_scalar_runtimes(temp)
         verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         with TIMINGS.stage("scalar Core integration"):

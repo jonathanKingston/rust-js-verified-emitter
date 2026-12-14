@@ -56,6 +56,7 @@ def execute(args):
     env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     with tempfile.TemporaryDirectory() as folder:
         temp = Path(folder)
+        verify.stage_scalar_runtimes(temp)
         if args.suite == "calls":
             verify.verify_calls(ROOT, bundle, env, temp)
         else:
