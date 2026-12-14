@@ -32,6 +32,46 @@ pub(super) fn successors(terminator: &Terminator) -> Vec<&Edge> {
     }
 }
 
+/// Whether a forward-only graph has a join or a payload edge, which forward
+/// continuations would still lower as separate block functions. Without
+/// one (and within their 64-block limit), forward continuations already
+/// yield a single function, so keep their exact bytes (the certified Aeneas
+/// compact scanner wrapper is one such function).
+pub(super) fn needs_structure(ir: &Function) -> bool {
+    // Forward continuations only plan functions of at most 64 blocks.
+    if ir.blocks.len() > 64 {
+        return true;
+    }
+    let mut incoming = vec![(0usize, false); ir.blocks.len()];
+    for block in &ir.blocks {
+        let mut visit = |e: &Edge, payload: bool| {
+            let entry = &mut incoming[e.target.0];
+            entry.0 += 1;
+            entry.1 |= payload;
+        };
+        match &block.terminator {
+            Terminator::Jump(e) => visit(e, false),
+            Terminator::Branch { yes, no, .. } => {
+                visit(yes, false);
+                visit(no, false);
+            }
+            Terminator::MatchOptionalRecord { some, none, .. } => {
+                visit(some, true);
+                visit(none, false);
+            }
+            Terminator::MatchResult { ok, err, .. } => {
+                visit(ok, true);
+                visit(err, true);
+            }
+            Terminator::Return(_) | Terminator::Trap(_) => {}
+        }
+    }
+    incoming
+        .iter()
+        .skip(1)
+        .any(|&(count, payload)| count != 1 || payload)
+}
+
 pub(super) struct Shape {
     /// Reachable blocks in reverse postorder; dominators come first.
     pub order: Vec<usize>,

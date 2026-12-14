@@ -656,9 +656,9 @@ fn scalar_into(
             ))
         }
     } else {
-        // Compact control also structures forward-only graphs, so joins
-        // and payload matches no longer call separate block functions.
-        if ir.blocks.len() > 1
+        // Compact control also structures forward-only graphs with joins or
+        // payload matches, which would otherwise call block functions.
+        if reloop::needs_structure(ir)
             && let Some(shape) = reloop::Shape::new(ir)
         {
             let entry = match links {

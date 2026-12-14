@@ -46,10 +46,10 @@ Each module is bundled with its runtime imports (esbuild, ESM, ES2024).
 
 | Module | Measure | default | shared | compact |
 |---|---|---:|---:|---:|
-| TodoMVC `todo-app.mjs` | raw | 103,153 | 419,246 | 253,728 |
-| | gzip | 19,747 | 54,659 | 39,400 |
-| | minified | 42,117 | 99,082 | 71,031 |
-| | minified + gzip | **12,544** | **18,884** (1.51×) | **16,496** (1.32×) |
+| TodoMVC `todo-app.mjs` | raw | 103,153 | 419,246 | 255,350 |
+| | gzip | 19,747 | 54,659 | 39,636 |
+| | minified | 42,117 | 99,082 | 71,026 |
+| | minified + gzip | **12,544** | **18,884** (1.51×) | **16,510** (1.32×) |
 | Counter `counter.mjs` | raw | 1,437 | 3,966 | 2,939 |
 | | minified + gzip | 388 | 397 | 341 |
 | Scanner `scanner.mjs` | raw | 1,176 | 19,852 | 1,709 |

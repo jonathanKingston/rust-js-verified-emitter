@@ -20,7 +20,7 @@ bytes. These are size measurements only.
 | TodoMVC | Production | 74,908 | 42,117 | 12,540 | 10,846 |
 | TodoMVC | Shared default | 349,170 | 99,083 | 18,885 | 15,468 |
 | TodoMVC | Compact dispatch | 259,334 | 86,475 | 18,691 | 15,339 |
-| TodoMVC | Compact control | 195,222 | 71,031 | 16,488 | 13,891 |
+| TodoMVC | Compact control | 196,140 | 71,026 | 16,505 | 13,960 |
 | Scanner | Production | 1,085 | 547 | 355 | 309 |
 | Scanner LLBC | Shared default | 17,580 | 3,395 | 758 | 674 |
 | Scanner LLBC | Compact dispatch | 6,896 | 1,828 | 664 | 601 |
@@ -56,8 +56,9 @@ and no implicit payload inherits already evaluated caller symbols in
 parameter order. Two arms from the same parent count twice. Joins and
 payload projections retain their calls, including ignored getter results.
 In the revised app this removed 115 of 320 block functions. Structured
-control (below) now takes every reachable multi-block function first, so
-forward continuations only apply to graphs with unreachable blocks.
+control (below) now takes the functions where block functions remained, so
+forward continuations only keep the graphs they already write as one
+function and graphs with unreachable blocks.
 
 For [the counter](../../src/update.rs), the true arm of
 `if count < 10 { count + 1 } else { count }` previously called a block.
@@ -94,7 +95,9 @@ in its terminator. Every branch ends in a return, throw or back edge.
 reducible function with more than one block, with any operation and
 terminator the dispatch loop accepts: nested loops, and forward-only graphs
 that compact forwarding still split into block functions at joins and
-payload matches. They
+payload matches or beyond its 64-block limit. Forward-only graphs that
+forwarding already writes as one function keep its exact bytes; the
+certified Aeneas compact scanner wrapper is one. They
 follow Ramsey's "Beyond Relooper" (ICFP 2022) over the dominator tree. Each
 loop header becomes `label: while (true)`, and back edges `continue label`.
 Each block with two or more forward predecessors is entered by `break` from
@@ -115,9 +118,9 @@ With this, the revised TodoMVC has no state dispatch and no block
 functions left. The previous compact module had 619 references to state
 variables and 205 block functions; the new one has 23 labelled loops and
 188 functions in all, against 393. `json::encode_number` becomes two nested
-`while (true)` loops with `let` locals. Forward plans still apply to
-single-block functions, and the single-header planner still takes the
-scanner, so its certified bytes are unchanged. The planner is not covered
+`while (true)` loops with `let` locals. The single-header planner still
+takes the scanner loops, so both certified compact scanners keep their
+bytes. The planner is not covered
 by the Lean proofs below, like the single-header planner.
 
 The [scanner](../../src/scanner.rs) reads a byte and advances the offset
@@ -200,7 +203,7 @@ The switch keeps the original proof and refusal requirements in place.
 | Scanner LLBC | `cd3b535a1d4f6d825db07665ed2394c63eaedb83196fbabf0a88bbdeacd6f8e5` |
 | Scanner Aeneas | `76557141fccc32a938677bb50c83cd75707bfd522942f691908f95f9fdd27032` |
 | Add-only runtime | `6b8e36bbff2cbf49a803625f525524e504e21fc57e386efe5b7302fd82d61fec` |
-| TodoMVC both routes | `e24b7f748e02929867ef5ab7e414da97eb59fa1b55f918211b3cadb41f4863ff` |
+| TodoMVC both routes | `8bb850f0e3f4bc6fad71525d603772a237bac5651aaf6ad36dcfadb045cb6f7d` |
 | Scalar counter LLBC | `9186ba34f54b65d212443a9d10acd5445f3961a6f839b913cc25c9938c7fc248` |
 | Scalar counter Aeneas | `4074a7f2c2eb5f112db5805ecb0d59658e0309b9e65972238414fb6013ef28fb` |
 
