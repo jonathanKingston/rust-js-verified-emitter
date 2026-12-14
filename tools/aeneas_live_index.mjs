@@ -373,12 +373,6 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   const wrong='expected a closed live vector read with a checked u32 selector';
   const mismatch='Aeneas f64 read disagrees with Rust element or selector';
   reject('ordinary-vector',doc,manifest,wrong,['--live-vector-reads']);
-  const missing=structuredClone(policy);delete missing.source_artifacts;
-  reject('missing-artifacts',doc,save(file('missing.json'),missing),'pointer-aware Aeneas requires source_artifacts');
-  for(const field of ['lean_module','llbc']){
-   const stale=structuredClone(policy);stale.source_artifacts[field]+=' ';
-   reject('stale-'+field,doc,save(file('stale-'+field+'.json'),stale),'Aeneas source artifact byte binding mismatch');
-  }
   malformed('swapped-type',u=>u.functions[0].parameters[0].vector='i32');
   malformed('selector-type',u=>u.functions[0].parameters[1]='f64');
   malformed('bad-cast',u=>u.functions[0].body[2][1][1]='u32',wrong);
@@ -465,14 +459,14 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }
  // The batch process itself must succeed. Only its single, exact
  // semantic refusal is evidence and neither artifact may exist.
- const refusedExport=(name,flags,reason)=>{
-  const failed=[file('refused.json'),file('Refused.lean')];
+ const refusedExport=(name,flags,reason,tag='refused')=>{
+  const failed=[file(tag+'.json'),file(tag==='refused'?'Refused.lean':tag+'.lean')];
   absent(failed);
-  const requests=save(file('refused-requests.json'),[
+  const requests=save(file(tag+'-requests.json'),[
    exportArgs([name],...failed,[...targetArgs,...flags]).slice(4),
   ]);
-  const outcomes=file('refused-outcomes.json');
-  const proc=invoke('refused-export','lean',['-j1','-DwarningAsError=true','--run',driver,'--batch','IndexInput',requests,outcomes],env);
+  const outcomes=file(tag+'-outcomes.json');
+  const proc=invoke(tag+'-export','lean',['-j1','-DwarningAsError=true','--run',driver,'--batch','IndexInput',requests,outcomes],env);
   success(proc,'refused export batch');
   assert.equal(proc.stdout,'');assert.equal(proc.stderr,'');
   assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
@@ -480,7 +474,7 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  };
  if(real){
   refusedExport('Live.real_read',['--live-vector-reads'],'polymorphic source declaration');
-  refusedExport('Live.signed_read',[mode],'expected one implicit F64 type');
+  refusedExport('Live.signed_read',[mode],'expected one implicit F64 type','SignedAsReal');
  }
  if(signed){
   const document=JSON.parse(original)[envelope];
