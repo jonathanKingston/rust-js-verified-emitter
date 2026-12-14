@@ -17,6 +17,10 @@ import * as ints from '../target/browser-fixtures/aeneas-records/choices/signed.
 import * as oldInts from '../target/browser-fixtures/aeneas-records/choices/signed-old.mjs';
 import * as text from '../target/browser-fixtures/aeneas-records/choices/text.mjs';
 import * as oldText from '../target/browser-fixtures/aeneas-records/choices/text-old.mjs';
+import {checkUpdates} from '../tools/aeneas_record_update_checks.mjs';
+import * as originalUpdates from '../target/browser-fixtures/aeneas-records/updates/reference.mjs';
+import * as llbcUpdates from '../target/browser-fixtures/aeneas-records/updates/llbc.mjs';
+import * as aeneasUpdates from '../target/browser-fixtures/aeneas-records/updates/aeneas.mjs';
 import {checkChoices} from '../tools/aeneas_option_value_checks.mjs';
 import * as fresh from '../target/browser-fixtures/aeneas-records/fresh/vector.mjs';
 import * as appendLlbc from '../target/browser-fixtures/aeneas-records/fresh/append-llbc.mjs';
@@ -34,6 +38,7 @@ try {
   checkLiveProducts(legacy,live);
   checkSignedProducts(oldSigned,signed);
   checkSignedCast(oldCast,cast);
+  checkUpdates(originalUpdates,llbcUpdates,aeneasUpdates);
   checkChoices(ints,text);
   checkChoices(oldInts,oldText);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';

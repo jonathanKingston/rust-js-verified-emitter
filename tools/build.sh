@@ -118,7 +118,9 @@ time (
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedByteRead.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/ScalarOptionReads.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/OptionalRecordBoundary.lean
-    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveWordFields.lean
+    lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof -o "$staged/LiveWordFields.olean" proof/LiveWordFields.lean
+    LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
+        lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveRecordUpdates.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveScalarFields.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/LiveFunctionalFields.lean
     lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/IndexedForward.lean

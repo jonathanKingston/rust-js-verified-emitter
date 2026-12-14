@@ -1,0 +1,60 @@
+import LiveWordFields
+
+/- Model the effect order after successful boundary validation. The caller
+   supplies the original receiver. The extracted value equation only implies
+   the same final record under the stable, non-throwing hypotheses below. -/
+namespace LiveRecordUpdates
+open LiveWordFields
+
+variable {S E H : Type}
+
+def copyThenSet (read : Action S E UInt32) (first second : UInt32 → Action S E Unit)
+    (value : UInt32) : Action S E Unit :=
+  bind read fun saved => bind (first saved) fun _ => second value
+
+-- Orient the pair as (copy destination, replaced field) in either layout.
+theorem stable_pair (v oldDst oldSrc : UInt32) :
+    copyThenSet (E := E) (S := UInt32 × UInt32)
+      (fun s => (s, .ok s.2))
+      (fun x s => ((x, s.2), .ok ()))
+      (fun y s => ((s.1, y), .ok ())) v (oldDst, oldSrc) =
+        ((oldSrc, v), .ok ()) := by rfl
+
+theorem first_failure (read : Action S E UInt32) (first second : UInt32 → Action S E Unit)
+    (v captured : UInt32) (s observed written : S) (e : E)
+    (h : read s = (observed, .ok captured)) (k : first captured observed = (written, .error e)) :
+    copyThenSet read first second v s = (written, .error e) := by
+  simp [copyThenSet, LiveWordFields.bind, h, k]
+
+-- The second store observes even reentrant changes made by the first.
+theorem after_first (read : Action S E UInt32) (first second : UInt32 → Action S E Unit)
+    (v captured : UInt32) (s observed written : S)
+    (h : read s = (observed, .ok captured)) (k : first captured observed = (written, .ok ())) :
+    copyThenSet read first second v s = second v written := by
+  simp [copyThenSet, LiveWordFields.bind, h, k]
+
+def descend (capture : H → Nat → Action S E H) (store : H → Action S E Unit) :
+    List Nat → H → Action S E Unit
+  | [], receiver => store receiver
+  | i :: path, receiver => bind (capture receiver i) (descend capture store path)
+
+theorem capture_failure (capture : H → Nat → Action S E H) (store : H → Action S E Unit)
+    (receiver : H) (i : Nat) (path : List Nat) (s after : S) (e : E)
+    (h : capture receiver i s = (after, .error e)) :
+    descend capture store (i :: path) receiver s = (after, .error e) := by
+  simp [descend, LiveWordFields.bind, h]
+
+theorem stable_path (child : H → Nat → H) (store : H → Action S E Unit)
+    (path : List Nat) (receiver : H) (s : S) :
+    descend (fun h i state => (state, .ok (child h i))) store path receiver s =
+      store (path.foldl child receiver) s := by
+  induction path generalizing receiver with
+  | nil => rfl
+  | cons i path ih => simp [descend, LiveWordFields.bind, ih]
+
+#print axioms stable_pair
+#print axioms first_failure
+#print axioms after_first
+#print axioms capture_failure
+#print axioms stable_path
+end LiveRecordUpdates

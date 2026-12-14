@@ -347,3 +347,32 @@ source documents, including changed payloads with coherent replacement
 bytes. The browser exercises invalid argument order, malformed Unicode,
 scalar bounds and object identity. This mode excludes input options,
 record fields, callback effects and mutable writeback.
+
+### Live record updates through Aeneas with a Charon witness
+
+Use the existing closed-call exporter with the checked 64-bit source
+target. Select `--live-record-updates` on the Aeneas scalar-unit CLI
+with a scalar boundary and the exact original LLBC and Lean bytes.
+The [reader](src/aeneas_core/record_updates.rs) admits two shapes over
+public records of u32 fields. Both return unit to JavaScript.
+
+* A nested replacement follows the original child projections after
+  validation. Unchanged siblings in the functional result add no live
+  reads. The last write reaches the observed child object.
+* A sibling replacement reads one field, assigns that value to a
+  different field and replaces the first field with the argument.
+  Both setters run in Rust order. A throwing second setter leaves the
+  first write visible.
+
+An extracted record result alone cannot authorize either operation.
+The Rust witness checks the mutable place and ordered operations.
+The [model](../proof/LiveRecordUpdates.lean) assumes that schedule and
+proves stable pair and path results plus failure and state propagation.
+The [fixture](../tools/aeneas_record_updates.mjs) also checks the
+actual four source and callee equations, exact document, forgeries,
+native results and strict declarations. The [browser checks](../tools/aeneas_record_update_checks.mjs)
+exercise changing child identity, setter reentry and exceptions.
+A sibling getter returning a malformed word after validation can still
+write that value in the older emitter. Both shared paths reject it
+before writing. General mutation, alias and JavaScript preservation
+remain open. Production selection stays unchanged.

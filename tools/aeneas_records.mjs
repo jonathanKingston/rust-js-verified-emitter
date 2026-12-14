@@ -122,4 +122,5 @@ m.advance(s.before);
 run('node',[join(root,'node_modules/typescript/bin/tsc'),'--noEmit','--strict','--module','NodeNext',join(out,'types.mts')]);
 console.log('48 fresh Aeneas record cases matched native Rust, both Core interpreters, both Oxc paths and the existing emitter; four source bodies/callee links and exact layout/body bytes kernel checked, with forgery and erased/foreign-record refusal checks.');
 run('node',[join(root,'tools/aeneas_live_products.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'products')]);
+run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'updates')]);
 run('node',[join(root,'tools/aeneas_option_values.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'choices')]);
