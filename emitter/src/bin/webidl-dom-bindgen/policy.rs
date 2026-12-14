@@ -788,6 +788,55 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         )?;
     }
 
+    // An element's inline style, as web-sys's `HtmlElement::style`. js-dom has
+    // one Element handle, so it sits on Element. CSSOM marks none of these
+    // members as throwing, but web-sys catches them all (a read-only
+    // declaration throws NoModificationAllowedError), so they return Result.
+    select(
+        Direct(Html),
+        "style",
+        Read,
+        Overrides {
+            abi_name: Some("dom_style"),
+            ..DEFAULT
+        },
+    )?;
+    // `set_property` leaves out the optional priority, as web-sys's
+    // two-argument `set_property` does.
+    for (member, abi_name, argument_names, arity) in [
+        (
+            "getPropertyValue",
+            "dom_style_get_property_value",
+            &["property"][..],
+            None,
+        ),
+        (
+            "setProperty",
+            "dom_style_set_property",
+            &["property", "value"][..],
+            Some(2),
+        ),
+        (
+            "removeProperty",
+            "dom_style_remove_property",
+            &["property"][..],
+            None,
+        ),
+    ] {
+        select(
+            Direct(CssStyleDeclaration),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                argument_names,
+                arity,
+                throws: true,
+                ..DEFAULT
+            },
+        )?;
+    }
+
     // Window.localStorage throws a SecurityError for opaque origins. web-sys
     // returns `Result<Option<Storage>, _>`, so js-dom does too. It is a
     // `Window` method, as in web-sys; the free `local_storage()` stays for

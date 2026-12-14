@@ -157,6 +157,13 @@ callbacks never run. The emitted callback checks the `{ ok }` or
 `tools/verify_fetch_dom.py` runs it in Chromium. The differing name is
 tracked in `tools/websys_parity_gaps.json`.
 
+Inline style comes from the pinned `cssom.idl`, as in web-sys:
+`Element::style()` returns a `CssStyleDeclaration` handle (web-sys puts
+`style` on `HtmlElement`; js-dom has one `Element` handle), with
+`get_property_value`, `set_property(property, value)` and `remove_property`.
+They return `Result`, as web-sys catches them; a read-only declaration throws
+`NoModificationAllowedError`.
+
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
 `EventListenerOptions` and `ScrollIntoViewOptions` with `ScrollBehavior`,

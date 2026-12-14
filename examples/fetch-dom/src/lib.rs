@@ -1,5 +1,6 @@
-//! Fetch text with js-dom and show it in `#output`, or show the name of the
-//! error that stopped the request. `#output`'s `data-src` names the resource.
+//! Fetch text with js-dom and show it in `#output` in green, or show the name
+//! of the error that stopped the request in red. `#output`'s `data-src` names
+//! the resource.
 use js_dom::{self as dom, DomError, Element, window};
 
 pub struct App {
@@ -31,11 +32,32 @@ fn show(text: &str) {
     }
 }
 
+/// Colour `#output` with its inline style.
+#[expect(
+    clippy::single_match,
+    reason = "the emitter needs exhaustive matches, so no `if let`"
+)]
+fn color(value: &str) {
+    match output() {
+        Some(output) => match output.style().set_property("color", value) {
+            Ok(()) => {}
+            Err(_) => {}
+        },
+        None => {}
+    }
+}
+
 fn on_text(app: &mut App, result: Result<String, DomError>) {
     app.settled = true;
     match result {
-        Ok(text) => show(text.as_str()),
-        Err(error) => show(error.name.as_str()),
+        Ok(text) => {
+            show(text.as_str());
+            color("green");
+        }
+        Err(error) => {
+            show(error.name.as_str());
+            color("red");
+        }
     }
 }
 

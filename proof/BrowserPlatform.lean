@@ -218,6 +218,7 @@ const capabilities = {
   nodeList: id => get(id, NodeList),
   htmlCollection: id => get(id, HTMLCollection),
   domRect: id => get(id, DOMRect),
+  styleDeclaration: id => get(id, CSSStyleDeclaration),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,

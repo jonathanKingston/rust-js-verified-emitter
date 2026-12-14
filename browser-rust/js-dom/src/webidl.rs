@@ -133,6 +133,10 @@ unsafe extern "Rust" {
     safe fn dom_mouse_shift_key(event: u32) -> bool;
     safe fn dom_mouse_alt_key(event: u32) -> bool;
     safe fn dom_mouse_meta_key(event: u32) -> bool;
+    safe fn dom_style(node: u32) -> u32;
+    safe fn dom_style_get_property_value(style: u32, property: &str) -> Result<String, DomError>;
+    safe fn dom_style_set_property(style: u32, property: &str, value: &str) -> Result<(), DomError>;
+    safe fn dom_style_remove_property(style: u32, property: &str) -> Result<String, DomError>;
     safe fn dom_local_storage() -> Result<u32, DomError>;
     safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
     safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
@@ -498,6 +502,10 @@ impl Element {
         DomRect { raw: dom_get_bounding_client_rect(self.raw) }
     }
 
+    pub fn style(&self) -> CssStyleDeclaration {
+        CssStyleDeclaration { raw: dom_style(self.raw) }
+    }
+
     pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
@@ -828,6 +836,20 @@ impl DomRect {
 
     pub fn left(&self) -> f64 {
         dom_rect_left(self.raw)
+    }
+}
+
+impl CssStyleDeclaration {
+    pub fn get_property_value(&self, property: &str) -> Result<String, DomError> {
+        dom_style_get_property_value(self.raw, property)
+    }
+
+    pub fn set_property(&self, property: &str, value: &str) -> Result<(), DomError> {
+        dom_style_set_property(self.raw, property, value)
+    }
+
+    pub fn remove_property(&self, property: &str) -> Result<String, DomError> {
+        dom_style_remove_property(self.raw, property)
     }
 }
 

@@ -72,7 +72,7 @@ def verify(bundle, rust_env, temp, chrome, no_sandbox):
             server.shutdown()
             thread.join()
     print("Chromium passed js-dom fetch: a body, an HTTP error body, a rejected request "
-          "and an aborted request after stop.")
+          "and an aborted request after stop, with inline style set from Rust.")
 
 
 if __name__ == "__main__":

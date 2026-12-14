@@ -66,6 +66,12 @@ pub struct Function {
     raw: u32,
 }
 
+/// An element's inline `CSSStyleDeclaration`, from `Element::style`, valid
+/// within the current browser callback.
+pub struct CssStyleDeclaration {
+    raw: u32,
+}
+
 /// The browser window, as web-sys's `Window`.
 pub struct Window {
     raw: u32,

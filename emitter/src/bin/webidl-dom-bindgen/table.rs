@@ -37,6 +37,9 @@ impl Target {
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
             Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
+            Self::Direct(Receiver::CssStyleDeclaration) => {
+                (Scope::CssStyleDeclaration, Some("style"))
+            }
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             Self::MouseEvent => (Scope::MouseEvent, Some("event")),
@@ -528,6 +531,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Object("NodeList") => Ok(Rust::NodeList),
         Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
         Value::Object("DOMRect") => Ok(Rust::DomRect),
+        Value::Object("CSSStyleProperties") => Ok(Rust::CssStyleDeclaration),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -773,16 +777,58 @@ mod tests {
         )?);
         let rust = bindings::rust(&bindings, &[]);
         for signature in [
-            "pub fn set_timeout(&self, handler: &Function, timeout: u32) -> Result<u32, DomError>",
-            "pub fn clear_timeout(&self, handle: u32)",
-            "pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError>",
-            "pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError>",
+            "pub fn set_timeout(&self, handler: &Function, timeout: i32) -> Result<i32, DomError>",
+            "pub fn clear_timeout(&self, handle: i32)",
+            "pub fn request_animation_frame(&self, callback: &Function) -> Result<i32, DomError>",
+            "pub fn cancel_animation_frame(&self, handle: i32) -> Result<(), DomError>",
         ] {
             assert!(rust.contains(signature), "{signature}\n{rust}");
         }
         let javascript = javascript::generate(&idl, &bindings)?;
         assert!(javascript.contains(r#""setTimeout", "clearTimeout""#));
         assert!(javascript.contains(r#""requestAnimationFrame", "cancelAnimationFrame""#));
+        Ok(())
+    }
+
+    const FETCH_IDL: &str = "
+        interface Window {};
+        interface mixin Body { Promise<USVString> text(); };
+        interface Response {};
+        Response includes Body;
+        interface mixin WindowOrWorkerGlobalScope {};
+        Window includes WindowOrWorkerGlobalScope;
+        partial interface mixin WindowOrWorkerGlobalScope {
+          Promise<Response> fetch(RequestInfo input, optional RequestInit init = {});
+        };
+    ";
+
+    #[test]
+    fn fetch_text_takes_a_callback() -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[("fetch.idl", FETCH_IDL)])?;
+        let bindings = [resolve_fetch_text(&idl, "fetch_text_with_str")?];
+        let rust = bindings::rust(&bindings, &[]);
+        assert!(
+            rust.contains("safe fn dom_fetch_text(input: &str, callback: u32);"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains("pub fn fetch_text_with_str(&self, input: &str, callback: &Function)"),
+            "{rust}"
+        );
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#""fetch", "text""#), "{javascript}");
+        // A fetch without an input, or a body reader that takes arguments, is refused.
+        for (before, after) in [
+            ("RequestInfo input,", ""),
+            ("text();", "text(DOMString encoding);"),
+        ] {
+            let changed = FETCH_IDL.replace(before, after);
+            let idl = Idl::parse(&[("fetch.idl", &changed)])?;
+            assert!(
+                resolve_fetch_text(&idl, "fetch_text_with_str").is_err(),
+                "{after}"
+            );
+        }
         Ok(())
     }
 

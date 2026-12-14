@@ -83,8 +83,9 @@ pub struct Member<'a> {
 pub struct Idl<'a>(Definitions<'a>);
 
 pub fn normalize(file: &str, source: &str) -> String {
-    // Weedle2 5.0.0 cannot parse wildcard exposure or float-valued extended
-    // attributes. HTML's numeric reflect default belongs to an unused member.
+    // Weedle2 5.0.0 cannot parse wildcard exposure, float-valued extended
+    // attributes or `ObservableArray`. HTML's numeric reflect default and
+    // CSSOM's `adoptedStyleSheets` belong to unused members.
     let normalized: String = source
         .split_inclusive('\n')
         .map(|line| {
@@ -95,13 +96,17 @@ pub fn normalize(file: &str, source: &str) -> String {
             }
         })
         .collect();
-    if file == "html.idl" {
-        normalized.replace(
+    match file {
+        "html.idl" => normalized.replace(
             "[CEReactions, ReflectPositive, ReflectDefault=1.0] attribute double max;",
             "[CEReactions, ReflectPositive, ReflectDefault] attribute double max;",
-        )
-    } else {
-        normalized
+        ),
+        // Weedle2 cannot parse `ObservableArray`. The member is unused.
+        "cssom.idl" => normalized.replace(
+            "  attribute ObservableArray<CSSStyleSheet> adoptedStyleSheets;\n",
+            "",
+        ),
+        _ => normalized,
     }
 }
 
@@ -437,6 +442,10 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
             ),
             FloatingPointType::Float(_) => Value::Other,
         },
+        // CSSOM declares `typedef DOMString CSSOMString`.
+        NonAnyType::Identifier(ty) if ty.type_.0 == "CSSOMString" => {
+            optional(Value::Text, ty.q_mark.is_some())
+        }
         NonAnyType::Identifier(ty) => optional(Value::Object(ty.type_.0), ty.q_mark.is_some()),
         _ => Value::Other,
     }

@@ -19,6 +19,7 @@ const CAPABILITIES: &[&str] = &[
     "nodeList",
     "htmlCollection",
     "domRect",
+    "styleDeclaration",
     "invoke",
     "read",
     "write",
@@ -116,6 +117,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::NodeList => "nodeList",
         Receiver::HtmlCollection => "htmlCollection",
         Receiver::DomRect => "domRect",
+        Receiver::CssStyleDeclaration => "styleDeclaration",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -493,6 +495,8 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::DomRect => Ok(Value::Object("DOMRect")),
+        // `style` is a CSSStyleProperties, which inherits CSSStyleDeclaration.
+        Rust::CssStyleDeclaration => Ok(Value::Object("CSSStyleProperties")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -508,7 +512,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::MaybeStorage
         | Rust::NodeList
         | Rust::HtmlCollection
-        | Rust::DomRect => Some("put"),
+        | Rust::DomRect
+        | Rust::CssStyleDeclaration => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
