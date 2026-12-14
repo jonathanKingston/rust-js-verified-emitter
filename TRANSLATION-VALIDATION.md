@@ -333,8 +333,12 @@ above plus the following:
   the record's field names, given by the unit);
 - Aeneas loops (`continue` and `done`) against JsCore loops (`next` and
   `exit`), including a loop in a called function, which the emitter inlines;
-- JavaScript `+` for a checked Rust addition, only when the table says `lax`.
-  Then overflow is not claimed to throw, because `+` does not check.
+- JavaScript `+` for a checked Rust addition `a + 1`, where the code has just
+  compared `a` below another number (as in a loop guard `offset < len`). That
+  bounds `a` below `u32::MAX`, so the addition cannot overflow. `chkT` carries
+  these facts (`newFacts`, `plusOk`) and `facts_branch` proves them.
+- Any other JavaScript `+` for a checked addition only when the table says
+  `lax`. Then overflow is not claimed to throw, because `+` does not check.
 
 `chkT_sound` is proved once, by fixpoint induction on the Aeneas loop
 (`AeneasLoop.loop_pc`, partial correctness, so no termination measure is
@@ -371,9 +375,12 @@ The build runs the driver on `counter-aeneas.mjs`, giving
 `GenericAeneasCounter.lean`, and on the shipped `scanner.mjs` (with
 `scalar-add.mjs`) against the unit Aeneas exports for `src/scanner.rs`, giving
 `GenericAeneasScanner.lean` in the staging folder (its artifact is too large to
-commit). The scanner certificate needs `lax`: the emitted offset step uses
-plain `+`. So it does not claim that heading-count overflow throws; the
-scanner-specific `ScannerCheck` proof below still does.
+commit). The emitted offset step `offset += 1` is plain `+`, accepted because
+the loop guard `offset < chunk.length` bounds it. So the scanner certificate
+has `lax` off and claims that heading-count overflow throws.
+`tools/test_scanner_overflow_claim.py` replaces the checked heading add with
+`headings += 1` and requires the kernel to refute `_checks`; the driver's
+`--lax` flag accepts it, with no overflow claim.
 `tools/test_aeneas_generic.py` applies the counter suite's 12 edits, plus
 trailing and duplicated code. Every one is refused, by the parser or by the
 kernel refuting `_computes` or `_checks`.
