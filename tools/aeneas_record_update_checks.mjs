@@ -187,3 +187,66 @@ export function checkSignedStore(reference,...implementations) {
   }
   return counts;
 }
+
+function textHistory(api,cut=0,commit=false,reenter=false){
+  const log=[],state={name:'before'},token={};
+  let inside=false;
+  function step(...event){log.push(event);if(log.length===cut)throw token;}
+  const receiver=new Proxy(state,{
+    getOwnPropertyDescriptor(t,k){step('own',k);return Reflect.getOwnPropertyDescriptor(t,k);},
+    get(t,k){step('get',k);return t[k];},
+    set(t,k,value){
+      step('set',k,value);
+      t[k]=value;
+      if(reenter&&!inside){inside=true;api.set(receiver,'after\0β');}
+      if(commit)throw token;
+      return true;
+    }
+  });
+  const outcome=execute(api.set,receiver,'𝄞',token);
+  return {log,state,outcome};
+}
+export function checkTextStore(reference,...implementations){
+  const counts={histories:0,cuts:0,valid:0,invalid:0};
+  for(const nested of [false,true]){
+    const base=textHistory(reference,0,false,nested);
+    const cycle=s=>[['own','name'],['get','name'],['set','name',s]];
+    equal(base.log,[...cycle('𝄞'),...(nested?cycle('after\0β'):[])],'text order');
+    equal(base.state.name,nested?'after\0β':'𝄞','text write');
+    for(const after of [false,true]){
+      const expected=textHistory(reference,0,after,nested);
+      equal(expected.outcome,after?'token':'ok','text outcome');
+      equal(expected.state,base.state,'text committed before throw');
+      for(const impl of implementations)equal(textHistory(impl,0,after,nested),expected,'text history');
+      counts.histories++;
+    }
+    for(let cut=1;cut<=base.log.length;cut++){
+      const expected=textHistory(reference,cut,false,nested);
+      equal(expected.outcome,'token','text error');
+      equal(expected.log,base.log.slice(0,cut),'text prefix');
+      equal(expected.state.name,cut<=3?'before':'𝄞','text visible prefix');
+      for(const impl of implementations)equal(textHistory(impl,cut,false,nested),expected,'text failure');
+      counts.cuts++;
+    }
+  }
+  for(const value of ['','\r\n','\u0000','é','e\u0301','\ud800\udc00','\udbff\udfff','😀','😁'.repeat(2048)]){
+    for(const api of [reference,...implementations]){
+      const arg={name:'before'};
+      equal(execute(api.set,arg,value,{}),'ok','valid text');
+      equal(arg.name,value,'text preserved');
+    }
+    counts.valid++;
+  }
+  for(const bad of [null,undefined,1,true,[],{},new String('a'),'\ud800','\udc00','\ud800A','a\udc00']){
+    for(const api of [reference,...implementations]){
+      const arg={name:'before'};
+      equal(execute(api.set,arg,bad,{}),['TypeError','Invalid Rust value'],'bad text');
+      equal(arg.name,'before','guard before write');
+      arg.name=bad;
+      equal(execute(api.set,arg,'ok',{}),['TypeError','Invalid Rust value'],'bad receiver');
+      if(!Object.is(arg.name,bad))throw Error('invalid input changed');
+    }
+    counts.invalid+=2;
+  }
+  return counts;
+}

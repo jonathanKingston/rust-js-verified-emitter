@@ -2102,7 +2102,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
-    (signedStores := false) : IO UInt32 := do
+    (signedStores := false) (textStores := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2223,6 +2223,19 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.parameters == [.i32] && entry.result == .u32 && entry.loopInfo.isNone do
         throw refuse
       let .ret (.cast .u32 (.param 0)) := entry.tree | throw refuse
+  if textStores then
+    let refuse := IO.userError "expected a borrowed string copied into one owned field"
+    unless sourceTarget.isSome && borrowedText && entries.length == roots.length &&
+        hosted.isEmpty && enums.isEmpty && !privateProductResults do throw refuse
+    for entry in entries do
+      let [.record id, .str] := entry.parameters | throw refuse
+      let some layout := records[id]? | throw refuse
+      let [field] := layout.fields.toList | throw refuse
+      let .bind .string (.text .toOwned (.param 1)) (.ret (.record parent [.local 0])) :=
+        entry.tree | throw refuse
+      unless entry.result == .record id && parent == id && field.ty == .string &&
+          layout.complete && !layout.erased && !layout.product && entry.loopInfo.isNone do
+        throw refuse
   if signedStores then
     -- A functional replacement checks the value only. A mutable caller
     -- must independently establish the original place and store schedule.
@@ -2478,6 +2491,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--text-stores"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (borrowedText := true) (textStores := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--signed-stores"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

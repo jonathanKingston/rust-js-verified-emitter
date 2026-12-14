@@ -20,7 +20,10 @@ import * as oldText from '../target/browser-fixtures/aeneas-records/choices/text
 import * as originalStore from '../target/browser-fixtures/aeneas-records/signed-updates/reference.mjs';
 import * as llbcStore from '../target/browser-fixtures/aeneas-records/signed-updates/llbc.mjs';
 import * as aeneasStore from '../target/browser-fixtures/aeneas-records/signed-updates/aeneas.mjs';
-import {checkSignedStore,checkUpdates} from '../tools/aeneas_record_update_checks.mjs';
+import * as originalTextStore from '../target/browser-fixtures/aeneas-records/text-updates/reference.mjs';
+import * as llbcTextStore from '../target/browser-fixtures/aeneas-records/text-updates/llbc.mjs';
+import * as aeneasTextStore from '../target/browser-fixtures/aeneas-records/text-updates/aeneas.mjs';
+import {checkTextStore,checkSignedStore,checkUpdates} from '../tools/aeneas_record_update_checks.mjs';
 import * as originalUpdates from '../target/browser-fixtures/aeneas-records/updates/reference.mjs';
 import * as llbcUpdates from '../target/browser-fixtures/aeneas-records/updates/llbc.mjs';
 import * as aeneasUpdates from '../target/browser-fixtures/aeneas-records/updates/aeneas.mjs';
@@ -43,6 +46,7 @@ try {
   checkSignedCast(oldCast,cast);
   checkUpdates(originalUpdates,llbcUpdates,aeneasUpdates);
   checkSignedStore(originalStore,llbcStore,aeneasStore);
+  checkTextStore(originalTextStore,llbcTextStore,aeneasTextStore);
   checkChoices(ints,text);
   checkChoices(oldInts,oldText);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';

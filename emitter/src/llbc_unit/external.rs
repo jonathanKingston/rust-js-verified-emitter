@@ -247,6 +247,36 @@ fn params(start: usize, types: &[c::Type]) -> Vec<(c::ValueId, c::Type)> {
         .collect()
 }
 
+fn lower_text_replacement(
+    plan: &replacement::Store,
+    root: c::RecordId,
+    effects: &mut Effects<'_>,
+) -> c::Function {
+    let receiver = external_core::drain_root_type(root);
+    let parameters = vec![receiver, c::Type::Str];
+    let cap = effects.add(
+        "replace",
+        c::ExternalEffect::WriteDataField {
+            record: root,
+            field: plan.field,
+        },
+        &[receiver, c::Type::String],
+        c::Type::Unit,
+    );
+    c::Function {
+        parameters: parameters.clone(),
+        result: c::Type::Unit,
+        blocks: vec![c::Block {
+            parameters: params(0, &parameters),
+            instructions: vec![
+                instruction(2, c::Operation::StringFromStr(c::ValueId(1))),
+                host(3, cap, &[0, 2]),
+            ],
+            terminator: c::Terminator::Return(c::ValueId(3)),
+        }],
+    }
+}
+
 // The pure Aeneas term is necessary but insufficient. Match the exact
 // borrowed place and ordering against the original assignment witness,
 // then use the shared Core effect constructors for that schedule.
@@ -256,10 +286,20 @@ pub(crate) fn witness_record_update(
     root: c::RecordId,
     records: &[c::RecordLayout],
     update: crate::aeneas_core::record_updates::Update,
+    text_context: Option<&RecordContext<'_>>,
     effects: &mut Effects<'_>,
 ) -> Result<c::Function> {
     use crate::aeneas_core::record_updates::Update;
     match update {
+        Update::TextReplacement => {
+            let context =
+                text_context.ok_or("a text store requires its original string operations")?;
+            let plan = replacement::check(source, d, context)?;
+            if plan.field != 0 {
+                return Err("text replacement disagrees with the Rust field".into());
+            }
+            Ok(lower_text_replacement(&plan, root, effects))
+        }
         Update::SignedReplacement => {
             let plan = word_fields::check(source, d)?;
             if !plan.is_signed_replacement() {
@@ -337,29 +377,7 @@ pub(super) fn lower(
         }
         WritableRoot::Text(plan) => {
             effects.abi.roots.push(id);
-            let receiver = external_core::drain_root_type(root);
-            let parameters = vec![receiver, c::Type::Str];
-            let cap = effects.add(
-                "replace",
-                c::ExternalEffect::WriteDataField {
-                    record: root,
-                    field: plan.field,
-                },
-                &[receiver, c::Type::String],
-                c::Type::Unit,
-            );
-            return Ok(c::Function {
-                parameters: parameters.clone(),
-                result: c::Type::Unit,
-                blocks: vec![c::Block {
-                    parameters: params(0, &parameters),
-                    instructions: vec![
-                        instruction(2, c::Operation::StringFromStr(c::ValueId(1))),
-                        host(3, cap, &[0, 2]),
-                    ],
-                    terminator: c::Terminator::Return(c::ValueId(3)),
-                }],
-            });
+            return Ok(lower_text_replacement(plan, root, &mut effects));
         }
         WritableRoot::Nested(plan) => {
             effects.abi.roots.push(id);

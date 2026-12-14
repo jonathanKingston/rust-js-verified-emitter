@@ -953,6 +953,9 @@ def verify_all(args):
         run(["node", "tools/aeneas_record_updates_compare.mjs",
              call_fixtures / "aeneas-records/signed-updates", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js", "--signed-stores"])
+        run(["node", "tools/aeneas_record_updates_compare.mjs",
+             call_fixtures / "aeneas-records/text-updates", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", "--text-stores"])
         run(["node", "tools/aeneas_live_index_compare.mjs",
              call_fixtures / "aeneas-records/live-index", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js", retirement / "cli/inputs/scalar.mjs"])

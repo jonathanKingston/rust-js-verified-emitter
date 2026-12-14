@@ -12,6 +12,7 @@ const SCHEMA: &str = "functional product does not match the original Rust record
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
     SignedReplacement,
+    TextReplacement,
     Nested(Vec<usize>),
     CopyThenSet { from: usize, to: usize },
 }
@@ -25,6 +26,23 @@ fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Upda
     let root = c::RecordId(*root);
     if decl.result.core() != c::Type::Record(root) {
         return Err(BODY.into());
+    }
+    if arg.core() == c::Type::Str {
+        let [field] = records.get(root.0).ok_or(BODY)?.fields.as_slice() else {
+            return Err(BODY.into());
+        };
+        if field.ty.core() != c::Type::String
+            || decl.body
+                != json!([
+                    "bind",
+                    "string",
+                    ["string_from_str", ["param", 1]],
+                    ["ret", ["record", root.0, [["local", 0]]]]
+                ])
+        {
+            return Err("expected a single owned string replacement from borrowed text".into());
+        }
+        return Ok((root, Update::TextReplacement));
     }
     let ("ret", [mut_value]) = parts(&decl.body)? else {
         return Err(BODY.into());
@@ -109,6 +127,7 @@ struct Layouts<'a> {
     namespace: &'a str,
     records: &'a [Record],
     linked: BTreeMap<usize, l::Id>,
+    text: Option<&'a crate::scalar_core::owned_text::Intrinsics>,
 }
 
 impl Layouts<'_> {
@@ -165,6 +184,13 @@ impl Layouts<'_> {
                     if fields.len() == 1
                         && actual["ty"]
                             == json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}) => {}
+                c::Type::String if fields.len() == 1 => {
+                    let ty: l::Untagged<l::Type> =
+                        serde_json::from_value(actual["ty"].clone()).map_err(|_| SCHEMA)?;
+                    if !self.text.as_ref().is_some_and(|m| m.is_string(ty.get())) {
+                        return Err(SCHEMA.into());
+                    }
+                }
                 c::Type::Record(child) => self.link(child.0, &actual["ty"])?,
                 _ => return Err(SCHEMA.into()),
             }
@@ -218,6 +244,7 @@ pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
+    text: bool,
 ) -> Result<(Program, Vec<c::HostCapability>, c::ExternalAbi)> {
     let doc = store_document(input)?;
     if roots.is_empty()
@@ -239,15 +266,29 @@ pub(crate) fn lower(
     {
         return Err("standalone updates require an unhosted source".into());
     }
+    let string_args =
+        |d: &Declaration| matches!(d.parameters.as_slice(), [_,arg] if arg.core()==c::Type::Str);
+    if doc.functions.iter().any(|d| string_args(d) != text) {
+        return Err("expected one scalar-boundary export per mutable product root".into());
+    }
     let (namespace, _) = roots[0]
         .split_once('.')
         .filter(|(n, _)| !n.is_empty())
         .ok_or(ROOT)?;
+    let text_context = if text {
+        Some(crate::scalar_core::RecordContext {
+            owned_text: crate::scalar_core::owned_text::Intrinsics::identify(&source)?,
+            ..Default::default()
+        })
+    } else {
+        None
+    };
     let mut schemas = Layouts {
         source: &source,
         namespace,
         records: &doc.records,
         linked: BTreeMap::new(),
+        text: text_context.as_ref().map(|ctx| &ctx.owned_text),
     };
     let mut selected = vec![];
     for decl in &doc.functions {
@@ -307,7 +348,11 @@ pub(crate) fn lower(
                 function: c::FunctionId(i),
             })
             .collect(),
-        c::Boundary::CheckedRustScalars,
+        if text {
+            c::Boundary::CheckedRustStrings
+        } else {
+            c::Boundary::CheckedRustScalars
+        },
         c::PointerWidth::Bits64,
         records.clone(),
     )
@@ -332,6 +377,7 @@ pub(crate) fn lower(
             root,
             &records,
             update,
+            text_context.as_ref(),
             &mut effects,
         )?);
     }
@@ -362,6 +408,46 @@ mod tests {
         )
         .unwrap();
         schedule(&decl, &records).map(|(_, op)| op)
+    }
+
+    #[test]
+    fn text_copy_is_sequenced_before_replacing_the_field() {
+        let records: Vec<Record> = serde_json::from_value(json!([
+            {"name":"N.R","fields":[{"name":"label","ty":"string"}]}
+        ]))
+        .unwrap();
+        let mut decl: Declaration=serde_json::from_value(json!({
+            "name":"N.store","parameters":[{"record":0},"str"],"result":{"record":0},
+            "body":["bind","string",["string_from_str",["param",1]],["ret",["record",0,[["local",0]]]]]
+        })).unwrap();
+        assert_eq!(
+            schedule(&decl, &records).unwrap().1,
+            Update::TextReplacement
+        );
+        for altered in [
+            json!(["ret", ["record", 0, [["param", 1]]]]),
+            json!([
+                "bind",
+                "string",
+                ["string_from_str", ["param", 0]],
+                ["ret", ["record", 0, [["local", 0]]]]
+            ]),
+            json!([
+                "bind",
+                "string",
+                ["string_from_str", ["param", 1]],
+                ["ret", ["record", 0, [["local", 1]]]]
+            ]),
+            json!([
+                "bind",
+                "string",
+                ["string_from_str", ["param", 1]],
+                ["ret", ["param", 0]]
+            ]),
+        ] {
+            decl.body = altered;
+            assert!(schedule(&decl, &records).is_err());
+        }
     }
 
     #[test]

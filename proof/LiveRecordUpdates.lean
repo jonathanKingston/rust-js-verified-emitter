@@ -62,6 +62,40 @@ theorem stable_signed_store (x v : Int32) :
     descend (S := Int32) (E := E) (H := Unit)
       (fun _ _ s => (s, .ok ())) (fun _ _ => (v, .ok ())) [] () x = (v, .ok ()) := by rfl
 
+-- The return place is local and writing () is silent. Keep the retire
+-- action explicit so the two post-write schedules agree even if it fails.
+def returnUnit : Action S E Unit := fun s => (s, .ok ())
+
+def replacement (statement : Bool) (copy : Action S E String)
+    (write : String → Action S E Unit) (retire : Action S E Unit) : Action S E Unit :=
+  LiveWordFields.bind copy fun v =>
+    LiveWordFields.bind (write v) fun _ =>
+      if statement then LiveWordFields.bind retire fun _ => returnUnit
+      else LiveWordFields.bind returnUnit fun _ => retire
+
+theorem cleanup_position (copy : Action S E String) (write : String → Action S E Unit)
+    (retire : Action S E Unit) :
+    replacement true copy write retire = replacement false copy write retire := by
+  have done : LiveWordFields.bind retire (fun _ => returnUnit) = retire := by
+    funext s
+    unfold LiveWordFields.bind
+    cases retire s with
+    | mk state result =>
+      cases result with
+      | error _ => rfl
+      | ok value => cases value; rfl
+  simp [replacement, done]
+  rfl
+
+theorem failed_text_setter (statement : Bool) (copy : Action S E String)
+    (write : String → Action S E Unit) (retire : Action S E Unit)
+    (s prepared changed : S) (v : String) (e : E)
+    (a : copy s = (prepared, .ok v)) (b : write v prepared = (changed, .error e)) :
+    replacement statement copy write retire s = (changed, .error e) := by
+  simp [replacement, LiveWordFields.bind, a, b]
+
+#print axioms cleanup_position
+#print axioms failed_text_setter
 #print axioms direct_outcome
 #print axioms stable_signed_store
 #print axioms stable_pair

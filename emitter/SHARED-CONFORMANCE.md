@@ -386,3 +386,20 @@ fails this check. Signed writes do not enable signed fields in other
 record documents or authorize a sibling copy. The signed fixture checks
 the two complete source documents, a changed-field forgery, strict
 signed bounds including negative zero, reentry and setter failures.
+
+For a direct `&str` replacement of a single owned String field, use
+`--text-stores` after the source target arguments and select
+`--live-record-updates` with the checked text boundary. The fixture
+preserves the unlinked module and its refusal, then binds only the
+pinned standard conversion to the existing checked text model. The
+header binds the resulting Lean module and the original Charon bytes.
+The live path validates the borrow, conversion, destination, destructor
+and unwind edges. It reuses the LLBC lowering for one copy and one write.
+
+Rust can assign the local unit return immediately after the write or
+after retiring the moved temporary. The order of the external write and
+all cleanup steps stays fixed. The Lean model shows that moving a silent
+unit assignment across retirement preserves the modeled outcome. It
+assumes the checked schedule and does not model allocation or prove the
+full Rust destructor implementation. Browser controls cover Unicode,
+receiver identity, reentry, and an exception after the setter commits.

@@ -384,7 +384,8 @@ pub fn compile_record_updates(
     spec: &[u8],
 ) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(spec)?;
-    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+    let text = matches!(manifest.boundary, BoundarySpec::Text);
+    if matches!(manifest.boundary, BoundarySpec::Options)
         || manifest.exports.len() != manifest.roots.len()
         || manifest
             .exports
@@ -398,13 +399,19 @@ pub fn compile_record_updates(
         input,
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
+        text,
     )?;
-    let unit = close_program(
+    let unit = close_at_boundary(
         program,
         core_ir::PointerWidth::Bits64,
         manifest,
         capabilities,
         Some(abi.clone()),
+        if text {
+            Boundary::CheckedRustStrings
+        } else {
+            Boundary::CheckedRustScalars
+        },
     )?;
     Ok((
         unit,

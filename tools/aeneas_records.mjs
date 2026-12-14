@@ -124,4 +124,5 @@ console.log('48 fresh Aeneas record cases matched native Rust, both Core interpr
 run('node',[join(root,'tools/aeneas_live_products.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'products')]);
 run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'updates')]);
 run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'signed-updates'),'--signed-stores']);
+run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'text-updates'),'--text-stores']);
 run('node',[join(root,'tools/aeneas_option_values.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'choices')]);
