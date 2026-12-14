@@ -49,6 +49,7 @@ private structure ExportContext where
   signedFields : Bool := false
   liveIndex : Bool := false
   liveUpdate : Bool := false
+  signedCasts : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -136,7 +137,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       return .record records.size
   if e == mkConst ``Unit then return .unit
   let policy ← read
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -453,6 +454,14 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
     unless (← operandType ctx slice) == .bytes do throwError "expected Slice U8 length operand"
     return .byteSliceLength slice
+  if (← read).signedCasts && head e ``Aeneas.Std.IScalar.hcast 3 then
+    let args := e.getAppArgs
+    unless args[0]! == mkConst ``Aeneas.Std.IScalarTy.I32 &&
+        args[1]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
+      throwError "expected a signed i32 to u32 cast"
+    let value ← expression ctx (fuel-1) args[2]! (some .i32)
+    unless (← operandType ctx value) == .i32 do throwError "expected an i32 operand"
+    return .cast .u32 value
   if head e ``Aeneas.Std.UScalar.cast 3 then
     let args := e.getAppArgs
     unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U8 || args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 do
@@ -2076,7 +2085,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (liveIndex := false)
-    (liveUpdate := false) : IO UInt32 := do
+    (liveUpdate := false) (signedCasts := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2157,7 +2166,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2184,6 +2193,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.result == .str && entry.loopInfo.isNone && ps.length == 3 &&
           ps.count .str == 2 && ps[flag]? == some .bool &&
           ps[yes]? == some .str && ps[no]? == some .str do throw refuse
+  if signedCasts then
+    let refuse := IO.userError "expected a direct signed i32 to u32 cast"
+    unless entries.length == roots.length && hosted.isEmpty &&
+        records.isEmpty && enums.isEmpty do throw refuse
+    for entry in entries do
+      unless entry.parameters == [.i32] && entry.result == .u32 && entry.loopInfo.isNone do
+        throw refuse
+      let .ret (.cast .u32 (.param 0)) := entry.tree | throw refuse
   if signedFields then
     let refuse := IO.userError "expected a direct signed field on a flat record"
     unless entries.length == roots.length && hosted.isEmpty && enums.isEmpty do throw refuse
@@ -2438,6 +2455,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--string-choices"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (borrowedText := true) (stringChoices := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-casts"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedCasts := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-fields"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedFields := true)
   let hostFile := match args.reverse with

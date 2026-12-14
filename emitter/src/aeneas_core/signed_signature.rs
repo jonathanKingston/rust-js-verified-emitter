@@ -1,4 +1,5 @@
-//! Only the two live-vector entry points can read signed vector signatures.
+//! Opt-in signed signatures for the live vector and direct cast readers.
+//! Each reader checks its own full type and operation contract before lowering.
 //! Ordinary scalar, record, render and private vector codecs stay closed.
 use super::*;
 
@@ -14,13 +15,13 @@ impl TryFrom<String> for SignedWord {
 
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum LiveType {
+enum SignedType {
     Ordinary(Scalar),
     Signed(SignedWord),
     SignedVector { vector: SignedWord },
 }
 
-impl LiveType {
+impl SignedType {
     fn scalar(self) -> Scalar {
         match self {
             Self::Ordinary(ty) => ty,
@@ -33,7 +34,7 @@ impl LiveType {
 }
 
 pub(super) fn read(input: &[u8]) -> Result<Document> {
-    let data: Document<Declaration<LiveType, LiveType>> =
+    let data: Document<Declaration<SignedType, SignedType>> =
         serde_json::from_slice(input).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
     if data.version != 1 {
         return Err("unsupported Aeneas scalar version".into());
@@ -45,7 +46,7 @@ pub(super) fn read(input: &[u8]) -> Result<Document> {
             .into_iter()
             .map(|f| Declaration {
                 name: f.name,
-                parameters: f.parameters.into_iter().map(LiveType::scalar).collect(),
+                parameters: f.parameters.into_iter().map(SignedType::scalar).collect(),
                 result: f.result.scalar(),
                 body: f.body,
             })
@@ -63,7 +64,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn signed_vector_types_are_local_to_live_signatures() {
+    fn signed_vector_types_are_local_to_opt_in_signatures() {
         let mut raw = json!({"version":1,"functions":[{
             "name":"M.get","parameters":[{"vector":"i32"},"u32"],"result":"i32",
             "body":["bind","usize",["ret",["cast","usize",["param",1]]],

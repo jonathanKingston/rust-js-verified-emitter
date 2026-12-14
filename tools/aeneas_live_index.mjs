@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {absent,hash,load,matchPair,moduleAt,pair,read,root,run,save,success} from './cli_parity/checks.mjs';
-import {requireKernelFalseClaim,requireLeanRejection} from './lean_rejection.mjs';
+import {requireLeanRejection} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
-import {mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
+import {falseClaim,mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
 import {arrayCases} from './aeneas_fixed_array_checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
@@ -200,16 +200,6 @@ async function group(key) {
  console.log(key,record.native,'native comparisons, Aeneas proofs and repeat output');
 }
 
-function falseClaim(outcome,label,path,obligation) {
- const diagnostic=requireKernelFalseClaim(outcome,label);
- const errors=[...diagnostic.matchAll(/^(.+?\.lean):(\d+):\d+: error(?:\([^)]*\))?: /gm)];
- assert.equal(errors.length,1,label);
- const [,source,line]=errors[0];
- assert.equal(source,path);
- const preceding=read(path).split('\n').slice(0,Number(line)).join('\n');
- const claims=[...preceding.matchAll(/^theorem (\w+)\b/gm)];
- assert.equal(claims.at(-1)[1],obligation,label);
-}
 // Opaque LLBC provenance alone is insufficient. Rebind it to a contradictory
 // ownership witness so these checks reach the typed Rust resolver.
 function updateControls({key,file,doc,cert,original,policy,invoke,env,kernel,checked,record,reject,refusedExport}){

@@ -293,7 +293,7 @@ and Rust panics.
 ### Signed elements on the live vector paths
 
 The two explicitly selected live modes also accept `Vec<i32>` at a
-top-level argument. The [signature reader](src/aeneas_core/live_signature.rs)
+top-level argument. The [signature reader](src/aeneas_core/signed_signature.rs)
 keeps this type local to these modes. A read takes a constant or a checked
 u32 index and returns i32. An update transfers the input or appends one i32.
 The ownership check and capacity premise above apply to these operations too.

@@ -163,10 +163,17 @@ def castValue : Scalar → Value → Option Value
   | .usize, .uint x => some (.usize (UScalar.cast .Usize x))
   | .u8, .byte x => some (.byte (UScalar.cast .U8 x))
   | .u8, .uint x => some (.byte (UScalar.cast .U8 x))
+  | .u32, .signed x => some (.uint (IScalar.hcast .U32 x))
   | .u32, .byte x => some (.uint (UScalar.cast .U32 x))
   | .u32, .uint x => some (.uint (UScalar.cast .U32 x))
   | _, _ => none
 
+
+-- Signed-to-unsigned conversion reduces modulo 2^32, including negative inputs.
+theorem signedWordCast (x : I32) :
+    castValue .u32 (.signed x) = some (.uint (IScalar.hcast .U32 x)) ∧
+    (IScalar.hcast .U32 x).val = (x.val % 4294967296).toNat :=
+  ⟨rfl, IScalar.hcast_val_eq .U32 x⟩
 
 def evalVectorLength (element : VectorElement) : Value → Option Value
   | .vector actual items =>
@@ -742,3 +749,4 @@ end AeneasScalar
 #print axioms AeneasScalar.option_equality_is_not_admitted
 
 #print axioms AeneasScalar.empty_tag_injective
+#print axioms AeneasScalar.signedWordCast

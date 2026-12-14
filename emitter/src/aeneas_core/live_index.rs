@@ -158,7 +158,7 @@ pub(crate) fn lower(
         .strip_prefix(br#"{"live_aeneas_index":"#)
         .and_then(|body| body.strip_suffix(b"}"))
         .ok_or(READ)?;
-    let doc = live_signature::read(inner)?;
+    let doc = signed_signature::read(inner)?;
     if doc.source_target.is_none()
         || roots.is_empty()
         || roots.len() > 256

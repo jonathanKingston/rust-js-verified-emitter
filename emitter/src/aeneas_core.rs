@@ -7,7 +7,9 @@ mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
 pub(crate) mod live_index;
-mod live_signature;
+mod signed_casts;
+mod signed_signature;
+pub(crate) use signed_casts::lower as lower_signed_casts;
 pub(crate) mod live_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
@@ -227,6 +229,7 @@ enum Features<'a> {
     BoundScalar,
     FreshVectors,
     LiveReads,
+    SignedCasts,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -237,7 +240,7 @@ enum Features<'a> {
 
 impl Features<'_> {
     fn is_scalar(self) -> bool {
-        matches!(self, Self::Scalar | Self::BoundScalar)
+        matches!(self, Self::Scalar | Self::BoundScalar | Self::SignedCasts)
     }
 
     fn hosted(self) -> bool {
@@ -247,6 +250,7 @@ impl Features<'_> {
                 | Self::BoundScalar
                 | Self::FreshVectors
                 | Self::LiveReads
+                | Self::SignedCasts
                 | Self::LiveUpdates
         )
     }
@@ -461,6 +465,14 @@ impl Lower<'_> {
                     _ => return Err("unsupported fixed unsigned cast target".into()),
                 };
                 let (value, source) = self.expression(value, frame, out)?;
+                if matches!(self.features, Features::SignedCasts)
+                    && source == c::Type::I32
+                    && target == c::UInt::U32
+                {
+                    let target = c::Type::UInt(target);
+                    let op = c::Numeric::Cast { value, target };
+                    return Ok((self.push(out, c::Operation::Numeric(op)), target));
+                }
                 if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
                     return Err("Aeneas usize cast admission requires a u32 source".into());
                 }

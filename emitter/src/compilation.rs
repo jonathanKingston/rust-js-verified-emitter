@@ -132,6 +132,30 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
 
 pub(crate) use string_arguments::project_choice;
 
+/// Closed fixed-width signed casts, with source and byte proofs checked separately.
+pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if manifest.source_artifacts.is_some()
+        || !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, export)| export.function != i)
+    {
+        return Err("signed casts require ordered roots with a checked scalar boundary".into());
+    }
+    let program = aeneas_core::lower_signed_casts(input, &manifest.roots)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )
+}
+
 /// Functional text values with the original public string diagnostics.
 /// Source correspondence is checked separately by the Lean certificates.
 pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
