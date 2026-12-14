@@ -8,8 +8,9 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
-import {checkForgedSemantics, checkMutations, checkOrder} from './compact_scanner_controls.mjs';
-import {requireLeanSuccess, requireProcessSuccess} from './lean_rejection.mjs';
+import {checkForgedSemantics, checkMutations, checkOrder, requireScannerSuccess,
+  scannerExporter as exporter} from './compact_scanner_controls.mjs';
+import {requireLeanSuccess} from './lean_rejection.mjs';
 import {bindInputs, hashFile, requireInputs} from './scanner_unit_freshness.mjs';
 
 const options = ['bundle', 'emitter', 'checker', 'tsc', 'dist', 'candidates', 'out', 'compiler-revision'];
@@ -33,10 +34,6 @@ const legacy = path.join(dist, 'scanner.mjs'), runtime = path.join(dist, 'scalar
 const routes = ['llbc', 'aeneas'];
 const harness = ['src/scanner.rs', 'tools/scanner_native.rs', 'tools/scanner_unit.mjs',
   'tools/scanner_unit_cases.mjs', 'tools/scanner_unit_freshness.mjs', 'tools/lean_rejection.mjs'];
-const exporter = ['AeneasNominal', 'AeneasSourceTarget', 'AeneasBorrowedText', 'AeneasScalar',
-  'AeneasScalarMatcher', 'AeneasCalls', 'AeneasScalarTactics', 'ExportAeneasScalar',
-  // The emitted certificate also imports the encoding and loop proof libraries.
-  'AeneasEncoding', 'AeneasLoopState', 'AeneasLoopResult', 'AeneasFunctionalLoops'];
 const semantics = ['JsLoops', 'ScannerJs', 'ScannerSpec', 'JsCarriedLoop', 'CompactScanner', 'CompactScannerText'];
 const modules = [...exporter, ...semantics, 'CompactScannerLoop', 'CompactScannerBytes',
   'CompactScannerArtifact', 'CompactScannerForgery', 'ScannerValidation', 'ScannerBounds',
@@ -71,7 +68,7 @@ function invoke(label, executable, ...args) {
 }
 function run(label, ...args) {
   const result = invoke(label, ...args);
-  requireProcessSuccess(result, label);
+  requireScannerSuccess(result, label);
   return result.stdout;
 }
 const lean = (label, ...args) => invoke(label, 'lean', ...flags, ...args);
@@ -82,7 +79,7 @@ function compile(name, ledgers = []) {
   const obj = local(name + '.olean');
   assert(!fs.existsSync(obj));
   const result = lean(name, ...(includes ? ['-s65536'] : []), '--root=' + path.dirname(file), '-o', obj, file);
-  requireProcessSuccess(result, name);
+  requireScannerSuccess(result, name);
   assert(fs.statSync(obj).size > 0);
   for (const claim of ledgers) {
     const prefix = "'" + claim + "' ";
