@@ -205,6 +205,36 @@ fn identity_cast(target: &Type, source: &Type) -> bool {
             && (source.unsigned("U8") || source.unsigned("U32") || source.i32() || source.f64()))
 }
 
+/// The literal a `const` initializer returns, when its body is just
+/// `_0 = const value; return`. Reads inline it and the initializer is not emitted.
+fn const_literal(decl: &Declaration) -> Result<Option<String>> {
+    if decl.src.get("GlobalInitializer").is_none() {
+        return Ok(None);
+    }
+    let Body::Structured(body) = decode(&decl.body)? else {
+        return Ok(None);
+    };
+    let statements: Vec<_> = body
+        .body
+        .statements
+        .iter()
+        .filter(|s| {
+            !matches!(
+                s.kind,
+                StatementKind::StorageLive(_) | StatementKind::StorageDead(_)
+            )
+        })
+        .collect();
+    if let [assign, last] = statements.as_slice()
+        && let StatementKind::Assign(target, Rvalue::Use(Operand::Const(value), _)) = &assign.kind
+        && matches!(target.kind, PlaceKind::Local(0))
+        && matches!(last.kind, StatementKind::Return)
+    {
+        return constant(value.get()).map(Some);
+    }
+    Ok(None)
+}
+
 /// A numeric `as` cast that needs code: wrapping between `u32` and `i32`,
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
@@ -322,6 +352,12 @@ enum Helper {
     I32Ops,
     U32Ops,
     Shift,
+    Range,
+    RangeInclusive,
+    Unwrap,
+    UnwrapOr,
+    UnwrapOk,
+    UnwrapOkOr,
     Checked,
     FloatCast,
     Text,
@@ -421,6 +457,48 @@ function $checked_i32_div(left, right) {
 }
 function $checked_i32_rem(left, right) {
   return right === 0 || (left === -0x80000000 && right === -1) ? null : { value: (left % right) | 0 };
+}"#
+            }
+            // `Option` is `null | { value }` (proof/LlbcOption.lean) and
+            // `Result` is `{ ok } | { err }` (proof/LlbcResult.lean); see
+            // proof/ScalarUnwrap.lean.
+            Self::Unwrap => {
+                r#"function $unwrap(option) {
+  if (option === null) throw new Error("Rust panic");
+  return option.value;
+}"#
+            }
+            Self::UnwrapOr => {
+                r#"function $unwrap_or(option, fallback) {
+  return option === null ? fallback : option.value;
+}"#
+            }
+            Self::UnwrapOk => {
+                r#"function $unwrap_ok(result) {
+  if (!Object.hasOwn(result, "ok")) throw new Error("Rust panic");
+  return result.ok;
+}"#
+            }
+            Self::UnwrapOkOr => {
+                r#"function $unwrap_ok_or(result, fallback) {
+  return Object.hasOwn(result, "ok") ? result.ok : fallback;
+}"#
+            }
+            // `Range::next` and `RangeInclusive::next` for u32 and i32
+            // (proof/ScalarRanges.lean). `start` only advances while it is
+            // below `end`, so `++` never leaves the element type.
+            Self::Range => {
+                r#"function $range_next(range) {
+  if (range.start >= range.end) return null;
+  return { value: range.start++ };
+}"#
+            }
+            Self::RangeInclusive => {
+                r#"function $range_inclusive_next(range) {
+  if (range.exhausted || range.start > range.end) return null;
+  if (range.start < range.end) return { value: range.start++ };
+  range.exhausted = true;
+  return { value: range.start };
 }"#
             }
             Self::Shift => {
@@ -532,6 +610,27 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
 }
 
 impl Module {
+    /// `Range<T>` (`Some(false)`) or `RangeInclusive<T>` (`Some(true)`) of
+    /// `u32` or `i32`. Ranges are private JS objects `{ start, end }`, plus
+    /// `exhausted` for inclusive ranges; they never cross the boundary.
+    fn range_kind(&self, ty: &Type) -> Option<bool> {
+        let Type::Adt(adt) = ty else { return None };
+        let decl = self.records.get(&adt.id)?;
+        if decl.item_meta.is_local {
+            return None;
+        }
+        let inclusive = match decl.item_meta.lang_item.as_deref() {
+            Some("Range") => false,
+            Some("RangeInclusiveStruct") => true,
+            _ => return None,
+        };
+        let [element] = adt.generics.get("types").map(Vec::as_slice)? else {
+            return None;
+        };
+        let element: Untagged<Type> = decode(element).ok()?;
+        (element.get().unsigned("U32") || element.get().i32()).then_some(inclusive)
+    }
+
     fn function_name(&self, decl: &Declaration) -> Result<String> {
         if !self.bindings.compact_locals {
             return Ok(format!("$f{}", decl.def_id));
@@ -612,6 +711,10 @@ impl Module {
             .values()
             .filter(|d| d.item_meta.is_local && !d.item_meta.is_extern)
         {
+            // Every read of a literal `const` inlines it (`const_item`).
+            if matches!(const_literal(decl), Ok(Some(_))) {
+                continue;
+            }
             if self.bindings.owned_collections && decl.src.get("TraitImpl").is_some() {
                 if decl.item_meta.name.last().is_some_and(PathPart::drop_glue) {
                     continue;
@@ -915,8 +1018,10 @@ impl<'a> FunctionEmitter<'a> {
                 if global.global_kind == "AnonConst" && ty.get().builtin("Str") {
                     let value: Untagged<Constant> = decode(&global.value)?;
                     constant(value.get())
+                } else if global.global_kind == "NamedConst" {
+                    self.const_item(global, ty.get())
                 } else {
-                    Err("only literal string globals are supported".into())
+                    Err("only literal string globals and scalar const items are supported".into())
                 }
             }
             PlaceKind::Projection(base, Projection::Deref)
@@ -1000,10 +1105,54 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
+    /// A scalar `const` item. Rust evaluates its initializer at compile time,
+    /// so it cannot panic or depend on program state: a literal initializer
+    /// is inlined, and any other calls the emitted initializer, which is pure.
+    fn const_item(&self, global: &GlobalDeclaration, ty: &Type) -> Result<String> {
+        if !(ty.unsigned("U8")
+            || ty.unsigned("U32")
+            || ty.unsigned("Usize")
+            || ty.i32()
+            || ty.f64()
+            || ty.boolean())
+        {
+            return Err("const items must be u8, u32, usize, i32, f64 or bool".into());
+        }
+        if global.generics["types"]
+            .as_array()
+            .is_some_and(|t| !t.is_empty())
+            || global.generics["const_generics"]
+                .as_array()
+                .is_some_and(|c| !c.is_empty())
+        {
+            return Err("generic const items are outside the subset".into());
+        }
+        let call = &global.value["Untagged"]["kind"]["Call"];
+        let (Some(init), Some([])) = (
+            call[0]["kind"]["Fun"].as_u64(),
+            call[1].as_array().map(Vec::as_slice),
+        ) else {
+            return Err("const item initializer must be a local function".into());
+        };
+        let init = Id::try_from(init).map_err(|_| "invalid const item initializer")?;
+        let decl = lookup(&self.module.functions, init, "const initializer")?;
+        if !decl.item_meta.is_local || decl.src.get("GlobalInitializer").is_none() {
+            return Err("const item initializer must be a local function".into());
+        }
+        match const_literal(decl)? {
+            Some(literal) => Ok(literal),
+            None => Ok(format!("{}()", self.module.function_name(decl)?)),
+        }
+    }
+
     fn operand(&self, operand: &Operand) -> Result<String> {
         match operand {
             Operand::Const(value) => constant(value.get()),
             Operand::Move(place) => self.place(place, false),
+            Operand::Read(place) if matches!(place.kind, PlaceKind::Global(_)) => {
+                self.place(place, false)
+            }
+            Operand::Read(_) => Err("only const items can be read".into()),
             Operand::Copy(place, _) => {
                 let ty = place.ty.get();
                 if !(ty.unsigned("U32")
@@ -1248,6 +1397,23 @@ impl<'a> FunctionEmitter<'a> {
                     {
                         return self.place(&borrow.place, false);
                     }
+                    // A mutable borrow of a range iterator passes its JS object,
+                    // which `next` advances in place.
+                    if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
+                        && *mutability == Mutability::Mut
+                        && module.range_kind(ty).is_some()
+                    {
+                        match &borrow.place.kind {
+                            PlaceKind::Local(_) => return self.place(&borrow.place, false),
+                            PlaceKind::Projection(base, Projection::Deref)
+                                if matches!(base.ty.get(), Type::Ref(_, inner, Mutability::Mut)
+                                    if module.range_kind(inner.get()).is_some()) =>
+                            {
+                                return self.place(base, false);
+                            }
+                            _ => {}
+                        }
+                    }
                     // A shared borrow of a local record passes the JS object: the
                     // accepted record fields have no interior mutability, so the
                     // callee cannot observe or cause a write through it.
@@ -1295,12 +1461,14 @@ impl<'a> FunctionEmitter<'a> {
                         self.enum_result(adt, *variant, target, operands, &values)
                     }
                     Aggregate::Adt(adt, Some(variant), None)
-                        if module.bindings.owned_collections
-                            && module.is_option(adt)
-                            && matches!(
-                                module.owned_type(target),
-                                Ok(owned::OwnedType::Option(_))
-                            ) =>
+                        if module.is_option(adt)
+                            && (module.bindings.owned_collections
+                                && matches!(
+                                    module.owned_type(target),
+                                    Ok(owned::OwnedType::Option(_))
+                                )
+                                || !module.bindings.owned_collections
+                                    && module.scalar_option(target)) =>
                     {
                         match (*variant, values.as_slice()) {
                             (NONE_TAG, []) => Ok(NONE_VALUE.into()),
@@ -1317,6 +1485,15 @@ impl<'a> FunctionEmitter<'a> {
                     }
                     Aggregate::Array(ty, _, _) if ty.get().unsigned("U32") => {
                         Ok(format!("[{}]", values.join(", ")))
+                    }
+                    Aggregate::Adt(adt, None, None)
+                        if module.range_kind(target) == Some(false)
+                            && matches!(target, Type::Adt(t) if t == adt) =>
+                    {
+                        let [start, end] = values.as_slice() else {
+                            return Err("a range has a start and an end".into());
+                        };
+                        Ok(format!("{{ start: {start}, end: {end} }}"))
                     }
                     Aggregate::Adt(adt, None, None) => {
                         if adt.builtin.as_deref() == Some("Tuple")
@@ -1476,6 +1653,97 @@ impl<'a> FunctionEmitter<'a> {
         self.module.owned_public_arg(ty)?.contract()
     }
 
+    /// `for` loops over `a..b` and `a..=b`: `RangeInclusive::new`, the
+    /// identity `IntoIterator::into_iter` on an iterator, and `next`.
+    fn range_call(
+        &mut self,
+        meta: &ItemMeta,
+        name: &str,
+        operands: &[Operand],
+        args: &[String],
+        destination: &Type,
+    ) -> Option<String> {
+        if meta.name.first().and_then(PathPart::ident) != Some("core") {
+            return None;
+        }
+        let module = self.module;
+        match (name, operands, args) {
+            ("new", [start, end], [a, b])
+                if meta.lang_item.as_deref() == Some("RangeInclusiveNew")
+                    && module.range_kind(destination) == Some(true)
+                    && (start.ty().unsigned("U32") && end.ty().unsigned("U32")
+                        || start.ty().i32() && end.ty().i32()) =>
+            {
+                Some(format!("{{ start: {a}, end: {b}, exhausted: false }}"))
+            }
+            ("into_iter", [range], [value])
+                if module.range_kind(range.ty()).is_some()
+                    && matches!((range.ty(), destination), (Type::Adt(a), Type::Adt(b)) if a == b) =>
+            {
+                Some(value.clone())
+            }
+            ("next", [receiver], [value])
+                if module.scalar_option(destination)
+                    && matches!(receiver.ty(), Type::Ref(_, range, Mutability::Mut)
+                        if module.range_kind(range.get()).is_some()) =>
+            {
+                let Type::Ref(_, range, _) = receiver.ty() else {
+                    return None;
+                };
+                let (helper, function) = if module.range_kind(range.get())? {
+                    (Helper::RangeInclusive, "$range_inclusive_next")
+                } else {
+                    (Helper::Range, "$range_next")
+                };
+                self.emission.helpers.insert(helper);
+                Some(format!("{function}({value})"))
+            }
+            _ => None,
+        }
+    }
+
+    /// `unwrap`, `expect` and `unwrap_or` on `Option<u32>`/`Option<i32>` and
+    /// on default-mode `Result<T, E>`. Rust's panic message is not observable
+    /// here (every panic is `Error("Rust panic")`), so `expect` ignores it.
+    fn unwrap_call(
+        &mut self,
+        meta: &ItemMeta,
+        name: &str,
+        operands: &[Operand],
+        args: &[String],
+    ) -> Option<String> {
+        let [root, owner, PathPart::Other(_), _] = meta.name.as_slice() else {
+            return None;
+        };
+        if root.ident() != Some("core") || self.module.bindings.owned_collections {
+            return None;
+        }
+        let receiver = operands.first()?.ty();
+        let option = owner.ident() == Some("option") && self.module.scalar_option(receiver);
+        let result = owner.ident() == Some("result")
+            && matches!(receiver, Type::Adt(adt) if self.module.owned_result(adt)
+                && matches!(self.module.result_sides(adt), Ok((result::Side::Unit | result::Side::Value(_), _))));
+        if !option && !result {
+            return None;
+        }
+        let (helper, function) = match (name, operands, option) {
+            ("unwrap", [_], true) => (Helper::Unwrap, "$unwrap"),
+            ("unwrap", [_], false) => (Helper::UnwrapOk, "$unwrap_ok"),
+            ("expect", [_, message], true) if message.ty().borrowed_str() => {
+                (Helper::Unwrap, "$unwrap")
+            }
+            ("expect", [_, message], false) if message.ty().borrowed_str() => {
+                (Helper::UnwrapOk, "$unwrap_ok")
+            }
+            ("unwrap_or", [_, _], true) => (Helper::UnwrapOr, "$unwrap_or"),
+            ("unwrap_or", [_, _], false) => (Helper::UnwrapOkOr, "$unwrap_ok_or"),
+            _ => return None,
+        };
+        self.emission.helpers.insert(helper);
+        let arguments = if name == "expect" { &args[..1] } else { args };
+        Some(format!("{function}({})", arguments.join(", ")))
+    }
+
     fn call(&mut self, call: &Call, destination: &Type) -> Result<String> {
         let llbc::Function::Regular(reference) = &call.func;
         let FunctionKind::Fun(id) = reference.kind;
@@ -1571,6 +1839,9 @@ impl<'a> FunctionEmitter<'a> {
         {
             return Ok(code);
         }
+        if let Some(code) = self.unwrap_call(meta, name, &call.args, &args) {
+            return Ok(code);
+        }
         if let Some(code) = self.try_call(meta, name, call, &args, destination)? {
             return Ok(code);
         }
@@ -1595,6 +1866,9 @@ impl<'a> FunctionEmitter<'a> {
                 return Ok(format!("$index({}, {})", args[1], args[0]));
             }
             _ => {}
+        }
+        if let Some(code) = self.range_call(meta, name, &call.args, &args, destination) {
+            return Ok(code);
         }
         if let [root, owner, PathPart::Other(_), _] = meta.name.as_slice()
             && root.ident() == Some("core")
