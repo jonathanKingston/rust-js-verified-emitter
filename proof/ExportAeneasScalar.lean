@@ -1,5 +1,6 @@
 import AeneasScalarTactics
 import AeneasCalls
+import AeneasVectorRemove
 import AeneasNominal
 import AeneasScalarMatcher
 import Lean
@@ -56,6 +57,7 @@ private structure ExportContext where
   resultInputs : Bool := false
   textResults : Bool := false
   realReads : Bool := false
+  frontRemove : Option Name := none
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -971,6 +973,30 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless (← operandType ctx vector) == vectorType && (← operandType ctx index) == .usize do
       throwError "functional Vec::index operand type mismatch"
     return .vectorIndex element vector index
+  if let some remove := (← read).frontRemove then
+    if head e remove 4 then
+      -- Only the exact linked external definition can interpret this application.
+      let .defnInfo linked ← getConstInfo remove
+        | throwError "expected linked Vec::remove definition"
+      let .lam _ _ (.lam _ _ model .default) .implicit := linked.value.consumeMData
+        | throwError "unexpected Vec::remove binders"
+      unless head model.consumeMData ``AeneasVectorRemove.removeOwned 1 &&
+          model.consumeMData.getAppArgs[0]! == .bvar 1 &&
+          a[1]! == mkConst ``Aeneas.Std.alloc.alloc.Global do
+        throwError "unexpected Vec::remove linkage"
+      unless head a[3]! ``Aeneas.Std.Usize.ofNat 2 do throwError "expected a literal usize removal"
+      let index := a[3]!.getAppArgs[0]!
+      let index := if head index ``OfNat.ofNat 3 then index.getAppArgs[1]! else index
+      let .lit (.natVal 0) := index | throwError "expected remove at zero"
+      let ty ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) a[0]!)
+      let .vector item := ty | throwError "expected Vec::remove input"
+      let some (.record id) := expected | throwError "expected Vec::remove product"
+      let some product := (← getRecords)[id]? | throwError "missing Vec::remove product"
+      unless product.product && product.fields.toList.map (·.ty) == [elementScalar item, ty] do
+        throwError "unexpected Vec::remove result"
+      let v ← expression ctx fuel a[2]! (some ty)
+      unless (← operandType ctx v) == ty do throwError "unexpected Vec::remove receiver"
+      return .vectorRemoveFront item id v
   if (← read).vectorAppend && head e ``Aeneas.Std.alloc.vec.Vec.push 3 then
     let vectorType ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) a[0]!)
     let .vector element := vectorType | throwError "expected typed functional Vec::push"
@@ -1095,6 +1121,8 @@ private def term : Tree → String
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
+  | .vectorRemoveFront element id vector =>
+    s!"(.vectorRemoveFront {elementTerm element} {id} {termExpr vector})"
   | .vectorAppend element vector value =>
     s!"(.vectorAppend {elementTerm element} {termExpr vector} {termExpr value})"
   | .text op operand => s!"(.text {textOpTerm op} {termExpr operand})"
@@ -1691,6 +1719,26 @@ private def liveUpdateSteps (element : VectorElement) (slot : Nat) :
     return [arg]
   | _ => none
 
+-- One ordered front removal, optionally following the source's single push.
+-- Never infer public mutability or the splice protocol from a pure result.
+private def frontRemovePushes (records : Array RecordInfo) (entry : ClosedDeclaration) : Option Nat := do
+  guard entry.loopInfo.isNone
+  let .vector item :: args := entry.parameters | none
+  let .record id := entry.result | none
+  let some product := records[id]? | none
+  guard (product.product && product.fields.toList.map (·.ty) == [elementScalar item, .vector item])
+  match item, args, entry.tree with
+  | .u32, [.u32], .bind (.vector .u32) (.vectorAppend .u32 (.param 0) (.param 1))
+      (.vectorRemoveFront .u32 ret (.local 0)) =>
+    guard (id == 0 && records.size == 1 && ret == id)
+    return 1
+  | .record row, [], .vectorRemoveFront (.record actual) ret (.param 0) =>
+    let some record := records[row]? | none
+    guard (id == 1 && row == 0 && records.size == 2 && ret == id && row == actual && !record.product && !record.erased && record.complete &&
+      !record.fields.isEmpty && record.fields.all (fun f => f.ty == .u32 || f.ty == .bool))
+    return 0
+  | _, _, _ => none
+
 private def liveUpdateCount (entry : ClosedDeclaration) : Option Nat := do
   let .vector element :: args := entry.parameters | none
   guard ((element == .u32 || element == .bool || element == .i32) && entry.result == .vector element &&
@@ -2174,6 +2222,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
+    | .vectorRemoveFront _ _ vector => pure ("encode_vectorRemoveFront_bytes", [← bytesExpr vector])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .wordArrayGet values index =>
@@ -2379,7 +2428,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedFields := false) (stringChoices := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
-    (textResults := false) (realReads := false) : IO UInt32 := do
+    (textResults := false) (realReads := false) (frontRemoval := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2410,10 +2459,19 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
+  let removeName ← if frontRemoval then do
+    let [root] := roots | throw (IO.userError "expected one front removal")
+    let [ns, _] := root.splitOn "." | throw (IO.userError "expected a root in its original namespace")
+    pure (some (ns ++ ".alloc.vec.Vec.remove").toName)
+  else pure none
   unsafe enableInitializersExecution
   let env ← match sourceEnv with
     | some environment => pure environment
     | none => importModules #[{module := moduleText.toName}] {} 0 (loadExts := true)
+  if let some remove := removeName then
+    let some owner := env.getModuleIdxFor? remove | throw (IO.userError "missing Vec::remove")
+    unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
+      throw (IO.userError "Vec::remove binding is outside selected source module")
   let (((entries, hosted),state),_,_) ← ((do
     let mut pending := roots
     let mut entries : List ClosedDeclaration := []
@@ -2480,10 +2538,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults,resultInputs,textResults,realReads⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if frontRemoval then
+    unless entries.length == 1 && sourceTarget.isSome && hosted.isEmpty && enums.isEmpty &&
+        entries.all (fun e => (frontRemovePushes records e).isSome) do
+      throw (IO.userError "expected a checked vector front removal")
   if liveUpdate then
     unless sourceTarget.isSome && !privateProductResults && vectorAppend &&
         hosted.isEmpty && records.isEmpty && enums.isEmpty && entries.length == roots.length &&
@@ -2735,6 +2797,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           (if privateNestedOptionalRecord then nestedOptionalRecordSimp [] else []) ++
           state.optionalRecords.flatMap (fun id =>
           [s!"optional_record_none{id}", s!"optional_record_some{id}", s!"optional_record_match{id}"])) ++
+      (match removeName with
+       | some removeDecl => ["_root_." ++ removeDecl.toString]
+       | none => []) ++
       (if vectorAppend then ["evalVectorAppend","encodeVector","AeneasVectorAppend.push_bounded",
         "Aeneas.Std.alloc.vec.Vec.from_val","List.map_append","List.map_cons","List.map_nil",
         "List.length_append","List.length_nil","List.length_cons","List.nil_append","U32.max_eq",
@@ -2753,7 +2818,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let unfold := if entry.matchers.isEmpty then
           "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n"
         else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
-      let (domain, facts, room) ← if liveUpdate then do
+      let (domain, facts, room) ← if frontRemoval then do
+          let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")
+          pure (liveUpdateProof n)
+        else if liveUpdate then do
           let some count := liveUpdateCount entry | throw (IO.userError "missing push schedule")
           pure (liveUpdateProof count)
         else pure ("","",[])
@@ -2761,7 +2829,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
         unfold ++ facts ++
-        (if resultInputs || ((liveIndex || optionResults) && entry.parameters.any isOption) then
+        (if frontRemoval then
+          -- The pure element and remainder theorem is independent of the live Rust ABI.
+          let frontLaw := if room.isEmpty then "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
+            else "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
+          "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
+        else if resultInputs || ((liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
@@ -2789,7 +2862,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if realReads then "{\"live_aeneas_f64_index\":"
+  let resultEnvelope := if frontRemoval then "{\"live_aeneas_remove_front\":"
+    else if realReads then "{\"live_aeneas_f64_index\":"
     else if textResults then "{\"live_aeneas_text_result\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
@@ -2808,6 +2882,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       else if !enums.isEmpty then "documentWithEnumLayouts,enumLayoutJSON," else "") ++
     (if sourceTarget.isSome then "documentWithSourceTarget,source_target_bytes," else "")
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
+    (if frontRemoval then "import AeneasFrontRemoval\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
     (if privateRoundtrip.isEmpty && !optionResults && !resultInputs then "" else "import AeneasPrivateDecoders\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
@@ -2867,6 +2942,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (vectorAppend := true) (liveUpdate := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--live-front-removal"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (vectorAppend := true) (privateVectors := true) (privateProductResults := true) (frontRemoval := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--live-f64-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

@@ -3,6 +3,8 @@
 export const groups = {
   optionalWords: ['optional_vector', ['first','next']],
   optionalFlags: ['optional_bool_vector', ['first','next']],
+  pushFront: ['push_remove', ['update']],
+  rowFront: ['row_removal', ['front']],
   realReads: ['numeric_vectors', ['real_read','real_first']],
   signedReads: ['numeric_vectors', ['signed_read','signed_first']],
   signedWrites: ['numeric_vectors', ['signed_put','signed_pack','signed_pass']],
@@ -18,12 +20,13 @@ export function selection(key) {
   const [stem,names] = groups[key];
   if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
   const update = key === 'transfers' || key === 'pushes' || key === 'signedWrites';
+  const removal = key === 'pushFront' || key === 'rowFront';
   const real = key === 'realReads';
   const signed = key === 'signedReads' || key === 'signedWrites';
   return {
-    names, update, signed, real, source:stem+'.rs',
+    names, update, signed, real, removal, source:stem+'.rs',
     optional:key==='optionalWords'||key==='optionalFlags',
-    mode:real?'--live-f64-reads':update?'--live-vector-updates':'--live-vector-reads',
-    envelope:real?'live_aeneas_f64_index':update?'live_aeneas_update':'live_aeneas_index',
+    mode:removal?'--live-front-removal':real?'--live-f64-reads':update?'--live-vector-updates':'--live-vector-reads',
+    envelope:removal?'live_aeneas_remove_front':real?'live_aeneas_f64_index':update?'live_aeneas_update':'live_aeneas_index',
   };
 }

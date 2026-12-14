@@ -662,6 +662,7 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
   | .byteSliceGet .., _, _, _, _, h, _ => by simp [readT] at h
   | .wordArrayGet .., _, _, _, _, h, _ => by simp [readT] at h
   | .vectorIndex .., _, _, _, _, h, _ => by simp [readT] at h
+  | .vectorRemoveFront .., _, _, _, _, h, _ => by simp [readT] at h
   | .vectorAppend .., _, _, _, _, h, _ => by simp [readT] at h
   | .text .., _, _, _, _, h, _ => by simp [readT] at h
   | .loop .., _, _, _, _, h, _ => by simp [readT] at h

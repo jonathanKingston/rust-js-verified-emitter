@@ -7,6 +7,7 @@ import {requireLeanRejection} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {falseClaim,mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
+import {bindFrontRemoval} from './aeneas_front_removal.mjs';
 import {arrayCases} from './aeneas_fixed_array_checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
 const [bundle,bin,out]=process.argv.slice(2).map(x=>resolve(x));
@@ -88,7 +89,7 @@ function fixedNative({names,file,source,ok,api}){
 }
 
 async function group(key) {
- const {names,mode,envelope,update,fixed,signed,optional,real,source:filename}=selection(key);
+ const {names,mode,envelope,update,fixed,signed,optional,real,removal,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -108,6 +109,12 @@ async function group(key) {
  const record=report.groups[key]={source:hash(source),roots,refusals:[]};
  ok('charon',join(bundle,'charon'),['rustc','--preset=aeneas','--sysroot=default','--no-dedup-serialized-ast','--dest-file='+input,'--','--crate-type=lib','--out-dir='+d,...opts,source],rust);
  ok('extract',join(bundle,'aeneas'),['-backend','lean',input,'-dest',d,'-namespace','Live'],rust);
+ if(removal){
+  const raw=read(lean);
+  save(file('Pristine.lean'),raw);record.pristine=hash(lean);
+  const linked=bindFrontRemoval(raw);
+  writeFileSync(lean,linked);
+ }
  const kernel=[...args,'--root='+d];
  ok('source','lean',[...kernel,'-o',file('IndexInput.olean'),lean],env);
  const width=save(file('Width.lean'),'def main : IO Unit := IO.println System.Platform.numBits\n');
@@ -169,6 +176,23 @@ async function group(key) {
     assert.equal(api.first(null),c);assert.equal(api.next(null),d);
    }
    record.native=rows.length*4;
+  }else if(removal){
+   if(key==='pushFront'){
+    assert.equal(rows.length,12);
+    for(const [x,y,result,after] of rows){
+     const v=[y];assert.equal(api.update(v,x),result);assert.deepEqual(v,after);
+    }
+    record.native=rows.length;
+   }else{
+    const used=rows.filter(r=>r[0]===0);
+    assert.equal(rows.length,20);assert.equal(used.length,10);
+    for(const [,n,enabled,x,y,z,k] of used){
+     const item={enabled,position:n},rest={enabled:!enabled,position:5},v=[item,rest];
+     const removed=api.front(v);assert.equal(removed,item);assert.equal(v[0],rest);
+     assert.deepEqual(removed,{enabled:x,position:y});assert.deepEqual(v,[{enabled:z,position:k}]);
+    }
+    record.native=used.length;
+   }
   }else if(real){
    assert.equal(rows.length,13);
    const values=rows.filter(r=>r[0]==='real');
@@ -221,6 +245,22 @@ async function group(key) {
 
 // Opaque LLBC provenance alone is insufficient. Rebind it to a contradictory
 // ownership witness so these checks reach the typed Rust resolver.
+function contradictoryWitness(file,original,policy,envelope,reject){
+ return (label,change,reason)=>{
+  const value=JSON.parse(original),spec=structuredClone(policy);
+  const input=JSON.parse(spec.source_artifacts.llbc);
+  const decls=input.translated.fun_decls.filter(d=>d?.item_meta.is_local);
+  const byName=name=>decls.find(d=>d.item_meta.name.at(-1).Ident[0]===name);
+  change(byName);
+  const revised=save(file(label+'.llbc'),input);
+  spec.source_artifacts.llbc=read(revised);
+  const header=value[envelope].source_target;
+  header.llbc_sha256=hash(revised);
+  header.llbc_bytes=Buffer.byteLength(spec.source_artifacts.llbc);
+  reject(label,save(file(label+'.json'),JSON.stringify(value)),save(file(label+'-manifest.json'),spec),reason);
+ };
+}
+
 function updateControls({key,file,doc,cert,original,policy,invoke,env,kernel,checked,record,reject,refusedExport}){
  const transfers=key==='transfers';
  const document=JSON.parse(original).live_aeneas_update;
@@ -249,19 +289,7 @@ function updateControls({key,file,doc,cert,original,policy,invoke,env,kernel,che
   assert.deepEqual(document.functions[1].body,document.functions[2].body);
   refusedExport('Live.bit',['--live-vector-updates'],'expected monomorphic direct functional call');
  }
- const contradictory=(label,change,reason)=>{
-  const value=JSON.parse(original),spec=structuredClone(policy);
-  const input=JSON.parse(spec.source_artifacts.llbc);
-  const decls=input.translated.fun_decls.filter(d=>d?.item_meta.is_local);
-  const byName=name=>decls.find(d=>d.item_meta.name.at(-1).Ident[0]===name);
-  change(byName);
-  const revised=save(file(label+'.llbc'),input);
-  spec.source_artifacts.llbc=read(revised);
-  const header=value.live_aeneas_update.source_target;
-  header.llbc_sha256=hash(revised);
-  header.llbc_bytes=Buffer.byteLength(spec.source_artifacts.llbc);
-  reject(label,save(file(label+'.json'),JSON.stringify(value)),save(file(label+'-manifest.json'),spec),reason);
- };
+ const contradictory=contradictoryWitness(file,original,policy,'live_aeneas_update',reject);
  const root=transfers?'moved':'append';
  contradictory('private-root',get=>get(root).item_meta.attr_info.public=false,'expected an unhosted word vector root');
  if(transfers){
@@ -328,8 +356,8 @@ function fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel
 }
 
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const {mode,envelope,update,fixed,signed,optional,real}=selection(key);
- const invalid=real?'expected direct f64 vector reads':update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
+ const {mode,envelope,update,fixed,signed,optional,real,removal}=selection(key);
+ const invalid=removal?'expected a checked vector front removal':real?'expected direct f64 vector reads':update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
@@ -351,7 +379,8 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  };
  malformed('bad-width',u=>u.source_target.pointer_bytes=4,'Aeneas pointer admission requires explicit matching 64-bit');
  malformed('hidden',u=>u.functions.push({...u.functions[0],name:'Live.extra'}));
- malformed('misordered',u=>u.functions.reverse());
+ if(removal)malformed('other-root',u=>u.functions[0].name='Live.extra');
+ else malformed('misordered',u=>u.functions.reverse());
  malformed('result',u=>u.functions[0].result=key==='optionalFlags'?'u32':'bool');
  const sink=u=>key==='index'?u.functions[0].body:u.functions[0].body[3];
  if(optional){
@@ -369,6 +398,33 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   malformed('not-a-local',u=>read(u)[2]=['param',0]);
   malformed('bad-slot',u=>read(u)[2]=['local',1]);
   malformed('swapped-arms',u=>root(u).body.splice(2,2,read(u),root(u).body[2]));
+ }else if(removal){
+  const pushed=key==='pushFront';
+  const item=u=>pushed?u.functions[0].body[3]:u.functions[0].body;
+  const contradictory=contradictoryWitness(file,original,policy,envelope,reject);
+  contradictory('shared-receiver',get=>{
+   const receiver=get(roots[0].split('.')[1]).signature.inputs[0].Untagged.Ref;
+   assert.equal(receiver[2],'Mut');
+   receiver[2]='Shared';
+  },'expected a closed word vector receiver');
+  malformed('wrong-product',u=>item(u)[2]=3);
+  malformed('wrong-vector',u=>item(u)[3]=pushed?['param',0]:['local',0]);
+  malformed('wrong-element',u=>item(u)[1]='bool');
+  malformed('returned-item',u=>u.records.at(-1).fields[0].name='snd');
+  malformed('lost-remainder',u=>u.records.at(-1).fields[1].ty='u32');
+  malformed('hidden-record',u=>u.records.push(structuredClone(u.records[0])));
+  if(pushed){
+   malformed('moved-argument',u=>u.functions[0].body[2][3][1]=0);
+   malformed('wrong-order',u=>u.functions[0].body[2][0]='vector_remove_front');
+  }else{
+   const abi='Aeneas removal disagrees with the Rust vector or call order';
+   malformed('wrong-nominal',u=>u.records[0].name='Live.Other',abi);
+   malformed('wrong-field',u=>u.records[0].fields[0].name='other',abi);
+   malformed('reordered',u=>u.records[0].fields.reverse(),abi);
+   const retag=JSON.parse(original),selected=structuredClone(policy);
+   selected.roots[0]=retag[envelope].functions[0].name='Live.second';
+   reject('other-index',save(file('other.json'),JSON.stringify(retag)),save(file('second.json'),selected),abi);
+  }
  }else if(real){
   const wrong='expected a closed live vector read with a checked u32 selector';
   const mismatch='Aeneas f64 read disagrees with Rust element or selector';
@@ -450,7 +506,8 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   ['wrong-module',m=>m.source_artifacts.module_name='Other','Aeneas source module identity mismatch'],
   ['stale-source',m=>m.source_artifacts.lean_module+=' ','Aeneas source artifact byte binding mismatch'],
   ['stale-llbc',m=>m.source_artifacts.llbc+=' ','Aeneas source artifact byte binding mismatch'],
-  ['repeated-export',m=>m.exports[1].function=m.exports[0].function],['unused-root',m=>m.exports.pop()],
+  removal?['out-of-range-export',m=>m.exports[0].function=1]:
+    ['repeated-export',m=>m.exports[1].function=m.exports[0].function],['unused-root',m=>m.exports.pop()],
   ['wrong-boundary',m=>m.boundary='checked_rust_text']
  ];
  for(const [tag,alter,reason='expected an unhosted word vector root'] of manifestCases){
@@ -459,19 +516,51 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }
  // The batch process itself must succeed. Only its single, exact
  // semantic refusal is evidence and neither artifact may exist.
- const refusedExport=(name,flags,reason,tag='refused')=>{
+ const refusedExport=(name,flags,reason,tag='refused',args=targetArgs,context=env)=>{
   const failed=[file(tag+'.json'),file(tag==='refused'?'Refused.lean':tag+'.lean')];
   absent(failed);
   const requests=save(file(tag+'-requests.json'),[
-   exportArgs([name],...failed,[...targetArgs,...flags]).slice(4),
+   exportArgs([name],...failed,[...args,...flags]).slice(4),
   ]);
   const outcomes=file(tag+'-outcomes.json');
-  const proc=invoke(tag+'-export','lean',['-j1','-DwarningAsError=true','--run',driver,'--batch','IndexInput',requests,outcomes],env);
+  const proc=invoke(tag+'-export','lean',['-j1','-DwarningAsError=true','--run',driver,'--batch','IndexInput',requests,outcomes],context);
   success(proc,'refused export batch');
   assert.equal(proc.stdout,'');assert.equal(proc.stderr,'');
   assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
   absent(failed);record.refusals.push(name);
  };
+ if(removal){
+  const pushed=key==='pushFront',product=pushed?0:1,item=pushed?'u32':{record:0};
+  if(!pushed)refusedExport('Live.second',[mode],'expected remove at zero');
+  else {
+   // Rebuild the real, still-opaque declaration under its original module
+   // name with a matching source header. Only the model linkage is missing.
+   const unbound=file('unbound');mkdirSync(unbound);
+   const raw=save(join(unbound,'IndexInput.lean'),read(file('Pristine.lean')));
+   const context={LEAN_PATH:unbound+':'+process.env.LEAN_PATH};
+   const staged=invoke('unbound-source','lean',[...args,'--root='+unbound,
+      '-o',join(unbound,'IndexInput.olean'),raw],context);
+   success(staged,'unbound source');
+   const header=save(join(unbound,'target.json'),{...load(targetArgs[1]),
+     lean_sha256:hash(raw),lean_bytes:Buffer.byteLength(read(raw))});
+   refusedExport(roots[0],[mode],'expected linked Vec::remove definition','Unlinked',
+     ['--source-target64',header,targetArgs[2],raw],context);
+  }
+  const term='.vectorRemoveFront '+(pushed?'.u32':'(.record 0)')+' ';
+  const start=JSON.stringify(['vector_remove_front',item]).slice(0,-1)+',';
+  const from=start+product+',',to=start+'7,';
+  const forged=mutateProgramCertificate(read(cert),0,term+product+' ',term+'7 ',from,to);
+  const bad=save(file('WrongSlot.lean'),forged);
+  const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
+  writeFileSync(doc,replaceUnique(original,from,to,'product identity'));
+  try{
+   checked('coherent-bytes',coherent,'callee-only');
+   falseClaim(invoke('forged-source','lean',[...kernel,bad],env),'wrong product identity',bad,'source_eq0');
+   falseClaim(invoke('stale-bytes','lean',[...kernel,cert],env),'stale removal bytes',cert,'json_matches');
+  }finally{writeFileSync(doc,original)}
+  checked('restored',cert);
+  return;
+ }
  if(real){
   refusedExport('Live.real_read',['--live-vector-reads'],'polymorphic source declaration');
   refusedExport('Live.signed_read',[mode],'expected one implicit F64 type','SignedAsReal');

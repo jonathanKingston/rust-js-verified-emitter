@@ -1337,6 +1337,7 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
   | .call .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .byteSliceGet .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .vectorIndex .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
+  | .vectorRemoveFront .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .vectorAppend .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .text .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
   | .matchDataResult .., _, _, _, _, _, j, h, _, _ => by simp [chkT] at h
@@ -1469,6 +1470,7 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
   | .panic, _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .assertFail, _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .vectorIndex .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
+  | .vectorRemoveFront .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .vectorAppend .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .text .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
   | .matchDataResult .., _, _, _, _, _, j, _, _, h, _, _, _ => by simp [chkB] at h
@@ -1644,6 +1646,7 @@ theorem evalWith_eq (P : List AValue) : ∀ (L : List AValue) (t : AeneasScalar.
   | L, .byteSliceGet _ _ => by (simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]) <;> rfl
   | L, .wordArrayGet _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .vectorIndex _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .vectorRemoveFront _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .vectorAppend _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .text _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .loop _ _ init body => by

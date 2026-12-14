@@ -149,6 +149,69 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
     live_unit(manifest, actions)
 }
 
+/// A pure pair does not grant access to a live vector. Match the selected
+/// Rust caller, ordered pushes, removal, loans and nominal row before emitting.
+pub fn compile_front_removal(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
+    const ABI: &str = "Aeneas removal disagrees with the Rust vector or call order";
+    let manifest = checked_manifest(spec)?;
+    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+        return Err(ROOT.into());
+    };
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || export.function != 0
+        || !backend_js::is_binding_name(&export.name)
+    {
+        return Err(ROOT.into());
+    }
+    backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
+    let names = super::payloads::result_roots(&manifest.roots)?;
+    let (source, plan) =
+        crate::aeneas_core::front_removal::lower(input, root, manifest.source_artifacts.as_ref())?;
+    let witnesses = root_actions(&source, &names, l::option_schema::identify(&source)?)?;
+    let [(item, action, shape)] = witnesses.as_slice() else {
+        return Err(ABI.into());
+    };
+    if (*item != plan.item) || *action != plan.action {
+        return Err(ABI.into());
+    }
+    let entry = Entry::typed(
+        export.name.clone(),
+        plan.action,
+        plan.item,
+        core_ir::PointerWidth::Bits64,
+    )
+    .map_err(|e| e.to_string())?;
+    let entry = match (plan.row, shape) {
+        (None, Shape::Direct) => entry,
+        (Some((nominal, row)), Shape::Row(witness)) if &row == witness => {
+            let t = &source.translated;
+            let caller = t
+                .fun_decls
+                .iter()
+                .flatten()
+                .find(|d| selected(d, &names[0]))
+                .ok_or(ABI)?;
+            let (decl, _) = nominals::product(&source, &caller.signature["output"])?;
+            let (namespace, _) = root.split_once('.').ok_or(ABI)?;
+            if !decl.item_meta.attr_info.public
+                || !matches!(decl.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
+                || crate::aeneas_core::qualified_rust_path(
+                    namespace,
+                    &t.crate_name,
+                    &decl.item_meta.name,
+                )
+                .as_ref()
+                    != Some(&nominal)
+            {
+                return Err(ABI.into());
+            }
+            entry.with_row(row)?
+        }
+        _ => return Err(ABI.into()),
+    };
+    Ok(Unit(vec![entry]))
+}
+
 /// Reconcile the specialized functional read with its concrete Rust type.
 /// The polymorphic Lean input alone cannot establish which ABI to use.
 pub fn compile_f64_reads(input: &[u8], spec: &[u8]) -> Result<Unit, String> {

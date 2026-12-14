@@ -44,6 +44,8 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
     evalArrayIndex (evalArguments params locals values) (evalExpr params locals index)
   | .vectorIndex element vector index =>
     evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
+  | .vectorRemoveFront element productId vector =>
+    evalVectorRemoveFront element productId (evalExpr params locals vector)
   | .vectorAppend element vector value =>
     evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)

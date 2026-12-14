@@ -144,6 +144,7 @@ inductive Tree where
   | byteSliceGet (slice index : ScalarExpr)
   | wordArrayGet (values : List ScalarExpr) (index : ScalarExpr)
   | vectorIndex (element : VectorElement) (vector index : ScalarExpr)
+  | vectorRemoveFront (element : VectorElement) (productId : Nat) (vector : ScalarExpr)
   | vectorAppend (element : VectorElement) (vector value : ScalarExpr)
   | text (op : TextOp) (operand : ScalarExpr)
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
@@ -330,6 +331,16 @@ def evalArguments (params locals : List Value) : List ScalarExpr → Option (Lis
   | [] => some []
   | value :: rest => do return (← evalExpr params locals value) :: (← evalArguments params locals rest)
 
+-- The pure result contains the removed element and the ordered remainder.
+-- The public mutable borrow and the actual JS splice require the live witness.
+def evalVectorRemoveFront (element : VectorElement) (productId : Nat) : Option Value → Result Value
+  | some (.vector actual values) =>
+    if actual ≠ element then .fail .undef
+    else match values with
+      | [] => .fail .panic
+      | first :: rest => .ok (.record productId [first, .vector element rest])
+  | _ => .fail .undef
+
 -- The candidate dense-vector contract permits a result of at most U32.max
 -- elements. The source certificate proves that admitted Rust paths agree with
 -- this cap, even when the pinned Aeneas source models a wider usize.
@@ -456,6 +467,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
     evalArrayIndex (evalArguments params locals values) (evalExpr params locals index)
   | .vectorIndex element vector index =>
     evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
+  | .vectorRemoveFront element productId vector =>
+    evalVectorRemoveFront element productId (evalExpr params locals vector)
   | .vectorAppend element vector value =>
     evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
@@ -673,6 +686,9 @@ def encode : Tree → String
       String.intercalate "," (values.map encodeExpr) ++ "]," ++ encodeExpr index ++ "]"
   | .vectorIndex element vector index => "[\"vector_index\"," ++ encodeVectorElement element ++
     "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]"
+  | .vectorRemoveFront element productId vector =>
+    "[\"vector_remove_front\"," ++ encodeVectorElement element ++ "," ++ toString productId ++
+      "," ++ encodeExpr vector ++ "]"
   | .vectorAppend element vector value => "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]"
   | .text op operand => "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]"

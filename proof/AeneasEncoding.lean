@@ -210,6 +210,13 @@ theorem encode_vectorIndex_bytes (element : VectorElement) (vector index : Scala
     encode (.vectorIndex element vector index) = "[\"vector_index\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]" := rfl
 
+theorem encode_vectorRemoveFront_bytes (element : VectorElement) (productId : Nat) (vector : ScalarExpr) :
+    encode (.vectorRemoveFront element productId vector) =
+      "[\"vector_remove_front\"," ++ encodeVectorElement element ++ "," ++ toString productId ++
+        "," ++ encodeExpr vector ++ "]" := rfl
+
+#print axioms encode_vectorRemoveFront_bytes
+
 theorem encode_vectorAppend_bytes (element : VectorElement) (vector value : ScalarExpr) :
     encode (.vectorAppend element vector value) = "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]" := rfl

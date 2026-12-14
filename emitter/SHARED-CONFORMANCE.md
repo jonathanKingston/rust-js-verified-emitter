@@ -291,6 +291,33 @@ do not establish a live JavaScript heap simulation. The
 alias identity, exceptions at observable steps, reentry and partial
 writes in Node and Chromium against the frozen emitter.
 
+### Removing the first element through Aeneas
+
+Use `--live-front-removal` on both commands. This accepts a single public
+root with a mutable vector and a literal zero index. It handles a single
+u32 push followed by removal from that updated vector, or direct removal
+of a flat, nominal row with Boolean and u32 fields. Other indices,
+additional operations and other element types remain outside this mode.
+
+The [linker](../tools/aeneas_front_removal.mjs) retains the original
+extraction and replaces the pinned external declaration with the existing
+[owned model](../proof/AeneasVectorRemove.lean). The exporter checks the
+selected module, definition, allocator and literal. Source, callee and
+exact document checks target the linked module. Trust in the external
+model and the extraction remains a separate obligation. The
+[stable vector equations](../proof/AeneasFrontRemoval.lean) preserve the
+removed item and the ordered remainder, including panic on direct empty
+removal. The push case requires the initial length to be below 2^32 − 1.
+
+The [functional reader](src/aeneas_core/front_removal.rs) checks the
+product and vector version. The [LLBC witness](src/compilation/word_vectors.rs)
+independently supplies the mutable borrow, nominal field layout and call
+order before emitting a live update. JavaScript returns the removed item
+and mutates the original receiver. The [Node and Chromium comparisons](../tools/aeneas_front_removal_checks.mjs)
+check method receivers, duplicate row identity, reentry, changing lengths
+and exception prefixes. Those are runtime observations. The stable
+equations make no claim about arbitrary JavaScript effects.
+
 ### Fixed array lookups through Aeneas
 
 A whole scalar unit exported with `--closed-calls --source-target64
