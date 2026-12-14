@@ -223,3 +223,34 @@ paths even if the earlier compiler would return it. The
 outputs against the frozen compiler, including reentry through the same
 proxy. The generator, the source of arbitrary input documents and JS
 execution remain outside these model proofs.
+
+### Aeneas live vector transfers and pushes
+
+Select `--live-vector-updates` in place of `--live-vector-reads` on both
+commands above. This opt-in path accepts a top-level transfer of a Boolean
+or u32 vector, one owned push, or a linear chain of borrowed pushes. Every
+scalar argument must be used. Repeated uses and reordered arguments are
+checked against the original sequence. The enclosed document has a
+separate `live_aeneas_update` tag.
+
+The [functional reader](src/aeneas_core/live_updates.rs) reconstructs the
+operand order, including the vector version consumed at each step. Aeneas
+can represent `fn put(v: &mut Vec<bool>, b: bool)` and
+`fn pack(mut v: Vec<bool>, b: bool) -> Vec<bool>` with identical state
+results. The [Rust ownership check](src/compilation/word_vectors.rs)
+therefore requires the original Charon declaration, its moves or borrows
+and the same ordered pushes. The JavaScript result is respectively
+`undefined` or the original array. Neither frontend copies the array.
+Each push observes the current method on the original receiver. Earlier
+writes survive a later exception. No public admission is inferred from a
+private proof or a functional state result alone.
+
+For stable values the transfer equation is unconditional. The source
+equation for a chain of `n` pushes requires `length + n ≤ 4294967295`.
+[The dense limit theorem](../proof/AeneasVectorAppend.lean) shows why
+dropping this premise would be unsound on the selected 64-bit target.
+The callee and exact document proofs have no such premise. The proofs
+do not establish a live JavaScript heap simulation. The
+[differential tests](../tools/aeneas_live_update_checks.mjs) exercise
+alias identity, exceptions at observable steps, reentry and partial
+writes in Node and Chromium against the frozen emitter.

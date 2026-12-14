@@ -7,10 +7,10 @@ import {requireKernelFalseClaim,requireLeanRejection} from './lean_rejection.mjs
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
+import {groups,selection} from './aeneas_live_vector_cases.mjs';
 const [bundle,bin,out]=process.argv.slice(2).map(x=>resolve(x));
 const emit=join(bin,'scalar-unit-emit'),cli=join(bin,'llbc-emit-js');
 const args=['-j1','-M4096','-DElab.async=false','-DwarningAsError=true'];
-const mode='--live-vector-reads';
 const driver=join(root,'proof/RunAeneasScalar.lean');
 const opts=['--edition=2024','-C','overflow-checks=on'];
 const rust={RUSTUP_TOOLCHAIN:read(join(root,'rust-toolchain.toml')).match(/channel = "([^"]+)"/)[1]};
@@ -18,7 +18,27 @@ const report={revision:success(run('git',['rev-parse','HEAD']),'revision').trim(
   compiler:hash(emit),exporter:hash(join(root,'proof/ExportAeneasScalar.lean')),complete:false,commands:[],groups:{}};
 mkdirSync(out);
 const checkpoint=()=>writeFileSync(join(out,'report.json'),JSON.stringify(report,null,2)+'\n');
-async function group(key,names) {
+function updateOracle(key, api, names, rows) {
+ const transfers=key==='transfers';
+ assert.equal(rows.length,transfers?62:12);
+ for(const row of rows){
+  const [x,y,z]=row;
+  const inputs=transfers?[[[...x]],[[...x],y],[[...x],y]]:[
+   [[z],x,y],[[x],x,y],[[],x!==0],[[y],x,y,z],
+  ];
+  assert.equal(inputs.length,names.length);
+  for(const [i,name] of names.entries()){
+   const args=inputs[i],v=args[0];
+   const result=api[name](...args);
+   assert.equal(result,transfers&&i!==1?v:undefined,name+' result');
+   assert.deepEqual(v,transfers?(i===0?x:z):row[i+3],name+' native');
+  }
+ }
+ return rows.length*names.length;
+}
+
+async function group(key) {
+ const {names,mode,envelope,update,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -31,7 +51,7 @@ async function group(key,names) {
   return r;
  };
  const ok=(tag,exe,argv,e)=>success(invoke(tag,exe,argv,e),tag);
- const source=join(root,'tools/cli_equivalence',key==='paired'?'paired_reads.rs':'vector_'+key+'.rs');
+ const source=join(root,'tools/cli_equivalence',filename);
  const input=file('IndexInput.llbc'),lean=file('IndexInput.lean'),header=file('target.json');
  const doc=file('unit.json'),cert=file('Artifact.lean'),manifest=file('manifest.json');
  const roots=names.map(x=>'Live.'+x),unit=load.bind(null,doc);
@@ -59,8 +79,8 @@ async function group(key,names) {
     assert(axioms.split(',').every(a=>['propext','Classical.choice','Quot.sound'].includes(a.trim())));
  };
  checked('proof',cert);
- const original=read(doc),body=unit().live_aeneas_index;
- assert.deepEqual(Object.keys(unit()),['live_aeneas_index']);
+ const original=read(doc),body=unit()[envelope];
+ assert.deepEqual(Object.keys(unit()),[envelope]);
  assert.deepEqual(body.source_target,binding);
  assert.deepEqual(body.functions.map(x=>x.name),roots);
  const policy={roots,exports:names.map((name,i)=>({name,function:i})),boundary:'checked_rust_scalars',
@@ -79,30 +99,35 @@ async function group(key,names) {
  record.document=hash(doc);record.certificate=hash(cert);
  ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
  const rows=ok('native',file('native'),[]).trim().split('\n').map(JSON.parse);
- assert.equal(rows.length,{index:36,offsets:48,field:12,paired:240}[key]);save(file('rows.json'),rows);
+ save(file('rows.json'),rows);
  const api=await moduleAt(file('aeneas.mjs'));
- const compared=names.map(()=>0);
- for(const row of rows) for(const [i,name] of names.entries()){
-  let args,expected;
-  if(key==='paired'){
-   // Only sum and difference retain both index observations in the source.
-   if(row[0]!==[0,2][i])continue;
-   args=[row[1]];expected=row[2];
-  }else if(key==='field'){
-   args=[i===0?{numbers:[row[0],4]}:{bits:[!row[1],row[1]]}];expected=row[i+2];
-  }else{
-   const start=key==='index'?1:2;
-   args=name==='shared'?[row[0]]:[name==='flag'?row[1]:row[0],row[start]];
-   expected=row[start+1+i];
+ if(update){
+  record.native=updateOracle(key,api,names,rows);
+ }else{
+  assert.equal(rows.length,{index:36,offsets:48,field:12,paired:240}[key]);
+  const compared=names.map(()=>0);
+  for(const row of rows) for(const [i,name] of names.entries()){
+   let args,expected;
+   if(key==='paired'){
+    // Only sum and difference retain both index observations in the source.
+    if(row[0]!==[0,2][i])continue;
+    args=[row[1]];expected=row[2];
+   }else if(key==='field'){
+    args=[i===0?{numbers:[row[0],4]}:{bits:[!row[1],row[1]]}];expected=row[i+2];
+   }else{
+    const start=key==='index'?1:2;
+    args=name==='shared'?[row[0]]:[name==='flag'?row[1]:row[0],row[start]];
+    expected=row[start+1+i];
+   }
+   const call=()=>api[name](...args);
+   const before=structuredClone(args);
+   if(expected===null)assert.throws(call,{name:'Error',message:'Rust panic'});
+   else assert.equal(call(),expected);
+   assert.deepEqual(args,before);compared[i]++;
   }
-  const call=()=>api[name](...args);
-  const before=structuredClone(args);
-  if(expected===null)assert.throws(call,{name:'Error',message:'Rust panic'});
-  else assert.equal(call(),expected);
-  assert.deepEqual(args,before);compared[i]++;
+  assert.deepEqual(compared,names.map(()=>({index:36,offsets:48,field:12,paired:48}[key])));
+  record.native=compared.reduce((a,b)=>a+b,0);
  }
- assert.deepEqual(compared,names.map(()=>({index:36,offsets:48,field:12,paired:48}[key])));
- record.native=compared.reduce((a,b)=>a+b,0);
  const typings=save(file('compare.mts'),['legacy','aeneas'].map(x=>"import * as "+x+" from './"+x+".mjs';").join('\n')+
     '\nconst a:typeof legacy=aeneas,b:typeof aeneas=legacy;\n');
  ok('typescript',join(root,'node_modules/.bin/tsc'),['--noEmit','--strict','--module','NodeNext','--target','ES2022',typings]);
@@ -122,8 +147,78 @@ function falseClaim(outcome,label,path,obligation) {
  const claims=[...preceding.matchAll(/^theorem (\w+)\b/gm)];
  assert.equal(claims.at(-1)[1],obligation,label);
 }
+// Opaque LLBC provenance alone is insufficient. Rebind it to a contradictory
+// ownership witness so these checks reach the typed Rust resolver.
+function updateControls({key,file,doc,cert,original,policy,invoke,env,kernel,checked,record,reject,refusedExport}){
+ const transfers=key==='transfers';
+ const document=JSON.parse(original).live_aeneas_update;
+ const proof=read(cert);
+ const counts=transfers?[0,1,1]:[2,3,2,4];
+ const claims=proof.split('\n').filter(l=>l.startsWith('theorem source_eq'));
+ assert.equal(claims.length,counts.length);
+ for(const [i,count] of counts.entries()){
+  const domain='(capacity : p0.val.length + '+count+' ≤ 4294967295)';
+  if(count)assert(claims[i].endsWith(' '+domain+' :'));
+  else assert(!claims[i].includes('capacity'));
+ }
+ record.pushCounts=counts;
+ if(!transfers){
+  // Drop just the first source theorem's capacity assumption, including
+  // its derived facts. No stale proof names may cause the refusal.
+  const first=proof.slice(proof.indexOf('theorem source_eq0 '),proof.indexOf('#print axioms source_eq0'));
+  const wide=first.replace(' (capacity : p0.val.length + 2 ≤ 4294967295)','')
+    .replace(/^  have room[01] : .+\n/gm,'').replace('[room0,room1,','[');
+  assert(!/capacity|room[01]/.test(wide));
+  const invalid=save(file('NoCapacity.lean'),replaceUnique(proof,first,wide,'append domain'));
+  falseClaim(invoke('no-capacity','lean',[...kernel,invalid],env),'unbounded pushes',invalid,'source_eq0');
+ }
+ if(transfers){
+  // Identical functional state expressions have different Rust ABIs.
+  assert.deepEqual(document.functions[1].body,document.functions[2].body);
+  refusedExport('Live.bit',['--live-vector-updates'],'expected monomorphic direct functional call');
+ }
+ const contradictory=(label,change,reason)=>{
+  const value=JSON.parse(original),spec=structuredClone(policy);
+  const input=JSON.parse(spec.source_artifacts.llbc);
+  const decls=input.translated.fun_decls.filter(d=>d?.item_meta.is_local);
+  const byName=name=>decls.find(d=>d.item_meta.name.at(-1).Ident[0]===name);
+  change(byName);
+  const revised=save(file(label+'.llbc'),input);
+  spec.source_artifacts.llbc=read(revised);
+  const header=value.live_aeneas_update.source_target;
+  header.llbc_sha256=hash(revised);
+  header.llbc_bytes=Buffer.byteLength(spec.source_artifacts.llbc);
+  reject(label,save(file(label+'.json'),JSON.stringify(value)),save(file(label+'-manifest.json'),spec),reason);
+ };
+ const root=transfers?'moved':'append';
+ contradictory('private-root',get=>get(root).item_meta.attr_info.public=false,'expected an unhosted word vector root');
+ if(transfers){
+  contradictory('wrong-effect',get=>{
+   const a=get('moved'),b=get('pack');
+   [a.item_meta.name,b.item_meta.name]=[b.item_meta.name,a.item_meta.name];
+  },'functional vector update does not match its Rust ownership or push schedule');
+ }
+ // Change one source operand and every corresponding encoding witness.
+ // The callee and JSON proofs must pass before rejecting the source equation.
+ const slot=transfers?0:1;
+ const from=JSON.stringify(['param',slot]),to='["param",2]';
+ const forged=mutateProgramCertificate(proof,0,'.param '+slot,'.param 2',from,to);
+ const bad=save(file('WrongInput.lean'),forged);
+ const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
+ const first=JSON.stringify(document.functions[0].body);
+ const changed=replaceUnique(first,from,to,'source argument');
+ writeFileSync(doc,replaceUnique(original,first,changed,'first function'));
+ try{
+  checked('coherent-bytes',coherent,'callee-only');
+  falseClaim(invoke('forged-source','lean',[...kernel,bad],env),'wrong argument',bad,'source_eq0');
+  falseClaim(invoke('stale-bytes','lean',[...kernel,cert],env),'stale argument document',cert,'json_matches');
+ }finally{writeFileSync(doc,original)}
+ checked('restored',cert);
+}
+
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const invalid='expected a closed live vector read with a checked u32 selector';
+ const {mode,envelope,update}=selection(key);
+ const invalid=update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
@@ -133,9 +228,9 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   absent(pair(js));record.refusals.push(name);
  };
  reject('ordinary',doc,manifest,'Aeneas scalar JSON:',[]);
- reject('private',save(file('private.json'),original.replace('live_aeneas_index','private_aeneas_result')));
+ reject('private',save(file('private.json'),original.replace(envelope,'private_aeneas_result')));
  const malformed=(name,mutate,reason)=>{
-  const value=JSON.parse(original);mutate(value.live_aeneas_index);
+  const value=JSON.parse(original);mutate(value[envelope]);
   assert.notDeepEqual(value,JSON.parse(original));
   reject(name,save(file(name+'.json'),JSON.stringify(value)),manifest,reason);
  };
@@ -144,7 +239,24 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  malformed('misordered',u=>u.functions.reverse());
  malformed('result',u=>u.functions[0].result='bool');
  const sink=u=>key==='index'?u.functions[0].body:u.functions[0].body[3];
- if(key==='paired'||key==='field'){
+ if(update){
+  reject('wrong-mode',doc,manifest,'expected a closed live vector read with a checked u32 selector',['--live-vector-reads']);
+  malformed('unexpected-call',u=>u.functions[0].body=['call','Live.extra',[]]);
+  malformed('element',u=>u.functions[0].parameters[0].vector='u8');
+  if(key==='transfers'){
+   malformed('borrowed-result',u=>u.functions[0].body=['ret',['param',1]]);
+   malformed('wrong-slot',u=>u.functions[1].body[3][1]=0);
+  }else{
+   malformed('bad-base',u=>u.functions[0].body[3][2]=['param',0]);
+   malformed('stale',u=>u.functions[1].body[3][3][2]=['local',0]);
+   malformed('missing-slot',u=>u.functions[0].body[3][3]=['param',1]);
+   malformed('wrong-binder',u=>u.functions[0].body[1].vector='bool');
+   malformed('swap',u=>{
+    const first=u.functions[0].body;
+    first[2][3][1]=2;first[3][3][1]=1;
+   },'functional vector update does not match its Rust ownership or push schedule');
+  }
+ }else if(key==='paired'||key==='field'){
   const read=u=>key==='paired'?u.functions[0].body[2]:u.functions[0].body;
   malformed('literal-width',u=>read(u)[3][1]='u32');
   malformed('max-index',u=>read(u)[3][2][1]=0xffffffff);
@@ -203,6 +315,10 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
   absent(failed);record.refusals.push(name);
  };
+ if(update){
+  await updateControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject,refusedExport});
+  return;
+ }
  if(key==='paired'){
   // A single pure binder cannot determine how often JavaScript should read.
   const source=read(file('IndexInput.lean')).split('def twice ')[1].split('def difference ')[0];
@@ -237,8 +353,5 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }finally{writeFileSync(doc,original)}
  checked('restored',cert);
 }
-await group('offsets',['after','before','far','flag']);
-await group('index',['lookup','at','shared']);
-await group('paired',['sum','difference']);
-await group('field',['head','enabled']);
+for(const key of Object.keys(groups))await group(key);
 report.complete=true;checkpoint();

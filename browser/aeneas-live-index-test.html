@@ -14,12 +14,21 @@ import * as pairedAeneas from '../target/browser-fixtures/aeneas-records/live-in
 import * as fieldLegacy from '../target/browser-fixtures/aeneas-records/live-index/field/reference.mjs';
 import * as fieldLLBC from '../target/browser-fixtures/aeneas-records/live-index/field/llbc.mjs';
 import * as fieldAeneas from '../target/browser-fixtures/aeneas-records/live-index/field/aeneas.mjs';
+import {updateChecks} from '../tools/aeneas_live_update_checks.mjs';
+import * as transfersLegacy from '../target/browser-fixtures/aeneas-records/live-index/transfers/reference.mjs';
+import * as transfersLLBC from '../target/browser-fixtures/aeneas-records/live-index/transfers/llbc.mjs';
+import * as transfersAeneas from '../target/browser-fixtures/aeneas-records/live-index/transfers/aeneas.mjs';
+import * as pushesLegacy from '../target/browser-fixtures/aeneas-records/live-index/pushes/reference.mjs';
+import * as pushesLLBC from '../target/browser-fixtures/aeneas-records/live-index/pushes/llbc.mjs';
+import * as pushesAeneas from '../target/browser-fixtures/aeneas-records/live-index/pushes/aeneas.mjs';
 const target=document.querySelector('#result');
 try {
   liveChecks('offsets',offsetsLegacy,offsetsLLBC,offsetsAeneas);
   liveChecks('index',directLegacy,directLLBC,directAeneas);
   liveChecks('paired',pairedLegacy,pairedLLBC,pairedAeneas);
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
-  target.textContent='LIVE VECTOR READS PASS';
+  updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
+  updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS';
 } catch(error) {target.textContent=String(error)}
 </script>
