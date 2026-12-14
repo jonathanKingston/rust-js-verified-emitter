@@ -57,7 +57,7 @@ test('broader source cohort keeps exhaustive contexts and mandatory causal/refus
 
 test('closed matcher proofs expand metadata before simplification without auxiliary-name syntax',()=>{
  const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then'));assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ entry.callee'));
- assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));assert(exporter.includes('unfold ++ sourceProofTactic entry.tree program simps'));assert(!exporter.includes('linter.auxLemma false'));
+ assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));assert(exporter.includes('unfold ++ facts ++ sourceProofTactic entry.tree program (room ++ simps)'));assert(!exporter.includes('linter.auxLemma false'));
 });
 
 test('actual closed byte fixture pins the private extracted loop helper',()=>{

@@ -43,7 +43,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const literal=JSON.parse(fs.readFileSync(new URL('./fixtures/literal-index-enum-replay.json',import.meta.url)));
  assert.equal(literal.previousSha256,'d18ff6231bad7b9852a44bbbc351bf727cf56b25d2f9897580bd9a33a31f017e');
  assert.equal(hash(new URL('./fixtures/live-index-enum-replay.json',import.meta.url)),literal.previousSha256);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),literal.exporterSha256);
+ const updates=JSON.parse(fs.readFileSync(new URL('./fixtures/update-vector-enum-replay.json',import.meta.url)));
+ assert.equal(updates.previousSha256,'dd498c62815abd9d4c580359ae25d50c11f4f66881400211b9e588e845480964');
+ assert.equal(hash(new URL('./fixtures/literal-index-enum-replay.json',import.meta.url)),updates.previousSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),updates.exporterSha256);
+ assert.equal(updates.generatedSourceSha256,literal.generatedSourceSha256);
+ assert.deepEqual(updates.cases,literal.cases);
  assert.equal(literal.generatedSourceSha256,live.generatedSourceSha256);
  assert.deepEqual(literal.cases,live.cases);
  assert.equal(live.generatedSourceSha256,text.generatedSourceSha256);

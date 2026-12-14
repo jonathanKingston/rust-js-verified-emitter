@@ -1408,6 +1408,49 @@ private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaratio
   | .bind .u32 (.sub (.param 1) (.literal _)) tail => return suffix (.local 0) 1 tail
   | tree => return suffix (.param 1) 0 tree
 
+-- Pure state results do not distinguish an owned move from a mutable
+-- parameter. These shapes still need an independent Rust ABI witness.
+private def liveUpdateSteps (element : VectorElement) (slot : Nat) :
+    Tree → Option (List Nat)
+  | .bind (.vector ty) (.vectorAppend item base (.param arg)) tail => do
+    guard (ty == element && item == element)
+    match slot, base with
+    | 0, .param 0 => pure ()
+    | n+1, .local i => guard (i == n)
+    | _, _ => none
+    return arg :: (← liveUpdateSteps element (slot+1) tail)
+  | .vectorAppend item base (.param arg) => do
+    guard (item == element)
+    match slot, base with
+    | 0, .param 0 => pure ()
+    | n+1, .local i => guard (i == n)
+    | _, _ => none
+    return [arg]
+  | _ => none
+
+private def liveUpdateCount (entry : ClosedDeclaration) : Option Nat := do
+  let .vector element :: args := entry.parameters | none
+  guard ((element == .u32 || element == .bool) && entry.result == .vector element &&
+    entry.loopInfo.isNone && args.all (· == elementScalar element))
+  if args.isEmpty then
+    let .ret (.param 0) := entry.tree | none
+    return 0
+  let order ← liveUpdateSteps element 0 entry.tree
+  guard (order.all (fun i => i > 0 && i ≤ args.length) &&
+    (List.range args.length).all (fun i => order.contains (i+1)))
+  return order.length
+
+-- Match the original source only on the dense vector domain. The JSON
+-- equality and the callee decoding claims remain unconditional.
+private def liveUpdateProof (count : Nat) : String × String × List String :=
+  if count == 0 then ("","",[]) else
+  let slots := List.range count
+  let room := slots.map fun n => s!"room{n}"
+  let facts := slots.map fun n =>
+    let offset := if n == 0 then "" else s!" + {n}"
+    s!"  have room{n} : p0.val.length{offset} < 4294967295 := by omega\n"
+  (s!" (capacity : p0.val.length + {count} ≤ 4294967295)", String.join facts, room)
+
 private structure DecodeCheck where
   binder : String
   input : String
@@ -1988,7 +2031,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) (liveIndex := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) (liveIndex := false)
+    (liveUpdate := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -1996,7 +2040,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   if privateVectorIndex && !privateProductResults then
     throw (IO.userError "private vector index requires --private-product-results")
   let privateVectorIndex := privateVectorIndex || liveIndex
-  let privateVectors := privateVectors || liveIndex
+  let privateVectors := privateVectors || liveIndex || liveUpdate
   if privateOptionalU32Match && !(privateOptionalU32 && privateProductResults) then
     throw (IO.userError "private optional u32 matching requires --private-optional-u32 and --private-product-results")
   if privateOptionalRecord && !privateProductResults then
@@ -2073,6 +2117,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if liveUpdate then
+    unless sourceTarget.isSome && !privateProductResults && vectorAppend &&
+        hosted.isEmpty && records.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.all (fun entry => (liveUpdateCount entry).isSome) do
+      throw (IO.userError "expected closed live vector transfers or push chains")
   if liveIndex then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
         enums.isEmpty && entries.length == roots.length &&
@@ -2259,10 +2308,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let unfold := if entry.matchers.isEmpty then
           "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n"
         else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
-      proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
+      let (domain, facts, room) ← if liveUpdate then do
+          let some count := liveUpdateCount entry | throw (IO.userError "missing push schedule")
+          pure (liveUpdateProof count)
+        else pure ("","",[])
+      proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++ domain ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ sourceProofTactic entry.tree program simps ++
+        unfold ++ facts ++ sourceProofTactic entry.tree program (room ++ simps) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.
@@ -2287,8 +2340,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let resultEnvelope := if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
-  let documentCode := if privateProductResults || liveIndex then
+  let resultEnvelope := if liveUpdate then "{\"live_aeneas_update\":"
+    else if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
+  let documentCode := if privateProductResults || liveIndex || liveUpdate then
       "(" ++ reprStr resultEnvelope ++ " ++ (" ++ documentCode ++ ") ++ " ++ reprStr "}" ++ ")"
     else documentCode
   let targetProof := match sourceTarget with
@@ -2317,13 +2371,18 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | some target => if hosted.isEmpty then documentBytes else
       documentWithHosts hosted target layoutValues enumValues declarationValues
     | none => documentBytes
-  IO.FS.writeFile output (if privateProductResults || liveIndex then resultEnvelope ++ documentBytes ++ "}"
+  IO.FS.writeFile output (if privateProductResults || liveIndex || liveUpdate then resultEnvelope ++ documentBytes ++ "}"
     else documentBytes)
   IO.FS.writeFile certificate cert
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--live-vector-updates"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (vectorAppend := true) (liveUpdate := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--live-vector-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
