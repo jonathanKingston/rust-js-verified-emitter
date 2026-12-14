@@ -85,7 +85,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const recordResultProof=JSON.parse(fs.readFileSync(new URL('./fixtures/result-records-enum-replay.json',import.meta.url)));
  assert.equal(recordResultProof.previousSha256,'9166d2a010bfdd1f7aead32236a77d11274a0c947e51a5715b573de2b5cf842b');
  assert.equal(hash(new URL('./fixtures/signed-results-enum-replay.json',import.meta.url)),recordResultProof.previousSha256);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),recordResultProof.exporterSha256);
+ const textResultProof=JSON.parse(fs.readFileSync(new URL('./fixtures/text-results-enum-replay.json',import.meta.url)));
+ assert.equal(textResultProof.previousSha256,'8ec1a09d06e5eb72e767d71ea128122abbd079eb7a661f2b166c9339a99284a5');
+ assert.equal(hash(new URL('./fixtures/result-records-enum-replay.json',import.meta.url)),textResultProof.previousSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),textResultProof.exporterSha256);
+ assert.equal(textResultProof.generatedSourceSha256,recordResultProof.generatedSourceSha256);
+ assert.deepEqual(textResultProof.cases,recordResultProof.cases);
  assert.equal(recordResultProof.generatedSourceSha256,signedResultProof.generatedSourceSha256);
  assert.deepEqual(recordResultProof.cases,signedResultProof.cases);
  assert.equal(signedResultProof.generatedSourceSha256,inputProof.generatedSourceSha256);
