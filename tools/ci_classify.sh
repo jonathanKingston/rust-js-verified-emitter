@@ -18,20 +18,36 @@ is_docs() {
     esac
 }
 
-changed=()
-case $EVENT in
+# Accept only event commit IDs. Empty operands in A...B imply HEAD.
+valid_sha() {
+    [[ $1 =~ ^[0-9a-f]{40}$ && $1 != "$zero" ]] &&
+        git cat-file -e "$1^{commit}" 2>/dev/null
+}
+
+# Check Git's status before consuming any paths. A failed diff may emit
+# partial output. Disable rename detection to classify both paths.
+changed=(unknown-history)
+classify_diff() {
+    local paths
+    paths=$(mktemp)
+    if git diff --no-renames --name-only -z "$@" -- >"$paths"; then
+        mapfile -d '' -t changed <"$paths"
+    fi
+    rm -f "$paths"
+}
+
+case ${EVENT-} in
     pull_request)
-        mapfile -t changed < <(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+        if valid_sha "${BASE_SHA-}" && valid_sha "${HEAD_SHA-}"; then
+            classify_diff "$BASE_SHA...$HEAD_SHA"
+        fi
         ;;
     push)
-        if [[ -n ${BEFORE-} && $BEFORE != "$zero" ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            mapfile -t changed < <(git diff --name-only "$BEFORE" "$AFTER")
-        else
-            changed=(unknown-history)
+        if valid_sha "${BEFORE-}" && valid_sha "${AFTER-}"; then
+            classify_diff "$BEFORE" "$AFTER"
         fi
         ;;
     *)
-        # Manual dispatch always runs everything.
         changed=(manual-dispatch)
         ;;
 esac
@@ -40,7 +56,7 @@ code=false
 for path in "${changed[@]}"; do
     if ! is_docs "$path"; then
         code=true
-        echo "Non-documentation change: $path"
+        printf 'Non-documentation change: %q\n' "$path"
         break
     fi
 done

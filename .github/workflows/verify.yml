@@ -34,6 +34,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Test change classification
+        run: bash tools/test_ci_classify.sh
+
       - name: Decide which tiers run
         id: classify
         shell: bash
