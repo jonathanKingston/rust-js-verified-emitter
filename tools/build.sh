@@ -1216,6 +1216,10 @@ time (
             exit 1
         fi
         check lean -DwarningAsError=true --root="$1/scanner-generic" "$1/scanner-generic/GenericAeneasScanner.lean"
+        # The certificate claims heading-count overflow throws: an unchecked add must be refused.
+        check python3 "$2/tools/test_scanner_overflow_claim.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
+            ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
+            "$2/scanner-scalar-unit.json"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
