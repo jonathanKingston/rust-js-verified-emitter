@@ -87,8 +87,19 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(text.models).sort(),Object.keys(signed.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(text[k],signed[k],k);
+ // Preparation changed the encoding model. Require all original streams
+ // and validate the full current model set against the fresh replay.
+ const liveIndexBytes=readFileSync(new URL('./fixtures/live-index-encoding-loop-replay.json',import.meta.url));
+ const liveIndex=JSON.parse(liveIndexBytes);
+ const textBytes=readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url));
+ assert.equal(liveIndex.previousSha256,'b2cfd39aabe9f358c536e0d5fd5b34681e11bff6c88020efdb54adddb262e80c');
+ assert.equal(liveIndex.previousSha256,hash(textBytes));
+ assert.deepEqual(Object.keys(liveIndex.models).sort(),Object.keys(text.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(liveIndex[k],text[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),text.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),liveIndex.models[model].sourceSha256,model);
+  if(model!=='AeneasEncoding')assert.equal(liveIndex.models[model].sourceSha256,text.models[model].sourceSha256,model);
   if(model!=='AeneasBorrowedText')assert.equal(text.models[model].sourceSha256,signed.models[model].sourceSha256,model);
   if(model!=='AeneasScalar')assert.equal(signed.models[model].sourceSha256,row.sourceSha256,model);
   if(model!=='AeneasEncoding')assert.equal(row.sourceSha256,current.models[model].sourceSha256,model);
