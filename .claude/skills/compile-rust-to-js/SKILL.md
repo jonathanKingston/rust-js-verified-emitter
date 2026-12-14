@@ -57,22 +57,25 @@ A working example is `examples/quickstart` (run it with
 Public (exported) functions take `u32`, `i32`, `f64` or `bool`. They return
 those, a local struct of them, or `Result`. Inside the crate, these work:
 Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,
-`if`/`else`, `while` with `break`/`continue`, integer `match`, local structs and
+`if`/`else`, `while` with `break`/`continue`, `for` over `a..b`/`a..=b` on
+`u32`/`i32`, scalar `const` items, integer `match`, local structs and
 enums (with or without payloads), `&mut` borrows, methods, direct calls,
 checked arithmetic (panics like Rust), `%`, bitwise ops and shifts,
 selected methods such as `wrapping_add` and `checked_add` (match the `Option`
-right away), `f64`, `Result` with
+or call `.unwrap()`, `.expect()` or `.unwrap_or()` on it), private
+`Option<u32>`/`Option<i32>` values and functions returning them,
+`.unwrap()`/`.expect()`/`.unwrap_or()` on `Result`, `f64`, `Result` with
 `?` and a local error type, and generic functions and traits (static dispatch).
 
 Rewrite these before compiling. They are rejected today:
 
 | Instead of | Write |
 | --- | --- |
-| `for i in 0..n` | `let mut i = 0; while i < n { …; i += 1; }` |
+| `for` over `.iter()`, `.rev()`, `step_by` or `usize` ranges | `let mut i = 0; while i < n { …; i += 1; }` |
 | `match opt { Some(x) if … => …, _ => … }` | Exactly two arms, `Some(x) => …` and `None => …`, with an `if` inside |
-| A private function returning `Option<T>` | A local enum such as `enum Found { Yes(u32), No }` |
-| `.unwrap()`, `.expect()`, other std methods | An explicit `match` |
-| `const K: u32 = 7;` | The literal |
+| `Option<T>` for `T` other than `u32`/`i32` | A local enum such as `enum Found { Yes(u32), No }` |
+| Other std methods (`map`, `unwrap_err`, …) | An explicit `match` |
+| A non-scalar `const` (array, struct, `&str`) | The literal |
 | Tuples | A named struct |
 | `u8`/`u64`/`usize`/`&str`/`Vec`/struct parameters on exports | Scalar parameters |
 | `String`, `Vec`, `&[u8]`, closures, `dyn Trait`, `async` | Not general features yet. Say so, and don't fake them |
@@ -90,8 +93,8 @@ Don't derive `Debug` or other formatting traits. Charon extracts the derived
     outside the subset.
   - `public inputs must be u32, i32, f64 or bool`: an exported signature.
   - `foreign Rust call "NAME"`: a std or other-crate function.
-  - `unsupported LLBC shape: …`: a construct the decoder doesn't model, often a
-    `const` or a promoted constant such as `&A`.
+  - `unsupported LLBC shape: …`: a construct the decoder doesn't model, such as
+    a promoted constant like `&A`.
 - At runtime, invalid `u32` inputs throw `RangeError` and invalid Booleans throw
   `TypeError`. A Rust panic throws `Error("Rust panic")`.
   There is no unwinding and `Drop` doesn't run.
