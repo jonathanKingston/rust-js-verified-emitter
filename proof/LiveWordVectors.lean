@@ -455,4 +455,54 @@ end
 #print axioms missing_argument
 #print axioms carried_argument
 
+-- The Aeneas source certifies a read of a pure vector. Interpreting that
+-- vector as a JS receiver requires an additional observation contract.
+-- The guard checks the array, then its scalar selector. A successful
+-- guard may already have changed the receiver through a getter.
+section FunctionalRead
+variable (length : Step σ ε Nat) (read : Nat → Step σ ε α)
+  (guard : Step σ ε Unit) (overflow bounds : ε)
+
+def liveIndex (i k : Nat) (sub : Bool) : Step σ ε α :=
+  bindStep guard fun _ => offsetRead length read overflow bounds true i k sub
+
+theorem guard_stops (i k : Nat) (sub : Bool) (s t : σ) (e : ε)
+    (failed : guard s = (.error e, t)) :
+    liveIndex length read guard overflow bounds i k sub s = (.error e, t) := by
+  simp [liveIndex, bindStep, failed]
+
+theorem no_length_on_overflow (i k : Nat) (s t : σ) (ok : guard s = (.ok (), t))
+    (large : 4294967296 ≤ i + k) :
+    liveIndex length read guard overflow bounds i k false s = (.error overflow, t) := by
+  simp [liveIndex, bindStep, ok, before_length length read overflow bounds true t i k large]
+
+theorem live_selector (i k : Nat) (s t : σ) (ok : guard s = (.ok (), t))
+    (fits : i + k < 4294967296) :
+    liveIndex length read guard overflow bounds i k false s =
+      readAt length read bounds (i + k) t := by
+  rw [liveIndex, after_add length read overflow bounds true i k fits]
+  simp [bindStep, ok]
+
+theorem stable_read (xs : List α) (s t u v : σ) (i k : Nat)
+    (ok : guard s = (.ok (), t)) (fits : i + k < 4294967296)
+    (size : length t = (.ok xs.length, u)) (inside : i + k < xs.length)
+    (element : read (i + k) u = (.ok xs[i + k], v)) :
+    liveIndex length read guard overflow bounds i k false s = (.ok xs[i + k], v) := by
+  rw [live_selector length read guard overflow bounds i k s t ok fits,
+    checked_read length read bounds (i + k) xs.length t u size inside, element]
+
+theorem changed_length (s t u : σ) (i k n : Nat)
+    (ok : guard s = (.ok (), t)) (fits : i < 4294967296) (enough : k ≤ i)
+    (size : length t = (.ok n, u)) (short : n ≤ i - k) :
+    liveIndex length read guard overflow bounds i k true s = (.error bounds, u) := by
+  rw [liveIndex, after_sub length read overflow bounds true i k fits enough]
+  exact shortened guard length read bounds (i - k) n s t u ok size short
+
+#print axioms guard_stops
+#print axioms no_length_on_overflow
+#print axioms live_selector
+#print axioms stable_read
+#print axioms changed_length
+end FunctionalRead
+
 end LiveWordVectors

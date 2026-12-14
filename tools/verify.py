@@ -45,6 +45,8 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
             verify_cli_package.browser(chrome, flags, retirement / "cli",
                                        retirement / "cli/equivalence")
             checks = [
+                ("browser/aeneas-live-index-test.html", "LIVE VECTOR READS PASS",
+                 "Chromium matched live vector reads across the frozen emitter, LLBC and Aeneas."),
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
@@ -945,6 +947,9 @@ def verify_all(args):
         with TIMINGS.stage("packaged CLI, production reference and scanner certificates"):
             run(["bash", "tools/cli_equivalence/verify.sh", bundle, ROOT / "target/cli-package",
                  retirement / "cli", retirement / "compact/replay"])
+        run(["node", "tools/aeneas_live_index_compare.mjs",
+             call_fixtures / "aeneas-records/live-index", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", retirement / "cli/inputs/scalar.mjs"])
         # The certified artifact must be the one exercised by the differential inventory.
         for suffix in ("mjs", "d.mts"):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"

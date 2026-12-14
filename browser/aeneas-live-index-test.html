@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>Live vector read checks</title>
+<p id="result">Checking live vector reads…</p>
+<script type="module">
+import {liveChecks} from '../tools/aeneas_live_index_checks.mjs';
+import * as offsetsLegacy from '../target/browser-fixtures/aeneas-records/live-index/offsets/reference.mjs';
+import * as offsetsLLBC from '../target/browser-fixtures/aeneas-records/live-index/offsets/llbc.mjs';
+import * as offsetsAeneas from '../target/browser-fixtures/aeneas-records/live-index/offsets/aeneas.mjs';
+import * as directLegacy from '../target/browser-fixtures/aeneas-records/live-index/index/reference.mjs';
+import * as directLLBC from '../target/browser-fixtures/aeneas-records/live-index/index/llbc.mjs';
+import * as directAeneas from '../target/browser-fixtures/aeneas-records/live-index/index/aeneas.mjs';
+const target=document.querySelector('#result');
+try {
+  liveChecks('offsets',offsetsLegacy,offsetsLLBC,offsetsAeneas);
+  liveChecks('index',directLegacy,directLLBC,directAeneas);
+  target.textContent='LIVE VECTOR READS PASS';
+} catch(error) {target.textContent=String(error)}
+</script>

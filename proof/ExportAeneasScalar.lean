@@ -1359,6 +1359,25 @@ private structure ClosedDeclaration where
   textCalls : List Name
   loopInfo : Option SourceLoopProof
 
+-- A live read can only observe a single parameter after its u32 selector
+-- succeeds. The vector decoder below is for the pure source obligation.
+-- It does not authorize copying the array at the JavaScript boundary.
+private def liveIndexBody (entry : ClosedDeclaration) : Bool := Id.run do
+  let [.vector element, .u32] := entry.parameters | return false
+  unless (element == .u32 || element == .bool) && entry.result == elementScalar element &&
+      entry.loopInfo.isNone do return false
+  let suffix := fun (input : ScalarExpr) (slot : Nat) (tail : Tree) =>
+    match tail with
+    | .bind .usize (.ret (.cast .usize value)) (.vectorIndex item (.param 0) (.local index)) =>
+      item == element && index == slot && match input, value with
+        | .param 1, .param 1 | .local 0, .local 0 => true
+        | _, _ => false
+    | _ => false
+  match entry.tree with
+  | .bind .u32 (.add (.param 1) (.literal _)) tail
+  | .bind .u32 (.sub (.param 1) (.literal _)) tail => return suffix (.local 0) 1 tail
+  | tree => return suffix (.param 1) 0 tree
+
 private structure DecodeCheck where
   binder : String
   input : String
@@ -1939,13 +1958,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) (liveIndex := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
     throw (IO.userError "functional hosts require 64-bit source target provenance")
   if privateVectorIndex && !privateProductResults then
     throw (IO.userError "private vector index requires --private-product-results")
+  let privateVectorIndex := privateVectorIndex || liveIndex
+  let privateVectors := privateVectors || liveIndex
   if privateOptionalU32Match && !(privateOptionalU32 && privateProductResults) then
     throw (IO.userError "private optional u32 matching requires --private-optional-u32 and --private-product-results")
   if privateOptionalRecord && !privateProductResults then
@@ -2022,6 +2043,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if liveIndex then
+    unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
+        records.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.all liveIndexBody do
+      throw (IO.userError "expected a closed live vector read with a checked u32 selector")
   if stringChoices then
     -- The public projection copies immutable contents. Neither branch may
     -- compute a new slice, call a helper or escape an intermediate borrow.
@@ -2230,8 +2256,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let documentCode := if privateProductResults then
-      "(" ++ reprStr privateResultPrefix ++ " ++ (" ++ documentCode ++ ") ++ " ++ reprStr "}" ++ ")"
+  let resultEnvelope := if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
+  let documentCode := if privateProductResults || liveIndex then
+      "(" ++ reprStr resultEnvelope ++ " ++ (" ++ documentCode ++ ") ++ " ++ reprStr "}" ++ ")"
     else documentCode
   let targetProof := match sourceTarget with
     | none => ""
@@ -2259,13 +2286,18 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | some target => if hosted.isEmpty then documentBytes else
       documentWithHosts hosted target layoutValues enumValues declarationValues
     | none => documentBytes
-  IO.FS.writeFile output (if privateProductResults then privateResultPrefix ++ documentBytes ++ "}"
+  IO.FS.writeFile output (if privateProductResults || liveIndex then resultEnvelope ++ documentBytes ++ "}"
     else documentBytes)
   IO.FS.writeFile certificate cert
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--live-vector-reads"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (liveIndex := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--string-choices"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (borrowedText := true) (stringChoices := true)

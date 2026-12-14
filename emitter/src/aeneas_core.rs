@@ -6,6 +6,7 @@ use serde_json::Value;
 mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
+pub(crate) mod live_index;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
 pub(crate) mod products;

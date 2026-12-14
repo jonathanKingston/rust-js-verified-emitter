@@ -120,6 +120,45 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Unit>, String> {
     Ok(Some(Unit(entries)))
 }
 
+/// One exported binding for each authenticated direct read. Caller-provided
+/// hosts, hidden helpers and alternative result layouts are outside this mode.
+pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+    {
+        return Err(ROOT.into());
+    }
+    let actions = crate::aeneas_core::live_index::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let mut names = BTreeSet::new();
+    let mut selected = BTreeSet::new();
+    let mut entries = vec![];
+    for export in manifest.exports {
+        backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
+        if !backend_js::is_binding_name(&export.name)
+            || !names.insert(export.name.clone())
+            || !selected.insert(export.function)
+        {
+            return Err(ROOT.into());
+        }
+        let (element, action) = actions.get(export.function).ok_or(ROOT)?;
+        entries.push(
+            Entry::typed(
+                export.name,
+                action.clone(),
+                *element,
+                core_ir::PointerWidth::Bits64,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(Unit(entries))
+}
+
 impl Unit {
     pub fn emit(&self) -> Result<(String, String), String> {
         let js = backend_js::word_vectors::lower(&self.0).map_err(|e| e.to_string())?;

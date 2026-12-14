@@ -181,3 +181,35 @@ for valid decoded strings. These claims do not certify the JS printer.
 The linked tests cover the three string programs in their own fixture.
 Extraction of the larger `returned_views.rs` with replacement operations
 still stops at the upstream Rust Pattern interface.
+
+### Aeneas live vector reads
+
+An explicit mode compiles one public read of a Boolean or u32 vector. The
+selector is a u32 parameter, optionally followed by checked addition or
+subtraction of a literal u32. Only the successful result widens to the
+64-bit source usize. Each selected declaration must be exported exactly
+once. The mode rejects calls, extra declarations, private proof envelopes,
+writes and returned aliases.
+
+Use the [exporter](../proof/ExportAeneasScalar.lean) with
+`--closed-calls --source-target64 HEADER SOURCE.llbc MODULE.lean --live-vector-reads`.
+Check its source, callee and exact document obligations with Lean before
+using `scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs --live-vector-reads`.
+The manifest must supply the original source artifacts and the
+`checked_rust_scalars` boundary. The compiler checks the target width
+and both artifact hashes. LLBC supplies source provenance only. The
+[functional reader](src/aeneas_core/live_index.rs) checks the selected
+dataflow and builds the same live Core read schedule used by LLBC. The
+ordinary and private commands keep their prior admission rules.
+
+The [source replay](../tools/aeneas_live_index.mjs) checks the pure
+vector term. [LiveWordVectors](../proof/LiveWordVectors.lean) models the
+additional guard, arithmetic and read order. Agreement with a snapshot
+requires stable observations. The JS guard reads the array before checking
+the selector. The lookup reads the current length only after arithmetic
+succeeds. A malformed value supplied by a later getter throws on the shared
+paths even if the earlier compiler would return it. The
+[comparison](../tools/aeneas_live_index_compare.mjs) checks both shared
+outputs against the frozen compiler, including reentry through the same
+proxy. The generator, the source of arbitrary input documents and JS
+execution remain outside these model proofs.
