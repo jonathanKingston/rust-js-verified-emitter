@@ -477,13 +477,15 @@ pub enum Operand {
     Const(Untagged<Constant>),
     Copy(Place, IgnoredAny),
     Move(Place),
+    /// A read of a named `const` item (a global place).
+    Read(Place),
 }
 
 impl Operand {
     pub(crate) fn ty(&self) -> &Type {
         match self {
             Self::Const(value) => value.get().ty.get(),
-            Self::Copy(place, _) | Self::Move(place) => place.ty.get(),
+            Self::Copy(place, _) | Self::Move(place) | Self::Read(place) => place.ty.get(),
         }
     }
 }

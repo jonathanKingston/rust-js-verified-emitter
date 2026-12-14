@@ -14,7 +14,7 @@ labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
 `return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
 `Uint8Array` length and indexing,
 `+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
-`Number.isInteger`, `instanceof Uint8Array` and `new Error(...)`.
+`Number.isInteger`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
 
 ## Fidelity rules
 
@@ -85,6 +85,8 @@ inductive Expr where
   | bin (op : BinOp) (left right : Expr)
   | and (left right : Expr)
   | or (left right : Expr)
+  /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
+  | toNumber (arg : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -379,6 +381,11 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         match x with
         | .bool true => return (x, h)
         | .bool false => evalExpr f p path ls h r
+        | _ => .error .stuck
+    | .toNumber a => do
+        let (v, h) ← evalExpr f p path ls h a
+        match v with
+        | .num n => return (.num n, h)
         | _ => .error .stuck
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)

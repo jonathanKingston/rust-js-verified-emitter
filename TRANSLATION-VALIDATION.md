@@ -142,7 +142,7 @@ declarations and parameters, jump targets, exports and imports).
   of the statements it ran.
 
 `tools/js_core_mutants.mjs` first checks the unchanged specification, then
-plants 21 semantic bugs one at a time. Run the complete set after changing
+plants 22 semantic bugs one at a time. Run the complete set after changing
 the specification or generator.
 
 ```sh
@@ -192,6 +192,16 @@ scalars (`proof/JsCoreScalar.lean`). It follows what the emitters print:
   `break`/`continue` out of blocks, switches and loops;
 - `Uint8Array` arguments (with the `$bytes` entry guard): `length`, and reads at
   a `u32` index, which yield a byte or leave the tree stuck when out of range.
+- `while (true)` loops whose body returns: the return becomes the loop's exit,
+  provided every return in the body gives the same value built only from
+  values that existed before the loop. Only the locals the body assigns become
+  loop variables; the others keep their value.
+- the index guard the compact-control emitter prints before a byte read,
+  `if (!(typeof i === "bigint" || Number.isInteger(i)) || i < 0 || i >= B) throw`
+  on a `u32` index, read as a panic when `i >= B`, and the conversion
+  `if (typeof i === "bigint") { i = Number(i); }` after it, which does nothing
+  to a number. Entry guards may also be written inline before the first call.
+- call arguments that are themselves calls, such as `$d($h(x))`, run in order.
 
 Anything else makes it return `none`. Nothing in it is specific to one program.
 
@@ -294,32 +304,119 @@ Each must be refused, either by the parser or by the kernel refuting the
 certificate's claim about the mutated bytes. Exporting `update` under the name
 `update_mut` is accepted, correctly: both compute the same function.
 
+### The wider reading
+
+`proof/AeneasJsCoreRead.lean` reads more of an Aeneas tree. `readT` keeps an
+environment from each Aeneas local to a JsCore expression. A pure `let` (a
+cast, a slice length, a copied value) is substituted where it is used, so the
+reading matches emitted code that inlines such steps. Effectful steps (checked
+`u32` arithmetic, a byte read) become JavaScript locals. The reading also
+covers the following:
+
+- `u8` and `usize` values;
+- casts that keep the value (to `u32` or `usize`);
+- byte literals;
+- `<=` and `>=`;
+- byte-slice lengths and byte reads of a byte-slice argument.
+
+`readT_sound` is proved once for every tree. `Enc` relates values: a number is
+the same JavaScript number, and a byte slice is a reference to a heap cell
+holding the same bytes. `export_sound` and `export_agrees_u32` take `u32`,
+Boolean and byte-slice arguments of at most `u32::MAX` bytes. A Rust panic is a
+JavaScript throw, except an out-of-bounds read. JsCore, like JavaScript, has no
+checked index, so there the certificate claims nothing, and emitted code must
+guard the read itself. `AeneasJsCoreCalls.evalCalls_eq_read` carries the
+theorem to multi-function units.
+
+The generic driver now uses the checker below instead of this reading.
+
+### Loops, records and calls: the checker
+
+`proof/AeneasJsCoreCheck.lean` relates an Aeneas tree to the tree the executor
+reads from an export, instead of computing one from the other. `chkT` walks
+both trees together, keeping an environment from each Aeneas local to a JsCore
+expression or record. It compares expressions up to `SExpr.canon`, which keeps
+their value (`canon_eval`), so `a > b` matches `b < a`. It covers the reading
+above plus the following:
+
+- records, record fields and record results (returned as a fresh object with
+  the record's field names, given by the unit);
+- Aeneas loops (`continue` and `done`) against JsCore loops (`next` and
+  `exit`), including a loop in a called function, which the emitter inlines;
+- JavaScript `+` for a checked Rust addition `a + 1`, where the code has just
+  compared `a` below another number (as in a loop guard `offset < len`). That
+  bounds `a` below `u32::MAX`, so the addition cannot overflow. `chkT` carries
+  these facts (`newFacts`, `plusOk`) and `facts_branch` proves them.
+- Any other JavaScript `+` for a checked addition only when the table says
+  `lax`. Then overflow is not claimed to throw, because `+` does not check.
+- a JavaScript branch with the opposite condition and the arms swapped
+  (`if (!(c)) { no } else { yes }`), and a JavaScript bounds check
+  `i >= 0xffffffff` that a fact already rules out (because `i` was compared
+  below the length of a byte array, which is at most `u32::MAX`). `skipJ_eval`
+  proves that skipping such a check does not change the tree's value.
+
+`chkT_sound` is proved once, by fixpoint induction on the Aeneas loop
+(`AeneasLoop.loop_pc`, partial correctness, so no termination measure is
+needed) and with the fact that more fuel never changes a JsCore outcome that
+is not stuck (`JsCoreScalarFuel.evalT_fuel`). `export_agrees` gives, for any
+export the checker accepts: when the Rust function returns `r`, the export
+returns the encoding of `r` (`Returns`). When it panics with an error that
+`Claim` covers, the export throws. `Claim` excludes undefined behaviour,
+out-of-bounds reads, and overflow when `lax` is set.
+
 ### Any Aeneas unit: the generic driver
 
 `proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
 source artifact (with `source_eq`), its unit JSON and manifest, and the emitted
-modules. It selects every export whose Rust function takes `u32` and Boolean
-arguments, returns a `u32`, and has a tree inside the proved reading. For each
-one it writes theorems into one certificate, checked by Lean's kernel:
+modules. It selects every export whose Rust function takes `u32`, Boolean or
+byte-slice arguments, returns a `u32`, a Boolean or a record, and has a tree
+the checker covers. The certificate states a table `tab`: the record field
+names, the functions a call may inline, and `lax`. For a multi-function unit,
+`fns_ok` proves from each function's `source_eq` that the table's functions
+compute as the artifact's trees. For each export the certificate has these
+theorems, checked by Lean's kernel:
 
-- `_translates`: `toTree` reads the artifact's tree.
-- `_computes`: the executor computes that reading from the export's exact
-  bytes.
+- `_computes`: the executor reads a tree from the export's exact bytes.
+- `_checks`: `chkT` relates that tree to the artifact's tree.
 - `_agrees`: the export returns what the Rust function returns, and throws
-  where it panics.
+  where it panics, as `Claim tab.lax` allows.
 - `_rejects`: other arguments throw.
 
-`_agrees` is `export_agrees_u32` applied to the artifact's `source_eq`, so the
-certificate has no proof specific to the program. For multi-function units
-(`AeneasCallsArtifact`), `proof/AeneasJsCoreCalls.lean` shows that the
-call-resolving evaluator agrees with the plain one on every tree the reading
-covers. Exports outside the subset are listed in the certificate and are not
-certified.
+`_agrees` is `export_agrees` applied to the artifact's `source_eq`, so the
+certificate has no proof specific to the program. Exports outside the subset
+are listed in the certificate and are not certified.
 
 The build runs the driver on `counter-aeneas.mjs`, giving
-`GenericAeneasCounter.lean`. `tools/test_aeneas_generic.py` applies the
-counter suite's 12 edits, plus trailing and duplicated code. Every one is
-refused, by the parser or by the kernel refuting `_computes`.
+`GenericAeneasCounter.lean`, and on the shipped `scanner.mjs` (with
+`scalar-add.mjs`) against the unit Aeneas exports for `src/scanner.rs`, giving
+`GenericAeneasScanner.lean` in the staging folder (its artifact is too large to
+commit). The emitted offset step `offset += 1` is plain `+`, accepted because
+the loop guard `offset < chunk.length` bounds it. So the scanner certificate
+has `lax` off and claims that heading-count overflow throws.
+`tools/test_scanner_overflow_claim.py` replaces the checked heading add with
+`headings += 1` and requires the kernel to refute `_checks`; the driver's
+`--lax` flag accepts it, with no overflow claim.
+`tools/test_aeneas_generic.py` applies the counter suite's 12 edits, plus
+trailing and duplicated code. Every one is refused, by the parser or by the
+kernel refuting `_computes` or `_checks`.
+
+The build also certifies the compact-control Aeneas route: it builds the
+opt-in `backend-js/compact-control` emitter, emits the same scanner unit with
+it (the module `tools/verify_compact_scanner.py` pins and runs in Chromium)
+and runs the driver on that module, giving `GenericCompactScanner.lean`. The
+module is a `while (true)` loop that returns its result, with an index guard
+before each byte read, a checked-add helper `$s` and records passed as arrays,
+and it needs no proof specific to that emitter. Its `lax` is off, so heading
+and offset overflow are claimed to throw.
+`tools/test_compact_scanner_certificate.py` applies 11 edits to it (each
+checked add made plain, changed byte literals and phase updates, the index
+guard one short, a wrong loop bound, swapped results or record fields, and a
+dropped entry guard) and requires the kernel to refute each certificate.
+
+Every certificate sets `maxHeartbeats`: when the kernel refutes a
+`decide +kernel` claim, Lean's elaborator reduces the claim again only to word
+its error, which can use all memory. With the cap it stops early and reports
+the kernel's error.
 
 ### The scanner build
 

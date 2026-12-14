@@ -225,10 +225,37 @@ class FocusedTests(unittest.TestCase):
         for suite in ("scanner", "branching", "records", "calls"):
             events = []
             with self.subTest(suite=suite), patch.object(validate.TIMINGS, "run", side_effect=lambda *a, **k: events.append("build")):
-                with patch.object(verify, f"verify_{suite}", side_effect=lambda *a: events.append("suite")):
+                with patch.object(verify, "stage_scalar_runtimes", side_effect=lambda *a: events.append("stage")), \
+                        patch.object(verify, f"verify_{suite}", side_effect=lambda *a: events.append("suite")):
                     with redirect_stdout(io.StringIO()):
                         validate.main([suite, "--aeneas-dir", "/test/bundle"])
-            self.assertEqual(events, ["build", "suite"])
+            self.assertEqual(events, ["build", "stage", "suite"])
+
+    def test_focused_syntax_suites_can_import_fresh_scalar_runtime(self):
+        for suite in ("const_items", "ranges", "unwrap"):
+            with self.subTest(suite=suite), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "rust-toolchain.toml").write_text('channel = "test-nightly"\n')
+                events = []
+
+                def build(*args, **kwargs):
+                    events.append("build")
+                    dist = root / "dist"
+                    dist.mkdir()
+                    for name in ("scalar.mjs", "scalar-add.mjs"):
+                        (dist / name).write_text(name)
+
+                def run_suite(bundle, env, output):
+                    events.append("suite")
+                    for name in ("scalar.mjs", "scalar-add.mjs"):
+                        self.assertEqual((output / name).read_text(), name)
+
+                with patch.object(validate, "ROOT", root), patch.object(verify, "ROOT", root), \
+                        patch.object(validate.TIMINGS, "run", side_effect=build), \
+                        patch.object(verify, f"verify_{suite}", side_effect=run_suite), \
+                        redirect_stdout(io.StringIO()):
+                    validate.main([suite, "--aeneas-dir", "/test/bundle"])
+                self.assertEqual(events, ["build", "suite"])
 
     def test_build_failure_prevents_suite_and_writes_failed_report(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -242,9 +269,9 @@ class FocusedTests(unittest.TestCase):
 
     def test_full_gate_keeps_all_integration_checks(self):
         events = []
-        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner", "verify_compact_scanner",
+        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_compare_not", "verify_const_items", "verify_ranges", "verify_unwrap", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner", "verify_compact_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
-                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
+                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_quickstart", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
                    "verify_shared_todo_browser",
                    "verify_revised_todo_browser", "benchmark_backends"]
         with ExitStack() as stack:

@@ -79,8 +79,17 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.equal(replay.receiptSha256,hash(combinedText));
  assert.deepEqual(replay.kernelFlags,current.kernelFlags);
  assert.deepEqual(Object.keys(replay.models).sort(),Object.keys(current.models).sort());
+ // The borrowed choice lemmas affect the model hash. Every positive
+ // ledger and normalized negative stream must reproduce exactly.
+ const text=JSON.parse(readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url)));
+ assert.equal(text.previousSha256,'e6a80457d5f11c63c7c92e11f725aca0dcb3702c24e182df2eaebb3a601b6614');
+ assert.equal(text.previousSha256,hash(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(text.models).sort(),Object.keys(signed.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(text[k],signed[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),signed.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),text.models[model].sourceSha256,model);
+  if(model!=='AeneasBorrowedText')assert.equal(text.models[model].sourceSha256,signed.models[model].sourceSha256,model);
   if(model!=='AeneasScalar')assert.equal(signed.models[model].sourceSha256,row.sourceSha256,model);
   if(model!=='AeneasEncoding')assert.equal(row.sourceSha256,current.models[model].sourceSha256,model);
  }

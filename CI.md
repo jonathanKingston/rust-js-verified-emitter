@@ -1,14 +1,37 @@
 # Reproducible verification
 
-`.github/workflows/verify.yml` runs the entire existing suite on pull requests to
-`main`, pushes to `main`, and manual dispatch. It starts from a clean Ubuntu 24.04
-x86-64 checkout without pre-generated `dist/` files. CI caches dependency downloads,
-not compiler build outputs or successful verification results.
-The workflow uses read-only repository permissions and immutable action SHAs.
+`.github/workflows/verify.yml` runs in two tiers (see "CI tiers" below) on every
+pull request, every push to `main` and manual dispatch: quick checks first, then
+the entire existing suite (the pinned full gate). The full gate starts from a
+clean Ubuntu 24.04 x86-64 checkout without pre-generated `dist/` files. CI caches
+dependency downloads, not compiler build outputs or successful verification
+results. The workflow uses read-only repository permissions and immutable action
+SHAs.
 
 Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
 Opt-in scalar units, closed calls and immutable nominal records additionally pass
 through validated Core IR and restricted Oxc builders; default output is unchanged.
+
+## CI tiers
+
+Both tiers run on every pull request whatever its base (stacked PRs and drafts
+included), every push to `main` and manual dispatch.
+
+| Job | What it checks |
+| --- | --- |
+| `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
+| `Quick checks` (~7 min) | `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
+| `Pinned Linux verification` (~85 min) | Everything below |
+
+- The full gate waits for quick checks, so a broken lint or unit test reports in
+  minutes and does not hold a runner for 85. If quick checks or classification
+  fail, the full gate job still starts and fails at once, so it can never show
+  as passed (GitHub counts a *skipped* job as passing a required check).
+- **Docs-only changes** skip both tiers. A change counts as docs-only when every
+  changed file is `*.md`, `*.png`, `*.jpg` or `*.svg` outside `crates/` (crate
+  READMEs are compiled into rustdoc, so they run doctests). Pull requests are
+  classified on their whole diff against the base, not the last push.
+- A newer push to the same branch or PR cancels the older run.
 
 ## Pinned inputs
 
@@ -30,6 +53,51 @@ Chromium archives. Updating a release requires reviewing its version and digest.
 The Ubuntu runner image, system libraries, rustup bootstrap supplied by the runner,
 and remote package services remain environmental dependencies: this is a pinned,
 repeatable verification recipe, not a hermetic or bit-reproducible OS image.
+
+## Dependency updates
+
+- **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped PRs for the
+  Cargo lockfiles, `package-lock.json` and the pinned GitHub Actions. Each PR
+  runs the full gate like any other.
+- **Green Dependabot updates merge themselves.**
+  `.github/workflows/dependabot-merge.yml` runs when "Verify compiler" finishes
+  on a Dependabot PR. If the run passed, including the full pinned gate (not
+  skipped), and the PR is one of the grouped updates (`cargo-minor-and-patch`,
+  `npm-minor-and-patch`, `github-actions`) still at the verified commit, it
+  squash-merges it and dispatches the gate on `main` (a merge made with
+  `GITHUB_TOKEN` starts no push workflow). Major updates arrive as separate PRs
+  and wait for review, as does the Aeneas toolchain bump. `main` has no
+  required checks, which is why this does not use GitHub's auto-merge.
+- **The Rust nightly is not updated on its own.** Charon links against rustc
+  internals (`rustc-dev`), so the nightly must be exactly the one the pinned
+  Charon was built for (`charon toolchain-version`, checked by
+  `tools/build.sh`). The nightly, Charon, Aeneas and Lean only move together,
+  by moving to a newer Aeneas release bundle. A newer Charon usually changes
+  the LLBC JSON format, and the emitter accepts only its pinned Charon version
+  (`emitter/src/compilation.rs`), so that update is a reviewed code change, not
+  an automatic bump.
+- **Upstream watch** (`.github/workflows/upstream-toolchain-watch.yml`, Mondays
+  and on dispatch) runs `tools/upstream_toolchain_watch.py`, which compares the
+  pins with the newest Aeneas release and what it pins. When the pins are
+  behind it:
+  - attempts the bump with `--apply`: records the new bundle's SHA-256 and
+    replaces every old pin (Aeneas tag, Charon commit and version, nightly,
+    Lean) in source, scripts, proofs and docs, leaving recorded `fixtures/` and
+    `*.json` outputs alone. It force-pushes the result to
+    `automation/aeneas-toolchain-bump`, opens or updates a draft PR, and
+    dispatches the full gate on that branch (pushes made with `GITHUB_TOKEN`
+    start no workflows, so the gate is started by `workflow_dispatch`). A green
+    PR is ready for review; a red one usually means the LLBC format changed and
+    the emitter and recorded fixtures need a person.
+  - opens or updates one issue, "Upstream Aeneas toolchain update available",
+    with the report, the PR link and the manual steps. It closes that issue
+    once the pins match.
+
+  Opening the PR needs "Allow GitHub Actions to create and approve pull
+  requests" under Settings → Actions → General; without it only the issue is
+  opened. Run the script locally (without `--apply`) to see the same report.
+- Elan, Chromium, Node and Python are pinned by hand in `tools/setup_ci.sh` and
+  the workflow, with digests, and are not watched.
 
 ## Checks retained
 
@@ -198,6 +266,10 @@ python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py wrapping_checked --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py compare_not --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py const_items --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py ranges --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py unwrap --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py generics --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
@@ -208,7 +280,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps and ScalarWrapping in
+CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps, ScalarWrapping, ScalarCompare, ScalarRanges and ScalarUnwrap in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout

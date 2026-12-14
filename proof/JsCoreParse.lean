@@ -315,6 +315,10 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.ident "false", _⟩ :: rest => some (.bool false, rest)
     | ⟨.ident "null", _⟩ :: rest => some (.null, rest)
     | ⟨.ident "undefined", _⟩ :: rest => some (.undef, rest)
+    | ⟨.ident "Number", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.toNumber e, rest)
     | ⟨.ident "Number", _⟩ :: rest => do
         let rest ← punct "." rest
         let rest ← word "isInteger" rest
