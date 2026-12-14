@@ -159,8 +159,16 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(realReads.positives.AeneasLoopResultTests,
    {...signedResults.positives.AeneasLoopResultTests,sourceSha256:realReads.positiveSourceSha256});
  for(const kind of ['swap','unused-effect'])assert.deepEqual(realReads.refusals[kind],signedResults.refusals[kind]);
+ const frontRemoval=JSON.parse(readFileSync(new URL('./fixtures/front-removal-loop-replay.json',import.meta.url)));
+ assert.equal(frontRemoval.previousSha256,'73408cc49142047218aceb0d6c2288dfb1cb6fb98fd00c1c3a62b08ea27f3779');
+ assert.equal(frontRemoval.previousSha256,hash(readFileSync(new URL('./fixtures/f64-reads-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(frontRemoval.models).sort(),Object.keys(realReads.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(frontRemoval[k],realReads[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),realReads.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),frontRemoval.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+    assert.equal(frontRemoval.models[model].sourceSha256,realReads.models[model].sourceSha256,model);
   if(model!=='AeneasScalar')assert.equal(realReads.models[model].sourceSha256,signedResults.models[model].sourceSha256,model);
   if(model!=='AeneasScalar')assert.equal(signedResults.models[model].sourceSha256,resultInputs.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))

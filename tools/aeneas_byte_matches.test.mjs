@@ -59,7 +59,12 @@ test('closed matcher proofs expand metadata before simplification without auxili
  const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then'));assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ entry.callee'));
  assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));
  assert(exporter.includes(String.raw`unfold ++ facts ++
-        (if resultInputs || ((liveIndex || optionResults) && entry.parameters.any isOption) then
+        (if frontRemoval then
+          -- The pure element and remainder theorem is independent of the live Rust ABI.
+          let frontLaw := if room.isEmpty then "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
+            else "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
+          "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
+        else if resultInputs || ((liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++`));
  assert(!exporter.includes('linter.auxLemma false'));
