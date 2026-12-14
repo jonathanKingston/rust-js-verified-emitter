@@ -752,7 +752,8 @@ impl Module {
             let (code, typing) = FunctionEmitter::new(self, &mut emission, decl)
                 .and_then(|mut emitter| emitter.emit(export, callback))
                 .map_err(|err| format!("{name}: {err}"))?;
-            if self.bindings.compact_locals
+            if cfg!(feature = "experimental-inline-private-records")
+                && self.bindings.compact_locals
                 && !self.bindings.host_signatures.is_empty()
                 && export.is_none()
                 && !callback
