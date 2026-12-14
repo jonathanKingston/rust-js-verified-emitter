@@ -23,6 +23,7 @@ mod numeric;
 mod option_boundary;
 pub mod record_options;
 mod record_storage;
+mod reloop;
 mod structured;
 mod text;
 pub use text::text_vector_transfers;
@@ -621,6 +622,7 @@ fn scalar_into(
         ByteReads::CompactLoop => Some(byte_bounds::BoundsReuse::loop_prefix(function)),
         ByteReads::CheckEveryRead => None,
     };
+    let mut reloop = None;
     let dispatch = if cyclic {
         let entry = match links {
             Some(links) => links.entry.clone(),
@@ -642,29 +644,95 @@ fn scalar_into(
             .iter()
             .map(|_| m.symbol("argument"))
             .collect::<Result<Vec<_>, _>>()?;
-        Some((
-            entry,
-            parameters,
-            m.symbol("state")?,
-            dispatch::Incoming::new(m, ir)?,
-        ))
+        if let Some(shape) = reloop::Shape::new(ir) {
+            reloop = Some((entry, parameters, shape));
+            None
+        } else {
+            Some((
+                entry,
+                parameters,
+                m.symbol("state")?,
+                dispatch::Incoming::new(m, ir)?,
+            ))
+        }
     } else {
+        // Compact control also structures forward-only graphs with joins or
+        // payload matches, which would otherwise call block functions.
+        if reloop::needs_structure(ir)
+            && let Some(shape) = reloop::Shape::new(ir)
+        {
+            let entry = match links {
+                Some(links) => links.entry.clone(),
+                None => m.symbol("kernel")?,
+            };
+            let parameters = ir
+                .parameters
+                .iter()
+                .map(|_| m.symbol("argument"))
+                .collect::<Result<Vec<_>, _>>()?;
+            reloop = Some((entry, parameters, shape));
+        }
         None
+    };
+    let mut emitter = match &reloop {
+        Some((_, _, shape)) => Some(reloop::Emitter::new(m, shape, ir)?),
+        None => None,
     };
     let mut plan = forward::Plan::new(m, ir, cyclic)?;
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
+    let order: Vec<usize> = match &reloop {
+        Some((_, _, shape)) => shape.order.clone(),
+        None => (0..ir.blocks.len()).rev().collect(),
+    };
 
-    for index in (0..ir.blocks.len()).rev() {
+    for index in order {
         let block = &ir.blocks[index];
         let name = match (index, links) {
-            (0, Some(links)) => links.entry.clone(),
-            _ => m.symbol("block")?,
+            _ if emitter.is_some() => None,
+            (0, Some(links)) => Some(links.entry.clone()),
+            _ => Some(m.symbol("block")?),
         };
         let mut vars = BTreeMap::new();
         let mut params = vec![];
         let mut body = vec![];
+        if let (Some(e), Some((_, parameters, _))) = (&mut emitter, &reloop) {
+            let symbols: Vec<Symbol> = if e.shape.slotted(index) {
+                e.slots[index].clone()
+            } else if index == 0 {
+                parameters.clone()
+            } else {
+                let mut symbols = vec![];
+                for arg in e.take_arguments(index) {
+                    symbols.push(match arg {
+                        reloop::Arg::Local(s) => s,
+                        reloop::Arg::Eval(x) => {
+                            let s = m.symbol("argument")?;
+                            body.push(Stmt::constant(&s, x));
+                            s
+                        }
+                    });
+                }
+                symbols
+            };
+            for (ordinal, (&(v, _), s)) in block.parameters.iter().zip(symbols).enumerate() {
+                // Checked wire operands must be immutable bindings.
+                let s = if e.is_mutable(&s)
+                    && dispatch::checked_operand(block, ordinal, host_symbols)
+                {
+                    let copy = m.symbol("argument")?;
+                    body.push(Stmt::constant(&copy, Expr::local(&s)));
+                    copy
+                } else {
+                    s
+                };
+                vars.insert(v, s);
+            }
+        }
         for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
+            if emitter.is_some() {
+                break;
+            }
             let p = if let Some((_, _, _, incoming)) = &dispatch {
                 incoming.parameter(m, block, ordinal, host_symbols, &mut body)?
             } else {
@@ -1286,6 +1354,52 @@ fn scalar_into(
                 },
             )
         };
+        if let Some(e) = &mut emitter {
+            let out = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+                let lead = usize::from(payload.is_some());
+                let evaluated: Vec<Expr> = arguments(edge, payload);
+                let mut args: Vec<reloop::Arg> = evaluated
+                    .into_iter()
+                    .take(lead)
+                    .map(reloop::Arg::Eval)
+                    .collect();
+                args.extend(
+                    edge.arguments
+                        .iter()
+                        .map(|v| reloop::Arg::Local(vars[v].clone())),
+                );
+                reloop::Out {
+                    target: edge.target.0,
+                    args,
+                }
+            };
+            let exit = match &block.terminator {
+                Terminator::Return(v) => reloop::Exit::Done(Stmt::return_(Expr::local(&vars[v]))),
+                Terminator::Jump(edge) => reloop::Exit::Jump(out(edge, None)),
+                Terminator::Branch { condition, yes, no } => reloop::Exit::Branch(
+                    Expr::local(&vars[condition]),
+                    out(yes, None),
+                    out(no, None),
+                ),
+                Terminator::MatchOptionalRecord { option, some, none } => reloop::Exit::Branch(
+                    has_payload(*option),
+                    out(some, Some(*option)),
+                    out(none, None),
+                ),
+                Terminator::MatchResult { result, ok, err } => reloop::Exit::Branch(
+                    Expr::record_field(Expr::local(&vars[result]), 0)?,
+                    out(ok, Some(*result)),
+                    out(err, Some(*result)),
+                ),
+                Terminator::Trap(core_ir::Trap::Explicit | core_ir::Trap::IndexOutOfBounds) => {
+                    reloop::Exit::Done(Stmt::rust_panic())
+                }
+                _ => unreachable!("unsupported trap refused"),
+            };
+            e.bodies[index] = Some(body);
+            e.exits[index] = Some(exit);
+            continue;
+        }
         if let Some((_, _, state, incoming)) = &dispatch {
             let transfer = |edge: &core_ir::Edge, payload| -> Result<Vec<Stmt>, BuildError> {
                 let mut moves = incoming.transfer(block, edge, arguments(edge, payload));
@@ -1364,8 +1478,14 @@ fn scalar_into(
             plan.bodies.insert(index, body);
             continue;
         }
+        let name = name.expect("named block function");
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
+    }
+    if let (Some(mut e), Some((entry, parameters, _))) = (emitter, &reloop) {
+        let body = e.function_body(m, parameters)?;
+        decls.push(Stmt::function(entry, parameters.clone(), body));
+        return Ok(entry.clone());
     }
     if let Some((entry, parameters, state, incoming)) = dispatch {
         dispatch_body.push(Stmt::rust_panic());
