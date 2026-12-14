@@ -160,7 +160,8 @@ impl Module {
         self.std_type(adt, "core", "option", "Option")
     }
 
-    /// `Option<u32>` or `Option<i32>`, the result of `checked_*` arithmetic.
+    /// `Option<T>` of a scalar `T` (see `copy_scalar`), such as the result of
+    /// `checked_*` arithmetic or of `next` on a range.
     /// Default modules can build and match these privately; they still cannot
     /// cross the public boundary outside the owned collection subset.
     pub(super) fn scalar_option(&self, ty: &Type) -> bool {
@@ -171,8 +172,28 @@ impl Module {
         let Some([element]) = adt.generics.get("types").map(Vec::as_slice) else {
             return false;
         };
-        decode::<Untagged<Type>>(element)
-            .is_ok_and(|element| element.get().unsigned("U32") || element.get().i32())
+        decode::<Untagged<Type>>(element).is_ok_and(|element| {
+            Self::copy_scalar(element.get()) || Self::scalar_tuple(element.get())
+        })
+    }
+
+    /// A tuple of scalars (see `copy_scalar`), such as `enumerate`'s
+    /// `(usize, &T)`. Private tuples are JS arrays.
+    pub(super) fn scalar_tuple(ty: &Type) -> bool {
+        matches!(ty, Type::Adt(tuple) if tuple.builtin.as_deref() == Some("Tuple")
+            && tuple.generics.get("types").is_some_and(|items| !items.is_empty()
+                && items.iter().all(|item| decode::<Untagged<Type>>(item)
+                    .is_ok_and(|item| Self::copy_scalar(item.get())))))
+    }
+
+    /// A `Copy` scalar, or a shared borrow of one. A shared borrow freezes its
+    /// place, so the JS value stands in for the reference.
+    pub(super) fn copy_scalar(ty: &Type) -> bool {
+        let ty = match ty {
+            Type::Ref(_, inner, Mutability::Shared) => inner.get(),
+            ty => ty,
+        };
+        ty.unsigned("U8") || ty.word() || ty.i32() || ty.f64() || ty.boolean()
     }
 
     /// `Option<&str>`.

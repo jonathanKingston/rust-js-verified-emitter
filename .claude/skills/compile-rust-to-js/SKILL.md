@@ -58,12 +58,15 @@ Public (exported) functions take `u32`, `i32`, `f64` or `bool`. They return
 those, a local struct of them, or `Result`. Inside the crate, these work:
 Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,
 `if`/`else`, `while` with `break`/`continue`, `for` over `a..b`/`a..=b` on
-`u32`/`i32`, scalar `const` items, integer `match`, local structs and
+`u32`/`i32`/`usize` with `.rev()`, `.step_by(n)` and `.enumerate()`, `for x in
+&arr` and `arr.iter()` over arrays and slices of scalars, `usize` arithmetic
+(32-bit, like wasm32), scalar `const` items, integer `match`, local structs and
 enums (with or without payloads), `&mut` borrows, methods, direct calls,
 checked arithmetic (panics like Rust), `%`, bitwise ops and shifts,
 selected methods such as `wrapping_add` and `checked_add` (match the `Option`
 or call `.unwrap()`, `.expect()` or `.unwrap_or()` on it), private
-`Option<u32>`/`Option<i32>` values and functions returning them,
+`Option` of scalars or scalar tuples and functions returning them (matched
+with `if let`, `_` arms and guards),
 `.unwrap()`/`.expect()`/`.unwrap_or()` on `Result`, `f64`, `Result` with
 `?` and a local error type, and generic functions and traits (static dispatch).
 
@@ -71,9 +74,9 @@ Rewrite these before compiling. They are rejected today:
 
 | Instead of | Write |
 | --- | --- |
-| `for` over `.iter()`, `.rev()`, `step_by` or `usize` ranges | `let mut i = 0; while i < n { …; i += 1; }` |
-| `match opt { Some(x) if … => …, _ => … }` | Exactly two arms, `Some(x) => …` and `None => …`, with an `if` inside |
-| `Option<T>` for `T` other than `u32`/`i32` | A local enum such as `enum Found { Yes(u32), No }` |
+| `for` over a `Vec`, or `.map()`/`.filter()`/`.zip()` and other adapters | `let mut i = 0; while i < n { …; i += 1; }` |
+| `total += x` where `x: &u32` | `total += *x` |
+| `Option<T>` for a record, `String` or `Vec` `T` | A local enum such as `enum Found { Yes(Item), No }` |
 | Other std methods (`map`, `unwrap_err`, …) | An explicit `match` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | Tuples | A named struct |

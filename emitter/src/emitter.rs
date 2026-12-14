@@ -198,7 +198,8 @@ fn f64_literal(value: f64) -> String {
 
 /// A numeric `as` cast that leaves the JavaScript value unchanged.
 fn identity_cast(target: &Type, source: &Type) -> bool {
-    (target.unsigned("Usize") && source.unsigned("U32"))
+    (target.unsigned("Usize") && (source.unsigned("U8") || source.word()))
+        || (target.unsigned("U32") && source.unsigned("Usize"))
         || (target.unsigned("U32") && (source.unsigned("U8") || source.unsigned("U32")))
         || (target.i32() && (source.unsigned("U8") || source.i32()))
         || (target.f64()
@@ -239,12 +240,12 @@ fn const_literal(decl: &Declaration) -> Result<Option<String>> {
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
 fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
-    if target.unsigned("U8") && (source.unsigned("U32") || source.i32()) {
+    if target.unsigned("U8") && (source.word() || source.i32()) {
         // `&` reads the 32-bit pattern, so this keeps the low byte of either.
         Some((format!("({value} & 255)"), None))
-    } else if target.unsigned("U32") && source.i32() {
+    } else if target.word() && source.i32() {
         Some((format!("({value} >>> 0)"), None))
-    } else if target.i32() && source.unsigned("U32") {
+    } else if target.i32() && source.word() {
         Some((format!("({value} | 0)"), None))
     } else if target.i32() && source.f64() {
         Some((format!("$f64_to_i32({value})"), Some(Helper::FloatCast)))
@@ -354,6 +355,11 @@ enum Helper {
     Shift,
     Range,
     RangeInclusive,
+    RangeBack,
+    RangeInclusiveBack,
+    StepBy,
+    SliceIter,
+    Enumerate,
     Unwrap,
     UnwrapOr,
     UnwrapOk,
@@ -501,6 +507,54 @@ function $checked_i32_rem(left, right) {
   return { value: range.start };
 }"#
             }
+            // `next` on `(a..b).rev()` and `(a..=b).rev()`: `next_back` on the
+            // same range object. `end` only falls while it is above `start`.
+            Self::RangeBack => {
+                r#"function $range_next_back(range) {
+  if (range.start >= range.end) return null;
+  return { value: --range.end };
+}"#
+            }
+            Self::RangeInclusiveBack => {
+                r#"function $range_inclusive_next_back(range) {
+  if (range.exhausted || range.start > range.end) return null;
+  if (range.start < range.end) return { value: range.end-- };
+  range.exhausted = true;
+  return { value: range.end };
+}"#
+            }
+            // `(a..b).step_by(n)`: `step_by(0)` panics; `next` yields `start`
+            // and advances by `step` only while that stays below `end`, so the
+            // sum never leaves the element type.
+            // `next` on `slice::Iter<T>` of a scalar `T`: a shared borrow of
+            // an element is the element's value.
+            Self::SliceIter => {
+                r#"function $slice_next(iter) {
+  if (iter.index >= iter.array.length) return null;
+  return { value: iter.array[iter.index++] };
+}"#
+            }
+            // `next` on `.enumerate()`: the inner item paired with a `usize`
+            // count. Counting past `u32::MAX` would need 2^32 items first.
+            Self::Enumerate => {
+                r#"function $enumerate_next(iter, next) {
+  const item = next(iter.inner);
+  if (item === null) return null;
+  return { value: [iter.count++, item.value] };
+}"#
+            }
+            Self::StepBy => {
+                r#"function $step_by(range, step) {
+  if (step === 0) throw new Error("Rust panic");
+  return { start: range.start, end: range.end, step };
+}
+function $step_by_next(range) {
+  if (range.start >= range.end) return null;
+  const value = range.start;
+  range.start = range.end - value > range.step ? value + range.step : range.end;
+  return { value };
+}"#
+            }
             Self::Shift => {
                 r#"function $shift(amount) {
   if (amount < 0 || amount > 31) throw new Error("Rust panic");
@@ -609,6 +663,73 @@ pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
     module.emit()
 }
 
+/// The iterators a `for` loop over a range drives; see `Module::range_iter`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeIter {
+    Range,
+    Inclusive,
+    Rev,
+    RevInclusive,
+    StepBy,
+    Slice,
+    /// `.enumerate()` of any of the others: `{ inner, count }`.
+    Enumerate(Inner),
+}
+
+/// The iterator inside an `Enumerate`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inner {
+    Range,
+    Inclusive,
+    Rev,
+    RevInclusive,
+    StepBy,
+    Slice,
+}
+
+impl From<Inner> for RangeIter {
+    fn from(inner: Inner) -> Self {
+        match inner {
+            Inner::Range => Self::Range,
+            Inner::Inclusive => Self::Inclusive,
+            Inner::Rev => Self::Rev,
+            Inner::RevInclusive => Self::RevInclusive,
+            Inner::StepBy => Self::StepBy,
+            Inner::Slice => Self::Slice,
+        }
+    }
+}
+
+impl RangeIter {
+    fn inner(self) -> Option<Inner> {
+        Some(match self {
+            Self::Range => Inner::Range,
+            Self::Inclusive => Inner::Inclusive,
+            Self::Rev => Inner::Rev,
+            Self::RevInclusive => Inner::RevInclusive,
+            Self::StepBy => Inner::StepBy,
+            Self::Slice => Inner::Slice,
+            Self::Enumerate(_) => return None,
+        })
+    }
+
+    /// The helper and function that advance this iterator.
+    fn next(self) -> (Helper, &'static str) {
+        let inner = match self {
+            Self::Enumerate(_) => return (Helper::Enumerate, "$enumerate_next"),
+            other => other.inner().expect("not enumerate"),
+        };
+        match inner {
+            Inner::Range => (Helper::Range, "$range_next"),
+            Inner::Inclusive => (Helper::RangeInclusive, "$range_inclusive_next"),
+            Inner::Rev => (Helper::RangeBack, "$range_next_back"),
+            Inner::RevInclusive => (Helper::RangeInclusiveBack, "$range_inclusive_next_back"),
+            Inner::StepBy => (Helper::StepBy, "$step_by_next"),
+            Inner::Slice => (Helper::SliceIter, "$slice_next"),
+        }
+    }
+}
+
 impl Module {
     /// `Range<T>` (`Some(false)`) or `RangeInclusive<T>` (`Some(true)`) of
     /// `u32` or `i32`. Ranges are private JS objects `{ start, end }`, plus
@@ -628,7 +749,52 @@ impl Module {
             return None;
         };
         let element: Untagged<Type> = decode(element).ok()?;
-        (element.get().unsigned("U32") || element.get().i32()).then_some(inclusive)
+        (element.get().word() || element.get().i32()).then_some(inclusive)
+    }
+
+    /// A range, `.rev()` / `.step_by(n)` of one, or `slice::Iter` over
+    /// scalars: the iterators a `for` loop can drive. Range adapters share
+    /// the range's JS object; a slice iterator is `{ array, index }`.
+    fn range_iter(&self, ty: &Type) -> Option<RangeIter> {
+        if let Some(inclusive) = self.range_kind(ty) {
+            return Some(if inclusive {
+                RangeIter::Inclusive
+            } else {
+                RangeIter::Range
+            });
+        }
+        let Type::Adt(adt) = ty else { return None };
+        let decl = self.records.get(&adt.id)?;
+        if decl.item_meta.is_local {
+            return None;
+        }
+        let path: Vec<_> = decl
+            .item_meta
+            .name
+            .iter()
+            .filter_map(PathPart::ident)
+            .collect();
+        let [inner] = adt.generics.get("types").map(Vec::as_slice)? else {
+            return None;
+        };
+        let inner: Untagged<Type> = decode(inner).ok()?;
+        if path == ["core", "iter", "adapters", "enumerate", "Enumerate"] {
+            return self
+                .range_iter(inner.get())?
+                .inner()
+                .map(RangeIter::Enumerate);
+        }
+        if path == ["core", "slice", "iter", "Iter"] {
+            return (!matches!(inner.get(), Type::Ref(..)) && Self::copy_scalar(inner.get()))
+                .then_some(RangeIter::Slice);
+        }
+        let inclusive = self.range_kind(inner.get())?;
+        match (path.as_slice(), inclusive) {
+            (["core", "iter", "adapters", "rev", "Rev"], false) => Some(RangeIter::Rev),
+            (["core", "iter", "adapters", "rev", "Rev"], true) => Some(RangeIter::RevInclusive),
+            (["core", "iter", "adapters", "step_by", "StepBy"], false) => Some(RangeIter::StepBy),
+            _ => None,
+        }
     }
 
     fn function_name(&self, decl: &Declaration) -> Result<String> {
@@ -1071,10 +1237,15 @@ impl<'a> FunctionEmitter<'a> {
                     return Err("fields require a named record".into());
                 };
                 if !writing
-                    && self
+                    && (self
                         .module
                         .tuple_arity(adt)
                         .is_ok_and(|arity| *index < arity)
+                        || Module::scalar_tuple(base.ty.get())
+                            && adt
+                                .generics
+                                .get("types")
+                                .is_some_and(|items| *index < items.len()))
                 {
                     return Ok(format!("{}[{index}]", self.place(base, false)?));
                 }
@@ -1153,6 +1324,12 @@ impl<'a> FunctionEmitter<'a> {
                         || self.module.is_payload_enum(adt)
                         || (!self.module.bindings.owned_collections && self.module.owned_result(adt)))
                     || (!self.module.bindings.owned_collections && ty.unit())
+                    // A shared borrow of a scalar, or of an array or slice of
+                    // scalars, freezes what it points at, so copies may share it.
+                    || matches!(ty, Type::Ref(_, base, Mutability::Shared)
+                        if Module::copy_scalar(base.get())
+                            || matches!(base.get(), Type::Array(item, ..) | Type::Slice(item, _)
+                                if !matches!(item.get(), Type::Ref(..)) && Module::copy_scalar(item.get())))
                     || (self.module.bindings.owned_collections
                         && matches!(ty, Type::Ref(_, base, Mutability::Shared)
                             if base.get().builtin("Str") || self.module.owned_type(base.get()).is_ok())))
@@ -1176,7 +1353,7 @@ impl<'a> FunctionEmitter<'a> {
         match value {
             Rvalue::Use(value, _) => self.operand(value),
             Rvalue::BinaryOp(op @ (BinaryOp::Eq | BinaryOp::Ne), left, right) => {
-                let both_u32 = left.ty().unsigned("U32") && right.ty().unsigned("U32");
+                let both_u32 = left.ty().word() && right.ty().word();
                 let both_u8 = left.ty().unsigned("U8") && right.ty().unsigned("U8");
                 let both_bool = left.ty().boolean() && right.ty().boolean();
                 let both_i32 = left.ty().i32() && right.ty().i32();
@@ -1251,10 +1428,7 @@ impl<'a> FunctionEmitter<'a> {
                 | BinaryOp::Rem(Overflow::Panic)),
                 left,
                 right,
-            ) if target.unsigned("U32")
-                && left.ty().unsigned("U32")
-                && right.ty().unsigned("U32") =>
-            {
+            ) if target.word() && left.ty().word() && right.ty().word() => {
                 if self.module.bindings.checked_add_only {
                     return Err("add-only runtime requested for a non-add scalar operation".into());
                 }
@@ -1275,7 +1449,7 @@ impl<'a> FunctionEmitter<'a> {
                 self.signed_or_float(op, left, right, target)
             }
             Rvalue::BinaryOp(op, left, right) => {
-                if !left.ty().unsigned("U32") || !right.ty().unsigned("U32") {
+                if !left.ty().word() || !right.ty().word() {
                     return Err("unsupported rvalue: BinaryOp with non-u32 operands".into());
                 }
                 let left = self.operand(left)?;
@@ -1283,8 +1457,8 @@ impl<'a> FunctionEmitter<'a> {
                 let lowered = match op {
                     BinaryOp::Lt => "$lt",
                     BinaryOp::Gt => "$gt",
-                    BinaryOp::Add(Overflow::Panic) if target.unsigned("U32") => CHECKED_U32_ADD,
-                    BinaryOp::Sub(Overflow::Panic) if target.unsigned("U32") => "$sub",
+                    BinaryOp::Add(Overflow::Panic) if target.word() => CHECKED_U32_ADD,
+                    BinaryOp::Sub(Overflow::Panic) if target.word() => "$sub",
                     _ => return Err("unsupported rvalue: BinaryOp".into()),
                 };
                 if self.module.bindings.checked_add_only {
@@ -1350,17 +1524,26 @@ impl<'a> FunctionEmitter<'a> {
                 self.place(place, false)
             }
             Rvalue::Ref(borrow) => {
+                // Guards borrow the scrutinee shallowly so borrowck can stop
+                // them from changing it. Only a `FakeRead` uses the result.
+                if matches!(borrow.kind, BorrowKind::Shallow) {
+                    return self.place(&borrow.place, false);
+                }
                 if let Type::Ref(_, base, mutability) = target {
                     let ty = base.get();
                     if matches!(borrow.kind, BorrowKind::Shared)
                         && *mutability == Mutability::Shared
                         && (ty.builtin("Str")
                             || matches!(ty, Type::Array(..))
+                            || matches!(ty, Type::Slice(item, _)
+                                if !matches!(item.get(), Type::Ref(..)) && Module::copy_scalar(item.get()))
                             || matches!(ty, Type::Adt(adt) if module.is_payload_enum(adt))
                             // A shared borrow freezes its place, so the value stands in for it.
                             || ((ty.unsigned("U32") || ty.boolean())
                                 && matches!(&borrow.place.kind, PlaceKind::Projection(base, Projection::Field(Some(_), _))
-                                    if matches!(base.ty.get(), Type::Adt(adt) if module.is_payload_enum(adt)))))
+                                    if matches!(base.ty.get(), Type::Adt(adt) if module.is_payload_enum(adt)))
+                            // The same holds for any scalar: `&x` is `x` while the borrow lives.
+                            || ty.unsigned("U8") || ty.word() || ty.i32() || ty.f64() || ty.boolean()))
                     {
                         return self.place(&borrow.place, false);
                     }
@@ -1387,13 +1570,13 @@ impl<'a> FunctionEmitter<'a> {
                     // which `next` advances in place.
                     if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
                         && *mutability == Mutability::Mut
-                        && module.range_kind(ty).is_some()
+                        && module.range_iter(ty).is_some()
                     {
                         match &borrow.place.kind {
                             PlaceKind::Local(_) => return self.place(&borrow.place, false),
                             PlaceKind::Projection(base, Projection::Deref)
                                 if matches!(base.ty.get(), Type::Ref(_, inner, Mutability::Mut)
-                                    if module.range_kind(inner.get()).is_some()) =>
+                                    if module.range_iter(inner.get()).is_some()) =>
                             {
                                 return self.place(base, false);
                             }
@@ -1657,31 +1840,81 @@ impl<'a> FunctionEmitter<'a> {
             ("new", [start, end], [a, b])
                 if meta.lang_item.as_deref() == Some("RangeInclusiveNew")
                     && module.range_kind(destination) == Some(true)
-                    && (start.ty().unsigned("U32") && end.ty().unsigned("U32")
+                    && (start.ty().word() && end.ty().word()
                         || start.ty().i32() && end.ty().i32()) =>
             {
                 Some(format!("{{ start: {a}, end: {b}, exhausted: false }}"))
             }
-            ("into_iter", [range], [value])
+            ("rev", [range], [value])
                 if module.range_kind(range.ty()).is_some()
-                    && matches!((range.ty(), destination), (Type::Adt(a), Type::Adt(b)) if a == b) =>
+                    && matches!(
+                        module.range_iter(destination),
+                        Some(RangeIter::Rev | RangeIter::RevInclusive)
+                    ) =>
+            {
+                Some(value.clone())
+            }
+            ("step_by", [range, step], [value, amount])
+                if module.range_kind(range.ty()) == Some(false)
+                    && step.ty().unsigned("Usize")
+                    && module.range_iter(destination) == Some(RangeIter::StepBy) =>
+            {
+                self.emission.helpers.insert(Helper::StepBy);
+                Some(format!("$step_by({value}, {amount})"))
+            }
+            // `array.iter()` is `array.as_slice().iter()`; `&array` and `&slice`
+            // in a `for` loop call `IntoIterator::into_iter` on the borrow.
+            ("as_slice", [array], [value])
+                if matches!(array.ty(), Type::Ref(_, a, Mutability::Shared)
+                    if matches!(a.get(), Type::Array(..)))
+                    && matches!(destination, Type::Ref(_, s, Mutability::Shared)
+                        if matches!(s.get(), Type::Slice(..))) =>
+            {
+                Some(value.clone())
+            }
+            ("iter" | "into_iter", [items], [value])
+                if module.range_iter(destination) == Some(RangeIter::Slice)
+                    && matches!(items.ty(), Type::Ref(_, a, Mutability::Shared)
+                        if matches!(a.get(), Type::Array(..) | Type::Slice(..))) =>
+            {
+                Some(format!("{{ array: {value}, index: 0 }}"))
+            }
+            ("enumerate", [iter], [value])
+                if module
+                    .range_iter(iter.ty())
+                    .and_then(RangeIter::inner)
+                    .is_some()
+                    && matches!(
+                        module.range_iter(destination),
+                        Some(RangeIter::Enumerate(_))
+                    ) =>
+            {
+                Some(format!("{{ inner: {value}, count: 0 }}"))
+            }
+            ("into_iter", [range], [value])
+                if module.range_iter(range.ty()).is_some()
+                    && module.range_iter(range.ty()) == module.range_iter(destination)
+                    && matches!((range.ty(), destination), (Type::Adt(a), Type::Adt(b)) if a.id == b.id) =>
             {
                 Some(value.clone())
             }
             ("next", [receiver], [value])
                 if module.scalar_option(destination)
                     && matches!(receiver.ty(), Type::Ref(_, range, Mutability::Mut)
-                        if module.range_kind(range.get()).is_some()) =>
+                        if module.range_iter(range.get()).is_some()) =>
             {
                 let Type::Ref(_, range, _) = receiver.ty() else {
                     return None;
                 };
-                let (helper, function) = if module.range_kind(range.get())? {
-                    (Helper::RangeInclusive, "$range_inclusive_next")
-                } else {
-                    (Helper::Range, "$range_next")
-                };
+                let kind = module.range_iter(range.get())?;
+                let (helper, function) = kind.next();
                 self.emission.helpers.insert(helper);
+                if let RangeIter::Enumerate(inner) = kind {
+                    // The inner iterator's `next` is passed in by name.
+                    let (inner_helper, inner_next) = RangeIter::from(inner).next();
+                    self.emission.helpers.insert(inner_helper);
+                    return Some(format!("{function}({value}, {inner_next})"));
+                }
                 Some(format!("{function}({value})"))
             }
             _ => None,
@@ -2053,8 +2286,6 @@ impl<'a> FunctionEmitter<'a> {
         };
         if !(self.module.bindings.owned_collections || self.module.scalar_option(place.ty.get()))
             || !self.module.is_option(adt)
-            || switch.data.fallback.is_some()
-            || switch.branches.len() != 2
         {
             return Err("only exhaustive Option matches are supported".into());
         }
@@ -2073,7 +2304,10 @@ impl<'a> FunctionEmitter<'a> {
                 return Err("invalid Option variant label".into());
             }
         }
-        let (Some(none), Some(some)) = (none, some) else {
+        // `if let`, `_` arms and guards leave one variant to the fallback arm.
+        let (Some(none), Some(some)) =
+            (none.or(switch.data.fallback), some.or(switch.data.fallback))
+        else {
             return Err("missing Option variant".into());
         };
         if none == some {

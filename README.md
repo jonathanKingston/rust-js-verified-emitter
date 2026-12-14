@@ -128,12 +128,17 @@ In the default profile, exported functions take and return `u32`, `i32`, `f64` o
 They can also return local records and `Result`. Inside the crate you can use:
 
 - Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,
-  `if`/`else`, `while` loops with `break` and `continue`, `for` loops over
-  `a..b` and `a..=b` on `u32`/`i32`, integer `match`, local enums (fieldless, or
-  with payloads) and `Result`.
-- Scalar `const` items, private `Option<u32>`/`Option<i32>` values (a private fn
-  can return one), and `.unwrap()`, `.expect()` and `.unwrap_or()` on those
-  Options and on `Result`.
+  `if`/`else`, `while` loops with `break` and `continue`, integer `match`,
+  local enums (fieldless, or with payloads) and `Result`.
+- `for` loops over `a..b` and `a..=b` on `u32`/`i32`/`usize`, their `.rev()`
+  and `.step_by(n)`, arrays and slices of scalars (`for x in &arr`,
+  `arr.iter()`), and `.enumerate()` of any of these.
+- `usize` arithmetic. `usize` is 32-bit, as on wasm32, so it panics past
+  `u32::MAX` where 64-bit native Rust would not.
+- Scalar `const` items, private `Option` of a scalar or a tuple of scalars
+  (a private fn can return one), matched with `if let`, `_` arms and guards,
+  and `.unwrap()`, `.expect()` and `.unwrap_or()` on those Options and on
+  `Result`. Shared borrows of scalars (`&u32`).
 - Checked `u32`/`i32` arithmetic, which panics like Rust. Also `%`, bitwise ops,
   shifts, selected methods such as `wrapping_add` and `checked_add`, `f64` and
   supported numeric casts.
@@ -149,9 +154,9 @@ most likely to hit:
 
 | Rust | Error today | Workaround |
 | --- | --- | --- |
-| `for` over `.iter()`, `.rev()`, `step_by` or `usize` ranges | `foreign Rust call …` and similar | `while i < n { …; i += 1 }` |
-| `Option` match with a guard or `_` arm | `only exhaustive Option matches are supported` | `Some(x) => …, None => …` |
-| `Option` of anything but `u32`/`i32` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
+| Iterators other than ranges, arrays and slices (`Vec`, `.map()`, `.filter()`, `.zip()` …) | `foreign Rust call …` and similar | `while i < n { …; i += 1 }` |
+| `total += x` with `x: &u32` | `unsupported rvalue: Ref` | `total += *x` |
+| `Option` of a record, `String` or `Vec` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
 | `u8`/`u64`/`usize`, `&str`, `Vec`, structs as public parameters | `public inputs must be u32, i32, f64 or bool` | Pass scalars |
 | `String`, `Vec`, `&[u8]` in general code | `only local structs are supported` and similar | Not yet general; the demos use them through specific profiles |
 | Other std methods (`map`, `unwrap_err`, …) | `foreign Rust call "NAME"` | `match` explicitly |

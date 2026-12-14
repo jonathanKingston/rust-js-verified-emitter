@@ -325,6 +325,13 @@ impl Type {
     pub(crate) fn unsigned(&self, width: &str) -> bool {
         matches!(self, Self::Scalar(Scalar::Integer(IntegerType::Unsigned(name))) if name == width)
     }
+
+    /// `u32` or `usize`. The emitter gives `usize` wasm32's width, so both
+    /// are 32-bit unsigned words and share the checked `u32` arithmetic.
+    #[allow(dead_code)] // Only the default emitter (main.rs) uses it.
+    pub(crate) fn word(&self) -> bool {
+        self.unsigned("U32") || self.unsigned("Usize")
+    }
 }
 
 #[derive(Deserialize)]
@@ -582,6 +589,8 @@ pub enum BorrowKind {
     Shared,
     Mut,
     TwoPhaseMut,
+    /// A borrowck-only borrow of a match scrutinee while a guard runs.
+    Shallow,
     #[serde(other)]
     Unsupported,
 }
