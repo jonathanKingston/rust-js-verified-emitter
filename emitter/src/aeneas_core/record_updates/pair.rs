@@ -1,0 +1,164 @@
+//! Product results cannot be placed on the mutable ABI by copying back
+//! their fields. Decode a success-state equation first, then match its
+//! operands to the independently validated Rust operations.
+use super::*;
+
+const SHAPE: &str = "expected an exact single-field state pair";
+const BODY_PAIR: &str = "expected a transfer with reset or two checked writes and a return";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairDocument {
+    live_aeneas_pair: Document,
+}
+
+pub(super) fn read(input: &[u8]) -> Result<Document> {
+    let envelope: PairDocument = serde_json::from_slice(input).map_err(|_| SHAPE)?;
+    let doc = envelope.live_aeneas_pair;
+    if doc.version != 1 || doc.functions.len() != 1 || doc.records.len() != 2 {
+        return Err(SHAPE.into());
+    }
+    Ok(doc)
+}
+
+fn word(v: &Value) -> Result<u32> {
+    let ("literal", [n]) = parts(v)? else {
+        return Err(BODY_PAIR.into());
+    };
+    n.as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| BODY_PAIR.into())
+}
+
+pub(super) fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Update)> {
+    // The exporter interns the sole input record before the tuple.
+    let [receiver, pair] = records else {
+        return Err(SHAPE.into());
+    };
+    let [leaf] = receiver.fields.as_slice() else {
+        return Err(SHAPE.into());
+    };
+    let [left, right] = pair.fields.as_slice() else {
+        return Err(SHAPE.into());
+    };
+    let root = c::RecordId(0);
+    let reference = c::Type::Record(root);
+    if leaf.ty.core() != WORD
+        || pair.name != "_product1"
+        || left.name != "fst"
+        || right.name != "snd"
+        || right.ty.core() != reference
+        || decl.result.core() != c::Type::Record(c::RecordId(1))
+    {
+        return Err(SHAPE.into());
+    }
+    let body = &decl.body;
+    let op = match decl.parameters.as_slice() {
+        [a, b] if a.core() == reference && b.core() == reference && left.ty.core() == reference => {
+            let reset = word(&body[1][2][1][2][0])?;
+            if *body
+                != json!([
+                    "ret",
+                    [
+                        "record",
+                        1,
+                        [["param", 1], ["record", 0, [["literal", reset]]]]
+                    ]
+                ])
+            {
+                return Err(BODY_PAIR.into());
+            }
+            Update::Transfer(reset)
+        }
+        [a] if a.core() == reference && left.ty.core() == WORD => {
+            let first = word(&body[2][2])?;
+            let second = word(&body[3][2][2])?;
+            let updated = json!(["record", 0, [["local", 1]]]);
+            if *body
+                != json!([
+                    "bind",
+                    "u32",
+                    ["add", ["field", 0, 0, ["param", 0]], ["literal", first]],
+                    [
+                        "bind",
+                        "u32",
+                        ["add", ["local", 0], ["literal", second]],
+                        ["ret", ["record", 1, [["local", 1], updated]]]
+                    ]
+                ])
+            {
+                return Err(BODY_PAIR.into());
+            }
+            Update::CheckedWrites(first, second)
+        }
+        _ => return Err(SHAPE.into()),
+    };
+    Ok((root, op))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transfer() -> Value {
+        json!({"live_aeneas_pair":{"version":1,
+         "records":[{"name":"N.Cell","fields":[{"name":"n","ty":"u32"}]},
+         {"name":"_product1","fields":[{"name":"fst","ty":{"record":0}},{"name":"snd","ty":{"record":0}}]}],
+         "functions":[{"name":"N.save","parameters":[{"record":0},{"record":0}],"result":{"record":1},
+          "body":["ret",["record",1,[["param",1],["record",0,[["literal",42]]]]]]}]}})
+    }
+
+    fn decode(v: &Value) -> Result<Update> {
+        let doc = read(&serde_json::to_vec(v).unwrap())?;
+        schedule(&doc.functions[0], &doc.records).map(|(_, u)| u)
+    }
+
+    #[test]
+    fn nominal_pair_and_both_parameters_must_match() {
+        let data = transfer();
+        assert_eq!(decode(&data).unwrap(), Update::Transfer(42));
+        assert!(decode(&json!({"private_aeneas_result":data["live_aeneas_pair"]})).is_err());
+        for (path, value) in [
+            ("/records/1/name", json!("N.Pair")),
+            ("/records/1/fields/0/name", json!("snd")),
+            ("/functions/0/parameters/1/record", json!(1)),
+            ("/functions/0/body/1/2/0/1", json!(0)),
+            ("/functions/0/body/1/2/1/2/0/1", json!(4294967296u64)),
+        ] {
+            let mut wrong = data.clone();
+            *wrong["live_aeneas_pair"].pointer_mut(path).unwrap() = value;
+            assert!(decode(&wrong).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn both_updates_feed_the_current_local() {
+        let mut data = transfer();
+        let doc = &mut data["live_aeneas_pair"];
+        doc["records"][1]["fields"][0]["ty"] = json!("u32");
+        let f = &mut doc["functions"][0];
+        f["parameters"] = json!([{"record":0}]);
+        f["body"] = json!([
+            "bind",
+            "u32",
+            ["add", ["field", 0, 0, ["param", 0]], ["literal", 4]],
+            [
+                "bind",
+                "u32",
+                ["add", ["local", 0], ["literal", 9]],
+                [
+                    "ret",
+                    ["record", 1, [["local", 1], ["record", 0, [["local", 1]]]]]
+                ]
+            ]
+        ]);
+        assert_eq!(decode(&data).unwrap(), Update::CheckedWrites(4, 9));
+        for (path, stale) in [("/3/2/1", 1), ("/3/3/1/2/0", 0), ("/3/3/1/2/1/2/0", 0)] {
+            let mut wrong = data.clone();
+            *wrong["live_aeneas_pair"]["functions"][0]["body"]
+                .pointer_mut(path)
+                .unwrap() = json!(["local", stale]);
+            assert!(decode(&wrong).is_err(), "{path}");
+        }
+    }
+}

@@ -84,6 +84,26 @@ pub(in crate::llbc_unit) struct Plan {
     ops: Vec<Op>,
 }
 impl Plan {
+    pub(super) fn is_transfer(&self, reset: u32) -> bool {
+        !self.owned
+            && self.result == c::Type::Unit
+            && matches!(self.argument, Some(Argument::Transfer))
+            && matches!(self.ops.as_slice(),[
+                Op::LoadSource(0,Scalar::Word),Op::Store(0,2,Scalar::Word),
+                Op::Literal(k),Op::ResetSource(0,4),Op::Unit] if *k==reset)
+    }
+
+    pub(super) fn is_checked_writes(&self, first: u32, second: u32) -> bool {
+        !self.owned
+            && self.result == U32
+            && self.argument.is_none()
+            && matches!(self.ops.as_slice(),[
+                Op::Load(0,Scalar::Word),Op::Literal(a),Op::Add(1,2,c::Overflow::Checked),
+                Op::Store(0,3,Scalar::Word),
+                Op::Load(0,Scalar::Word),Op::Literal(b),Op::Add(5,6,c::Overflow::Checked),
+                Op::Store(0,7,Scalar::Word),Op::Load(0,Scalar::Word)] if (*a,*b)==(first,second))
+    }
+
     pub(super) fn is_signed_replacement(&self) -> bool {
         !self.owned
             && self.result == c::Type::Unit

@@ -1419,6 +1419,25 @@ private structure ClosedDeclaration where
   textCalls : List Name
   loopInfo : Option SourceLoopProof
 
+-- A structural pair here represents the *successful* state transition.
+-- Its effectful interpretation still requires a separate Rust place witness.
+private def pairUpdate (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let #[receiver, result] := records | return false
+  let [word] := receiver.fields.toList | return false
+  let [left, right] := result.fields.toList | return false
+  unless entry.loopInfo.isNone && entry.result == .record 1 &&
+      receiver.complete && !receiver.erased && !receiver.product && word.ty == .u32 &&
+      result.complete && !result.erased && result.product && result.declName.toString == "_product1" &&
+      right.ty == .record 0 do return false
+  match entry.parameters, entry.tree with
+  | [.record 0, .record 0], .ret (.record 1 [.param 1, .record 0 [.literal _]]) =>
+      return left.ty == .record 0
+  | [.record 0], .bind .u32 (.add (.field 0 0 (.param 0)) (.literal _))
+      (.bind .u32 (.add (.local 0) (.literal _))
+        (.ret (.record 1 [.local 1, .record 0 [.local 1]]))) =>
+      return left.ty == .u32
+  | _, _ => return false
+
 -- A move or conditional move takes the payload from exactly one parameter.
 -- Either branch can represent None, including when the value is an empty String.
 private def scalarOptionValue (entry : ClosedDeclaration) : Bool := Id.run do
@@ -2102,7 +2121,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
-    (signedStores := false) (textStores := false) : IO UInt32 := do
+    (signedStores := false) (textStores := false) (livePair := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2223,6 +2242,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.parameters == [.i32] && entry.result == .u32 && entry.loopInfo.isNone do
         throw refuse
       let .ret (.cast .u32 (.param 0)) := entry.tree | throw refuse
+  if livePair then
+    unless sourceTarget.isSome && !privateProductResults && roots.length == 1 &&
+        entries.length == 1 && hosted.isEmpty && enums.isEmpty && entries.all (pairUpdate records) do
+      throw (IO.userError "expected one checked pair of updated record states or a word and updated state")
   if textStores then
     let refuse := IO.userError "expected a borrowed string copied into one owned field"
     unless sourceTarget.isSome && borrowedText && entries.length == roots.length &&
@@ -2267,7 +2290,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   for entry in entries.take roots.length do
     if !privateProductResults && (isOptionalRecord entry.result || entry.parameters.any isOptionalRecord) then
       throw (IO.userError "public Aeneas optional records are outside current admission")
-    if (!privateProductResults && hasProduct records entry.result) ||
+    if (!privateProductResults && !livePair && hasProduct records entry.result) ||
         entry.parameters.any (hasProduct records) then
       throw (IO.userError "public product signatures are outside current admission")
   for entry in entries.take roots.length do
@@ -2453,9 +2476,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let resultEnvelope := if liveUpdate then "{\"live_aeneas_update\":"
+  let resultEnvelope := if livePair then "{\"live_aeneas_pair\":"
+    else if liveUpdate then "{\"live_aeneas_update\":"
     else if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
-  let documentCode := if privateProductResults || liveIndex || liveUpdate then
+  let documentCode := if privateProductResults || liveIndex || liveUpdate || livePair then
       "(" ++ reprStr resultEnvelope ++ " ++ (" ++ documentCode ++ ") ++ " ++ reprStr "}" ++ ")"
     else documentCode
   let targetProof := match sourceTarget with
@@ -2484,13 +2508,18 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | some target => if hosted.isEmpty then documentBytes else
       documentWithHosts hosted target layoutValues enumValues declarationValues
     | none => documentBytes
-  IO.FS.writeFile output (if privateProductResults || liveIndex || liveUpdate then resultEnvelope ++ documentBytes ++ "}"
+  IO.FS.writeFile output (if privateProductResults || liveIndex || liveUpdate || livePair then resultEnvelope ++ documentBytes ++ "}"
     else documentBytes)
   IO.FS.writeFile certificate cert
   return 0
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--live-pair-updates"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (livePair := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--text-stores"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

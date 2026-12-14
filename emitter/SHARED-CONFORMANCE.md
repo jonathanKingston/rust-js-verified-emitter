@@ -403,3 +403,33 @@ unit assignment across retirement preserves the modeled outcome. It
 assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
+
+### Live writes with a structural pair on success
+
+Select `--live-pair-updates` at both the closed Aeneas exporter
+(after `--source-target64` and its three inputs) and `scalar-unit-emit`.
+The new envelope describes one root over a single-field u32 record.
+It carries the same functional body as the private product. Neither
+ordinary mode nor the existing field-update mode can consume it.
+
+* A transfer copies the other argument's word into the first receiver
+  and writes a constant into the second. If two JavaScript arguments
+  alias, the reset is the last visible write.
+* Two checked increments of the same field perform three live reads.
+  The final getter supplies the return value. Overflow at the second
+  increment leaves the earlier write visible.
+
+The [pair decoder](src/aeneas_core/record_updates/pair.rs) checks the
+record identities, product fields, operand order and local indices.
+The [Charon witness](src/llbc_unit/external/word_fields.rs) independently
+checks the writable formals, load and store order, arithmetic policy
+and operands. The emitter uses that schedule directly. Aeneas alone
+would lose the visible prefix on failure.
+
+The [model](../proof/LiveRecordUpdates.lean) gives stable-input
+agreement and separate live ordering results. The [test](../tools/aeneas_pair_updates.mjs)
+regenerates both envelopes and checks their exact functional document
+bytes. It also checks mutations, native outputs and strict declarations.
+The [browser controls](../tools/aeneas_pair_checks.mjs) exercise changing
+getters, write prefixes and exception identity. These checks do not
+prove general heap or JavaScript printer correctness.

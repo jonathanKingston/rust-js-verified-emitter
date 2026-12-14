@@ -5,6 +5,8 @@ use super::*;
 use crate::{compilation::Program, llbc as l};
 use serde_json::json;
 
+mod pair;
+
 const BODY: &str = "expected one nested word update or a sibling copy and replacement";
 const ROOT: &str = "expected a unique mutable product in the selected extraction namespace";
 const SCHEMA: &str = "functional product does not match the original Rust record";
@@ -13,6 +15,8 @@ const SCHEMA: &str = "functional product does not match the original Rust record
 pub(crate) enum Update {
     SignedReplacement,
     TextReplacement,
+    Transfer(u32),
+    CheckedWrites(u32, u32),
     Nested(Vec<usize>),
     CopyThenSet { from: usize, to: usize },
 }
@@ -245,8 +249,16 @@ pub(crate) fn lower(
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
     text: bool,
+    paired: bool,
 ) -> Result<(Program, Vec<c::HostCapability>, c::ExternalAbi)> {
-    let doc = store_document(input)?;
+    let doc = if paired {
+        if text {
+            return Err("state pairs require a scalar boundary".into());
+        }
+        pair::read(input)?
+    } else {
+        store_document(input)?
+    };
     if roots.is_empty()
         || roots.len() > 256
         || doc.records.len() > 256
@@ -316,12 +328,16 @@ pub(crate) fn lower(
         {
             return Err(ROOT.into());
         }
-        let (root, update) = schedule(decl, &doc.records)?;
+        let (root, update) = if paired {
+            pair::schedule(decl, &doc.records)?
+        } else {
+            schedule(decl, &doc.records)?
+        };
         let arg = &d.body["Structured"]["locals"]["locals"][1]["ty"]["Untagged"]["Ref"][1];
         schemas.link(root.0, arg)?;
         selected.push((d, root, update));
     }
-    if schemas.linked.len() != doc.records.len() {
+    if schemas.linked.len() + usize::from(paired) != doc.records.len() {
         return Err(SCHEMA.into());
     }
     // Keep signed layouts out of the word paths, including unchanged
@@ -337,7 +353,7 @@ pub(crate) fn lower(
         return Err(BODY.into());
     }
     let pure = lower_scalar_document(doc, roots, Features::BoundScalar)?;
-    let records = pure.records;
+    let mut records = pure.records;
     c::CompilationUnit::validate_with_records(
         pure.functions,
         roots
@@ -357,6 +373,11 @@ pub(crate) fn lower(
         records.clone(),
     )
     .map_err(|e| format!("functional record update: {e}"))?;
+    // The validated product is structural evidence. Only its receiver
+    // layout can be observed by the JS ABI.
+    if paired {
+        records.truncate(1);
+    }
     let mut functions = vec![];
     let mut capabilities = vec![];
     let mut abi = c::ExternalAbi {

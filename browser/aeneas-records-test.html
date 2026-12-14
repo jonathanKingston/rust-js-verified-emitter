@@ -17,6 +17,11 @@ import * as ints from '../target/browser-fixtures/aeneas-records/choices/signed.
 import * as oldInts from '../target/browser-fixtures/aeneas-records/choices/signed-old.mjs';
 import * as text from '../target/browser-fixtures/aeneas-records/choices/text.mjs';
 import * as oldText from '../target/browser-fixtures/aeneas-records/choices/text-old.mjs';
+import {pairRoles,checkPair} from '../tools/aeneas_pair_checks.mjs';
+import * as pairReference from '../target/browser-fixtures/aeneas-records/pairs/reference.mjs';
+import * as pairLLBC from '../target/browser-fixtures/aeneas-records/pairs/llbc.mjs';
+import * as transfer from '../target/browser-fixtures/aeneas-records/pairs/transfer/aeneas.mjs';
+import * as advance from '../target/browser-fixtures/aeneas-records/pairs/advance/aeneas.mjs';
 import * as originalStore from '../target/browser-fixtures/aeneas-records/signed-updates/reference.mjs';
 import * as llbcStore from '../target/browser-fixtures/aeneas-records/signed-updates/llbc.mjs';
 import * as aeneasStore from '../target/browser-fixtures/aeneas-records/signed-updates/aeneas.mjs';
@@ -47,6 +52,7 @@ try {
   checkUpdates(originalUpdates,llbcUpdates,aeneasUpdates);
   checkSignedStore(originalStore,llbcStore,aeneasStore);
   checkTextStore(originalTextStore,llbcTextStore,aeneasTextStore);
+  for(const role of pairRoles)checkPair(role,pairReference,pairLLBC,{transfer,advance}[role.name]);
   checkChoices(ints,text);
   checkChoices(oldInts,oldText);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';

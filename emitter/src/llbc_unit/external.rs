@@ -291,6 +291,22 @@ pub(crate) fn witness_record_update(
 ) -> Result<c::Function> {
     use crate::aeneas_core::record_updates::Update;
     match update {
+        Update::Transfer(reset) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_transfer(reset) {
+                return Err("transfer disagrees with the Rust load, store or reset".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+        Update::CheckedWrites(a, b) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_checked_writes(a, b) {
+                return Err(
+                    "state pair disagrees with the Rust checked writes or final load".into(),
+                );
+            }
+            Ok(plan.lower(root, effects))
+        }
         Update::TextReplacement => {
             let context =
                 text_context.ok_or("a text store requires its original string operations")?;

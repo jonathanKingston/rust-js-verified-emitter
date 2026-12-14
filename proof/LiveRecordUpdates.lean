@@ -94,6 +94,49 @@ theorem failed_text_setter (statement : Bool) (copy : Action S E String)
     replacement statement copy write retire s = (changed, .error e) := by
   simp [replacement, LiveWordFields.bind, a, b]
 
+-- Copy and reset also applies to two distinct mutable inputs. When the
+-- JS caller aliases them, both setters act on the same live object.
+theorem same_receiver (initial v : UInt32) :
+    let set : UInt32 → Action UInt32 E Unit := fun n _ => (n, .ok ())
+    copyThenSet (fun s => (s, .ok s)) set set v initial = (v, .ok ()) := by rfl
+
+def increment (read : Action S E UInt32) (write : UInt32 → Action S E Unit)
+    (panic : E) (amount : UInt32) : Action S E Unit :=
+  bind read fun x => bind (checkedAdd panic x amount) write
+
+def twice (read : Action S E UInt32) (write : UInt32 → Action S E Unit)
+    (panic : E) (a b : UInt32) : Action S E UInt32 :=
+  bind (increment read write panic a) fun _ =>
+    bind (increment read write panic b) fun _ => read
+
+theorem stable_twice (x a b : UInt32) (panic : E)
+    (ha : x.toNat + a.toNat < 2^32)
+    (hb : (x+a).toNat + b.toNat < 2^32) :
+    twice (S := UInt32) (fun s => (s, .ok s)) (fun n _ => (n, .ok ())) panic a b x =
+      (x+a+b, .ok (x+a+b)) := by
+  simp only [twice, increment, LiveWordFields.bind, checkedAdd, ite_eq_left ha, ite_eq_left hb]
+
+theorem next_read_overflows (read : Action S E UInt32) (write : UInt32 → Action S E Unit)
+    (panic : E) (a b x : UInt32) (start written observed : S)
+    (first : increment read write panic a start = (written, .ok ()))
+    (second : read written = (observed, .ok x))
+    (over : 2^32 ≤ x.toNat + b.toNat) :
+    twice read write panic a b start = (observed, .error panic) := by
+  unfold twice
+  simp only [LiveWordFields.bind, first]
+  simp [increment, LiveWordFields.bind, second, checkedAdd, Nat.not_lt.mpr over]
+
+theorem return_after_writes (read : Action S E UInt32) (write : UInt32 → Action S E Unit)
+    (panic : E) (a b : UInt32) (start middle final : S)
+    (first : increment read write panic a start = (middle, .ok ()))
+    (second : increment read write panic b middle = (final, .ok ())) :
+    twice read write panic a b start = read final := by
+  simp [twice, LiveWordFields.bind, first, second]
+
+#print axioms same_receiver
+#print axioms stable_twice
+#print axioms next_read_overflows
+#print axioms return_after_writes
 #print axioms cleanup_position
 #print axioms failed_text_setter
 #print axioms direct_outcome

@@ -383,6 +383,21 @@ pub fn compile_record_updates(
     input: &[u8],
     spec: &[u8],
 ) -> Result<(CompilationUnit, HostTargets), String> {
+    record_updates(input, spec, false)
+}
+
+pub fn compile_pair_updates(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    record_updates(input, spec, true)
+}
+
+fn record_updates(
+    input: &[u8],
+    spec: &[u8],
+    paired: bool,
+) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(spec)?;
     let text = matches!(manifest.boundary, BoundarySpec::Text);
     if matches!(manifest.boundary, BoundarySpec::Options)
@@ -400,6 +415,7 @@ pub fn compile_record_updates(
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
         text,
+        paired,
     )?;
     let unit = close_at_boundary(
         program,

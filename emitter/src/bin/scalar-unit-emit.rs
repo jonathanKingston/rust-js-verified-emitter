@@ -78,12 +78,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])?;
         return Ok(());
     }
-    if frontend == "aeneas" && matches!(options, [flag] if flag == "--live-record-updates") {
+    if frontend == "aeneas"
+        && matches!(options, [flag] if flag == "--live-record-updates" || flag == "--live-pair-updates")
+    {
         let path = Path::new(output);
         if path.extension().is_none_or(|ext| ext != "mjs") {
             return Err("expected .mjs output".into());
         }
-        let (unit, targets) = compilation::compile_record_updates(&input, &manifest)?;
+        let (unit, targets) = if options[0] == "--live-pair-updates" {
+            compilation::compile_pair_updates(&input, &manifest)?
+        } else {
+            compilation::compile_record_updates(&input, &manifest)?
+        };
         let (js, types) = unit_output::emit(unit, targets, true)?;
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
