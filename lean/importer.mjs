@@ -19,3 +19,12 @@ export function importTrace(text){
  if(!steps.length)throw Error('No goal states found. Add trace_state to your local proof.');
  return steps;
 }
+
+
+export function importSource(bytes) {
+ if(!(bytes instanceof Uint8Array)||bytes.length>MAX_BYTES)throw Error('Use a .lean source file under 256 KiB.');
+ let source;
+ try{source=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{throw Error('This .lean file is not UTF-8 text.');}
+ if(!source.trim()||source.includes('\0'))throw Error('This .lean file is empty or not plain text.');
+ return source;
+}

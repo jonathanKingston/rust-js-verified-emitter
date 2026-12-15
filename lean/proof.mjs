@@ -1,4 +1,4 @@
-import {importTrace,MAX_BYTES} from './importer.mjs';
+import {importTrace,importSource,MAX_BYTES} from './importer.mjs';
 const el=id=>document.getElementById(id);
 const ns='http://www.w3.org/2000/svg', svg=el('diagram');
 const colors={ink:'#305346',plum:'#633b52',silt:'#bba370',pale:'#e0d3b6',mint:'#92ab8d',ash:'#6a7866'};
@@ -62,6 +62,7 @@ function paint(){
 function change(next){index=Math.max(0,Math.min(current.steps.length-1,next));paint();}
 function show(example){
  current=example;index=0;
+ el('proof-panels').hidden=false;el('download').hidden=false;
  for(const button of document.querySelectorAll('[data-example]'))button.setAttribute('aria-pressed',String(button.dataset.example===example.id));
  const names=example.steps.map((step,i)=>{
   const b=document.createElement('button');b.type='button';b.dataset.step=i;b.textContent=i+1;
@@ -78,10 +79,10 @@ function show(example){
  }
  paint();
 }
-for(const b of document.querySelectorAll('[data-example]'))b.addEventListener('click',()=>{const wanted=data?.examples.find(e=>e.id===b.dataset.example);if(wanted)show(wanted);});
+for(const b of document.querySelectorAll('[data-example]'))b.addEventListener('click',()=>{const wanted=data?.examples.find(e=>e.id===b.dataset.example);if(wanted){nonce++;show(wanted);}});
 el('previous').addEventListener('click',()=>change(index-1));el('next').addEventListener('click',()=>change(index+1));
 el('inspect').addEventListener('keydown',event=>{
- if(!current||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+ if(!current||current.sourceOnly||!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
  event.preventDefault();change(event.key==='Home'?0:event.key==='End'?current.steps.length-1:index+(event.key==='ArrowLeft'?-1:1));
 });
 el('file').addEventListener('change',async event=>{
@@ -96,7 +97,25 @@ el('file').addEventListener('change',async event=>{
  }catch(error){if(i===nonce)el('import-status').textContent=error.message;}
  finally{if(i===nonce)event.target.value='';}
 });
+el('source-file').addEventListener('change',async event=>{
+ const i=++nonce,file=event.target.files?.[0];if(!file)return;
+ try{
+  if(!/\.lean$/i.test(file.name)||file.size>MAX_BYTES)throw Error('Use a .lean source file under 256 KiB.');
+  const source=importSource(new Uint8Array(await file.arrayBuffer()));
+  if(i!==nonce)return;
+  current={sourceOnly:true};
+  for(const button of document.querySelectorAll('[data-example]'))button.setAttribute('aria-pressed','false');
+  el('name').textContent=file.name;
+  el('subtitle').textContent='To see the goals, open a trace from Lean.';
+  el('version').textContent='Source only';
+  el('proof-panels').hidden=true;el('source-box').hidden=false;el('download').hidden=true;
+  el('source').textContent=source;
+  el('import-status').textContent='Opened local Lean source.';
+  el('source').focus();
+ }catch(error){if(i===nonce)el('import-status').textContent=error.message;}
+ finally{if(i===nonce)event.target.value='';}
+});
 try{
  const response=await fetch('./proofs.json');if(!response.ok)throw Error('Could not load the examples.');
- data=await response.json();show(data.examples[0]);
+ data=await response.json();if(!current)show(data.examples[0]);
 }catch(error){el('state').textContent=error.message;el('previous').disabled=el('next').disabled=true;}
