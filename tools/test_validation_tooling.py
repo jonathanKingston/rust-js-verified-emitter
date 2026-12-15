@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import certify_aeneas_units as units
 import test_browser_guards_mutants as guards
 import test_counter_validation as counter
 import validate
@@ -19,6 +20,38 @@ import verify
 import verify_shared_counter
 import verify_compact_scanner
 from validation_timing import Timings
+
+
+class AeneasUnitTests(unittest.TestCase):
+    def test_driver_must_certify_the_selected_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            marker = "Aeneas exports certified: 1 (flip); not certified: 0.\n"
+            for status, text in [(1, marker), (-9, marker), (0, marker.replace("flip", "other")),
+                                 (0, marker)]:
+                with self.subTest(status=status, text=text), patch.object(
+                        units, "run", return_value=subprocess.CompletedProcess([], status, text, "")):
+                    with self.assertRaisesRegex(AssertionError, "certificate generation failed"):
+                        units.driver(out, {}, out, "flip", out / "flip.mjs")
+
+    def test_only_translation_failures_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Gflip.lean"
+            cert.write_text("theorem e0_flip_checks : AeneasJsCoreCheck.chkT tab\n"
+                            "    args = true := by\n  decide +kernel\n")
+            error = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
+                     "  AeneasJsCoreCheck.chkT tab args = true\nis false\n")
+            def check(code, message):
+                units.require_kernel_refusal(subprocess.CompletedProcess([], code, message, ""),
+                                             cert, "flip")
+            check(1, error)
+            for code, message in [
+                (0, error), (-9, error), (124, error), (1, error + "out of memory"),
+                (1, error.replace(":3:2:", ":1:2:")), (1, error.replace("Gflip", "Other")),
+                (1, error + f"{cert}:5:2: error: unrelated\n"),
+            ]:
+                with self.subTest(code=code, message=message), self.assertRaises(AssertionError):
+                    check(code, message)
 
 
 class GuardMutationTests(unittest.TestCase):

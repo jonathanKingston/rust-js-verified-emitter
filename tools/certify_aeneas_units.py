@@ -16,6 +16,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+
+from test_validation import require_rejection
 
 # name, Rust source, crate, Aeneas namespace, exports that must certify
 FIXTURES = [
@@ -47,16 +50,41 @@ def run(cmd, env=None, check=True):
 
 
 def driver(root, env, out, fn, js):
-    certificate = out / f"G{fn}.lean"
+    certificate = js.with_name(f"G{fn}.lean")
+    if certificate.exists():
+        raise AssertionError(f"certificate already exists: {certificate}")
     result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean", f"G{fn}",
                   certificate, f"{fn}Artifact", out / f"{fn}Artifact.lean", out / f"{fn}.json",
                   out / f"{fn}.manifest.json", js.name, js.name, js, js.name], env, check=False)
-    return result, certificate
+    expected = f"Aeneas exports certified: 1 ({fn}); not certified: 0.\n"
+    if (result.returncode != 0 or result.stderr or result.stdout != expected
+            or not certificate.is_file()):
+        raise AssertionError(f"{fn} certificate generation failed (exit {result.returncode})\n"
+                             f"{result.stdout}{result.stderr}")
+    return certificate
 
 
 def kernel(env, out, certificate):
     return run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
                 certificate], env, check=False)
+
+
+def require_kernel_refusal(checked, certificate, label):
+    diagnostic = require_rejection(checked, label)
+    # Only the symbolic execution and checker claims may fail. In particular
+    # a parser, import or exact-byte error is not a refuted translation.
+    lines = certificate.read_text().splitlines()
+    failures = list(re.finditer(r"^(.+?\.lean):(\d+):\d+: error:", diagnostic, re.M))
+    if not failures or diagnostic.count("error:") != len(failures):
+        raise AssertionError(f"{label}: unexpected certificate errors\n{diagnostic}")
+    for i, failure in enumerate(failures):
+        number = int(failure[2])
+        end = failures[i + 1].start() if i + 1 < len(failures) else len(diagnostic)
+        if (Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines)
+                or not re.fullmatch(r"theorem e0_\w+_(?:computes|checks) :.*", lines[number - 3])
+                or lines[number - 1].strip() != "decide +kernel"
+                or not KERNEL_REJECTION.search(diagnostic[failure.end():end])):
+            raise AssertionError(f"{label}: expected a kernel refutation of the translation\n{diagnostic}")
 
 
 def main():
@@ -85,12 +113,11 @@ def main():
                 "boundary": "checked_rust_scalars"}))
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", unit, out / f"{fn}.manifest.json", js])
-            result, certificate = driver(root, env, out, fn, js)
-            if result.returncode != 0 or f"certified: 1 ({fn})" not in result.stdout:
-                raise AssertionError(f"{name}.{fn} was not certified\n{result.stdout}\n{result.stderr}")
+            certificate = driver(root, env, out, fn, js)
             checked = kernel(env, out, certificate)
             if checked.returncode != 0:
-                raise AssertionError(f"{name}.{fn} certificate failed\n{checked.stdout[-3000:]}")
+                raise AssertionError(f"{name}.{fn} certificate failed (exit {checked.returncode})\n"
+                                     f"{checked.stdout}{checked.stderr}")
             certified += 1
             print(f"{name}.{fn}: certified", flush=True)
             text = js.read_text()
@@ -98,16 +125,15 @@ def main():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
                     continue
-                js.write_text(mutated)
-                try:
-                    result, certificate = driver(root, env, out, fn, js)
-                    if result.returncode == 0:
-                        checked = kernel(env, out, certificate)
-                        if checked.returncode == 0 or not KERNEL_REJECTION.search(checked.stdout + checked.stderr):
-                            raise AssertionError(f"{name}.{fn} mutation {label} was not refused by the kernel\n"
-                                                 f"{checked.stdout[-3000:]}")
-                finally:
-                    js.write_text(text)
+                if mutated == text:
+                    raise AssertionError(f"{name}.{fn} mutation {label} left the bytes unchanged")
+                # Keep the checked JS and its positive certificate intact.
+                with tempfile.TemporaryDirectory(dir=out) as scratch:
+                    edited = Path(scratch) / js.name
+                    edited.write_text(mutated)
+                    certificate = driver(root, env, out, fn, edited)
+                    checked = kernel(env, edited.parent, certificate)
+                    require_kernel_refusal(checked, certificate, f"{name}.{fn} mutation {label}")
                 refused += 1
                 print(f"  {label}: refused", flush=True)
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)
