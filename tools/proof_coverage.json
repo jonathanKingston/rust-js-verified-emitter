@@ -1,8 +1,7 @@
 {
-  "certified_percent": 7.2,
+  "certified_percent": 14.8,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
-      "local",
       "unsupported_add",
       "unsupported_usize"
     ],
@@ -10,6 +9,11 @@
       "complex",
       "multi",
       "snapshot"
+    ],
+    "tools/aeneas_unsigned_fixture.rs": [
+      "unsupported_add",
+      "unsupported_signed",
+      "unsupported_usize"
     ],
     "tools/bit_ops.rs": [
       "and_i32",
@@ -135,6 +139,13 @@
       "usize_mixed",
       "usize_sum",
       "weighted"
+    ],
+    "tools/llbc_fieldless_enum_fixture.rs": [
+      "accepts_filter",
+      "borrowed_owned",
+      "code",
+      "owned_free",
+      "owned_method"
     ],
     "tools/payload_enum.rs": [
       "event",
