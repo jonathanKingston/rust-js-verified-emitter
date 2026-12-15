@@ -26,13 +26,10 @@
     "emit": ["$module", "wrapping_add_u32", "wrapping_sub_u32", "wrapping_mul_u32", "wrapping_neg_u32", "wrapping_shl_u32", "wrapping_shr_u32", "checked_add_u32", "checked_sub_u32", "checked_mul_u32", "checked_div_u32", "checked_rem_u32", "wrapping_add_i32", "wrapping_sub_i32", "wrapping_mul_i32", "wrapping_neg_i32", "wrapping_shl_i32", "wrapping_shr_i32", "checked_add_i32", "checked_sub_i32", "checked_mul_i32", "checked_div_i32", "checked_rem_i32", "checked_neg_i32"]
   },
   "payload_enum": {
-    "scalar Core refuses statement/effect": ["$module", "shape", "event", "perimeter", "score", "tag", "tagged_size", "reshape"],
-    "unsupported generic or builtin record": ["pair"]
+    "emit": ["$module", "shape", "event", "perimeter", "score", "tag", "tagged_size", "reshape", "pair"]
   },
   "result_try": {
-    "scalar Core refuses generic calls": ["$module", "span", "chain", "guarded", "describe", "nested", "widen"],
-    "ResultExport(FunctionId(0))": ["checked_sub"],
-    "record frontend refuses references or unsupported projections": ["recover"]
+    "emit": ["$module", "span", "chain", "guarded", "describe", "nested", "widen", "checked_sub", "recover"]
   },
   "generics": {
     "emit": ["$module", "pick_u32", "pick_bool", "pick_i32", "square_total", "rect_total", "mixed", "scores", "sides_total", "repeated", "chosen_total", "swapped_left", "swapped_flag", "make_pair", "tiles"]
@@ -50,7 +47,7 @@
     "emit": ["$module", "register", "respond", "respond_remapped", "respond_checked"]
   },
   "try_from_enum": {
-    "scalar Core requires local normal callees": ["$module", "classify", "remapped"]
+    "emit": ["$module", "classify", "remapped"]
   },
   "todo_json_fixture": {
     "unsupported storage-plan builtin": ["$module", "dispatch", "edit"],

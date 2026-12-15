@@ -172,11 +172,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let (unit, mappings, wire) = match options {
-        [] => (
-            compilation::compile(frontend, &input, &manifest)?,
-            HostTargets::default(),
-            false,
-        ),
+        [] => match compilation::compile(frontend, &input, &manifest) {
+            Ok(unit) => (unit, HostTargets::default(), false),
+            // Plain LLBC payload modules: the scalar admission refuses local
+            // payload enums, tuples, Result and TryFrom. An unhosted module
+            // that uses them takes the checked live payload route, which keeps
+            // the existing emitter's repeated observations. Everything the
+            // scalar admission accepts is unchanged, and if the live route
+            // refuses too, the original refusal is reported.
+            Err(refusal) => {
+                if frontend == "llbc"
+                    && compilation::payloads::selects_plain_live(&input, &manifest).unwrap_or(false)
+                    && let Ok(live) = compilation::payloads::compile_live(&input, &manifest)
+                {
+                    let (js, declarations) = (live.emit()?, live.declarations()?);
+                    fs::write(output, js)?;
+                    fs::write(Path::new(&output).with_extension("d.mts"), declarations)?;
+                    return Ok(());
+                }
+                return Err(refusal.into());
+            }
+        },
         [flag, bindings] if frontend == "aeneas" && flag == "--host-bindings" => {
             let (unit, targets) =
                 compilation::compile_hosted_aeneas(&input, &manifest, &fs::read(bindings)?)?;
