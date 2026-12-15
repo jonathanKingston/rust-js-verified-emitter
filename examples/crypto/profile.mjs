@@ -9,7 +9,14 @@ import { cpus } from 'node:os';
 import { chromium } from 'playwright';
 import { workloads } from './fixtures.mjs';
 
-const revisions = {
+const words = process.argv.includes('--words');
+const revisions = words ? {
+  iterators: '48a35703775841da8ddad6dd64e1dad486c85515',
+  reads: 'ae8a25279513b3c551356c50b92f0152f840764a',
+  zipped: 'db0890dc17c5f66b5e6085cc8970c1d4d530c2b1',
+  enumerated: '217f951196fe1c0ca468855dfd730162a3cde203',
+  writes: '5c965cd6c05e9b59e1aa13f8f871408176d42869',
+} : {
   baseline: 'c004a1bd288465977fdd26c9635842b04cf2afec',
   sharing: 'e378d77e0a8ce14eba87d49477fa04ce44b00db1',
   indexing: '21d36c5b87bc4b07db8e62a8c1dc34213ee72cd8',
@@ -21,7 +28,7 @@ const names = [...Object.keys(revisions), 'sjcl'];
 const rows = workloads.filter(r => r.key === undefined);
 const asBytes = msg => Uint8Array.from(Buffer.from(msg, 'hex'));
 for (const row of rows) row.expected = createHash('sha256').update(asBytes(row.message)).digest('hex');
-const hot = process.argv[2];
+const hot = process.argv.slice(2).find(arg => arg !== '--words');
 if (hot) {
   assert(names.includes(hot));
   const { sha256, default: adapter } = await import(hot === 'sjcl' ?
@@ -55,7 +62,7 @@ if (hot) {
 
 function profile(name, code) {
   const path = name + '.cpuprofile';
-  execFileSync(process.execPath, ['profile.mjs', name]);
+  execFileSync(process.execPath, ['profile.mjs', name, ...(words ? ['--words'] : [])]);
   const { nodes, samples } = JSON.parse(read('out/' + path));
   const hits = new Map();
   const lines = code.split('\n');
@@ -74,15 +81,21 @@ function profile(name, code) {
 }
 
 async function copies(code) {
-  const observed = 'export let slices=0,rows=0;\n' + code
+  // Count specific calls separately from timing. The source strings are
+  // fixed by the pinned compiler revisions. No instrumented module is timed.
+  const observed = 'export let slices=0,rows=0,slots=0,views=0,conversions=0;\n' + code
+    .replaceAll('constructor(array, i) {', 'constructor(array, i) { slots++;')
+    .replaceAll('this.bytes.subarray(start, end)', '(views++,this.bytes.subarray(start, end))')
+    .replaceAll('function $tryArray(a, n) {', 'function $tryArray(a, n) { conversions++;')
     .replaceAll('.slice()', '.slice((slices++,0))')
     .replaceAll('.map(row => row.slice', '.map(row => (rows++,row).slice');
   const m = await import(uri(observed));
   m.sha256(new Uint8Array(0));
-  const before = [m.slices, m.rows];
+  const keys = words ? ['slices', 'slots', 'views', 'conversions'] : ['slices', 'rows'];
+  const before = keys.map(k => m[k]);
   const digest = m.sha256(asBytes(rows[1].message));
   assert.equal(Buffer.from(digest).toString('hex'), rows[1].expected);
-  return { slices: m.slices - before[0], rows: m.rows - before[1] };
+  return Object.fromEntries(keys.map((k, i) => [k, m[k] - before[i]]));
 }
 
 async function measure({ modules, rows }) {
@@ -143,7 +156,7 @@ async function main() {
     const chrome = await page.evaluate(measure, input);
     const system = { cpu: cpus()[0].model, node: process.version, chromium: browser.version() };
     const result = { system, revisions, counters, profiles, node, chrome };
-    writeFileSync('out/profile.json', JSON.stringify(result, null, 2) + '\n');
+    writeFileSync(words ? 'out/words-profile.json' : 'out/profile.json', JSON.stringify(result, null, 2) + '\n');
     console.log(names.join(' '));
     for (const row of [...node, ...chrome]) console.log(row.bytes,
       ...names.map(k => [...row.samples[k]].sort((a,b) => a-b)[3].toFixed(2)));
