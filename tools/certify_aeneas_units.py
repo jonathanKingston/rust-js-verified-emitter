@@ -25,6 +25,10 @@ FIXTURES = [
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
      ["boundary", "grouped", "returning", "looping"]),
+    ("Generics", "tools/generics.rs", "generics", "GenericsModel",
+     ["pick_u32", "pick_bool", "sides_total"]),
+    ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
+     ["sizes", "padded"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -46,6 +50,10 @@ MUTATIONS = {
     "u8 guard widened": (r"> 255\b", "> 256"),
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
+    "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
+                            r"return \4;\n\2} else {\n\3return \1;"),
+    "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
+                                r"\4(\2);\n\3\1(\5);"),
 }
 
 
@@ -106,7 +114,7 @@ def main():
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0:
+                if count == 0 or mutated == text:
                     continue
                 js.write_text(mutated)
                 try:
