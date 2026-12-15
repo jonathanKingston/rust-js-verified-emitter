@@ -1630,6 +1630,59 @@ private def optionResultBody (entry : ClosedDeclaration) : Bool := Id.run do
     directReturn entry.parameters none entry.result no &&
     directReturn entry.parameters (some input) entry.result yes
 
+-- A 32-bit byte view may be checked by the 64-bit Lean toolchain only
+-- if the selected code never computes with, receives or exports a usize.
+-- Local indices come from a u32 cast or the length of the bounded view.
+-- The Rust consumer independently checks the validated Core operand types.
+private def sliceWord : Scalar → Bool
+  | .u32 | .u8 | .bool => true
+  | _ => false
+
+private def sliceValue : Scalar → Bool
+  | .record _ => true
+  | ty => sliceWord ty
+
+private def sliceAtom : ScalarExpr → Bool
+  | .param _ | .local _ | .literal _ | .byteLiteral _ | .boolean _ => true
+  | .field _ _ (.local _) => true
+  | .cast .u32 (.local _) => true
+  | _ => false
+
+private def sliceCondition : Condition → Bool
+  | .atom (.equal left right) | .less left right => sliceAtom left && sliceAtom right
+  | _ => false
+
+private def sliceReturn : ScalarExpr → Bool
+  | .record _ fields => fields.all sliceAtom
+  | value => sliceAtom value
+
+private def sliceBinding (ty : Scalar) (value : Tree) : Bool :=
+  match ty, value with
+  | .usize, .ret (.cast .usize x) => sliceAtom x
+  | .usize, .ret (.byteSliceLength (.param _)) => true
+  | .u8, .byteSliceGet (.param _) (.local _) => true
+  | .u32, .add a b | .u32, .sub a b => sliceAtom a && sliceAtom b
+  | .record _, .call _ args => args.all sliceAtom
+  | _, _ => false
+
+private def sliceLoop : LoopStep → Bool
+  | .done value => sliceReturn value
+  | .cont args => args.all sliceAtom
+  | .bind ty value next => sliceBinding ty value && sliceLoop next
+  | .branch test yes no => sliceCondition test && sliceLoop yes && sliceLoop no
+  | _ => false
+
+private def sliceTree : Tree → Bool
+  | .ret value => sliceReturn value
+  | .bind ty value next => sliceBinding ty value && sliceTree next
+  | .loop result states initial body =>
+    sliceValue result && states.all sliceWord && initial.all sliceAtom && sliceLoop body
+  | _ => false
+
+private def boundedByteSlice (entry : ClosedDeclaration) : Bool :=
+  entry.parameters.contains .bytes && entry.parameters.all (fun ty => ty == .bytes || sliceWord ty) &&
+    sliceValue entry.result && sliceTree entry.tree
+
 private def flatResultRecord (r : RecordInfo) : Bool :=
   r.complete && !r.product && !r.erased && !r.fields.isEmpty && decide (r.fields.size ≤ 64) &&
     r.fields.all (fun f => isResultInputLeaf f.ty)
@@ -2545,6 +2598,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if sourceTarget.any (·.pointerBytes == 4) then
+    unless hosted.isEmpty && enums.isEmpty && entries.all boundedByteSlice &&
+        records.all (fun r => r.complete && !r.erased && r.fields.all (fun f => sliceWord f.ty)) do
+      throw (IO.userError "expected bounded 32-bit byte-slice functions")
   if frontRemoval then
     unless entries.length == 1 && sourceTarget.isSome && hosted.isEmpty && enums.isEmpty &&
         entries.all (fun e => (frontRemovePushes records e).isSome) do
@@ -2910,6 +2967,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--bounded-byte-slices32", header, source, leanModule] := args then
+    let target ← AeneasSourceTarget.loadSlice32 moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--borrowed-text", "--text-results"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

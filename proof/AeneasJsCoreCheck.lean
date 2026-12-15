@@ -778,6 +778,15 @@ def afterCall (env : List Ent) (K : List Ent → Nat → Tree → Bool) : List E
     | [r] => K (env ++ [r]) n' j'
     | _ => false
 
+/-- A direct slice read may have its own bounds check. The bound and
+the lookup must refer to the same byte view and the same index. -/
+def chkByteGuard (c : Cond) (yes no : Tree) (k : Nat → SExpr → Tree → Bool) : Bool :=
+  match c, yes, no with
+  | .atom (.lessEq (.byteLen q) bound), .panic, .let_ (.byteAt r atIndex) j
+  | .atom (.greaterEq bound (.byteLen q)), .panic, .let_ (.byteAt r atIndex) j =>
+    q == r && bound == atIndex && k q bound j
+  | _, _, _ => false
+
 mutual
 /-- `t` (with Aeneas locals `env`, `n` JavaScript locals and the expressions `fs`
 known to be below `u32::MAX`) computes as `j`. -/
@@ -873,6 +882,9 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
       K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
   | .panic, .panic, _ => true
   | .assertFail, .panic, _ => true
+  | .byteSliceGet (.param p) i, .branch c yes no, K =>
+    chkByteGuard c yes no fun q si j =>
+      penv[p]? == some (.param q) && eqc (readE penv env i) si && K (env ++ [.scalar (.local n)]) (n + 1) j
   | .byteSliceGet (.param p) i, .let_ (.byteAt q si) j, K =>
     penv[p]? == some (.param q) && eqc (readE penv env i) si && K (env ++ [.scalar (.local n)]) (n + 1) j
   | .loop _ _ init body, .loop init' body' after, K =>
@@ -1136,12 +1148,40 @@ theorem sim_plus (calls : AeneasScalar.CallResolver) (hP : ParamsRel ctx JL penv
       have c2 : (0:Int) ≤ n + 1 ∧ (n:Int) + 1 ≤ u32Max := by unfold u32Max at *; omega
       simp [c1, c2] at hp
 
-theorem sim_byte (calls : AeneasScalar.CallResolver) (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
+theorem eval_byte_guard {q : Nat} {si : SExpr} {bytes : List Nat} {index : Nat}
+    (hb : bytesOf ctx q = some bytes) (hlen : (bytes.length : Int) ≤ u32Max)
+    (hi : evalE ctx JL si = some (.num index)) (f : Nat) (j : Tree) :
+    evalT { ctx with fuel := f } JL (.branch (.atom (.lessEq (.byteLen q) si)) .panic j) =
+      if bytes.length ≤ index then .panic else evalT { ctx with fuel := f } JL j := by
+  rw [evalT.eq_3, evalE_fuel, Cond.expr, evalE.eq_7, evalE.eq_13, hb, hi]
+  by_cases h : bytes.length ≤ index <;> simp [hlen, compareNum, h, evalT]
+
+/-- Loop bodies retain their original comparison direction. For the pure
+    scalar observations of JsCore, the two tests have identical outcomes.
+    This theorem does not reorder live JavaScript property reads. -/
+theorem eval_guard_ge (ctx : Ctx) (locals : List Value) (a b : SExpr) (yes no : Tree) :
+    evalT ctx locals (.branch (.atom (.greaterEq a b)) yes no) =
+    evalT ctx locals (.branch (.atom (.lessEq b a)) yes no) := by
+  have flip (x y : Option Value) :
+      compareNum (fun i j => decide (i ≥ j)) x y = compareNum (fun i j => decide (i ≤ j)) y x := by
+    cases x with
+    | none => cases y <;> simp [compareNum]
+    | some v =>
+      cases y with
+      | none => cases v <;> rfl
+      | some w => cases v <;> cases w <;> rfl
+  rw [evalT.eq_3, evalT.eq_3, Cond.expr, Cond.expr, evalE.eq_8, evalE.eq_7, flip]
+
+def byteRead (guarded : Bool) (q : Nat) (si : SExpr) (j : Tree) : Tree :=
+  let read := Tree.let_ (.byteAt q si) j
+  if guarded then .branch (.atom (.lessEq (.byteLen q) si)) .panic read else read
+
+theorem sim_byte (guarded : Bool) (calls : AeneasScalar.CallResolver) (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     (p q : Nat) (hq : penv[p]? = some (.param q)) (i : AExpr) (si : SExpr) (hi : eqc (readE penv env i) si = true)
     (j : Tree) (g : AValue → Result α)
     (hK : ∀ y w, Enc ctx y w → Sim lax Q (g y) fun f => evalT { ctx with fuel := f } (JL ++ [w]) j) :
     Sim lax Q (do let y ← AeneasScalar.evalCalls calls P L (.byteSliceGet (.param p) i); g y)
-      fun f => evalT { ctx with fuel := f } JL (.let_ (.byteAt q si) j) := by
+      fun f => evalT { ctx with fuel := f } JL (byteRead guarded q si j) := by
   simp only [AeneasScalar.evalCalls, AeneasScalar.evalExpr]
   cases hpp : P[p]? with
   | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
@@ -1168,8 +1208,15 @@ theorem sim_byte (calls : AeneasScalar.CallResolver) (hP : ParamsRel ctx JL penv
     have ev : evalE ctx JL (.byteAt q si) = some (.num x.val) := by
       rw [evalE.eq_14]
       simp [bytesOf, hw, ha, ewi, hb, hx255]
-    simp only [evalT_let_at, ev]
-    exact hK (.byte x) (.num x.val) rfl
+    have hb' : bytesOf ctx q = some (sl.val.map (·.val)) := by simp [bytesOf, hw, ha]
+    have room : ¬ (sl.val.map (·.val)).length ≤ ix.val := by
+      have := List.getElem?_eq_some_iff.mp hx
+      simp only [List.length_map]
+      exact Nat.not_le.mpr this.choose
+    have bound : ((sl.val.map (·.val)).length : Int) ≤ u32Max := by simpa using hlen
+    have guard := eval_byte_guard hb' bound ewi
+    cases guarded <;> simp only [byteRead, Bool.false_eq_true, ite_false, ite_true, guard,
+      room, evalT_let_at, ev] <;> exact hK (.byte x) (.num x.val) rfl
 
 end
 
@@ -1757,6 +1804,16 @@ theorem chkB_byte_sound {α : Type} {Q : α → Outcome → Prop} (sl i : AExpr)
     case param p =>
     cases j
     all_goals try (intro h; simp [chkB] at h; done)
+    case branch c y no =>
+      intro h
+      simp only [chkB, chkByteGuard] at h
+      split at h <;> simp only [Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at h
+      all_goals
+        obtain ⟨⟨rfl, rfl⟩, ⟨⟨hq, hi⟩, hk⟩⟩ := h
+        try simp only [eval_guard_ge]
+        exact sim_byte (Q := Q) (lax := tab.lax) true calls hP hL p _ hq i _ hi _ g (fun y w enc =>
+          hK _ [w] _ y (by simpa using hk) (localsRel_push (localsRel_append [w] hL)
+            (show EntRel ctx (JL ++ [w]) (.scalar (.local JL.length)) y from ⟨w, by simp [evalE], enc⟩)))
     case let_ e j' =>
     cases e
     all_goals try (intro h; simp [chkB] at h; done)
@@ -1764,7 +1821,7 @@ theorem chkB_byte_sound {α : Type} {Q : α → Outcome → Prop} (sl i : AExpr)
     intro h
     simp only [chkB, Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨⟨hq, hi⟩, hk⟩ := h
-    exact sim_byte (Q := Q) (lax := tab.lax) calls hP hL p q hq i si hi j' g (fun y w enc =>
+    exact sim_byte (Q := Q) (lax := tab.lax) false calls hP hL p q hq i si hi j' g (fun y w enc =>
       hK _ [w] j' y (by simpa using hk) (localsRel_push (localsRel_append [w] hL) (show EntRel ctx (JL ++ [w]) (.scalar (.local JL.length)) y from ⟨w, by simp [evalE], enc⟩)))
 
 theorem chkRet_sound (e : AExpr) (penv : List SExpr) (env : List Ent) (JL : List Value)

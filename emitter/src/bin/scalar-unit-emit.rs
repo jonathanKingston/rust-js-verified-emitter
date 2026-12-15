@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -146,6 +146,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let owned = compilation::payloads::compile(&input, &manifest)?;
         let js = owned.emit()?;
         let types = owned.declarations()?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
+    if frontend == "aeneas"
+        && let [width, policy @ ..] = options
+        && matches!(
+            width.as_str(),
+            "--bounded-byte-slices32" | "--bounded-byte-slices64"
+        )
+    {
+        let reuse = match policy {
+            [] => false,
+            [flag] if flag == "--reuse-byte-guards" => true,
+            _ => return Err(usage.into()),
+        };
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let profile = if width == "--bounded-byte-slices32" {
+            core_ir::PointerWidth::Bits32
+        } else {
+            core_ir::PointerWidth::Bits64
+        };
+        let unit = compilation::compile_bounded_bytes(&input, &manifest, profile)?;
+        // Eliding a proved bounds check also elides a getter. Only the
+        // explicit guard-reuse profile permits that observable difference.
+        let (js, types) = unit_output::emit_byte_reads(
+            &unit,
+            backend_js::ByteReads::BoundedWords { reuse_guard: reuse },
+        )?;
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
             (path.to_owned(), js),

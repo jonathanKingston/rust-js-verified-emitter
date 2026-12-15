@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -18,6 +18,9 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
   ]) direct(id,host,roots.host,{flags,reason:unitUsage});
   const owned = path('direct/owned-wrong-frontend.mjs');
   invoke('direct/owned-wrong-frontend',unit,['aeneas',host,policy,owned,'--owned-payloads'],[owned],unitUsage);
+  for (const width of [32,64]) {
+    direct('bounded-byte-slices-llbc-'+width,host,roots.host,{flags:['--bounded-byte-slices'+width],reason:unitUsage});
+  }
   direct('text-values-llbc',host,roots.host,{flags:['--text-values'],reason:unitUsage});
   direct('fresh-wrong-frontend',host,roots.host,{flags:['--fresh-vectors'],reason:unitUsage});
   direct('live-wrong-frontend',host,roots.host,{flags:['--live-products'],reason:unitUsage});

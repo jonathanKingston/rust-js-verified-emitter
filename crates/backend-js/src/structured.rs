@@ -107,6 +107,7 @@ enum Operand {
 struct Loop<'a> {
     function: &'a ValidatedFunction,
     bounds: Option<BoundsReuse<'a>>,
+    word_offsets: bool,
     helpers: &'a BTreeMap<bool, Symbol>,
     header: usize,
     slots: Vec<Symbol>,
@@ -203,6 +204,12 @@ impl Loop<'_> {
                 }
                 Operation::ByteSliceGet { slice, index: at } => {
                     let view = self.symbol(&vars[&slice]);
+                    if self.word_offsets {
+                        let value = m.symbol("value")?;
+                        super::byte_offsets::capture_read(m, &mut body, &value, view, read(at))?;
+                        vars.insert(instr.result, Operand::Local(value));
+                        continue;
+                    }
                     let token = m.numeric_index("byteIndex")?;
                     body.push(
                         if self
@@ -292,6 +299,7 @@ pub(super) fn lower(
     helpers: &BTreeMap<bool, Symbol>,
     entry: &Symbol,
     bounds: Option<BoundsReuse<'_>>,
+    word_offsets: bool,
 ) -> Result<Stmt, BuildError> {
     let parameters = function
         .ir()
@@ -307,6 +315,7 @@ pub(super) fn lower(
     let plan = Loop {
         function,
         bounds,
+        word_offsets,
         helpers,
         header,
         slots,

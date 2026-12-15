@@ -1386,6 +1386,17 @@ pub(crate) fn lower_with_profile(
     ))
 }
 
+pub(crate) fn lower_bounded_bytes(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+    profile: c::PointerWidth,
+) -> Result<crate::compilation::Program> {
+    let doc = document(bytes)?;
+    source_provenance::bound_width(doc.source_target.as_ref(), artifacts, profile)?;
+    lower_scalar_document(doc, roots, Features::BoundScalar)
+}
+
 fn lower_scalars(
     bytes: &[u8],
     roots: &[String],

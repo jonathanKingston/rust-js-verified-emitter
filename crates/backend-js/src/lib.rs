@@ -6,6 +6,7 @@ mod assembly;
 pub use assembly::ClosedModule;
 use assembly::Section;
 mod byte_bounds;
+mod byte_offsets;
 mod dispatch;
 mod external;
 mod forward;
@@ -620,10 +621,13 @@ fn scalar_into(
     });
     // Reusing an index proof changes the observable getter schedule.
     // Both loop emitters must follow the same requested public contract.
+    let word_offsets = matches!(byte_reads, ByteReads::BoundedWords { reuse_guard: false });
     let byte_bounds = match byte_reads {
-        ByteReads::ReuseGuard => Some(byte_bounds::BoundsReuse::new(function)),
+        ByteReads::ReuseGuard | ByteReads::BoundedWords { reuse_guard: true } => {
+            Some(byte_bounds::BoundsReuse::new(function))
+        }
         ByteReads::CompactLoop => Some(byte_bounds::BoundsReuse::loop_prefix(function)),
-        ByteReads::CheckEveryRead => None,
+        ByteReads::CheckEveryRead | ByteReads::BoundedWords { reuse_guard: false } => None,
     };
     let mut reloop = None;
     let dispatch = if cyclic {
@@ -639,6 +643,7 @@ fn scalar_into(
                 &helpers,
                 &entry,
                 byte_bounds,
+                word_offsets,
             )?);
             return Ok(entry);
         }
@@ -747,6 +752,29 @@ fn scalar_into(
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
             let result_name = |m: &mut ModuleBuilder| plan.symbol(m, index, i.result, "value");
+            if let Operation::ByteSliceGet { slice, index: at } = i.operation
+                && word_offsets
+                && !byte_bounds
+                    .as_ref()
+                    .is_some_and(|b| b.for_get(index, instruction_index, slice, at))
+            {
+                // Preserve one live length observation followed by the
+                // original element read. Never repeat a dominating guard.
+                let result = result_name(m)?;
+                if cyclic {
+                    byte_offsets::capture_read(
+                        m,
+                        &mut body,
+                        &result,
+                        &vars[&slice],
+                        Expr::local(&vars[&at]),
+                    )?;
+                } else {
+                    body.push(Stmt::checked_array_read(&result, &vars[&slice], &vars[&at]));
+                }
+                vars.insert(i.result, result);
+                continue;
+            }
             let checked_index = match &i.operation {
                 Operation::VectorIndex { vector, index }
                 | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
@@ -1575,6 +1603,9 @@ pub enum ByteReads {
     CompactLoop,
     /// Public indexing observes length regardless of a previous comparison.
     CheckEveryRead,
+    /// Prove each index comes from a u32. Ordinary reads still observe
+    /// length. Only reuse_guard permits suppressing a redundant getter.
+    BoundedWords { reuse_guard: bool },
 }
 
 /// Set the byte observation policy of a checked unhosted scalar unit.
@@ -1703,6 +1734,14 @@ fn unit_section(
     external: Option<CheckedExternalTargets<'_>>,
     byte_reads: ByteReads,
 ) -> Result<Section, LoweringError> {
+    if matches!(byte_reads, ByteReads::BoundedWords { .. })
+        && (unit.boundary() != core_ir::Boundary::CheckedRustScalars
+            || !unit.host_capabilities().is_empty()
+            || unit.external_abi().is_some()
+            || !unit.functions().iter().all(byte_offsets::checked))
+    {
+        return Err(LoweringError::UnsupportedSignature);
+    }
     let external = external::authorize(unit, external)?;
     let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
     let accepts_options = unit.boundary() == core_ir::Boundary::CheckedRustOptions;

@@ -372,6 +372,44 @@ returns the encoding of `r` (`Returns`). When it panics with an error that
 `Claim` covers, the export throws. `Claim` excludes undefined behaviour,
 out-of-bounds reads, and overflow when `lax` is set.
 
+### Bounded byte views on a 32-bit target
+
+The opt-in `--bounded-byte-slices32` exporter accepts a small read-only
+subset with a 32-bit Rust target and a 64-bit Lean kernel. The usual
+`--source-target64` option still requires a 64-bit source. Both keep the
+observed widths, LLBC identity and Lean module bytes in the source binding.
+The Rust consumer requires `--bounded-byte-slices32` or
+`--bounded-byte-slices64` to request the bounded representation.
+
+The selected functions take byte slices and fixed-width scalars. No
+`usize` crosses the public boundary or enters arithmetic. The backend
+checks the origins of offsets and the word arguments of private calls,
+following every incoming edge of loop parameters. A length read or a byte
+getter cannot justify treating an arbitrary value as a trusted offset.
+`AeneasByteSlices.bounded_read_agrees` shows that reducing the length
+and index modulo either width gives the same guarded lookup for bounded
+views and offsets. This fact is conditional on the bounds. It gives no
+general equivalence between targets.
+
+The ordinary profile reads the live length again immediately before the
+element access. Only the explicit `--reuse-byte-guards` profile permits
+a dominating guard to replace that check. The original scanner packages
+exercise both schedules. If a getter reports lengths 2, 2, 0, the ordinary
+profile throws before reading element zero. The reused guard permits the
+read. Both observable outcomes are tested against the corresponding
+reference profile.
+
+`chkByteGuard` requires the same slice and index in the check and access,
+and a panic on the out-of-range branch. For the direct indexed export,
+`proof/AeneasBoundedIndex.lean` proves a separate throw result for all
+`u32` offsets at or beyond the input length using the parsed compact
+module. The generic `Claim` retains its existing domain. Getter effects,
+exception identity, Charon and Aeneas extraction, native JavaScript and
+the ordinary uncompressed build are outside this extra theorem.
+`tools/aeneas_bounded_bytes.mjs` runs both builds, the source and compact
+byte certificates, negative controls, native histories and strict
+declaration checks. Chromium checks the same emitted artifacts.
+
 ### Any Aeneas unit: the generic driver
 
 `proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
