@@ -504,9 +504,9 @@ function. The fixtures are `tools/default_emitter_fixture.rs` (branches and
 checked arithmetic, and the loop shapes of `aeneas_loop_fixture.rs`: rotated
 state, a negated flag, a `switch`, calls in a loop, a dead checked add and
 nested loops) and the existing compiler fixtures `branching.rs`,
-`guard_order.rs`, `checked_add.rs`, `byte_index.rs`, `compare_not.rs` and
-`const_items.rs`, as far as the checker
-reads them.
+`guard_order.rs` (`comparison_order`, `false_only`), `checked_add.rs` and
+`compare_not.rs` (its `u32` and `bool` exports), as far as the checker reads
+them.
 
 The default emitter writes a loop as `$loopN: while (true)` whose body ends in
 `continue $loopN` or `break $loopN`, with the locals the loop body never
@@ -528,8 +528,8 @@ yet, because the checker does not yet relate a call to a callee that is
 neither a loop nor a single step (`rhs` binds a checked unit, then returns).
 
 Its edits are a loop bound or step changed, a checked add dropped, a negation
-dropped, a literal changed, a condition negated, and the other parameter
-returned. They are not run on `nested`: refuting a false claim about two
+dropped, a literal changed, a condition negated, and a constant returned in
+place of the result. They are not run on `nested`: refuting a false claim about two
 nested loops makes the kernel exhaust memory, and the loop edits are covered
 by the single-loop exports.
 
