@@ -69,6 +69,7 @@ partial def boundOk : Json → Bool
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
+  | .arr #[.str "branch", c, y, n] => exprOk c && boundOk y && boundOk n
   | _ => false
 end
 
@@ -80,6 +81,7 @@ partial def treeOk : Json → Bool
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
   | .arr #[.str "panic"] => true
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
+  | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | _ => false
 
 structure Param where

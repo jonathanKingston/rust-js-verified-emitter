@@ -583,6 +583,8 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .greaterEq a b => .lessEq b.canon a.canon
   | .less a b => .less a.canon b.canon
   | .lessEq a b => .lessEq a.canon b.canon
+  -- `a === false` is `!a`: both are stuck unless `a` is a Boolean.
+  | .equal a (.boolean false) => .not a.canon
   | .equal a b => .equal a.canon b.canon
   | .different a b => .different a.canon b.canon
   | .not a => .not a.canon
