@@ -77,6 +77,19 @@ def WordOp.apply : WordOp → U32 → U32 → U32
   | .or, x, y => x ||| y
   | .xor, x, y => x ^^^ y
 
+/-- `wrapping_add` and `wrapping_sub` on `u32`. -/
+inductive WrapOp where
+  | add | sub
+  deriving DecidableEq, Repr
+
+def WrapOp.apply : WrapOp → U32 → U32 → U32
+  | .add, x, y => core.num.U32.wrapping_add x y
+  | .sub, x, y => core.num.U32.wrapping_sub x y
+
+def WrapOp.tag : WrapOp → String
+  | .add => "wrapping_add"
+  | .sub => "wrapping_sub"
+
 def WordOp.tag : WordOp → String
   | .and => "bit_and"
   | .or => "bit_or"
@@ -115,6 +128,10 @@ inductive ScalarExpr where
   | some (value : ScalarExpr)
   /-- `left op right` on two `u32` operands. -/
   | word (op : WordOp) (left right : ScalarExpr)
+  /-- `left.wrapping_add(right)` or `left.wrapping_sub(right)` on `u32`. -/
+  | wrap (op : WrapOp) (left right : ScalarExpr)
+  /-- `!value` on a `u32`. -/
+  | complement (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -305,6 +322,12 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .word op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
       | _, _ => none
+  | .wrap op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
+      | _, _ => none
+  | .complement a => match evalExpr params locals a with
+      | some (.uint x) => some (.uint (~~~x))
+      | _ => none
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -557,6 +580,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .none payload => "[\"none\"," ++ encodeScalar payload ++ "]"
   | .some value => "[\"some\"," ++ encodeExprRuntime value ++ "]"
   | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .wrap op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .complement a => "[\"bit_not\"," ++ encodeExprRuntime a ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -595,6 +620,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun payload => "[\"none\"," ++ encodeScalar payload ++ "]")
     (fun _ value => "[\"some\"," ++ value ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
+    (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ a => "[\"bit_not\"," ++ a ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

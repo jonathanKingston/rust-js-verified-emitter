@@ -39,12 +39,12 @@ partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
   | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] | .arr #[.str "unit"] => true
   | .arr #[.str "enum_literal", _, _] => true
-  | .arr #[.str "not", a] => exprOk a
+  | .arr #[.str "not", a] | .arr #[.str "bit_not", a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
   | .arr #[.str "field", _, _, .arr #[.str "local", _]] => true
   | .arr #[.str t, a, b] =>
-    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor"].contains t &&
+    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub"].contains t &&
       exprOk a && exprOk b
   | _ => false
 

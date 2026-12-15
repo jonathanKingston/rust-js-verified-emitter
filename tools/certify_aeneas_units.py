@@ -38,7 +38,9 @@ FIXTURES = [
     ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
      ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
     ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
-     ["and_u32", "or_u32", "xor_u32"]),
+     ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte"]),
+    ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
+     ["wrapping_add_u32", "wrapping_sub_u32"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -68,6 +70,9 @@ MUTATIONS = {
     "bitwise or made xor": (r"\| (\$\w+)\) >>> 0", r"^ \1) >>> 0"),
     "bitwise xor made and": (r"\^ (\$\w+)\) >>> 0", r"& \1) >>> 0"),
     "unsigned read dropped": (r"\((\$\w+ [&|^] \$\w+)\) >>> 0;", r"\1;"),
+    "wrapping add made sub": (r"(\$\w+) \+ (\$\w+) >>> 0", r"\1 - \2 >>> 0"),
+    "wrapping operands swapped": (r"(\$\w+) - (\$\w+) >>> 0", r"\2 - \1 >>> 0"),
+    "wrapping read dropped": (r"(\$\w+ [-+] \$\w+) >>> 0;", r"\1;"),
     "hex constant changed": (r"(const \$\w+ = 0x)([0-9a-f]+);", lambda m: f"{m.group(1)}{int(m.group(2), 16) + 1:x};"),
 }
 
