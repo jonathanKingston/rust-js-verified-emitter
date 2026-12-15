@@ -113,18 +113,20 @@ function log(entry) { host.log.push(entry); }
 function makeApp(dom, testCase) {
   const handlers = new Map();
   const callbackFor = new Map();
-  for (const [[index, timer], script] of testCase.handlers) handlers.set(`${index}:${timer}`, script);
-  function callbackOf(index, timer) {
-    const key = `${index}:${timer}`;
+  for (const [[index, kind], script] of testCase.handlers) handlers.set(`${index}:${kind}`, script);
+  function callbackOf(index, kind) {
+    const key = `${index}:${kind}`;
     if (!callbackFor.has(key)) {
       const run = (raw) => {
         if (host.budget === 0) throw new Budget("budget");
         host.budget--;
-        log(raw === "timer" ? ["run", [index, timer]]
-          : raw === undefined ? ["run", [index, timer], "undefined"] : ["run", [index, timer], raw]);
+        log(raw === "none" ? ["run", [index, kind]]
+          : raw === undefined ? ["run", [index, kind], "undefined"] : ["run", [index, kind], raw]);
         exec(handlers.get(key) ?? []);
       };
-      callbackFor.set(key, timer ? function (_app) { run("timer"); } : function (_app, handle) { run(handle.raw); });
+      callbackFor.set(key, kind === "timer" ? function (_app) { run("none"); }
+        : kind === "event" ? function (_app, handle) { run(handle.raw); }
+        : function (_app, _result) { run("none"); });
     }
     return callbackFor.get(key);
   }
@@ -150,8 +152,9 @@ function makeApp(dom, testCase) {
       else if (tag === "createFocus") focus(create());
       else if (tag === "createListen") listen(create(), act[1], act[2], act[3]);
       else if (tag === "fn") {
-        const [index, timer] = act[1];
-        const f = timer ? dom.dom_timer_function(callbackOf(index, true)) : dom.dom_event_function(callbackOf(index, false));
+        const [index, kind] = act[1];
+        const make = { event: dom.dom_event_function, timer: dom.dom_timer_function, fetch: dom.dom_fetch_function }[kind];
+        const f = make(callbackOf(index, kind));
         log(["val", f.raw]);
       } else if (tag === "listen") listen(act[1], act[2], act[3], act[4]); else if (tag === "unlisten") {
         dom.dom_remove_event_listener_with_options(act[1], act[2], act[3], code(act[4]));
@@ -225,44 +228,53 @@ function rng(seed) {
 
 const curated = [
   // An event Function handle scheduled as a timer gets handle 0.
-  { mount: [["fn", [0, false]], ["schedule", 1, false]], unmount: [], handlers: [], steps: [["timer", 0]], budget: 4 },
+  { mount: [["fn", [0, "event"]], ["schedule", 1, false]], unmount: [], handlers: [], steps: [["timer", 0]], budget: 4 },
   // A callback queued during mount that panics.
-  { mount: [["create"], ["fn", [0, false]], ["listen", 1, "focus", 1, false], ["focus", 1]], unmount: [],
-    handlers: [[[0, false], [["panic"]]]], steps: [["stop"]], budget: 4 },
+  { mount: [["create"], ["fn", [0, "event"]], ["listen", 1, "focus", 1, false], ["focus", 1]], unmount: [],
+    handlers: [[[0, "event"], [["panic"]]]], steps: [["stop"]], budget: 4 },
   // A panic drops the rest of the queue.
-  { mount: [["create"], ["fn", [0, false]], ["fn", [1, false]], ["listen", 1, "click", 1, false],
+  { mount: [["create"], ["fn", [0, "event"]], ["fn", [1, "event"]], ["listen", 1, "click", 1, false],
       ["listen", 1, "focus", 2, false], ["listen", 1, "focus", 2, true]], unmount: [],
-    handlers: [[[0, false], [["focus", 1], ["focus", 1], ["panic"]]], [[1, false], [["create"]]]],
+    handlers: [[[0, "event"], [["focus", 1], ["focus", 1], ["panic"]]], [[1, "event"], [["create"]]]],
     steps: [["event", 1, "click"], ["event", 1, "focus"]], budget: 8 },
   // A listener removed by an earlier listener of the same dispatch.
-  { mount: [["create"], ["fn", [0, false]], ["fn", [1, false]], ["listen", 1, "click", 1, false],
+  { mount: [["create"], ["fn", [0, "event"]], ["fn", [1, "event"]], ["listen", 1, "click", 1, false],
       ["listen", 1, "click", 2, false]], unmount: [],
-    handlers: [[[0, false], [["unlisten", 1, "click", 2, false]]], [[1, false], []]],
+    handlers: [[[0, "event"], [["unlisten", 1, "click", 2, false]]], [[1, "event"], []]],
     steps: [["event", 1, "click"], ["event", 1, "click"]], budget: 8 },
   // Unmount registers more; stop removes everything.
-  { mount: [["fn", [0, true]], ["schedule", 1, true], ["fn", [1, false]], ["listen", 0, "click", 2, true]],
+  { mount: [["fn", [0, "timer"]], ["schedule", 1, true], ["fn", [1, "event"]], ["listen", 0, "click", 2, true]],
     unmount: [["schedule", 1, false], ["listen", 0, "focus", 2, false], ["panic"]],
     handlers: [], steps: [["stop"], ["event", 0, "click"], ["timer", 0], ["stop"]], budget: 4 },
   // A stale handle from an earlier callback.
-  { mount: [["fn", [0, false]], ["listen", 0, "click", 1, false]], unmount: [],
-    handlers: [[[0, false], [["create"], ["focus", 1], ["focus", 2]]]],
+  { mount: [["fn", [0, "event"]], ["listen", 0, "click", 1, false]], unmount: [],
+    handlers: [[[0, "event"], [["create"], ["focus", 1], ["focus", 2]]]],
     steps: [["event", 0, "click"], ["event", 0, "click"]], budget: 4 },
   // A listener that unmount triggers does not run: the app is already stopped.
-  { mount: [["fn", [0, false]]], unmount: [["createListen", "focus", 1, false], ["focus", 1]],
-    handlers: [[[0, false], [["create"]]]], steps: [["stop"]], budget: 4 },
+  { mount: [["fn", [0, "event"]]], unmount: [["createListen", "focus", 1, false], ["focus", 1]],
+    handlers: [[[0, "event"], [["create"]]]], steps: [["stop"]], budget: 4 },
   // Two callbacks queued by one focus run in order.
-  { mount: [["fn", [0, false]], ["fn", [1, false]], ["createListen", "focus", 1, false],
+  { mount: [["fn", [0, "event"]], ["fn", [1, "event"]], ["createListen", "focus", 1, false],
       ["listen", 1, "focus", 2, false], ["focus", 1]], unmount: [],
-    handlers: [[[0, false], [["create"]]], [[1, false], [["create"], ["create"]]]], steps: [], budget: 4 },
+    handlers: [[[0, "event"], [["create"]]], [[1, "event"], [["create"], ["create"]]]], steps: [], budget: 4 },
   // Removing the capture listener keeps the other one, and stop removes that.
-  { mount: [["fn", [0, false]], ["listen", 0, "click", 1, false], ["listen", 0, "click", 1, true],
+  { mount: [["fn", [0, "event"]], ["listen", 0, "click", 1, false], ["listen", 0, "click", 1, true],
       ["unlisten", 0, "click", 1, true]], unmount: [], handlers: [], steps: [["event", 0, "click"], ["stop"]], budget: 4 },
+  // A panic drops the callbacks it queued.
+  { mount: [["fn", [0, "event"]], ["fn", [1, "event"]], ["listen", 0, "click", 1, false]], unmount: [],
+    handlers: [[[0, "event"], [["createListen", "focus", 2, false], ["focus", 2], ["focus", 2], ["panic"]]],
+      [[1, "event"], [["create"]]]],
+    steps: [["event", 0, "click"], ["event", 0, "click"]], budget: 10 },
+  // A fetch Function handle is no listener or timer.
+  { mount: [["fn", [0, "fetch"]], ["listen", 0, "click", 1, false]], unmount: [], handlers: [], steps: [], budget: 2 },
+  { mount: [["fn", [0, "fetch"]], ["schedule", 1, true]], unmount: [], handlers: [], steps: [], budget: 2 },
   // A Function id from no callback, and cancelling a timer the app does not own.
   { mount: [["listen", 0, "click", 7, false]], unmount: [], handlers: [], steps: [], budget: 2 },
   { mount: [["cancel", 1, false], ["cancel", 3, true]], unmount: [], handlers: [], steps: [], budget: 2 },
 ];
 
 const types = ["click", "focus"];
+const kinds = ["event", "timer", "fetch"];
 function randomCase(next) {
   const pick = n => Math.floor(next() * n);
   const act = () => {
@@ -271,7 +283,7 @@ function randomCase(next) {
       case 11: case 12: return ["createListen", types[pick(2)], 1 + pick(4), next() < 0.3];
       case 0: return ["create"];
       case 1: return ["focus", pick(6)];
-      case 2: case 3: return ["fn", [pick(3), next() < 0.4]];
+      case 2: case 3: return ["fn", [pick(3), kinds[pick(3)]]];
       case 4: case 5: return ["listen", next() < 0.6 ? 0 : pick(4), types[pick(2)], 1 + pick(4), next() < 0.3];
       case 6: return ["unlisten", next() < 0.6 ? 0 : pick(4), types[pick(2)], 1 + pick(4), next() < 0.3];
       case 7: return ["schedule", 1 + pick(4), next() < 0.5];
@@ -281,7 +293,7 @@ function randomCase(next) {
   };
   const script = max => Array.from({ length: pick(max + 1) }, act);
   const handlers = [];
-  for (let i = 0; i < 3; i++) for (const timer of [false, true]) handlers.push([[i, timer], script(3)]);
+  for (let i = 0; i < 3; i++) for (const kind of kinds) handlers.push([[i, kind], script(3)]);
   const steps = Array.from({ length: pick(12) }, () => {
     const r = pick(10);
     if (r < 5) return ["event", next() < 0.5 ? 0 : pick(12), types[pick(2)]];
@@ -291,7 +303,7 @@ function randomCase(next) {
   const setup = next() < 0.7
     ? [["listen", 0, "click", 1, false], ["listen", 0, "focus", 2, next() < 0.5], ["schedule", 3, next() < 0.5]]
     : [];
-  return { mount: [["fn", [0, false]], ["fn", [1, false]], ["fn", [2, true]], ["fn", [1, true]], ...setup, ...script(4)], unmount: script(3), handlers, steps, budget: 2 + pick(8) };
+  return { mount: [["fn", [0, "event"]], ["fn", [1, "event"]], ["fn", [2, "timer"]], ["fn", [1, "timer"]], ...setup, ...script(4)], unmount: script(3), handlers, steps, budget: 2 + pick(8) };
 }
 
 const count = Number(countArg);
