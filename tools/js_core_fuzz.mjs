@@ -576,6 +576,8 @@ const dense = [
   'let b = [3]; const r = { count: 4 }; const c = b; b[0] = r; b = r; c[0].count = 5; return b.count;',
   'const b = { ["count"]: [9] }; return [b.count[0], void 0, typeof void 0];',
   'return [a[0x1], a[2], a.length];',
+  'const b = { ["value"]: a["length"] }; b["value"] = b["value"] + 1; return [b.value, b["value"]];',
+  'const b = null; const c = { ["value"]: 3 }; return [b === null, c !== null, c === null, b !== null];',
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,
