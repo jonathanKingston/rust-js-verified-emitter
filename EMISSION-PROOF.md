@@ -153,7 +153,13 @@ runtime: `start` and `stop`, the `scope.dispatch` queue and `drain`,
 `scopeCall` frames and their handles, Function handles, and the listener and
 timer lists that `stop` disposes. An application is a script of `js-dom` calls
 per callback, and the host is a small DOM (listener lists with the DOM's
-duplicate and removal rules, one-shot timers). The model is checked, not yet
+duplicate and removal rules, one-shot timers). `proof/BrowserRuntimeSound.lean`
+proves, over this model, that every state the host sees after `start` and any
+host steps is good (`runAll_good`): the runtime's own listener and timer lists
+cover everything the app put on the host. So `stop`, even when `unmount`
+panics, and a failed `start` leave no listener and no timer of the app on the
+host, and after `stop` no event or timer runs a callback or logs anything
+(`quiet_after_stop`). That the model matches the JavaScript is checked, not
 proved: `tools/browser_runtime_diff.mjs` runs the real `start` from
 `dom-checked.mjs`, with the generated `dom-idl.mjs`, on a stub DOM with the same
 rules and compares the callback log and the host's final listeners and timers,
