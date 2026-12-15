@@ -372,6 +372,15 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let value ← expression ctx (fuel-1) value (some ty)
     unless isPlace value do throwError "expression let requires an immutable place"
     return ← expression (some (value,ty) :: ctx) (fuel-1) body expected
+  -- A Rust `const` item whose value is a literal (`def LIMIT : U32 := 10#u32`)
+  -- is that literal. The certificate unfolds it with Aeneas's `global_simps`.
+  if let .const item [] := e then
+    if let .defnInfo info ← getConstInfo item then
+      if (← isDefEq info.type (mkConst ``Aeneas.Std.U32)) || (← isDefEq info.type (mkConst ``Bool)) then
+        let value ← expression ctx (fuel-1) info.value expected
+        match value with
+        | .literal _ | .boolean _ => return value
+        | _ => throwError "only literal constant items are supported"
   if let .const constructor [] := e then
     if let .ctorInfo info ← getConstInfo constructor then
       if let .enumeration id ← scalar (mkConst info.induct) then
@@ -2206,7 +2215,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply",
+    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","global_simps",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++

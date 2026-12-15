@@ -604,3 +604,14 @@ checker reads it that way (`complement_js`). Certified from the existing
 fixtures: `not_u32` and `low_byte` in `tools/bit_ops.rs`, and
 `wrapping_add_u32` and `wrapping_sub_u32` in `tools/wrapping_checked.rs`. The
 edits swap `+` for `-`, swap the operands of `-`, and drop the `>>> 0`.
+
+### Literal `const` items
+
+Aeneas turns `const LIMIT: u32 = 10;` into an irreducible definition
+`def LIMIT : U32 := 10#u32`. The exporter reads a reference to such a constant
+(of type `u32` or `bool`, whose value exports as a literal) as that literal,
+and the source certificate unfolds it with Aeneas's `global_simps`. Constants
+whose value needs evaluation (`LIMIT * 2`, `1 << 4`) are still refused.
+`tools/const_items.rs` holds an `f64` constant that Aeneas cannot translate,
+so its fixture entry is extracted with Charon `--start-from` the listed
+exports only (`start-from-exports`). Certified: `capped`, `enabled`, `tier`.
