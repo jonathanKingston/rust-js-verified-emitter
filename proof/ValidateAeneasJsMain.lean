@@ -38,6 +38,7 @@ partial def triples : List String → Option (List (String × String × String))
 partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
   | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] | .arr #[.str "unit"] => true
+  | .arr #[.str "enum_literal", _, _] => true
   | .arr #[.str "not", a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
@@ -47,9 +48,14 @@ partial def exprOk : Json → Bool
       exprOk a && exprOk b
   | _ => false
 
+/-- A record literal whose fields are expressions or record literals. -/
+partial def recordOk : Json → Bool
+  | .arr #[.str "record", _, .arr es] => es.all recordOk
+  | e => exprOk e
+
 /-- A value `readR` reads: a record literal, an option or an expression. -/
 def valueOk : Json → Bool
-  | .arr #[.str "record", _, .arr es] => es.all exprOk
+  | .arr #[.str "record", _, .arr es] => es.all recordOk
   | .arr #[.str "some", e] => exprOk e
   | .arr #[.str "none", _] => true
   | e => exprOk e
@@ -87,6 +93,9 @@ partial def treeOk : Json → Bool
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "match_option", .arr #[.str "local", _], n, s] => treeOk n && treeOk s
+  | .arr #[.str "match_enum", _, s, .arr arms] => exprOk s && arms.all fun
+    | .arr #[_, t] => treeOk t
+    | _ => false
   | _ => false
 
 structure Param where
@@ -108,11 +117,12 @@ def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "bool" => some "AeneasScalar.Value.boolean"
   | .str "u8" => some "AeneasScalar.Value.byte"
   | .str "unit" => some "AeneasScalar.Value.unit"
-  | j => match j.getObjValAs? Nat "record", j.getObjValAs? String "option" with
-    | .ok i, _ => if multi then some s!"{art}.encodeRecord{i}" else none
-    | _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
-    | _, .ok "bool" => some "(AeneasScalar.encodeOption AeneasScalar.Value.boolean)"
-    | _, _ => none
+  | j => match j.getObjValAs? Nat "record", j.getObjValAs? Nat "enum", j.getObjValAs? String "option" with
+    | .ok i, _, _ => if multi then some s!"{art}.encodeRecord{i}" else none
+    | _, .ok i, _ => if multi then some s!"{art}.encodeEnum{i}" else none
+    | _, _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
+    | _, _, .ok "bool" => some "(AeneasScalar.encodeOption AeneasScalar.Value.boolean)"
+    | _, _, _ => none
 
 def ident (index : Nat) (exported : String) : String :=
   s!"e{index}_{exported}".map fun c => if c.isAlphanum then c else '_'
@@ -252,7 +262,7 @@ def main (args : List String) : IO UInt32 := do
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
     else
-      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record or an option of u32 or bool"]
+      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record, a field-less enum or an option of u32 or bool"]
   let mut sources := ""
   let mut keyed : List String := []
   let mut k := 0

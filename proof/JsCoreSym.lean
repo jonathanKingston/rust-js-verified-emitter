@@ -540,9 +540,14 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
       | none => do
         let t ← symArgs (symRhs k p path) st.env st.heap st.n args
         t.graft fun (vs, sh, n) => symCall k p path sh n g vs
-    | .object kind fields => do
-      let r ← pureFields st.env st.heap fields
-      return .leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n)
+    | .object kind fields =>
+      match pureFields st.env st.heap fields with
+      | some r => some (.leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n))
+      | none => do
+        -- Fields that call functions (a nested record's conversion), left to right.
+        let t ← symArgs (symRhs k p path) st.env st.heap st.n (fields.map (·.2))
+        t.graft fun (vs, sh, n) =>
+          some (.leaf (.ref sh.length, sh ++ [⟨kind, (fields.map (·.1)).zip vs⟩], n))
     | .index o i => do
       let .bytes j ← pureE st.env st.heap o | none
       let .scalar s .u32 ← pureE st.env st.heap i | none
@@ -687,13 +692,27 @@ def scalarFields : SRecord → Option (List (Name × SExpr))
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
   | _ => none
 
-/-- A finished body returns a scalar, `null` or a fresh record of scalars. -/
+/-- A record's fields as returned values: scalars, or records of such. The
+fuel `d` bounds the fields read. -/
+def objFields (sh : SHeap) : Nat → SRecord → Option RFields
+  | 0, _ => none
+  | _ + 1, [] => some .nil
+  | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  | d + 1, (k, .ref b) :: rest => match sh[b]? with
+    | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
+    | _ => none
+  | _, _ => none
+
+/-- A finished body returns a scalar, `null` or a fresh record of scalars
+(or of records). -/
 def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
   | .ret .null _ _ => some (.ret .null)
   | .ret .undef _ _ => some (.ret .undef)
   | .ret (.ref a) sh _ => match sh[a]? with
-    | some ⟨.record, fs⟩ => .record <$> scalarFields fs
+    | some ⟨.record, fs⟩ => match scalarFields fs with
+      | some sf => some (.record sf)
+      | none => .obj <$> objFields sh 1000 fs
     | _ => none
   | _ => none
 
