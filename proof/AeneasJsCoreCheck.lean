@@ -621,9 +621,11 @@ def tailBind (n : Nat) : Tree → Tree
   | .arith op a b => .bind op a b (.ret (.local n))
   | j => j
 
-/-- A single checked step or a return. -/
+/-- A single checked step, a return or a panic, or a branch between such trees: a
+value that binds exactly one local on every path. -/
 def isStep : AeneasScalar.Tree → Bool
-  | .ret _ | .add _ _ | .sub _ _ | .div _ _ | .rem _ _ => true
+  | .ret _ | .add _ _ | .sub _ _ | .div _ _ | .rem _ _ | .panic | .assertFail => true
+  | .branch _ y no => isStep y && isStep no
   | _ => false
 
 /-- A callee whose tree is one checked step or a return, or a branch between
@@ -648,8 +650,15 @@ def chkLeafB (tab : Tab) (penv : List SExpr) (fs : List SExpr) (env : List Ent) 
   -- A callee that branches: the emitter inlines it, so the caller's rest runs in each arm
   -- (an arm the caller returns from directly, `return a / b`, reads as a bind then return).
   | .branch c y no, .branch c' y' n', K =>
-    chkC penv env c c' && chkLeafB tab penv fs env n y (tailBind n y') K &&
-      chkLeafB tab penv fs env n no (tailBind n n') K
+    (chkC penv env c c' && chkLeafB tab penv fs env n y (tailBind n y') K &&
+      chkLeafB tab penv fs env n no (tailBind n n') K) ||
+    -- Aeneas's `if !e { A } else { B }` checks as JavaScript's `if (e) B else A`.
+    (match c with
+      | .atom (.not e) => chkC penv env (.atom e) c' && chkLeafB tab penv fs env n y (tailBind n n') K &&
+          chkLeafB tab penv fs env n no (tailBind n y') K
+      | _ => false)
+  | .panic, .panic, _ => true
+  | .assertFail, .panic, _ => true
   -- A callee of several steps, such as `x % 2` then a branch: each step binds the
   -- next local, as in `chkB`. The bound value is one checked step.
   | .bind _ v k, j, K => isStep v &&
@@ -1657,12 +1666,25 @@ theorem evalCalls_call_ret (P L : List AValue) (f : String) (args : List AExpr) 
   rw [this]; exact (_root_.bind_pure _).symm
 
 theorem chkLeafB_chkB {penv fs : List SExpr} {env : List Ent} {n : Nat} {t : AeneasScalar.Tree} {j : Tree}
-    {K : List Ent → Nat → Tree → Bool} (hs : isStep t = true)
+    {K : List Ent → Nat → Tree → Bool} (hs : isStep t = true) (hnb : ∀ c y no, t ≠ .branch c y no)
     (h : chkLeafB tab penv fs env n t j K = true) :
     chkB tab cal penv fs env n t j K = true := by
   unfold chkLeafB at h
   split at h
-  all_goals first | (simp [isStep] at hs; done) | (simpa only [chkB] using h) | simp at h
+  all_goals first
+    | (simp [isStep] at hs; done)
+    | exact absurd rfl (hnb _ _ _)
+    | (simp at h; done)
+    | (simp only [chkB]; done)
+    | (simpa only [chkB] using h)
+
+theorem cond_not {P L : List AValue} {e : AExpr} {b : Bool}
+    (h : AeneasScalar.evalCondition P L (.atom (.not e)) = some b) :
+    AeneasScalar.evalCondition P L (.atom e) = some (!b) := by
+  simp only [AeneasScalar.evalCondition, AeneasScalar.evalExpr] at h ⊢
+  cases he : AeneasScalar.evalExpr P L e with
+  | none => simp [he] at h
+  | some v => cases v <;> simp_all
 
 /-- One checked step (`isStep`) checks as `chkB` does. -/
 theorem stepB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SExpr)
@@ -1675,22 +1697,65 @@ theorem stepB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SExpr
     Sim tab.lax Q (do let y ← AeneasScalar.evalCalls calls P L v; g y) fun f => evalT { ctx with fuel := f } JL j
   | .ret e, j, hs, h =>
     chkB_ret_sound tab calls ctx (fun _ _ _ _ _ => none) e penv env JL P L j K g fs
-      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs h) hP hL hK
+      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs (fun _ _ _ e => by cases e) h) hP hL hK
   | .add a b, j, hs, h =>
     chkB_add_sound tab calls ctx (fun _ _ _ _ _ => none) a b penv env JL P L j K g fs
-      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs h) hP hL hF hK
+      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs (fun _ _ _ e => by cases e) h) hP hL hF hK
   | .sub a b, j, hs, h =>
     chkB_sub_sound tab calls ctx (fun _ _ _ _ _ => none) a b penv env JL P L j K g fs
-      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs h) hP hL hK
+      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs (fun _ _ _ e => by cases e) h) hP hL hK
   | .div a b, j, hs, h =>
     chkB_divrem_sound tab calls ctx (fun _ _ _ _ _ => none) .div (.inl rfl) a b penv env JL P L j K g fs
-      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs h) hP hL hK
+      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs (fun _ _ _ e => by cases e) h) hP hL hK
   | .rem a b, j, hs, h =>
     chkB_divrem_sound tab calls ctx (fun _ _ _ _ _ => none) .rem (.inr rfl) a b penv env JL P L j K g fs
-      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs h) hP hL hK
-  | .branch .., _, hs, _ | .matchEnum .., _, hs, _ | .matchEnumResult .., _, hs, _
+      (chkLeafB_chkB tab (fun _ _ _ _ _ => none) hs (fun _ _ _ e => by cases e) h) hP hL hK
+  | .panic, j, _, h => by
+    cases j <;> simp [chkLeafB] at h
+    exact sim_seq (fun y hy => by simp [AeneasScalar.evalCalls] at hy)
+      (fun e _ _ => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩)
+  | .assertFail, j, _, h => by
+    cases j <;> simp [chkLeafB] at h
+    exact sim_seq (fun y hy => by simp [AeneasScalar.evalCalls] at hy)
+      (fun e _ _ => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩)
+  | .branch c y no, j, hs, h => by
+    simp only [isStep, Bool.and_eq_true] at hs
+    cases j <;> try (simp [chkLeafB] at h; done)
+    rename_i c' y' n'
+    simp only [chkLeafB, Bool.or_eq_true, Bool.and_eq_true] at h
+    simp only [AeneasScalar.evalCalls]
+    cases hb : AeneasScalar.evalCondition P L c with
+    | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
+    | some b =>
+    rcases h with ⟨⟨hc, hy⟩, hn⟩ | h
+    · have ev := branch_cond hP hL hc hb
+      cases b
+      · simp only [Bool.false_eq_true, ite_false]
+        refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK no _ hs.2 hn) ⟨0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+      · simp only [ite_true]
+        refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK y _ hs.1 hy) ⟨0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+    · split at h
+      · rename_i e
+        simp only [Bool.and_eq_true] at h
+        obtain ⟨⟨hc, hy⟩, hn⟩ := h
+        have ev := branch_cond hP hL hc (cond_not hb)
+        cases b
+        · simp only [Bool.false_eq_true, ite_false]
+          refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK no _ hs.2 hn) ⟨0, fun f _ => ?_⟩
+          show evalT _ _ _ = _
+          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+        · simp only [ite_true]
+          refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK y _ hs.1 hy) ⟨0, fun f _ => ?_⟩
+          show evalT _ _ _ = _
+          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+      · simp at h
+  | .matchEnum .., _, hs, _ | .matchEnumResult .., _, hs, _
   | .matchOptionalU32 .., _, hs, _ | .matchOptionalRecord .., _, hs, _ | .bind .., _, hs, _
-  | .panic, _, hs, _ | .assertFail, _, hs, _ | .call .., _, hs, _ | .byteSliceGet .., _, hs, _
+  | .call .., _, hs, _ | .byteSliceGet .., _, hs, _
   | .vectorIndex .., _, hs, _ | .vectorAppend .., _, hs, _ | .text .., _, hs, _ | .loop .., _, hs, _
   | .matchOption .., _, hs, _ => by simp [isStep] at hs
 
@@ -1709,22 +1774,37 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SE
   | .branch c y no, Y, env, L, j, h, hP, hL, hF => by
     cases j <;> try (simp [chkLeafB] at h; done)
     rename_i c' y' n'
-    simp only [chkLeafB, Bool.and_eq_true] at h
-    obtain ⟨⟨hc, hy⟩, hn⟩ := h
+    simp only [chkLeafB, Bool.or_eq_true, Bool.and_eq_true] at h
     simp only [AeneasScalar.evalCalls]
     cases hb : AeneasScalar.evalCondition vs L c with
     | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
     | some b =>
-    have ev := branch_cond hP hL hc hb
-    cases b
-    · simp only [Bool.false_eq_true, ite_false]
-      refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ hn hP hL hF) ⟨0, fun f _ => ?_⟩
-      show evalT _ _ _ = _
-      rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
-    · simp only [ite_true]
-      refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ hy hP hL hF) ⟨0, fun f _ => ?_⟩
-      show evalT _ _ _ = _
-      rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+    rcases h with ⟨⟨hc, hy⟩, hn⟩ | h
+    · have ev := branch_cond hP hL hc hb
+      cases b
+      · simp only [Bool.false_eq_true, ite_false]
+        refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ hn hP hL hF) ⟨0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+      · simp only [ite_true]
+        refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ hy hP hL hF) ⟨0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+    · split at h
+      · rename_i e
+        simp only [Bool.and_eq_true] at h
+        obtain ⟨⟨hc, hy⟩, hn⟩ := h
+        have ev := branch_cond hP hL hc (cond_not hb)
+        cases b
+        · simp only [Bool.false_eq_true, ite_false]
+          refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ hn hP hL hF) ⟨0, fun f _ => ?_⟩
+          show evalT _ _ _ = _
+          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+        · simp only [ite_true]
+          refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ hy hP hL hF) ⟨0, fun f _ => ?_⟩
+          show evalT _ _ _ = _
+          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+      · simp at h
   | .bind ty v k, Y, env, L, j, h, hP, hL, hF => by
     simp only [chkLeafB, Bool.and_eq_true] at h
     obtain ⟨hs, h⟩ := h
@@ -1739,7 +1819,8 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SE
     exact sim_skip hF' (chkLeafB_sound penv JL0 vs K g fs hK k (Y ++ X) env' (L ++ [x]) _ hk hP' hl hF')
   | .ret e, Y, env, L, j, h, hP, hL, hF | .add e _, Y, env, L, j, h, hP, hL, hF
   | .sub e _, Y, env, L, j, h, hP, hL, hF | .div e _, Y, env, L, j, h, hP, hL, hF
-  | .rem e _, Y, env, L, j, h, hP, hL, hF => by
+  | .rem e _, Y, env, L, j, h, hP, hL, hF | .panic, Y, env, L, j, h, hP, hL, hF
+  | .assertFail, Y, env, L, j, h, hP, hL, hF => by
     refine stepB_sound tab calls ctx penv env (JL0 ++ Y) vs L K g fs hP hL hF ?_ _ j rfl h
     intro env' X j' y hk hl
     have e : JL0 ++ Y ++ X = JL0 ++ (Y ++ X) := List.append_assoc _ _ _
@@ -1747,7 +1828,7 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SE
     exact hK env' (Y ++ X) j' L y hk hl
   | .matchEnum .., _, _, _, _, h, _, _, _ | .matchEnumResult .., _, _, _, _, h, _, _, _
   | .matchOptionalU32 .., _, _, _, _, h, _, _, _ | .matchOptionalRecord .., _, _, _, _, h, _, _, _
-  | .panic, _, _, _, _, h, _, _, _ | .assertFail, _, _, _, _, h, _, _, _ | .call .., _, _, _, _, h, _, _, _
+  | .call .., _, _, _, _, h, _, _, _
   | .byteSliceGet .., _, _, _, _, h, _, _, _ | .vectorIndex .., _, _, _, _, h, _, _, _
   | .vectorAppend .., _, _, _, _, h, _, _, _ | .text .., _, _, _, _, h, _, _, _
   | .loop .., _, _, _, _, h, _, _, _ | .matchOption .., _, _, _, _, h, _, _, _ => by simp [chkLeafB] at h

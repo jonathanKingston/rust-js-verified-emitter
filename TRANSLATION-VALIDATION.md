@@ -569,6 +569,11 @@ use iterator adapters it lacks), so each of these exports is translated with
 only what it calls (`AENEAS_PER_EXPORT`). Their edits add a division made a
 remainder and a changed divisor.
 
+A bound value may also be a branch of such steps, a panic or a failed
+`assert!`, and Aeneas's `if !e { A } else { B }` checks against JavaScript's
+`if (e) B else A`. This certifies `branching`'s `both` and `either`, whose
+right operand calls a function that asserts.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports
