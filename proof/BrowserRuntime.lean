@@ -8,7 +8,7 @@ handles, Function handles, and listener and timer bookkeeping.
 The application is a script per callback (`App`); each `Act` is one js-dom call
 a Rust callback can make. The host is a small DOM: event targets with listener
 lists (an add of an equal listener does nothing, and a listener removed during
-dispatch is skipped), and one-shot timers. `tools/browser_runtime_diff.mjs`
+dispatch is skipped), one-shot timers and fetches the host settles. `tools/browser_runtime_diff.mjs`
 runs the real `start` from the generated `dom-checked.mjs`, with the real
 generated `dom-idl.mjs`, against a stub DOM with the same rules, and compares
 its log and final host state with `runCase` here.
@@ -55,6 +55,8 @@ inductive Act where
   | schedule (f : Nat) (raf : Bool)
   /-- `dom_clear_timeout(t)` or `dom_cancel_animation_frame(t)`. -/
   | cancel (t : Nat) (raf : Bool)
+  /-- `dom_fetch_text(url, f)`. -/
+  | fetchText (f : Nat)
   /-- The callback panics. -/
   | panic
   /-- `dom_create("div")`, then `dom_focus` on the new handle. -/
@@ -107,17 +109,28 @@ structure Pending where
   native : Nat
   deriving DecidableEq, Repr
 
-/-- A queued `scope.dispatch`: the native's Function id and its event, if any. -/
+/-- A pending host fetch: its number (the runtime keys its abort closure in
+    `scope.timers` by an object, numbered here) and the native it settles to. -/
+structure HostFetch where
+  id : Nat
+  native : Nat
+  deriving DecidableEq, Repr
+
+/-- A queued `scope.dispatch`: the native's Function id, its event, if any,
+    and for a fetch callback whether the fetch succeeded. -/
 structure Run where
   native : Nat
   event : Option Obj
+  result : Option Bool := none
   deriving DecidableEq, Repr
 
-/-- The second argument a callback gets: none for a timer callback, else
-    `{ raw }` with a handle, which is 0 when no event was passed. -/
+/-- The second argument a callback gets: none for a timer callback,
+    `{ raw }` with a handle (0 when no event was passed) for an event
+    callback, and `{ ok }` or `{ err }` for a fetch callback. -/
 inductive Raw where
   | none
   | handle (n : Nat)
+  | result (ok : Bool)
   deriving DecidableEq, Repr
 
 inductive Out where
@@ -151,6 +164,10 @@ structure St where
   hostTimers : List Pending := []
   nextTimer : Nat := 1
   nextObj : Nat := 1
+  /-- Pending fetches' keys in `scope.timers`. -/
+  fetchKeys : List Nat := []
+  hostFetches : List HostFetch := []
+  nextFetch : Nat := 1
   budget : Nat := 0
   log : Array Out := #[]
   deriving Repr
@@ -249,6 +266,23 @@ def clearTimer (raf : Bool) (h : Nat) : M Unit :=
   modify fun s => { s with hostTimers := s.hostTimers.filter (fun p => !(p.raf == raf && p.handle == h)),
                            timers := s.timers.filter (· != (raf, h)) }
 
+/-- `fetchText`: the abort closure under a fresh key in `scope.timers`, then
+    `window.fetch`. -/
+def addFetch (n : Nat) : M Unit :=
+  modify fun s => { s with hostFetches := s.hostFetches ++ [⟨s.nextFetch, n⟩],
+                           fetchKeys := s.fetchKeys ++ [s.nextFetch], nextFetch := s.nextFetch + 1 }
+
+/-- `controller.abort()`, as `dispose` does: the host drops the request. -/
+def hostAbort (id : Nat) : M Unit :=
+  modify fun s => { s with hostFetches := s.hostFetches.filter (·.id != id) }
+
+/-- The host settles a fetch, then the runtime's `settle` deletes its key and
+    says whether the key was still there. -/
+def settleFetch (id : Nat) : M Bool :=
+  modifyGet fun s => (s.fetchKeys.contains id,
+    { s with hostFetches := s.hostFetches.filter (·.id != id),
+             fetchKeys := s.fetchKeys.filter (· != id) })
+
 /-- `scope.dispatch(run, event)` from inside a callback: never drains, since
     every callback runs with `busy` or `stopped` set. -/
 def dispatchQueued (r : Run) : M Unit :=
@@ -264,8 +298,8 @@ def freshEvent : M Obj := modifyGet fun s => (.ev s.nextObj, { s with nextObj :=
 /-- What a native does with an event: a timer native drops it. -/
 def nativeRun (s : St) (n : Nat) (event : Option Obj) : Run :=
   match s.functions.lookup n with
-  | some k => if k.kind == .timer then ⟨n, none⟩ else ⟨n, event⟩
-  | none => ⟨n, event⟩
+  | some k => if k.kind == .timer then ⟨n, none, none⟩ else ⟨n, event, none⟩
+  | none => ⟨n, event, none⟩
 
 /-- `focus` fired from inside a callback: each still-registered native queues. -/
 def fireQueued (t : Obj) (type : String) : M Unit := do
@@ -310,6 +344,10 @@ def execAct : Act → M Unit
   | .cancel h raf => do
     clearTimer raf h
     emit .unit
+  | .fetchText f => do
+    let n ← callback f [.fetch]
+    addFetch n
+    emit .unit
   | .panic => throw .panic
 
 def execScript (acts : List Act) : M Unit := acts.forM execAct
@@ -342,7 +380,10 @@ def runQueued (app : App) (r : Run) : M Unit :=
     | none => throw .typeError
     | some k =>
       spend
-      emit (.run k (if k.kind == .event then .handle (h.getD 0) else .none))
+      emit (.run k (match k.kind, r.result with
+        | .event, _ => .handle (h.getD 0)
+        | .fetch, some ok => .result ok
+        | _, _ => .none))
       execScript (app.script k)
 
 /-- The `while (pending.length)` loop; `fuel` exceeds the budget. -/
@@ -376,6 +417,8 @@ def dispose : M Unit := do
   modify fun s => { s with listeners := [] }
   (← get).timers.forM fun k => hostClear k.1 k.2
   modify fun s => { s with timers := [] }
+  (← get).fetchKeys.forM hostAbort
+  modify fun s => { s with fetchKeys := [] }
 
 def start (app : App) : M Unit :=
   tryCatch (do
@@ -398,6 +441,8 @@ inductive Step where
   | event (target : Nat) (type : String)
   /-- Fire the `i`-th pending timer, if there is one. -/
   | timer (i : Nat)
+  /-- Settle the `i`-th pending fetch, if there is one, with a body or a network error. -/
+  | settle (i : Nat) (ok : Bool)
   | stop
   deriving Repr
 
@@ -415,10 +460,21 @@ def hostTimer (app : App) (i : Nat) : M Unit := do
     clearTimer p.raf p.handle
     report (dispatch app (nativeRun (← get) p.native none))
 
+/-- The host settles a fetch; `settle` runs the native only if the key was
+    still there. A panic in the callback rejects a promise nobody handles,
+    which the browser reports. -/
+def hostSettle (app : App) (i : Nat) (ok : Bool) : M Unit := do
+  let s ← get
+  match s.hostFetches[i]? with
+  | none => pure ()
+  | some f =>
+    if ← settleFetch f.id then report (dispatch app ⟨f.native, none, some ok⟩)
+
 def step (app : App) : Step → M Unit
   | .event 0 type => hostEvent app .win type
   | .event (n + 1) type => hostEvent app (.el (n + 1)) type
   | .timer i => hostTimer app i
+  | .settle i ok => hostSettle app i ok
   | .stop => report (stop app)
 
 def runAll (app : App) (steps : List Step) : M Unit := do
@@ -458,6 +514,8 @@ def Out.toJson : Out → Json
   | .unmount => Json.arr #["unmount"]
   | .run k .none => Json.arr #["run", k.toJson]
   | .run k (.handle n) => Json.arr #["run", k.toJson, n]
+  | .run k (.result true) => Json.arr #["run", k.toJson, Json.mkObj [("ok", "body")]]
+  | .run k (.result false) => Json.arr #["run", k.toJson, Json.mkObj [("err", "TypeError")]]
   | .val n => Json.arr #["val", n]
   | .unit => Json.arr #["unit"]
   | .hostError e => Json.arr #["error", e.name]
@@ -484,6 +542,7 @@ def actOf (j : Json) : Except String Act := do
   | "schedule" => pure (.schedule (← nat 1) (← bool 2))
   | "cancel" => pure (.cancel (← nat 1) (← bool 2))
   | "panic" => pure .panic
+  | "fetchText" => pure (.fetchText (← nat 1))
   | "createFocus" => pure .createFocus
   | "createListen" => pure (.createListen (← str 1) (← nat 2) (← bool 3))
   | _ => throw s!"unknown act {tag}"
@@ -495,6 +554,7 @@ def stepOf (j : Json) : Except String Step := do
   match ← (← j.getArrVal? 0).getStr? with
   | "event" => pure (.event (← (← j.getArrVal? 1).getNat?) (← (← j.getArrVal? 2).getStr?))
   | "timer" => pure (.timer (← (← j.getArrVal? 1).getNat?))
+  | "settle" => pure (.settle (← (← j.getArrVal? 1).getNat?) (← (← j.getArrVal? 2).getBool?))
   | "stop" => pure .stop
   | tag => throw s!"unknown step {tag}"
 
@@ -512,7 +572,8 @@ def resultJson (s : St) : Json :=
     ("log", Json.arr (s.log.map Out.toJson)),
     ("listeners", Json.arr (s.dom.toArray.map fun r =>
       Json.arr #[r.target.toJson, r.type, r.capture])),
-    ("timers", Json.arr (s.hostTimers.toArray.map fun p => Json.arr #[p.raf, p.handle]))]
+    ("timers", Json.arr (s.hostTimers.toArray.map fun p => Json.arr #[p.raf, p.handle])),
+    ("fetches", Json.arr (s.hostFetches.toArray.map fun f => (f.id : Json)))]
 
 def runJson (line : String) : Json :=
   match Json.parse line >>= caseOf with
