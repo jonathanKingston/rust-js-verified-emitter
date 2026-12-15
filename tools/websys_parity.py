@@ -37,6 +37,8 @@ CHAINS = {
     "CSSStyleDeclaration": ["CssStyleDeclaration"],
     "HTMLCanvasElement": ["HtmlCanvasElement", "HtmlElement", "Element", "Node", "EventTarget"],
     "CanvasRenderingContext2D": ["CanvasRenderingContext2d"],
+    "Performance": ["Performance", "EventTarget"],
+    "console": ["console"],
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "MouseEvent": ["MouseEvent", "UiEvent", "Event"],

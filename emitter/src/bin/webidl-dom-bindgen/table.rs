@@ -41,6 +41,7 @@ impl Target {
                 (Scope::CssStyleDeclaration, Some("style"))
             }
             Self::Direct(Receiver::Context2d) => (Scope::Context2d, Some("context")),
+            Self::Direct(Receiver::Performance) => (Scope::Performance, Some("performance")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             Self::MouseEvent => (Scope::MouseEvent, Some("event")),
@@ -361,6 +362,29 @@ pub fn resolve_fetch_text(idl: &Idl<'_>, rust_name: &str) -> Result<Binding, Str
     Ok(binding)
 }
 
+/// `console.log` and its siblings take one string, as web-sys's `log_1`
+/// takes one value. js-dom has no `JsValue`, so the value is a `&str`.
+pub fn resolve_console(idl: &Idl<'_>, member: &'static str) -> Result<Binding, String> {
+    let Signature::Method { inputs, output } =
+        idl.namespace_operation("console", member)?.signature
+    else {
+        return Err(format!("console.{member} must be an operation"));
+    };
+    if output != Value::Unit || !matches!(inputs.as_slice(), [data] if data.variadic) {
+        return Err(format!("console.{member} must take variadic data"));
+    }
+    let mut binding = Binding::new(
+        &format!("{}_1", snake_case(member)),
+        Some(&format!("dom_console_{}", snake_case(member))),
+        Scope::Console,
+        vec![("data_1".into(), Rust::Str)],
+        Rust::Unit,
+        Plan::Console(member),
+    );
+    binding.idl = Some(("console", member));
+    Ok(binding)
+}
+
 fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<Rust, String> {
     let definition = idl.member(receiver, member)?;
     if let Signature::Method { inputs, output } = &definition.signature
@@ -437,6 +461,9 @@ fn resolve_member(
             }
             ResultPolicy::Nullable if *native_output == Value::Object("Storage") => {
                 Rust::MaybeStorage
+            }
+            ResultPolicy::Nullable if *native_output == Value::Object("Performance") => {
+                Rust::MaybePerformance
             }
             ResultPolicy::BoolUnion if native_output.bool_union() => Rust::Bool,
             ResultPolicy::ElementNode if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("Node")) => {
@@ -837,6 +864,26 @@ mod tests {
           Promise<Response> fetch(RequestInfo input, optional RequestInit init = {});
         };
     ";
+
+    #[test]
+    fn console_log_takes_one_string() -> Result<(), Box<dyn std::error::Error>> {
+        const CONSOLE: &str = "[Exposed=Window]\nnamespace console {\n  undefined log(any... data);\n  undefined assert(optional boolean condition = false, any... data);\n};\n";
+        let idl = Idl::parse(&[("console.idl", CONSOLE)])?;
+        let bindings = [resolve_console(&idl, "log")?];
+        let rust = bindings::rust(&bindings, &[]);
+        assert!(
+            rust.contains("safe fn dom_console_log(data_1: &str);"),
+            "{rust}"
+        );
+        assert!(rust.contains("pub mod console {"), "{rust}");
+        assert!(rust.contains("    pub fn log_1(data_1: &str) {"), "{rust}");
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#"consoleCall("log""#), "{javascript}");
+        // Only a member whose sole argument is variadic data qualifies.
+        assert!(resolve_console(&idl, "assert").is_err());
+        assert!(resolve_console(&idl, "table").is_err());
+        Ok(())
+    }
 
     #[test]
     fn fetch_text_takes_a_callback() -> Result<(), Box<dyn std::error::Error>> {

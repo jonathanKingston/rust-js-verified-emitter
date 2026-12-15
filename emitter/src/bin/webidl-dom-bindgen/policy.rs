@@ -970,6 +970,16 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         )?;
     }
 
+    select(
+        Direct(Performance),
+        "now",
+        Method,
+        Overrides {
+            abi_name: Some("dom_performance_now"),
+            ..DEFAULT
+        },
+    )?;
+
     // Window.localStorage throws a SecurityError for opaque origins. web-sys
     // returns `Result<Option<Storage>, _>`, so js-dom does too. It is a
     // `Window` method, as in web-sys; the free `local_storage()` stays for
@@ -1039,5 +1049,26 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         ("request_animation_frame", "cancel_animation_frame"),
     )?);
     bindings.push(table::resolve_fetch_text(idl, "fetch_text_with_str")?);
+    // Window.performance, from HR Time. web-sys returns `Option<Performance>`
+    // although the attribute is non-null. Only the `Window` method is
+    // generated: web-sys has no free `performance()`.
+    let mut performance = table::resolve(
+        idl,
+        Direct(Window),
+        "performance",
+        Read,
+        Overrides {
+            abi_name: Some("dom_performance"),
+            result: ResultPolicy::Nullable,
+            ..DEFAULT
+        },
+    )?;
+    for binding in &mut performance {
+        binding.set_wrapper("performance", Scope::Window);
+    }
+    bindings.extend(performance);
+    for member in ["log", "info", "warn", "error", "debug"] {
+        bindings.push(table::resolve_console(idl, member)?);
+    }
     Ok(bindings)
 }
