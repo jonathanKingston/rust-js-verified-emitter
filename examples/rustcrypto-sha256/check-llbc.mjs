@@ -106,8 +106,8 @@ try {
 
 // Exercise the private iterators in the exact emitted module. Keep these
 // probes outside the exported Rust API and the measured artifact.
-const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE };';
-const { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE } = await import(
+const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE, $each, $enumerate };';
+const { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE, $each, $enumerate } = await import(
   'data:text/javascript;base64,' + Buffer.from(probe).toString('base64')
 );
 const words = [1, 2, 3];
@@ -173,3 +173,28 @@ const unrelated = $zip([1].values(), [2].values());
 $drainBE(unrelated);
 assert.deepEqual($next(unrelated)[0], [1,2]);
 console.log('588 zip boundary and cursor comparisons passed');
+
+// Enumerate starts at zero even when its source has already advanced.
+// for_each resumes the enumeration and must hand out distinct locations.
+const values = [1, 2, 3, 4];
+const slots = $mut(values);
+slots.next();
+const enumerated = $enumerate(slots);
+const [index, retained] = enumerated.next().value;
+assert.equal(index, 0);
+const seen = [];
+function record(state, [pair]) { state.push(pair); }
+assert.deepEqual($each(enumerated, seen, record), []);
+assert.deepEqual(seen.map(([i]) => i), [1, 2]);
+seen[1][1].value = 42;
+seen[0][1].value = 41;
+retained.value = 40;
+assert.deepEqual(values, [1, 40, 41, 42]);
+assert.equal(slots.next().done, true);
+assert.equal(enumerated.next().done, true);
+$each(enumerated, seen, record);
+assert.equal(seen.length, 2);
+const nested = [];
+$each($enumerate($enumerate([5, 6].values())), nested, record);
+assert.deepEqual(nested, [[0, [0, 5]], [1, [1, 6]]]);
+console.log('Partial enumeration, retained slots and generic fallback passed');
