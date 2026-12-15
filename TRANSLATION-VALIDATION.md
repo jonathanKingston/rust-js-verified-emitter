@@ -462,6 +462,12 @@ reads that statement as the guard followed by `const x = v`
 the integers 0 to 255. The edit for these modules widens the guard to 256.
 `local` (`raw as u8`) is not certified yet: its `% 256` is not in JsCore.
 
+`captured` and `nested` return Rust's `()`, which the emitters print as
+`undefined` (`void 0`). `SExpr.undef` lets a tree return it, `Enc` relates
+`()` to `undefined`, and `Returns` says the call returns `undefined`. The edit
+for these modules returns `0` in its place. `guarded` is not certified yet:
+its `break` out of a labelled block is not in JsCore.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports

@@ -62,6 +62,7 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
   | .literal v => some (.lit v.val)
   | .byteLiteral v => some (.lit v.val)
   | .boolean b => some (.boolean b)
+  | .unit => some .undef
   | .less a b => return .less (← readE penv env a) (← readE penv env b)
   | .greater a b => return .greater (← readE penv env a) (← readE penv env b)
   | .lessEqual a b => return .lessEq (← readE penv env a) (← readE penv env b)
@@ -258,7 +259,10 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
       simp only [List.get_eq_getElem] at this
       rw [hk'.2, hv'.2] at this
       exact this
-  | .unit, _, hs, _, _ => by simp [readE] at hs
+  | .unit, _, hs, v, hv => by
+    simp only [readE, Option.some.injEq] at hs; subst hs
+    simp only [AeneasScalar.evalExpr, Option.some.injEq] at hv; subst hv
+    exact ⟨.undef, rfl, rfl⟩
   | .record .., _, hs, _, _ => by simp [readE] at hs
   | .vectorEmpty .., _, hs, _, _ => by simp [readE] at hs
   | .enumLiteral .., _, hs, _, _ => by simp [readE] at hs
@@ -340,7 +344,7 @@ def below (b : Nat) : SExpr → Bool
   | .not x => below b x
   | .byteLen _ => true
   | .byteAt _ x => below b x
-  | .null => true
+  | .null | .undef => true
 
 def Ent.below (b : Nat) : Ent → Bool
   | .scalar s => AeneasJsCoreCheck.below b s
@@ -367,6 +371,7 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | not a iha => intro h; simp only [below] at h; simp only [evalE, iha h]
   | byteLen i => intro _; rfl
   | null => intro _; rfl
+  | undef => intro _; rfl
   | byteAt i e ih => intro h; simp only [below] at h; simp only [evalE, ih h]
 
 section
@@ -2005,13 +2010,13 @@ def SameScalar (x : AValue) (p : Value) : Prop :=
 
 /-- What a JavaScript call returns for an Aeneas value: the same number or
 Boolean, a fresh object with the record's field names and values, `null` for
-`None`, or a fresh `{ value: x }` for `Some(x)`. -/
+`None`, `undefined` for `()`, or a fresh `{ value: x }` for `Some(x)`. -/
 def Returns (tab : Tab) (v : AValue) (w : Value) (h : Heap) : Prop :=
   (∀ x, numOf v = some x → w = .num x) ∧ (∀ b, v = .boolean b → w = .bool b) ∧
   (∀ id vs, v = .record id vs → ∃ a fs, w = .ref a ∧ h[a]? = some (.record fs) ∧
     tab.names id = some (fs.map Prod.fst) ∧
     List.Forall₂ (fun p x => SameScalar x p.2) fs vs) ∧
-  (v = .optNone → w = .null) ∧
+  (v = .optNone → w = .null) ∧ (∀ u, v = .unit u → w = .undef) ∧
   (∀ x, v = .optSome x → ∃ a p, w = .ref a ∧ h[a]? = some (.record [("value", p)]) ∧ SameScalar x p)
 
 theorem enc_bool {ctx : Ctx} {v : AValue} {w : Value} {b : Bool} (he : Enc ctx v w) (hb : v = .boolean b) :
@@ -2070,20 +2075,23 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
     · rename_i w
       obtain ⟨fu, hh, hcall⟩ := hx
       refine ⟨fu, w, hh, hcall, ⟨fun x hx => enc_num q hx, fun b hb => enc_bool q hb, fun id vs hv' => ?_,
-        fun hv' => ?_, fun x hv' => ?_⟩⟩
+        fun hv' => ?_, fun u hv' => ?_, fun x hv' => ?_⟩⟩
       · subst hv'; simp [Enc] at q
       · subst hv'; simp only [Enc] at q; exact q
+      · subst hv'; exact q
       · subst hv'; simp [Enc] at q
     · rename_i fs
       obtain ⟨fu, hh, a, hcall, ha⟩ := hx
       rcases q with ⟨id, vs, rfl, hn, hrel⟩ | ⟨x, p, rfl, rfl, e⟩
       · refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
-          fun id' vs' hv' => ?_, fun hv' => by simp at hv', fun x hv' => by simp at hv'⟩⟩
+          fun id' vs' hv' => ?_, fun hv' => by simp at hv', fun u hv' => by simp at hv',
+          fun x hv' => by simp at hv'⟩⟩
         simp only [AeneasScalar.Value.record.injEq] at hv'
         obtain ⟨rfl, rfl⟩ := hv'
         exact ⟨a, fs, rfl, ha, hn, hrel.imp fun p x e => ⟨fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩⟩
       · refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
-          fun id' vs' hv' => by simp at hv', fun hv' => by simp at hv', fun x' hv' => ?_⟩⟩
+          fun id' vs' hv' => by simp at hv', fun hv' => by simp at hv', fun u hv' => by simp at hv',
+          fun x' hv' => ?_⟩⟩
         simp only [AeneasScalar.Value.optSome.injEq] at hv'; subst hv'
         exact ⟨a, p, rfl, ha, fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩
   · obtain ⟨f0, hf0⟩ := S.2 e hfail c

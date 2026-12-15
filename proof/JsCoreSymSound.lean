@@ -65,6 +65,7 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
       | some vb => rw [iha va ha, ihb vb hb]; rw [ha, hb] at h; exact h
   | byteLen i => intro v h; simpa [evalE] using h
   | null => intro v h; simpa [evalE] using h
+  | undef => intro v h; simpa [evalE] using h
   | byteAt i a iha =>
     intro v h
     simp only [evalE] at h ⊢
@@ -812,6 +813,7 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
     simp only [evalE, evalE_below L M a h]
   | .byteLen _, _ => rfl
   | .null, _ => rfl
+  | .undef, _ => rfl
   | .byteAt _ a, h => by
     simp only [SExpr.below] at h
     simp only [evalE, evalE_below L M a h]
@@ -2947,7 +2949,7 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | «not» a iha => simp only [SExpr.canon, evalE, iha]
   | plus a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
-  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null => rfl
+  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
 
 theorem checked_cases (op : Op) (x y : Option Value) :
     (∃ v, checked op x y = .ok v) ∨ checked op x y = .panic ∨ checked op x y = .stuck := by
@@ -3422,6 +3424,11 @@ theorem symExport_sound {k : Nat} {p : Program} {path : String} {exported : Name
                 simp only [evalT, scalarFields_eval h2 hsf]
                 exact ⟨F + 1, h', _, by rw [hcall, hF]; rfl, by simpa [ObjectKind.make] using h1⟩
         | null =>
+          simp only [SVal.Den] at hw; subst hw
+          simp only [Option.some.injEq] at hl; subst hl
+          simp only [evalT, evalE]
+          exact ⟨F + 1, h', by rw [hcall, hF]; rfl⟩
+        | undef =>
           simp only [SVal.Den] at hw; subst hw
           simp only [Option.some.injEq] at hl; subst hl
           simp only [evalT, evalE]
