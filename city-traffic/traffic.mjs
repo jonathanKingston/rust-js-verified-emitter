@@ -1,6 +1,6 @@
 const by=id=>document.getElementById(id);
 const c=by('city'),ctx=c.getContext('2d'), W=20,H=14,N=W*H,S=40;
-const palettes=['#35584d','#704357','#465a72','#76526e'];
+const palettes=['#d3e8ee','#9fd7cf','#c8daea','#e0d8eb'];
 let focus=6*W+5, active=false, running=false, timer, drag=null, last=-1, waiting=0;
 const open=new Uint8Array(N);
 const adj=(i,d)=>d===0?(i>=W?i-W:N):d===1?(i%W<W-1?i+1:N):d===2?(i<N-W?i+W:N):(i%W?i-1:N);
@@ -35,42 +35,98 @@ function initial(){
  for(const y of [3,6,10])for(let x=0;x<W;x++)open[block(x,y)]=1;
  for(const x of [5,10,15])for(let y=0;y<H;y++)open[block(x,y)]=1;
  for(const [x,y] of [[5,3],[10,3],[10,6],[15,6],[5,10],[15,10]])signal[block(x,y)]=1+((x+y)%2);
- mask(); render(); announce();
+ mapDirty=true; mask(); render(); announce();
 }
 function announce(){by('cell').textContent=active?`Column ${focus%W+1}, row ${Math.floor(focus/W)+1}: ${open[focus]?'road':'block'}${signal[focus]?', signal '+signal[focus]:''}.`:''}
-function rounded(x,y,w,h,r){
- ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill();
+const base=document.createElement('canvas');base.width=c.width;base.height=c.height;
+const ink=base.getContext('2d');
+const roads='#3a5359', junction='#334b50', sidewalk='#577071';
+const street=[0,1,2,3];
+const noise=(x,y)=>((Math.imul(x+41,1597334677)^Math.imul(y+33,3812015801))>>>0)%97;
+let mapDirty=true;
+function mark(draw,x,y,w,h,r){draw.beginPath();draw.roundRect(x,y,w,h,r);draw.fill();}
+function paintCity(){
+ ink.fillStyle='#26383a';ink.fillRect(0,0,c.width,c.height);
+ for(let i=0;i<N;i++){
+  const col=i%W,row=Math.floor(i/W),x=col*S,y=row*S,seed=noise(col,row);
+  if(open[i])continue;
+  const river=col===16||col===17&&row>6||col===18&&row>10;
+  const park=col>=1&&col<=4&&row>=7&&row<=9||col>=11&&col<=14&&row>=0&&row<=2;
+  if(river){
+   ink.fillStyle='#22414e';ink.fillRect(x,y,S,S);ink.fillStyle='#40616b';
+   for(let n=0;n<3;n++)ink.fillRect(x+4+(seed+n*17)%24,y+9+n*10,7+(seed+n)%7,1);
+   continue;
+  }
+  if(park){
+   ink.fillStyle='#294741';ink.fillRect(x,y,S,S);ink.fillStyle='#456658';ink.fillRect(x+1,y+20,S-2,1);ink.fillRect(x+20,y+1,1,S-2);
+   for(let n=0;n<5;n++){
+    ink.fillStyle=['#36574d','#557466','#43675a'][n%3];ink.beginPath();
+    ink.arc(x+5+(seed+n*19)%29,y+5+(seed+n*13)%29,2+(n+seed)%4,0,Math.PI*2);ink.fill();
+   }
+   continue;
+  }
+  ink.fillStyle=col>16?'#394b47':'#303f40';ink.fillRect(x+1,y+1,S-2,S-2);
+  for(let n=0;n<3;n++){
+   const bx=x+4+n*11,by=y+5+(seed+n*11)%10,bw=6+(seed+n)%4,bh=15+(seed+n*19)%14;
+   ink.fillStyle='#202e31';ink.fillRect(bx+2,by+2,bw,bh);
+   ink.fillStyle=['#52615b','#666b5d','#4a5b5d','#746d58'][(seed+n)%4];
+   ink.fillRect(bx,by,bw,bh);
+   ink.fillStyle='#87907a';ink.fillRect(bx+1,by+1,bw-2,1);
+   for(let f=0;f<5;f++){
+    ink.fillStyle=(seed+n*3+f)%4===0?'#f1c483':(seed+n*3+f)%3===0?'#aa9367':'#647678';
+    ink.fillRect(bx+2,by+5+f*2,2,1);
+   }
+  }
+ }
+ for(let i=0;i<N;i++){
+  if(!open[i])continue;
+  const x=i%W*S,y=Math.floor(i/W)*S;
+  for(const d of street){
+   if(!open[adj(i,d)]&&!(road[i]&(1<<d)))continue;
+   ink.fillStyle=sidewalk;
+   if(d===0)ink.fillRect(x+11,y,18,20);if(d===1)ink.fillRect(x+20,y+11,20,18);
+   if(d===2)ink.fillRect(x+11,y+20,18,20);if(d===3)ink.fillRect(x,y+11,20,18);
+   ink.fillStyle=roads;
+   if(d===0)ink.fillRect(x+12,y,16,20);if(d===1)ink.fillRect(x+20,y+12,20,16);
+   if(d===2)ink.fillRect(x+12,y+20,16,20);if(d===3)ink.fillRect(x,y+12,20,16);
+  }
+  ink.fillStyle=junction;ink.fillRect(x+12,y+12,16,16);
+  // Arrow remains below the car and separate from the signal marker.
+  for(const d of street)if(road[i]&(1<<d)){
+   const xx=x+[20,32,20,8][d],yy=y+[8,20,32,20][d];
+   ink.save();ink.translate(xx,yy);ink.rotate(d*Math.PI/2);
+   ink.strokeStyle='#a2b1a8';ink.lineWidth=1.25;ink.beginPath();
+   ink.moveTo(-3,2);ink.lineTo(0,-2);ink.lineTo(3,2);ink.stroke();ink.restore();
+  }
+ }
+ mapDirty=false;
 }
 function render(){
  const [p,g]=controls(), tick=k.clock();
- ctx.fillStyle='#dfd5bf';ctx.fillRect(0,0,c.width,c.height);
+ if(mapDirty)paintCity();
+ ctx.drawImage(base,0,0);
  for(let i=0;i<N;i++){
+  if(!open[i])continue;
   const x=i%W*S,y=Math.floor(i/W)*S;
-  if(!open[i]){
-   ctx.fillStyle=['#d0bc98','#cbc0a4','#d8c8a6','#b8c4a4'][(i*13+Math.floor(i/W))%4];
-   rounded(x+4,y+4,32,32,2);
-   ctx.fillStyle='#e9dec5';ctx.fillRect(x+8+(i%3)*2,y+9,16,3);
-   continue;
-  }
-  ctx.fillStyle='#f7efdf';ctx.fillRect(x+10,y+10,20,20);
-  if(open[adj(i,0)]||road[i]&1)ctx.fillRect(x+10,y,20,11);
-  if(open[adj(i,1)]||road[i]&2)ctx.fillRect(x+29,y+10,11,20);
-  if(open[adj(i,2)]||road[i]&4)ctx.fillRect(x+10,y+29,20,11);
-  if(open[adj(i,3)]||road[i]&8)ctx.fillRect(x,y+10,11,20);
-  ctx.fillStyle='#b6a78e';
-  if(road[i]&2||road[i]&8){ctx.beginPath();ctx.moveTo(x+20+(road[i]&2?6:-6),y+23);ctx.lineTo(x+20,y+20);ctx.lineTo(x+20,y+26);ctx.fill();}
-  if(road[i]&1||road[i]&4){ctx.beginPath();ctx.moveTo(x+22,y+20+(road[i]&4?6:-6));ctx.lineTo(x+19,y+20);ctx.lineTo(x+25,y+20);ctx.fill();}
   if(signal[i]){
    const ew=(tick+(signal[i]===2?Math.floor(p/2):0))%p<Math.max(1,Math.min(p-1,g));
-   ctx.fillStyle='#347555';if(ew)ctx.fillRect(x+8,y+7,24,3);else ctx.fillRect(x+7,y+8,3,24);
+   ctx.fillStyle='#142329';mark(ctx,x+25,y+3,12,12,2);
+   ctx.fillStyle='#6af0ab';if(ew)ctx.fillRect(x+27,y+8,8,3);else ctx.fillRect(x+29,y+5,3,8);
   }
   if(car[i]){
    const ew=car[i]%2===0;
-   ctx.fillStyle=age[i]?'#a5602e':palettes[(i+car[i])%4];
-   if(ew)rounded(x+12,y+16,16,8,3);else rounded(x+16,y+12,8,16,3);
+   const color=age[i]?'#ffc170':palettes[(i+car[i])%4];
+   ctx.fillStyle='#132328';mark(ctx,x+(ew?11:15),y+(ew?15:11),ew?18:10,ew?10:18,3);
+   ctx.fillStyle=color;mark(ctx,x+(ew?12:16),y+(ew?16:12),ew?16:8,ew?8:16,2);
+   ctx.fillStyle='#f9f2d9';
+   const d=car[i]-1;
+   ctx.fillRect(x+[17,25,17,13][d],y+[13,17,25,17][d],ew?2:6,ew?6:2);
   }
  }
- if(active){ctx.strokeStyle='#643c53';ctx.lineWidth=3;ctx.strokeRect(focus%W*S+2,Math.floor(focus/W)*S+2,S-4,S-4);}
+ if(active){
+  ctx.strokeStyle='#0c1c20';ctx.lineWidth=5;ctx.strokeRect(focus%W*S+3,Math.floor(focus/W)*S+3,S-6,S-6);
+  ctx.strokeStyle='#ffe3a9';ctx.lineWidth=2.5;ctx.strokeRect(focus%W*S+3,Math.floor(focus/W)*S+3,S-6,S-6);
+ }
  by('tick').value=tick;by('count').value=car.reduce((sum,x)=>sum+Number(!!x),0);by('waiting').value=waiting;by('exits').value=k.crossed();
 }
 function tick(){waiting=k.step(...controls());render();}
@@ -79,7 +135,7 @@ function update(i,tool){
  if(tool==='road')open[i]=1;
  else if(tool==='erase'){open[i]=0;signal[i]=0;car[i]=0;age[i]=0;}
  else if(open[i])signal[i]=(signal[i]+1)%3;
- mask();focus=i;active=true;render();announce();
+ mapDirty=true;mask();focus=i;active=true;render();announce();
 }
 function cell(e){
  const r=c.getBoundingClientRect();
