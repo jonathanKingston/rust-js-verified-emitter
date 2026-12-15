@@ -483,6 +483,35 @@ a failed `assert!` (`assertFail`) to a JavaScript throw, in `chkT`, `chkS` and
 `chkB`, and a bound `panic` to a throw in `chkB`. The edit for these modules
 drops the first `break` out of a join, so the code falls into the next check.
 
+#### The default emitter
+
+The same script certifies the output of the default emitter, `llbc-emit-js`,
+which is what `tools/compile_crate.sh` gives a user. It compiles each fixture
+named in `DEFAULT_EMITTER` whole, as `compile_crate.sh` does (the default emitter
+compiles every function of a crate, so each fixture holds only what it
+accepts), into one module that imports the Lean-generated `scalar.mjs`. Every
+listed export must get a kernel-checked certificate against the tree Aeneas
+exports for the same Rust function. The fixtures are
+`tools/default_emitter_fixture.rs` (branches and checked arithmetic, and the
+loop shapes of `aeneas_loop_fixture.rs`: rotated state, a negated flag, a
+`switch`, calls in a loop, a dead checked add and nested loops) and the
+existing compiler fixtures `branching.rs`, `guard_order.rs`,
+`checked_add.rs` and `byte_index.rs`, as far as the checker reads them.
+
+The default emitter writes a loop as `$loopN: while (true)` whose body ends in
+`continue $loopN` or `break $loopN`, with the locals the loop body never
+assigns left as mutable `let` slots. The executor used to mark those slots
+constant for the loop; after an inner loop, the outer loop could then no
+longer assign them. It now pins them instead (every iteration must leave them
+unchanged), which is the same claim, so nested loops read. `symLoop` takes the
+names to generalise as an argument, and its soundness proof was already
+stated for any choice.
+
+Its edits are made inside the exported function only (the module holds every
+export): a loop bound or step changed, a checked add dropped, a negation
+dropped, a literal changed, a condition negated, and the other parameter
+returned.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports

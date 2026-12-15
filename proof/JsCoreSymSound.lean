@@ -2599,14 +2599,14 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
         execList_lift hcv thrown_ne_fuel (Nat.le_max_right fc f), bind, Except.bind]⟩
   | loop label c body =>
     simp only [symStmt] at hs
-    suffices key : ∀ pin T, symLoop (fun st' => symStmt k p path st' body) st label c body pin = some T →
+    suffices key : ∀ as pin T, symLoop (fun st' => symStmt k p path st' body) st label c as pin = some T →
         Sim ps lv T (GO ps base) (fun f => execStmt f p path ls h (.loop label c body)) by
       rcases Option.or_eq_some_iff.mp hs with h1 | ⟨_, h1⟩
-      · exact key _ _ h1
-      · exact key _ _ h1
-    intro pin T hs
+      · exact key _ _ _ h1
+      · exact key _ _ _ h1
+    intro as pin T hs
     simp only [symLoop] at hs
-    generalize hg : generalizeEnv (assignedIn body) pin st.n st.env = g at hs
+    generalize hg : generalizeEnv as pin st.n st.env = g at hs
     obtain ⟨genv, init⟩ := g
     simp only [bind, Option.bind] at hs
     cases hcs : pureE genv st.heap c with
@@ -2619,11 +2619,11 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
     cases hb : symStmt k p path ⟨genv, st.heap, st.n + init.length⟩ body with
     | none => simp [hb] at hs
     | some B =>
-    have hgen := gen_sound (ps := ps) (base := base) (assignedIn body) pin st.env ls st.n he
+    have hgen := gen_sound (ps := ps) (base := base) as pin st.env ls st.n he
     rw [hg] at hgen
     obtain ⟨hok, vs0, hvs0, hX0⟩ := hgen
     have hcount : stateCount pin genv = init.length := by
-      have := gen_count (assignedIn body) pin st.n st.env; rw [hg] at this; exact this
+      have := gen_count as pin st.n st.env; rw [hg] at this; exact this
     have idx : ∀ vs : List Value, ∀ i (hi : i < vs.length), (lv ++ vs)[st.n + i]? = some vs[i] := by
       intro vs i hi; rw [← hn]; simp [List.getElem?_append_right, hi]
     cases hfr : firstRet B with
