@@ -23,11 +23,24 @@ class $Slots {
   }
 }
 function $mut(a) { return new $Slots(a); }
-function* $enumerate(items) {
-  let i = 0;
-  for (const value of items) yield [i++, value];
+class $Enumerate {
+  constructor(items) { this.items = items[Symbol.iterator](); this.i = 0; }
+  [Symbol.iterator]() { return this; }
+  next() {
+    const step = this.items.next();
+    return step.done ? step : {done: false, value: [this.i++, step.value]};
+  }
 }
+function $enumerate(items) { return new $Enumerate(items); }
 function $each(items, state, call) {
+  if (items instanceof $Enumerate && items.items instanceof $Slots) {
+    const slots = items.items;
+    while (slots.i < slots.a.length) {
+      const item = new $Slot(slots.a, slots.i++);
+      call(state, [[items.i++, item]]);
+    }
+    return [];
+  }
   for (const item of items) call(state, [item]);
   return [];
 }
