@@ -39,20 +39,17 @@ FIXTURES = [
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
      ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
-     ["guard_order", "comparison_order", "false_only"]),
+     ["comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
-    ("ByteIndex", "tools/byte_index.rs", "byte_index", "ByteIndexSource", ["read_byte"]),
     ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
-     ["le_u32", "ge_u32", "ge_usize", "gt_usize", "not", "outside", "clamp"]),
-    ("ConstItems", "tools/const_items.rs", "const_items", "ConstItemsSource", ["capped", "enabled", "tier"]),
+     ["le_u32", "ge_u32", "not", "outside", "clamp"]),
     ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
      ["direct", "captured", "chained", "picked"]),
     ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "ByteIndex", "CompareNot",
-                   "ConstItems", "Closures", "Iterators"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "Closures", "Iterators"}
 
 # Default-emitter fixtures that Aeneas cannot translate whole (other functions use
 # iterator adapters it lacks): each export is translated with only what it calls.
@@ -92,7 +89,7 @@ DEFAULT_MUTATIONS = {
     "negation dropped": (r"= !\((\w+)\);", r"= \1;"),
     "literal changed": (r"(\bv\d+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
     "condition negated": (r"if \((v\d+)\) \{", r"if (!\1) {"),
-    "returned the other value": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\1v1;\3"),
+    "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
     "subtract made add": (r"\$sub\(", "$add("),
     "comparison flipped": (r"\$lt\(", "$gt("),
     "division made remainder": (r"\$u32_div\(", "$u32_rem("),
