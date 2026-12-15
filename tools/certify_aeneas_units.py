@@ -37,6 +37,8 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
      ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
+    ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
+     ["and_u32", "or_u32", "xor_u32"]),
 ]
 
 KERNEL_REJECTION = re.compile(
