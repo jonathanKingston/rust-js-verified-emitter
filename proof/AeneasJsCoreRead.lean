@@ -48,6 +48,8 @@ def Enc (ctx : Ctx) : AValue → Value → Prop
       (s.val.length : Int) ≤ u32Max
   | .optNone, w => w = .null
   | .unit _, w => w = .undef
+  -- A field-less enum is its discriminant.
+  | .enumeration _ x, w => w = .num x.val
   | _, _ => False
 
 theorem enc_num {ctx : Ctx} {v : AValue} {w : Value} {n : Nat} (he : Enc ctx v w) (hn : numOf v = some n) :
@@ -63,6 +65,7 @@ def readE (env : List SExpr) : AeneasScalar.ScalarExpr → Option SExpr
   | .local i => env[i]?
   | .literal v => some (.lit v.val)
   | .byteLiteral v => some (.lit v.val)
+  | .enumLiteral _ tag => some (.lit tag.val)
   | .boolean b => some (.boolean b)
   | .less a b => return .less (← readE env a) (← readE env b)
   | .greater a b => return .greater (← readE env a) (← readE env b)
@@ -339,7 +342,11 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
   | .record .., _, hs, _, _ => by simp [readE] at hs
   | .field .., _, hs, _, _ => by simp [readE] at hs
   | .vectorEmpty .., _, hs, _, _ => by simp [readE] at hs
-  | .enumLiteral .., _, hs, _, _ => by simp [readE] at hs
+  | .enumLiteral id tag, s, hs, v, hv => by
+    simp only [readE, Option.some.injEq] at hs; subst hs
+    simp only [AeneasScalar.evalExpr, Option.some.injEq] at hv; subst hv
+    have : ((tag.val : Nat) : Int) ≤ u32Max := by have := tag.isLt; unfold u32Max; omega
+    exact ⟨.num (tag.val : Nat), by simp [evalE, this], by simp [Enc, U32.ofNatCore]⟩
   | .optionalU32None .., _, hs, _, _ => by simp [readE] at hs
   | .optionalU32Some .., _, hs, _, _ => by simp [readE] at hs
   | .vectorLength .., _, hs, _, _ => by simp [readE] at hs

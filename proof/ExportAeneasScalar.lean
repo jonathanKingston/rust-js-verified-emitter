@@ -51,6 +51,7 @@ private structure ExportContext where
   privateNestedOptionalRecord : Bool := false
   signedFields : Bool := false
   sourceModule : Name := .anonymous
+  inlineRecordCalls : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -654,13 +655,36 @@ private def ownedBySource (declName : Name) : ExportM Bool := do
   let some owner := env.getModuleIdxFor? declName | return false
   return env.header.moduleNames[owner.toNat]? == some (← read).sourceModule
 
+/-- Reads of a field of a record literal, left by inlining a call that was
+given that literal, become the field's value (`{side := x}.side` is `x`). -/
+private def reduceRecordProjections (env : Environment) (e : Expr) : Expr :=
+  e.replace fun sub =>
+    let field := fun (structName : Name) (index : Nat) (value : Expr) =>
+      if isStructure env structName then
+        let ctor := getStructureCtor env structName
+        if value.isAppOfArity ctor.name (ctor.numParams + ctor.numFields) then
+          value.getAppArgs[ctor.numParams + index]?
+        else none
+      else none
+    if let .proj structName index value := sub then field structName index value
+    else if let .const projName _ := sub.getAppFn then
+      if let some info := env.getProjectionFnInfo? projName then
+        if info.fromClass || sub.getAppNumArgs != info.numParams + 1 then none
+        else if let some (.ctorInfo c) := env.find? info.ctorName then
+          field c.induct info.i sub.getAppArgs[info.numParams]!
+        else none
+      else none
+    else none
+
 /-- Untrusted monomorphisation step. A call to a generic source function (one
 with universe or non-explicit parameters, i.e. type and trait-instance
 arguments) is replaced by its body at the call's arguments, and a trait method
 read from a closed source trait instance is replaced by that instance's field.
 The source proof unfolds the same definitions, so the kernel checks that the
 inlined tree computes exactly the generic Rust call. Recursive generic
-functions are refused: their bodies cannot be inlined. -/
+functions are refused: their bodies cannot be inlined. With
+`--inline-record-calls`, a monomorphic source call given a record literal is
+inlined the same way. -/
 private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
   let fn := e.getAppFn
   let args := e.getAppArgs
@@ -692,14 +716,19 @@ private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
     | .forallE _ _ rest .default => explicitOnly rest
     | .forallE .. => false
     | _ => true
-  if info.levelParams.isEmpty && explicitOnly info.type then return none
+  let env ← getEnv
+  let recordLiteral := fun (arg : Expr) => match arg.getAppFn with
+    | .const ctor _ => (env.find? ctor).any (fun | .ctorInfo c => isStructure env c.induct | _ => false)
+    | _ => false
+  let byRecord := (← read).inlineRecordCalls && args.any recordLiteral
+  if info.levelParams.isEmpty && explicitOnly info.type && !byRecord then return none
   let .defnInfo definition := info | throwError "generic source function has no definition: {callee}"
   if definition.value.getUsedConstants.contains callee then
     throwError "recursive generic source function cannot be monomorphised: {callee}"
   if args.any (fun arg => arg.hasFVar || arg.hasMVar) then return none
   let some unfolded ← withTransparency .all (unfoldDefinition? e) | throwError "generic source function did not unfold: {callee}"
   recordInlined callee
-  return some unfolded.headBeta
+  return some (reduceRecordProjections env unfolded.headBeta)
 
 /-- `bind (bind v k') k` becomes `bind v (fun y => bind (k' y) k)`, so an
 inlined generic body that is itself a bind chain reads as one flat chain. The
@@ -2033,7 +2062,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) (scalarEnumMatch := false)
+    (inlineRecordCalls := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2046,7 +2076,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     throw (IO.userError "private optional record requires --private-product-results")
   if privateStrLiterals && !(borrowedText && privateProductResults) then
     throw (IO.userError "private str literals require --borrowed-text and --private-product-results")
-  if privateEnumMatch && !privateProductResults then
+  -- `--scalar-enum-match` admits field-less enum matches in a plain scalar unit,
+  -- for the compact-control emitter and the generic checker.
+  if privateEnumMatch && !privateProductResults && !scalarEnumMatch then
     throw (IO.userError "private enum match requires --private-product-results")
   if privateEnumResult && !privateProductResults then
     throw (IO.userError "private enum result requires --private-product-results")
@@ -2112,7 +2144,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,moduleText.toName⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,moduleText.toName,inlineRecordCalls⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2393,6 +2425,14 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let privateStrLiterals := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-str-literals"
   let args := if privateStrLiterals then args.dropLast else args
+  -- `--inline-record-calls` inlines source calls given record literals (the
+  -- checker reads record results, not record parameters of helpers).
+  let inlineRecordCalls := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--inline-record-calls"
+  let args := if inlineRecordCalls then args.dropLast else args
+  let scalarEnumMatch := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--scalar-enum-match"
+  let args := if scalarEnumMatch then args.dropLast else args
   let privateEnumMatch := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-enum-match"
   let args := if privateEnumMatch then args.dropLast else args
@@ -2464,7 +2504,9 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateEnumMatch := privateEnumMatch || scalarEnumMatch) (scalarEnumMatch := scalarEnumMatch)
+      (inlineRecordCalls := inlineRecordCalls)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
       (privateOptionalU32Match := privateOptionalU32Match)
   let [moduleText, rootText, output, certificate, reference] := args

@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 
-# name, Rust source, crate, Aeneas namespace, exports that must certify
+# name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
      ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded"]),
@@ -25,8 +25,19 @@ FIXTURES = [
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
      ["boundary", "grouped", "returning", "looping", "local"]),
+    ("Enums", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
+     ["zero", "empty_filter", "owned_zero", "refuse_drop"]),
+    ("Unsigned", "tools/aeneas_unsigned_fixture.rs", "aeneas_unsigned_fixture", "UnsignedSource",
+     ["byte_identity", "byte_constant", "widen", "narrow", "byte_equal", "byte_different", "byte_less",
+      "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
+    ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
+     ["pair", "choose"]),
+    # Field-less enum matches are exported only on request (--scalar-enum-match).
+    ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
+     ["dispatch"], ["--scalar-enum-match"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
-     ["pick_u32", "pick_bool", "sides_total"]),
+     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total"],
+     ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
 ]
@@ -51,10 +62,21 @@ MUTATIONS = {
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
     "u8 cast narrowed": (r"% 256;", "% 255;"),
+    "nested field renamed": (r'\["before"\]:', '["first"]:'),
+    "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
+    "enum arm result": (r"= 71;", "= 72;"),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
                             r"return \4;\n\2} else {\n\3return \1;"),
     "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
                                 r"\4(\2);\n\3\1(\5);"),
+    "sum operand repeated": (r"checkedAddU32\((\$\w+), (\$\w+)\)", r"checkedAddU32(\1, \1)"),
+}
+
+
+# Edits that keep the module's meaning, so the kernel rightly accepts them.
+EQUIVALENT = {
+    # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
+    ("Unsigned", "snapshot", "result order"),
 }
 
 
@@ -83,7 +105,8 @@ def main():
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
-    for name, source, crate, namespace, exports in FIXTURES:
+    for name, source, crate, namespace, exports, *flags in FIXTURES:
+        flags = flags[0] if flags else []
         out = out_root / name
         out.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
@@ -96,7 +119,7 @@ def main():
         for fn in exports:
             unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
             run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls"], env)
+                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
             run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
                  "-o", out / f"{fn}Artifact.olean", artifact], env)
             (out / f"{fn}.manifest.json").write_text(json.dumps({
@@ -115,7 +138,7 @@ def main():
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0 or mutated == text:
+                if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
                     continue
                 js.write_text(mutated)
                 try:
