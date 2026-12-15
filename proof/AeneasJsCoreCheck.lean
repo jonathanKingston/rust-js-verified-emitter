@@ -37,7 +37,8 @@ namespace AeneasJsCoreCheck
 open Aeneas Aeneas.Std
 open JsCore JsCore.Scalar JsCore.Sym
 open AeneasJsCoreRead (Enc numOf enc_num equal_enc cmp_enc less_cases greater_cases lessEqual_cases
-  greaterEqual_cases equal_cases different_cases cast_usize_val cast_u32_u8_val cast_u32_u32_val u32_val_le)
+  greaterEqual_cases equal_cases different_cases cast_usize_val cast_u32_u8_val cast_u32_u32_val u32_val_le
+  cast_u8_u32_val cast_u8_u8_val)
 
 abbrev AValue := AeneasScalar.Value
 abbrev AExpr := AeneasScalar.ScalarExpr
@@ -72,6 +73,7 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
   | .not a => return .not (← readE penv env a)
   | .cast .usize a => readE penv env a
   | .cast .u32 a => readE penv env a
+  | .cast .u8 a => return .rem (← readE penv env a) (.lit 256)
   | .byteSliceLength (.param i) => match penv[i]? with
     | some (.param j) => some (.byteLen j)
     | _ => none
@@ -204,6 +206,25 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     rw [evalE.eq_10, ewa, ewb, equal_enc ea eb hq false]; simp
   | .cast t a, s, hs, v, hv => by
     cases t <;> try (simp [readE] at hs; done)
+    case u8 =>
+      simp only [readE, Bind.bind, Option.bind] at hs
+      cases hsa : readE penv env a with
+      | none => simp [hsa] at hs
+      | some sa =>
+      simp only [hsa, Pure.pure, Option.some.injEq] at hs; subst hs
+      simp only [AeneasScalar.evalExpr, Bind.bind, Option.bind] at hv
+      cases hva : AeneasScalar.evalExpr P L a with
+      | none => simp [hva] at hv
+      | some va =>
+        obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa hsa va hva
+        cases va <;> simp [hva, AeneasScalar.castValue] at hv <;> subst hv <;> simp [Enc] at ea <;> subst ea
+        case uint x =>
+          refine ⟨.num (UScalar.cast .U8 x).val, ?_, rfl⟩
+          simp [evalE, ewa, u32Max, cast_u8_u32_val]
+        case byte x =>
+          refine ⟨.num (UScalar.cast .U8 x).val, ?_, rfl⟩
+          have hb := x.hBounds; simp at hb
+          simp [evalE, ewa, u32Max, cast_u8_u8_val]; omega
     all_goals
       simp only [readE] at hs
       simp only [AeneasScalar.evalExpr, Bind.bind, Option.bind] at hv
@@ -342,7 +363,8 @@ def below (b : Nat) : SExpr → Bool
   | .local i => decide (i < b)
   | .lit _ => true
   | .boolean _ => true
-  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y =>
+  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
+  | .rem x y =>
     below b x && below b y
   | .not x => below b x
   | .byteLen _ => true
@@ -367,7 +389,7 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | lit n => intro _; rfl
   | boolean b => intro _; rfl
   | less a b iha ihb | greater a b iha ihb | lessEq a b iha ihb | greaterEq a b iha ihb
-  | equal a b iha ihb | different a b iha ihb | plus a b iha ihb =>
+  | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb =>
     intro h
     simp only [below, Bool.and_eq_true] at h
     simp only [evalE, iha h.1, ihb h.2]

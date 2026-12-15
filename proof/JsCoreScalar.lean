@@ -54,6 +54,8 @@ inductive SExpr where
   | null
   /-- JavaScript `undefined` (Rust's `()`). -/
   | undef
+  /-- `%` of a `u32` by a positive `u32`. -/
+  | rem (left right : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -144,6 +146,9 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | _, _ => none
   | .null => some .null
   | .undef => some .undef
+  | .rem a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => if 0 ≤ x ∧ 0 < y then some (.num (x % y)) else none
+    | _, _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
