@@ -106,6 +106,8 @@ inductive SVal where
   /-- A local whose value is not tracked (one not yet assigned on entry to a
   loop). Reading it is refused. -/
   | havoc
+  /-- JavaScript `null`, as the emitters print for Rust's `None`. -/
+  | null
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -176,6 +178,18 @@ def setFieldS : SRecord → Name → SVal → SRecord
 
 /-! ## Expressions without effects -/
 
+/-- A literal condition: its arm is the only one run (a `null` test whose
+answer is known on this path). -/
+def litBool : SExpr → Option Bool
+  | .boolean b => some b
+  | _ => none
+
+/-- Whether a value known to be `null` or an object is `null`. -/
+def nullTest : SVal → Option Bool
+  | .null => some true
+  | .ref _ => some false
+  | _ => none
+
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => match lookupS env x with
     | some .havoc => none
@@ -183,6 +197,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
+  | .null => some .null
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
@@ -202,6 +217,11 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
       | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
       | _ => none
+    -- `x === null` where `x` is known to be `null` or an object.
+    | some x, some .null => match op, nullTest x with
+      | .strictEq, some b => some (.scalar (.boolean b) .bool)
+      | .strictNe, some b => some (.scalar (.boolean !b) .bool)
+      | _, _ => none
     | _, _ => none
   | _ => none
 
@@ -352,6 +372,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
+  | .null => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -484,11 +505,17 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
         | none => some (.leaf (.next st))
       | none, none => do
         let .scalar s .bool ← pureE st.env st.heap c | none
-        let y ← symStmt k p path st yes
-        let n ← match no with
+        match litBool s with
+        | some true => symStmt k p path st yes
+        | some false => match no with
           | some no => symStmt k p path st no
           | none => some (.leaf (.next st))
-        return .branch s y n
+        | none => do
+          let y ← symStmt k p path st yes
+          let n ← match no with
+            | some no => symStmt k p path st no
+            | none => some (.leaf (.next st))
+          return .branch s y n
     | .ret none => some (.leaf (.ret .undef st.heap st.n))
     | .ret (some e) => do
       let t ← symRhs k p path st e
@@ -554,9 +581,10 @@ def scalarFields : SRecord → Option (List (Name × SExpr))
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
   | _ => none
 
-/-- A finished body returns a scalar or a fresh record of scalars. -/
+/-- A finished body returns a scalar, `null` or a fresh record of scalars. -/
 def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
+  | .ret .null _ _ => some (.ret .null)
   | .ret (.ref a) sh _ => match sh[a]? with
     | some ⟨.record, fs⟩ => .record <$> scalarFields fs
     | _ => none

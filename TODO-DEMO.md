@@ -130,8 +130,9 @@ Listener generation resolves the `EventTarget.addEventListener` and
 `Window`, as web-sys's `add_event_listener_with_callback` and
 `remove_event_listener_with_callback`. Timer generation resolves
 `setTimeout`/`clearTimeout` and `requestAnimationFrame`/`cancelAnimationFrame`
-on `Window`. Timer handles are `u32` until js-dom has signed integers, where
-web-sys uses `i32`.
+on `Window`. Timer handles and delays are `i32`, as in web-sys. Like
+web-sys, `Window::local_storage()` reads `Window.localStorage`; the free
+`local_storage()` function remains for existing callers.
 
 A `Function` names one Rust handler for the life of the application, so
 asking twice for the same handler gives the same function and removal finds
@@ -140,6 +141,29 @@ callback with the application state. The host records the listeners, timers
 and frames that are still registered, and stopping the application removes or
 cancels them. Rust callbacks are named functions. Closure literals are refused
 by the emitter, even when they capture nothing.
+
+Fetch generation resolves `Window.fetch` (from the pinned `fetch.idl`) and
+`Response.text` as `Window::fetch_text_with_str(&self, input: &str, callback:
+&Function)`. js-dom has no `Promise` yet, so where web-sys's
+`fetch_with_str` returns one, js-dom takes the callback a `.then` would: a
+`fetch_function(handler)` from `callbacks!`, where `handler` is a named
+`fn(&mut State, Result<String, DomError>)`. A response body reaches Rust as
+`Ok`, including for an HTTP error status, as with `fetch`. A rejection, such
+as a network `TypeError` or an `AbortError`, reaches Rust as `Err` with the
+error's name. Stopping the application aborts pending requests, and their
+callbacks never run. The emitted callback checks the `{ ok }` or
+`{ err: { name } }` value it receives, as an export checks its arguments.
+[`examples/fetch-dom`](examples/fetch-dom) is a small app that uses it, and
+`tools/verify_fetch_dom.py` runs it in Chromium. The differing name is
+tracked in `tools/websys_parity_gaps.json`.
+
+Inline style comes from the pinned `cssom.idl`, as in web-sys:
+`Element::style()` returns a `CssStyleDeclaration` handle (web-sys puts
+`style` on `HtmlElement`; js-dom has one `Element` handle), accepting HTML, SVG and MathML elements.
+Other namespaces do not expose inline style. The handle provides
+`get_property_value`, `set_property(property, value)` and `remove_property`.
+They return `Result`, as web-sys catches them; a read-only declaration throws
+`NoModificationAllowedError`.
 
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),

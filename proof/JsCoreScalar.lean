@@ -48,6 +48,8 @@ inductive SExpr where
   | byteLen (param : Nat)
   /-- Byte `index` of the byte array passed as argument `param`. -/
   | byteAt (param : Nat) (index : SExpr)
+  /-- JavaScript `null` (Rust's `None`). -/
+  | null
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -134,6 +136,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
       | some b => if 0 ≤ j ∧ b ≤ 255 then some (.num b) else none
       | none => none
     | _, _ => none
+  | .null => some .null
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
