@@ -12,10 +12,6 @@ dispatch is skipped), and one-shot timers. `tools/browser_runtime_diff.mjs`
 runs the real `start` from the generated `dom-checked.mjs`, with the real
 generated `dom-idl.mjs`, against a stub DOM with the same rules, and compares
 its log and final host state with `runCase` here.
-
-`BrowserRuntimeSound.lean` proves that after `stop` (or a failed `start`) the
-host holds no listener and no timer from the application, and that no callback
-runs after that.
 -/
 
 namespace BrowserRuntime
@@ -165,8 +161,8 @@ def put (o : Obj) : M Nat := do
   match s.frame with
   | none => throw .typeError
   | some f =>
-    set { s with nextHandle := s.nextHandle + 1,
-                 frame := some { f with values := (s.nextHandle, o) :: f.values } }
+    modify fun t => { t with nextHandle := s.nextHandle + 1,
+                             frame := some { f with values := (s.nextHandle, o) :: f.values } }
     pure s.nextHandle
 
 /-- The `instanceof` checks the scripts can reach. -/
@@ -199,7 +195,7 @@ def hostFunction (k : Key) : M Nat := do
   | none =>
     let id := s.nextFunction
     if id > handleLimit then throw .range
-    set { s with nextFunction := id + 1, functions := s.functions ++ [(id, k)] }
+    modify fun t => { t with nextFunction := id + 1, functions := s.functions ++ [(id, k)] }
     pure id
 
 /-- `callback(id)`. -/
@@ -208,26 +204,38 @@ def callback (id : Nat) : M Nat := do
   if s.frame.isNone then throw .typeError
   if (s.functions.lookup id).isSome then pure id else throw .typeError
 
-/-- `target.addEventListener(type, native, options)`: no second equal listener. -/
-def hostAdd (t : Obj) (type : String) (n : Nat) (cap : Bool) : M Unit :=
+/-- `target.addEventListener(type, native, options)` (no second equal
+    listener on the host), then the push onto `scope.listeners`. -/
+def addListener (t : Obj) (type : String) (n : Nat) (cap : Bool) : M Unit :=
   modify fun s =>
+    let s := { s with listeners := s.listeners ++ [({ target := t, type, native := n, capture := cap } : Entry)] }
     if s.dom.any (fun r => r.target == t && r.type == type && r.native == n && r.capture == cap)
     then s
-    else { s with dom := s.dom ++ [⟨s.nextSerial, t, type, n, cap⟩], nextSerial := s.nextSerial + 1 }
+    else { s with dom := s.dom ++ [({ serial := s.nextSerial, target := t, type, native := n, capture := cap } : Reg)], nextSerial := s.nextSerial + 1 }
 
+/-- `target.removeEventListener(...)` on the host only, as `dispose` does. -/
 def hostRemove (t : Obj) (type : String) (n : Nat) (cap : Bool) : M Unit :=
   modify fun s => { s with dom := s.dom.filter fun r => !(⟨t, type, n, cap⟩ : Entry).matches r }
 
-def hostSet (raf : Bool) (n : Nat) : M Nat := do
-  let s ← get
-  set { s with hostTimers := s.hostTimers ++ [({ raf, handle := s.nextTimer, native := n } : Pending)], nextTimer := s.nextTimer + 1 }
-  pure s.nextTimer
+/-- `removeListener`: the host removal, then the filter of `scope.listeners`. -/
+def removeListener (t : Obj) (type : String) (n : Nat) (cap : Bool) : M Unit :=
+  modify fun s => { s with dom := s.dom.filter (fun r => !(⟨t, type, n, cap⟩ : Entry).matches r),
+                           listeners := s.listeners.filter (· != ⟨t, type, n, cap⟩) }
 
+/-- `window[set](...)`, then the key in `scope.timers`. -/
+def addTimer (raf : Bool) (n : Nat) : M Nat :=
+  modifyGet fun s => (s.nextTimer,
+    { s with hostTimers := s.hostTimers ++ [({ raf, handle := s.nextTimer, native := n } : Pending)],
+             nextTimer := s.nextTimer + 1, timers := s.timers ++ [(raf, s.nextTimer)] })
+
+/-- `window[clear](handle)` on the host only, as `dispose` does. -/
 def hostClear (raf : Bool) (h : Nat) : M Unit :=
   modify fun s => { s with hostTimers := s.hostTimers.filter fun p => !(p.raf == raf && p.handle == h) }
 
-def eraseTimer (raf : Bool) (h : Nat) : M Unit :=
-  modify fun s => { s with timers := s.timers.filter (· != (raf, h)) }
+/-- `cancel`, and a fired timer's wrapper: the host timer goes, then its key. -/
+def clearTimer (raf : Bool) (h : Nat) : M Unit :=
+  modify fun s => { s with hostTimers := s.hostTimers.filter (fun p => !(p.raf == raf && p.handle == h)),
+                           timers := s.timers.filter (· != (raf, h)) }
 
 /-- `scope.dispatch(run, event)` from inside a callback: never drains, since
     every callback runs with `busy` or `stopped` set. -/
@@ -250,8 +258,7 @@ def nativeRun (s : St) (n : Nat) (event : Option Obj) : Run :=
 /-- `focus` fired from inside a callback: each still-registered native queues. -/
 def fireQueued (t : Obj) (type : String) : M Unit := do
   let ev ← freshEvent
-  let regs := targetRegs (← get).dom t type
-  for r in regs do
+  (targetRegs (← get).dom t type).forM fun r => do
     let s ← get
     if s.dom.contains r then dispatchQueued (nativeRun s r.native (some ev))
 
@@ -270,8 +277,7 @@ def focus (h : Nat) : M Unit := do
 def listen (h : Nat) (type : String) (f : Nat) (cap : Bool) : M Unit := do
   let t ← eventTarget h
   let n ← callback f
-  hostAdd t type n cap
-  modify fun s => { s with listeners := s.listeners ++ [⟨t, type, n, cap⟩] }
+  addListener t type n cap
   emit .unit
 
 def execAct : Act → M Unit
@@ -284,17 +290,13 @@ def execAct : Act → M Unit
   | .unlisten h type f cap => do
     let t ← eventTarget h
     let n ← callback f
-    hostRemove t type n cap
-    modify fun s => { s with listeners := s.listeners.filter (· != ⟨t, type, n, cap⟩) }
+    removeListener t type n cap
     emit .unit
   | .schedule f raf => do
     let n ← callback f
-    let h ← hostSet raf n
-    modify fun s => { s with timers := s.timers ++ [(raf, h)] }
-    emit (.val h)
+    emit (.val (← addTimer raf n))
   | .cancel h raf => do
-    hostClear raf h
-    eraseTimer raf h
+    clearTimer raf h
     emit .unit
   | .panic => throw .panic
 
@@ -319,7 +321,7 @@ def scopeCall (event : Option Obj) (body : Option Nat → M Unit) : M Unit := do
 def spend : M Unit := do
   let s ← get
   if s.budget = 0 then throw .budget
-  set { s with budget := s.budget - 1 }
+  modify fun t => { t with budget := s.budget - 1 }
 
 def runQueued (app : App) (r : Run) : M Unit :=
   scopeCall r.event fun h => do
@@ -358,9 +360,9 @@ def dispatch (app : App) (r : Run) : M Unit := do
 def report (m : M Unit) : M Unit := tryCatch m fun e => emit (.hostError e)
 
 def dispose : M Unit := do
-  for e in (← get).listeners do hostRemove e.target e.type e.native e.capture
+  (← get).listeners.forM fun e => hostRemove e.target e.type e.native e.capture
   modify fun s => { s with listeners := [] }
-  for (raf, h) in (← get).timers do hostClear raf h
+  (← get).timers.forM fun k => hostClear k.1 k.2
   modify fun s => { s with timers := [] }
 
 def start (app : App) : M Unit :=
@@ -389,8 +391,7 @@ inductive Step where
 
 def hostEvent (app : App) (t : Obj) (type : String) : M Unit := do
   let ev ← freshEvent
-  let regs := targetRegs (← get).dom t type
-  for r in regs do
+  (targetRegs (← get).dom t type).forM fun r => do
     let s ← get
     if s.dom.contains r then report (dispatch app (nativeRun s r.native (some ev)))
 
@@ -399,8 +400,7 @@ def hostTimer (app : App) (i : Nat) : M Unit := do
   match s.hostTimers[i]? with
   | none => pure ()
   | some p =>
-    set { s with hostTimers := s.hostTimers.erase p }
-    eraseTimer p.raf p.handle
+    clearTimer p.raf p.handle
     report (dispatch app (nativeRun (← get) p.native none))
 
 def step (app : App) : Step → M Unit
