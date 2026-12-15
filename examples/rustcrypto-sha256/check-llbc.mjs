@@ -65,3 +65,28 @@ try {
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
+
+// Exercise the private iterators in the exact emitted module. Keep these
+// probes outside the exported Rust API and the measured artifact.
+const probe = code + '\nexport { $mut, $chunks, $zip, $next };';
+const { $mut, $chunks, $zip, $next } = await import(
+  'data:text/javascript;base64,' + Buffer.from(probe).toString('base64')
+);
+const words = [1, 2, 3];
+const bytes = Uint8Array.of(1, 2, 3, 4, 5);
+const pairs = $zip($mut(words), $chunks(bytes, 2));
+const [first, a] = $next(pairs)[0];
+const [second, b] = $next(pairs)[0];
+assert.equal($next(pairs).tag, 0);
+assert.equal($next(pairs).tag, 0);
+second.value = 7;
+first.value = 9;
+assert.deepEqual(words, [9, 7, 3]);
+a[0] = 8;
+b[1] = 6;
+assert.deepEqual([...bytes], [8, 2, 3, 6, 5]);
+assert.throws(() => $chunks(bytes, 0), /Rust panic/);
+const right = words.values();
+assert.equal($next($zip($chunks(bytes, 6), right)).tag, 0);
+assert.equal(right.next().value, 9);
+console.log('Iterator locations, views, exhaustion and panic passed');
