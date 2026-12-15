@@ -24,7 +24,7 @@ FIXTURES = [
     ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
-     ["boundary", "grouped", "returning", "looping"]),
+     ["boundary", "grouped", "returning", "looping", "local"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -46,6 +46,7 @@ MUTATIONS = {
     "u8 guard widened": (r"> 255\b", "> 256"),
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
+    "u8 cast narrowed": (r"% 256;", "% 255;"),
 }
 
 
