@@ -134,6 +134,7 @@ unsafe extern "Rust" {
     safe fn dom_mouse_alt_key(event: u32) -> bool;
     safe fn dom_mouse_meta_key(event: u32) -> bool;
     safe fn dom_style(node: u32) -> u32;
+    safe fn dom_dataset(node: u32) -> u32;
     safe fn dom_style_get_property_value(style: u32, property: &str) -> Result<String, DomError>;
     safe fn dom_style_set_property(style: u32, property: &str, value: &str) -> Result<(), DomError>;
     safe fn dom_style_remove_property(style: u32, property: &str) -> Result<String, DomError>;
@@ -185,6 +186,9 @@ unsafe extern "Rust" {
     safe fn dom_cancel_animation_frame(handle: i32) -> Result<(), DomError>;
     safe fn dom_fetch_text(input: &str, callback: u32);
     safe fn dom_performance() -> u32;
+    safe fn dom_dataset_get(map: u32, name: &str) -> Option<String>;
+    safe fn dom_dataset_set(map: u32, name: &str, value: &str) -> Result<(), DomError>;
+    safe fn dom_dataset_delete(map: u32, name: &str);
     safe fn dom_console_log(data_1: &str);
     safe fn dom_console_info(data_1: &str);
     safe fn dom_console_warn(data_1: &str);
@@ -541,6 +545,10 @@ impl Element {
 
     pub fn style(&self) -> CssStyleDeclaration {
         CssStyleDeclaration { raw: dom_style(self.raw) }
+    }
+
+    pub fn dataset(&self) -> DomStringMap {
+        DomStringMap { raw: dom_dataset(self.raw) }
     }
 
     pub fn width(&self) -> u32 {
@@ -1022,6 +1030,20 @@ impl CanvasRenderingContext2d {
 impl Performance {
     pub fn now(&self) -> f64 {
         dom_performance_now(self.raw)
+    }
+}
+
+impl DomStringMap {
+    pub fn get(&self, name: &str) -> Option<String> {
+        dom_dataset_get(self.raw, name)
+    }
+
+    pub fn set(&self, name: &str, value: &str) -> Result<(), DomError> {
+        dom_dataset_set(self.raw, name, value)
+    }
+
+    pub fn delete(&self, name: &str) {
+        dom_dataset_delete(self.raw, name);
     }
 }
 

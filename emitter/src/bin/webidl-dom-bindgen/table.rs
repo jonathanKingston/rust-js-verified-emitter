@@ -385,6 +385,59 @@ pub fn resolve_console(idl: &Idl<'_>, member: &'static str) -> Result<Binding, S
     Ok(binding)
 }
 
+/// `DOMStringMap`'s unnamed getter, setter and deleter, under web-sys's names
+/// `get`, `set` and `delete`. The setter throws SyntaxError for a name such as
+/// `a-b`; reading or deleting a missing name does not throw.
+pub fn resolve_string_map(idl: &Idl<'_>, special: &'static str) -> Result<Binding, String> {
+    let signature = idl.special_operation("DOMStringMap", special)?;
+    let (rust_name, params, result, expected) = match special {
+        "getter" => (
+            "get",
+            vec![("name".into(), Rust::Str)],
+            Rust::MaybeString,
+            (vec![Value::Text], Value::Text),
+        ),
+        "setter" => (
+            "set",
+            vec![("name".into(), Rust::Str), ("value".into(), Rust::Str)],
+            Rust::Unit,
+            (vec![Value::Text, Value::Text], Value::Unit),
+        ),
+        "deleter" => (
+            "delete",
+            vec![("name".into(), Rust::Str)],
+            Rust::Unit,
+            (vec![Value::Text], Value::Unit),
+        ),
+        _ => return Err(format!("DOMStringMap has no {special}")),
+    };
+    let Signature::Method { inputs, output } = signature else {
+        return Err(format!("DOMStringMap {special} must be an operation"));
+    };
+    let shape = inputs
+        .iter()
+        .map(|input| (!input.optional && !input.variadic).then_some(&input.value))
+        .collect::<Vec<_>>();
+    if shape != expected.0.iter().map(Some).collect::<Vec<_>>() || output != expected.1 {
+        return Err(format!(
+            "DOMStringMap {special} has an unexpected signature"
+        ));
+    }
+    let mut all = vec![("map".into(), Rust::U32)];
+    all.extend(params);
+    let mut binding = Binding::new(
+        rust_name,
+        Some(&format!("dom_dataset_{rust_name}")),
+        Scope::DomStringMap,
+        all,
+        result,
+        Plan::StringMap(special),
+    );
+    binding.idl = Some(("DOMStringMap", rust_name));
+    binding.throws = special == "setter";
+    Ok(binding)
+}
+
 fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<Rust, String> {
     let definition = idl.member(receiver, member)?;
     if let Signature::Method { inputs, output } = &definition.signature
@@ -566,6 +619,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
         Value::Object("DOMRect") => Ok(Rust::DomRect),
         Value::Object("CSSStyleProperties") => Ok(Rust::CssStyleDeclaration),
+        Value::Object("DOMStringMap") => Ok(Rust::DomStringMap),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -864,6 +918,39 @@ mod tests {
           Promise<Response> fetch(RequestInfo input, optional RequestInit init = {});
         };
     ";
+
+    #[test]
+    fn dataset_uses_the_unnamed_special_operations() -> Result<(), Box<dyn std::error::Error>> {
+        const MAP: &str = "[Exposed=Window, LegacyOverrideBuiltIns]\ninterface DOMStringMap {\n  getter DOMString (DOMString name);\n  [CEReactions] setter undefined (DOMString name, DOMString value);\n  [CEReactions] deleter undefined (DOMString name);\n};\n";
+        let idl = Idl::parse(&[("html.idl", MAP)])?;
+        let bindings = ["getter", "setter", "deleter"]
+            .map(|special| resolve_string_map(&idl, special))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        let rust = bindings::rust(&bindings, &[]);
+        for expected in [
+            "pub fn get(&self, name: &str) -> Option<String>",
+            "pub fn set(&self, name: &str, value: &str) -> Result<(), DomError>",
+            "pub fn delete(&self, name: &str) {",
+        ] {
+            assert!(rust.contains(expected), "{rust}");
+        }
+        // A changed signature or a missing deleter is refused.
+        for (before, after) in [
+            ("getter DOMString", "getter DOMString?"),
+            ("[CEReactions] deleter undefined (DOMString name);\n", ""),
+        ] {
+            let changed = MAP.replace(before, after);
+            let idl = Idl::parse(&[("html.idl", &changed)])?;
+            assert!(
+                ["getter", "deleter"]
+                    .iter()
+                    .any(|special| resolve_string_map(&idl, special).is_err()),
+                "{after}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn console_log_takes_one_string() -> Result<(), Box<dyn std::error::Error>> {

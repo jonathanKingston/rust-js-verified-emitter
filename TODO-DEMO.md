@@ -186,6 +186,12 @@ with it, and its browser page reads the pixels back.
 [`examples/console-dom`](examples/console-dom) logs at each level and times a
 click, and its browser page checks the console lines.
 
+`Element::dataset()` returns a `DomStringMap` with web-sys's `get` (an
+`Option<String>`), `set` (a `Result`, since a name such as `a-b` is a
+SyntaxError) and `delete`. `get` sees only the element's `data-*` attributes,
+never names on the map's prototype such as `constructor`.
+[`examples/dataset-dom`](examples/dataset-dom) reads, sets and deletes them.
+
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
 `EventListenerOptions` and `ScrollIntoViewOptions` with `ScrollBehavior`,

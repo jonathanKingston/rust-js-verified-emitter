@@ -78,6 +78,11 @@ pub struct CanvasRenderingContext2d {
     raw: u32,
 }
 
+/// An element's `dataset`, valid within the current browser callback.
+pub struct DomStringMap {
+    raw: u32,
+}
+
 /// The window's `Performance`, from `Window::performance`, valid within the
 /// current browser callback.
 pub struct Performance {
