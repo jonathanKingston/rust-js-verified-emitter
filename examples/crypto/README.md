@@ -160,3 +160,7 @@ Prefer GCM for the cross-engine comparison, CCM for a smaller arithmetic
 proof after AES. Use public vector nonces, AAD, ciphertext and tags, including
 empty and partial blocks. Require failure with no plaintext returned for
 changed tags, AAD or ciphertext. Neither mode was implemented in this spike.
+
+## DuckDuckGo compatibility
+
+See the [content-scope-scripts experiment](CONTENT-SCOPE.md) for the synchronous string and numeric data key adapter.
