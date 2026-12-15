@@ -1062,8 +1062,16 @@ needs no test. -/
 def chkArms (tab : Tab) (cal : Callee) (penv : List Ent) (fs : List SExpr) (env : List Ent) (n : Nat)
     (s : SExpr) : List (Nat × AeneasScalar.Tree) → Tree → Bool
   | [(_, a)], j => chkT tab cal penv fs env n a j
-  | (t, a) :: rest, .branch c y no => decide ((t : Int) ≤ u32Max) && eqc (some (.equal s (.lit t))) c.expr &&
-      chkT tab cal penv fs env n a (skipJ fs y) && chkArms tab cal penv fs env n s rest (skipJ fs no)
+  | (t, a) :: rest, j =>
+    (match j with
+      | .branch c y no => decide ((t : Int) ≤ u32Max) && eqc (some (.equal s (.lit t))) c.expr &&
+          chkT tab cal penv fs env n a (skipJ fs y) && chkArms tab cal penv fs env n s rest (skipJ fs no)
+      | _ => false) ||
+    -- The subject is known on this path: the JavaScript already took its arm.
+    (match litBool (.equal s (.lit t)) with
+      | some true => chkT tab cal penv fs env n a j
+      | some false => chkArms tab cal penv fs env n s rest j
+      | none => false)
   | _, _ => false
 
 /-- A loop step: `next` for `continue`, and for `done` an `exit` with the state unchanged. -/
@@ -2523,9 +2531,36 @@ theorem chkArms_sound : ∀ (arms : List (Nat × AeneasScalar.Tree)) (penv : Lis
     · have : (t == x) = false := by simp [ht]
       simp only [this]; exact sim_undef _ _ _
   | (t, a) :: b :: rest, penv, env, JL, P, L, j, fs, s, x, h, hP, hL, hF, hs => by
-    cases j <;> try (simp [chkArms] at h; done)
+    simp only [chkArms, Bool.or_eq_true] at h
+    rcases h with h | hlit
+    rotate_left
+    · cases hl : litBool (.equal s (.lit t)) with
+      | none => simp [hl] at hlit
+      | some bb =>
+        have ev := litBool_eval (ps := ctx) (lv := JL) hl
+        simp only [evalE, hs] at ev
+        split at ev
+        · rename_i hu
+          simp only [AeneasScalar.evalEnumArmsCalls, List.find?_cons]
+          by_cases ht : t = x
+          · subst ht
+            have hbb : bb = true := by simpa [equalValues] using ev.symm
+            subst hbb
+            simp only [hl] at hlit
+            simp only [beq_self_eq_true]
+            exact chkT_sound a penv env JL P L j fs hlit hP hL hF
+          · have hbb : bb = false := by
+              simp [equalValues] at ev; cases bb <;> simp_all
+            subst hbb
+            simp only [hl] at hlit
+            have : (t == x) = false := by simp [ht]
+            simp only [this]
+            have R := chkArms_sound (b :: rest) penv env JL P L j fs s x hlit hP hL hF hs
+            simpa only [AeneasScalar.evalEnumArmsCalls, List.find?_cons] using R
+        · simp [equalValues] at ev
+    cases j <;> try (simp at h; done)
     rename_i c y no
-    simp only [chkArms, Bool.and_eq_true] at h
+    simp only [Bool.and_eq_true] at h
     obtain ⟨⟨⟨hu, hc⟩, ha⟩, hr⟩ := h
     simp only [decide_eq_true_eq] at hu
     obtain ⟨s0, hs0, he⟩ := eqc_spec hc
