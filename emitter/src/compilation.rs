@@ -136,7 +136,8 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
 
 pub(crate) use string_arguments::project_choice;
 
-/// Pure scalar Option results. The String guard differs from the scalar Option ABI.
+/// Pure scalar Option results and optional text discriminants. Only the checked
+/// Option boundary admits an optional String argument.
 pub fn compile_option_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
     let (text, boundary) = match manifest.boundary {

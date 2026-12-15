@@ -1618,6 +1618,15 @@ private def scalarOptionValue (entry : ClosedDeclaration) : Bool := Id.run do
     return ps.length == 2 && ty == payload && ps[flag]? == some .bool && ps[value]? == some payload
   | _ => return false
 
+-- A checked String option is captured once at the JS boundary.
+-- The Rust function may only inspect its discriminant.
+private def textPresenceTest (entry : ClosedDeclaration) : Bool := Id.run do
+  unless entry.parameters == [.option .string] && entry.result == .bool && entry.loopInfo.isNone do
+    return false
+  let .matchOption (.param 0) (.ret (.boolean no)) (.ret (.boolean yes)) := entry.tree
+    | return false
+  return no != yes
+
 -- A fresh, flat record constructed in both arms. Ordinary fields move
 -- the same argument on each path. An optional field is present in
 -- exactly one arm, including when its payload is false or zero.
@@ -1915,7 +1924,7 @@ private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOpt
 
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
     (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false)
-    (liveIndex := false) (optionResults := false) (resultInputs := false) : IO ParameterPlan := do
+    (liveIndex := false) (optionResults := false) (resultInputs := false) (textPresence := false) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .enumResult _ => throw (IO.userError "functional enum result parameters require a separate decoder")
@@ -1930,10 +1939,13 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       optionalVectors := [element]
       checks := [⟨stem, raw, vectorDecoderName element ++ "Option"⟩] }
   | .option payload =>
-    unless optionResults && (payload == .u32 || payload == .bool) do
-      throw (IO.userError "Aeneas option parameters are outside current admission")
+    let refused := IO.userError "Aeneas option parameters are outside current admission"
+    let item ← match payload with
+      | .u32 => if optionResults then pure "decodeWord" else throw refused
+      | .bool => if optionResults then pure "decodeFlag" else throw refused
+      | .string => if textPresence then pure "decodeOwnedText" else throw refused
+      | _ => throw refused
     let raw := stem ++ "raw"
-    let item := if payload == .u32 then "decodeWord" else "decodeFlag"
     let decoder := "AeneasPrivateDecoders." ++ item
     return {
       pattern := raw
@@ -2708,12 +2720,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.all optionResultBody do
       throw (IO.userError "expected a scalar Option match returning a Rust Result")
+  let textPresence := optionValues && records.isEmpty && hosted.isEmpty && enums.isEmpty &&
+    entries.length == roots.length && entries.all textPresenceTest
   let fieldOptions := optionValues && !records.isEmpty
   if fieldOptions then
     unless entries.length == roots.length && hosted.isEmpty && enums.isEmpty &&
         entries.all (optionFields records) do
       throw (IO.userError "expected a conditional flat record with scalar Option fields")
-  else if optionValues then
+  else if optionValues && !textPresence then
     unless entries.length == roots.length && hosted.isEmpty &&
         enums.isEmpty && entries.all scalarOptionValue &&
         entries.all (fun entry => some entry.result == (entries.head?).map (·.result)) do
@@ -2791,9 +2805,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     if record.fields.any (fun field => field.ty == .usize || field.ty == .bytes) then
       throw (IO.userError "pointer-aware Aeneas aggregate fields are outside current admission")
   -- Only the explicitly checked output constructors above can expose a
-  -- scalar Option field. Both input modes check a single direct match.
+  -- scalar Option field. Each input mode checks a single direct match.
   for entry in entries do
-    if !(liveIndex || optionResults) && entry.parameters.any isOption then
+    if !(liveIndex || optionResults || textPresence) && entry.parameters.any isOption then
       throw (IO.userError "Aeneas option parameters are outside current admission")
     if entry.loopInfo.isSome && (isOption entry.result || hasOptionMatch entry.tree ||
         ((encode entry.tree).splitOn "{\"option\":").length > 1) then
@@ -2829,6 +2843,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
     parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
       (liveIndex := liveIndex) (optionResults := optionResults) (resultInputs := resultInputs)
+      (textPresence := textPresence)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
   let loopPlans ← entries.mapM fun entry => entry.loopInfo.mapM fun info =>
@@ -2964,7 +2979,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           let frontLaw := if room.isEmpty then "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
             else "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
           "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
-        else if resultInputs || ((liveIndex || optionResults) && entry.parameters.any isOption) then
+        else if resultInputs || textPresence || ((liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
@@ -3014,7 +3029,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     (if frontRemoval then "import AeneasFrontRemoval\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
-    (if privateRoundtrip.isEmpty && !optionResults && !resultInputs && !state.usesLiteralIndex then "" else "import AeneasPrivateDecoders\n") ++
+    (if privateRoundtrip.isEmpty && !optionResults && !resultInputs && !textPresence && !state.usesLiteralIndex then "" else "import AeneasPrivateDecoders\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++

@@ -47,3 +47,35 @@ export function checkChoices(signed, text) {
   correct(signed.always(4),4,true);
   return counts;
 }
+
+// The String is validated at entry. The source match observes only the tag.
+export function checkTextPresence({absent}) {
+  if (absent(null)!==true) throw Error('None was treated as present');
+  for (const value of ['', 'é🦀\0', 'a'.repeat(64)])
+    if (absent({value})!==false) throw Error('Some was treated as absent');
+
+  let invalid=0;
+  for (const v of [undefined,0,[],Object.assign([],{value:'text'}),{},Object.create({value:'text'}),
+    {value:new String('x')},{value:false},{value:'\ud800'}]) {
+    try { absent(v); }
+    catch (e) {
+      if (e.constructor===TypeError && e.message==='Invalid Rust value') { invalid++; continue; }
+      throw e;
+    }
+    throw Error('malformed optional text accepted');
+  }
+
+  for (const fail of [0,1,2]) {
+    const log=[], marker={};
+    const record=key=>{log.push(key);if (log.length===fail) throw marker;};
+    const input=new Proxy({get value(){record('read');return 'é';}},
+      {getOwnPropertyDescriptor(target,key){record('own '+String(key));return Reflect.getOwnPropertyDescriptor(target,key);}});
+    try {
+      if (absent(input)!==false || fail) throw Error('unexpected optional text return');
+    } catch (error) {
+      if (!fail || error!==marker) throw error;
+    }
+    if (log.join(',')!==(fail===1?'own value':'own value,read')) throw Error('changed optional text observations');
+  }
+  return {valid:4,invalid,histories:3};
+}

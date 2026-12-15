@@ -56,7 +56,7 @@ import {checkOptionFields} from '../tools/aeneas_option_field_checks.mjs';
 import * as originalFields from '../target/browser-fixtures/aeneas-records/fields/reference.mjs';
 import * as packagedFields from '../target/browser-fixtures/aeneas-records/fields/packaged.mjs';
 import * as aeneasFields from '../target/browser-fixtures/aeneas-records/fields/aeneas.mjs';
-import {checkChoices} from '../tools/aeneas_option_value_checks.mjs';
+import {checkChoices,checkTextPresence} from '../tools/aeneas_option_value_checks.mjs';
 import * as fresh from '../target/browser-fixtures/aeneas-records/fresh/vector.mjs';
 import * as appendLlbc from '../target/browser-fixtures/aeneas-records/fresh/append-llbc.mjs';
 import * as words from '../target/browser-fixtures/aeneas-records/fresh/words.mjs';
@@ -86,6 +86,8 @@ try {
   for(const api of [llbcFlip,functionalFlip])checkInputs('returned_results',oldFlip,api);
   checkChoices(ints,text);
   checkChoices(oldInts,oldText);
+  for(const name of ['legacy','readable','ordinary','compact'])
+    checkTextPresence(await import('../target/browser-fixtures/aeneas-records/presence/'+name+'.mjs'));
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);

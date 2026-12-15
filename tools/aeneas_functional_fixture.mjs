@@ -41,13 +41,13 @@ export function functionalFixture({root, stage, bundle, lean, out, integrated}) 
     requireProcessSuccess(result, args[0]);
     return result.stdout;
   }
-  function extract(module, namespace, source, split = false) {
+  function extract(module, namespace, source, split = false, crateName = module.toLowerCase()) {
     const llbc = join(out, module + '.llbc');
     const dest = split ? join(out, module) : out;
     if (split) mkdirSync(dest);
     run(module + '-charon', join(bundle, 'charon'), [
       'rustc', '--preset=aeneas', '--sysroot=default', '--no-dedup-serialized-ast',
-      '--dest-file=' + llbc, '--', '--crate-name=' + module.toLowerCase(), '--crate-type=lib',
+      '--dest-file=' + llbc, '--', '--crate-name=' + crateName, '--crate-type=lib',
       '--edition=2024', '-C', 'overflow-checks=on', source,
     ]);
     run(module + '-aeneas', join(bundle, 'aeneas'), [

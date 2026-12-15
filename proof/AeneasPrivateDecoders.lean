@@ -56,6 +56,26 @@ theorem decodeSigned_sound (v : Value) (x : I32)
 #print axioms decodeSigned_roundtrip
 #print axioms decodeSigned_sound
 
+-- Even a discriminant-only caller rejects invalid active payloads.
+def decodeOwnedText : Value → Option String
+  | .string x => some x
+  | _ => none
+
+theorem decodeOwnedText_roundtrip (x : Option String) :
+    decodeMaybe decodeOwnedText (encodeOption Value.string x) = some x :=
+  decodeMaybe_roundtrip Value.string decodeOwnedText (fun _ => rfl) x
+
+theorem decodeOwnedText_sound (v : Value) (x : Option String)
+    (h : decodeMaybe decodeOwnedText v = some x) : encodeOption Value.string x = v := by
+  apply decodeMaybe_sound Value.string decodeOwnedText _ v x h
+  intro raw item good
+  cases raw <;> simp [decodeOwnedText] at good
+  subst item
+  rfl
+
+#print axioms decodeOwnedText_roundtrip
+#print axioms decodeOwnedText_sound
+
 def decodeFlag : Value → Option Bool
   | .boolean x => some x
   | _ => none

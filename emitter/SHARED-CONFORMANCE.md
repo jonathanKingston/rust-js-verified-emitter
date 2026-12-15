@@ -416,8 +416,18 @@ unchanged optional text file and covers both payload kinds.
 The [verification](../tools/aeneas_option_values.mjs) checks both
 source documents, including changed payloads with coherent replacement
 bytes. The browser exercises invalid argument order, malformed Unicode,
-scalar bounds and object identity. This mode excludes input options,
-record fields, callback effects and mutable writeback.
+scalar bounds and object identity. The result constructors exclude input
+options, record fields, callback effects and mutable writeback.
+
+The same explicit mode accepts a separate unit of direct `Option<String>`
+presence tests with opposite Boolean arms and the `checked_rust_options`
+boundary. The caller cannot access or forward the payload. The public
+guard validates one own `value` read for a present input. The [test](../tools/aeneas_text_presence.mjs)
+selects `absent` from the unchanged [typed host](../tools/typed_host.rs).
+The source, callee and exact document certificates cover the functional
+match. Node and Chromium check the observable guard and getter exceptions.
+This scope excludes the two effectful exports and carries no generic
+JavaScript certificate for the host boundary.
 
 ### Option fields in fresh records
 
