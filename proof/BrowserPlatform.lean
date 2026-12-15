@@ -83,8 +83,10 @@ function hostFunction(handler, native) {
   return { raw: id };
 }
 
+// An event Function handle passed to setTimeout or requestAnimationFrame runs
+// with no event; its callback then gets handle 0, the null handle, not undefined.
 const eventFunction = handler => hostFunction(handler, scope =>
-  event => scope.dispatch((app, id) => handler(app, { raw: id }), event));
+  event => scope.dispatch((app, id = 0) => handler(app, { raw: id }), event));
 const timerFunction = handler => hostFunction(handler, scope =>
   () => scope.dispatch(app => handler(app)));
 

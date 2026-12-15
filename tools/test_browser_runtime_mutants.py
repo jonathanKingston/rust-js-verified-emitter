@@ -33,8 +33,10 @@ MUTANTS = [
      "      scopeCall(scope, () => unmount(app));\n    } finally {\n      dispose();\n    }",
      "      scopeCall(scope, () => unmount(app));\n      dispose();\n    } finally {\n    }"),
     ("an event callback loses its event",
-     "event => scope.dispatch((app, id) => handler(app, { raw: id }), event));",
-     "event => scope.dispatch((app, id) => handler(app, { raw: id })));"),
+     "event => scope.dispatch((app, id = 0) => handler(app, { raw: id }), event));",
+     "event => scope.dispatch((app, id = 0) => handler(app, { raw: id })));"),
+    ("an event callback run by a timer gets raw undefined",
+     "(app, id = 0) => handler(app, { raw: id })", "(app, id) => handler(app, { raw: id })"),
     ("stop runs unmount twice", "    if (stopped) return;\n    stopped = true;\n    try {",
      "    stopped = true;\n    try {"),
 ]

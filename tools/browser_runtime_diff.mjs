@@ -224,7 +224,7 @@ function rng(seed) {
 }
 
 const curated = [
-  // An event Function handle scheduled as a timer.
+  // An event Function handle scheduled as a timer gets handle 0.
   { mount: [["fn", [0, false]], ["schedule", 1, false]], unmount: [], handlers: [], steps: [["timer", 0]], budget: 4 },
   // A callback queued during mount that panics.
   { mount: [["create"], ["fn", [0, false]], ["listen", 1, "focus", 1, false], ["focus", 1]], unmount: [],
