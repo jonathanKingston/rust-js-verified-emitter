@@ -39,6 +39,7 @@ pub enum Rust {
     MaybeContext2d,
     /// `Option<Performance>`: the window's `performance`, as web-sys returns it.
     MaybePerformance,
+    DomStringMap,
 }
 
 impl Rust {
@@ -72,6 +73,7 @@ impl Rust {
             Self::CssStyleDeclaration => "CssStyleDeclaration",
             Self::MaybeContext2d => "Option<CanvasRenderingContext2d>",
             Self::MaybePerformance => "Option<Performance>",
+            Self::DomStringMap => "DomStringMap",
         }
         .into()
     }
@@ -91,6 +93,7 @@ impl Rust {
             | Self::MaybeMouseEvent
             | Self::DomRect
             | Self::CssStyleDeclaration
+            | Self::DomStringMap
             | Self::MaybeContext2d
             | Self::MaybePerformance => Self::U32,
             Self::StaticStr => Self::Str,
@@ -133,6 +136,7 @@ pub enum Scope {
     CssStyleDeclaration,
     Context2d,
     Performance,
+    DomStringMap,
     /// A function in js-dom's `console` module, as web-sys's `console`.
     Console,
 }
@@ -310,6 +314,8 @@ pub enum Plan {
     TextEq,
     /// Call a `console` namespace operation with one string.
     Console(&'static str),
+    /// A `DOMStringMap` named property: `"getter"`, `"setter"` or `"deleter"`.
+    StringMap(&'static str),
 }
 
 pub struct Binding {
@@ -407,7 +413,8 @@ impl Binding {
             | Scope::DomRect
             | Scope::CssStyleDeclaration
             | Scope::Context2d
-            | Scope::Performance => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::Performance
+            | Scope::DomStringMap => ("    ", Some("&self"), Some("self.raw")),
             Scope::Console => ("    ", None, None),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
@@ -457,6 +464,7 @@ impl Binding {
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::CssStyleDeclaration => Some(format!("CssStyleDeclaration {{ {field} }}")),
+                Rust::DomStringMap => Some(format!("DomStringMap {{ {field} }}")),
                 Rust::MaybeContext2d => Some(format!("optional_context_2d({raw})")),
                 Rust::MaybePerformance => Some(format!("optional_performance({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
@@ -550,6 +558,7 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("CssStyleDeclaration", Scope::CssStyleDeclaration),
         ("CanvasRenderingContext2d", Scope::Context2d),
         ("Performance", Scope::Performance),
+        ("DomStringMap", Scope::DomStringMap),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -585,6 +594,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::CssStyleDeclaration => json!("CssStyleDeclaration"),
                     Scope::Context2d => json!("CanvasRenderingContext2d"),
                     Scope::Performance => json!("Performance"),
+                    Scope::DomStringMap => json!("DomStringMap"),
                     Scope::Console => json!("console"),
                 };
                 let (interface, member) = binding

@@ -39,6 +39,7 @@ CHAINS = {
     "CanvasRenderingContext2D": ["CanvasRenderingContext2d"],
     "Performance": ["Performance", "EventTarget"],
     "console": ["console"],
+    "DOMStringMap": ["DomStringMap"],
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "MouseEvent": ["MouseEvent", "UiEvent", "Event"],

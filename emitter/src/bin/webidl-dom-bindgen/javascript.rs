@@ -25,6 +25,8 @@ const CAPABILITIES: &[&str] = &[
     "putContext2d",
     "performance",
     "consoleCall",
+    "stringMap",
+    "stringMapCall",
     "invoke",
     "read",
     "write",
@@ -478,6 +480,20 @@ fn lower(
                 None,
             )
         }
+        Plan::StringMap(special) => {
+            // The table checked the signature; check the IDL still has it.
+            idl.special_operation("DOMStringMap", special)?;
+            let mut args = vec![
+                Expr::string(special),
+                call(caps, "stringMap", vec![local(0)]),
+                local(1),
+            ];
+            if special == "setter" {
+                args.push(local(2));
+            }
+            let lift = (special == "getter").then_some("optional");
+            emit(caps, binding, "stringMapCall", args, lift)
+        }
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
@@ -524,6 +540,7 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::DomRect => Ok(Value::Object("DOMRect")),
         // The standard attribute is non-null; `None` mirrors web-sys.
         Rust::MaybePerformance => Ok(Value::Object("Performance")),
+        Rust::DomStringMap => Ok(Value::Object("DOMStringMap")),
         // `style` is a CSSStyleProperties, which inherits CSSStyleDeclaration.
         Rust::CssStyleDeclaration => Ok(Value::Object("CSSStyleProperties")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
@@ -543,7 +560,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::HtmlCollection
         | Rust::DomRect
         | Rust::CssStyleDeclaration
-        | Rust::MaybePerformance => Some("put"),
+        | Rust::MaybePerformance
+        | Rust::DomStringMap => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,

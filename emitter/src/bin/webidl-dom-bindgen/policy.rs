@@ -801,6 +801,15 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
             ..DEFAULT
         },
     )?;
+    select(
+        Direct(Html),
+        "dataset",
+        Read,
+        Overrides {
+            abi_name: Some("dom_dataset"),
+            ..DEFAULT
+        },
+    )?;
     // `set_property` leaves out the optional priority, as web-sys's
     // two-argument `set_property` does.
     for (member, abi_name, argument_names, arity) in [
@@ -1067,6 +1076,9 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         binding.set_wrapper("performance", Scope::Window);
     }
     bindings.extend(performance);
+    for special in ["getter", "setter", "deleter"] {
+        bindings.push(table::resolve_string_map(idl, special)?);
+    }
     for member in ["log", "info", "warn", "error", "debug"] {
         bindings.push(table::resolve_console(idl, member)?);
     }
