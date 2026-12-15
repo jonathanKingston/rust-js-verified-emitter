@@ -57,6 +57,10 @@ inductive Lit where
 
 inductive BinOp where
   | add | sub | lt | gt | le | ge | strictEq | strictNe
+  /-- `%`, modelled for a non-negative dividend and a positive divisor only. -/
+  | rem
+  /-- `*`, modelled where the product is exact (at most 2^53 in magnitude). -/
+  | mul
   deriving DecidableEq, Repr
 
 /-- A dense literal has own data properties "0", "1", ... . We only model
@@ -87,6 +91,9 @@ inductive Expr where
   | or (left right : Expr)
   /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
   | toNumber (arg : Expr)
+  /-- `Math.floor(left / right)`, the only use of `/` modeled: for a
+  non-negative integer `left` and positive integer `right` it is integer division. -/
+  | floorDiv (left right : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -281,6 +288,10 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .ge, .num x, .num y => .ok (.bool (decide (x ≥ y)))
   | .strictEq, x, y => .ok (.bool (decide (x = y)))
   | .strictNe, x, y => .ok (.bool (decide (x ≠ y)))
+  -- A negative dividend may give `-0`, a zero divisor `NaN`: both are unmodelled.
+  | .rem, .num x, .num y => if 0 ≤ x ∧ 0 < y then .ok (.num (x % y)) else .error .stuck
+  -- A product past 2^53 is rounded by JavaScript: unmodelled.
+  | .mul, .num x, .num y => exact (x * y)
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value
@@ -389,6 +400,14 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         match v with
         | .num n => return (.num n, h)
         | _ => .error .stuck
+    | .floorDiv a b => do
+        let (x, h) ← evalExpr f p path ls h a
+        let (y, h) ← evalExpr f p path ls h b
+        match x, y with
+        -- Below 2^53 the rounded quotient never crosses an integer, so the
+        -- floor of JavaScript's `/` is the exact integer quotient.
+        | .num x, .num y => if 0 ≤ x ∧ x ≤ exactLimit ∧ 0 < y then return (.num (x / y), h) else .error .stuck
+        | _, _ => .error .stuck
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
   | 0, _, _, _, _, _ => .error .fuel

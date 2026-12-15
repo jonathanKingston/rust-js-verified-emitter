@@ -32,7 +32,7 @@ FIXTURES = [
     ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
-     ["boundary", "grouped", "returning", "looping"]),
+     ["boundary", "grouped", "returning", "looping", "local"]),
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
@@ -68,6 +68,7 @@ MUTATIONS = {
     "u8 guard widened": (r"> 255\b", "> 256"),
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
+    "u8 cast narrowed": (r"% 256;", "% 255;"),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
