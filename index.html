@@ -3,7 +3,78 @@
 <div class="masthead"><span>Vetch</span><a href="https://github.com/jonathanKingston/vetch">GitHub</a></div>
 <header class="opening">
 <div><p class="eyebrow">Browser demos</p><h1>Vetch</h1><p class="intro">An experimental Rust compiler for the browser. Run demos built from Rust. Compare emitted JavaScript, direct WebAssembly and shared bytecode where available.</p><p class="proof-note"><strong>What “checked” means here</strong><br>Lean checks selected generated modules against a model. Browser tests check how the pieces work together. These demos serve minified, browser-tested JavaScript. The Lean checks apply to selected original emitted modules, not the minified files.</p><a class="jump-to-demos" href="#register">Jump to the demos</a> · <a href="ci-explorer/">Open the CI log explorer</a> · <a href="ci-explorer/report-model/">Try the Wasm report model</a> · <a href="sizes/#build-types">Compare build types and sizes</a> · <a href="architecture/">See the target architecture</a></div>
-<figure><picture><source srcset="counter-trace.svg" media="(prefers-reduced-motion: no-preference)"><img src="counter.svg" alt="One Rust extraction feeds the JS emitter and the Aeneas model. Lean compares the output to the model. Browser and native tests run separately." width="480" height="466"></picture><figcaption>The counter is the shortest path through the experiment. The dashed line follows the proof.</figcaption></figure>
+<figure><svg class="home-trace" xmlns="http://www.w3.org/2000/svg" width="480" height="466" viewBox="0 0 480 466"
+     role="img" aria-labelledby="home-trace-title home-trace-desc">
+  <title id="home-trace-title">How the default counter is checked</title>
+  <desc id="home-trace-desc">Charon extracts one LLBC file from Rust. Solid arrows show the emitter route and dashed arrows show the Aeneas model route. Lean checks the exact JavaScript module and helper against the model. Separate tests compare native results and exercise the browser.</desc>
+  <defs>
+    <marker id="home-trace-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path fill="#242A28" d="M0 0 8 4 0 8Z"/>
+    </marker>
+    <style>
+      .home-trace { display: block; width: 100%; height: auto }
+      .home-trace text { font: 19px Arial, sans-serif; text-anchor: middle; fill: #242A28 }
+      .home-trace .label { font: bold 23px Georgia, serif }
+      .home-trace .emit { fill: #2F5246 }
+      .home-trace .proof { fill: #633B52 }
+      .home-trace .test { fill: #735435 }
+      .home-trace .flow { fill: none; stroke-width: 1.8; marker-end: url(#home-trace-arrow) }
+      .home-trace .trace, .home-trace .readout { opacity: 0 }
+      .home-trace .trace {
+        fill: none;
+        stroke-width: 5;
+        stroke-linecap: round;
+        stroke-dasharray: 13 112;
+        stroke-dashoffset: 14;
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .home-trace .trace { animation: home-trace-travel 850ms linear 180ms both }
+        .home-trace .trace.inlet { animation-delay: 1230ms; animation-duration: 480ms }
+        .home-trace .readout { animation: home-trace-checked 1100ms ease-out 1710ms both }
+      }
+      @keyframes home-trace-travel {
+        0% { stroke-dashoffset: 14; opacity: 0 }
+        7%, 84% { opacity: 1 }
+        100% { stroke-dashoffset: -100; opacity: 0 }
+      }
+      @keyframes home-trace-checked {
+        0%, 100% { opacity: 0 }
+        24% { opacity: 0.13 }
+      }
+    </style>
+  </defs>
+  <rect width="480" height="466" fill="#F3ECE1"/>
+  <text class="label" x="240" y="34">Rust · update.rs</text>
+  <text x="240" y="63">Charon extracts counter.llbc</text>
+  <path class="flow" stroke="#2F5246" d="M240 78H122V108"/>
+  <path class="flow" stroke="#633B52" stroke-dasharray="6 4" d="M240 78H358V108"/>
+  <g fill="none" stroke-width="1.5">
+    <rect x="15" y="112" width="214" height="111" stroke="#2F5246"/>
+    <rect x="251" y="112" width="214" height="111" stroke="#633B52"/>
+  </g>
+  <text class="label emit" x="122" y="143">JS emitter</text>
+  <text x="122" y="176">counter.mjs</text>
+  <text x="122" y="201">imports scalar.mjs</text>
+  <text class="label proof" x="358" y="143">Aeneas</text>
+  <text x="358" y="176">Rust operations</text>
+  <text x="358" y="201">as Lean functions</text>
+  <path class="flow" stroke="#2F5246" d="M122 223V264"/>
+  <path class="flow" stroke="#633B52" stroke-dasharray="6 4" d="M358 223V264"/>
+  <rect x="15" y="268" width="450" height="104" fill="none" stroke="#633B52" stroke-width="1.5"/>
+  <g aria-hidden="true" pointer-events="none">
+    <path class="trace" pathLength="100" stroke="#527F6D" d="M240 78H122V106"/>
+    <path class="trace" pathLength="100" stroke="#925A78" d="M240 78H358V106"/>
+    <path class="trace inlet" pathLength="100" stroke="#527F6D" d="M122 224V264"/>
+    <path class="trace inlet" pathLength="100" stroke="#925A78" d="M358 224V264"/>
+    <rect class="readout" x="16" y="269" width="448" height="102" fill="#925A78"/>
+  </g>
+  <text class="label proof" x="240" y="300">Lean checks both exports</text>
+  <text x="240" y="330">Do these exact files behave like</text>
+  <text x="240" y="354">the model under the JS rules?</text>
+  <path d="M15 394H465" stroke="#735435" stroke-width="1.5" stroke-dasharray="2 4"/>
+  <text class="label test" x="240" y="423">Separate tests</text>
+  <text x="240" y="449">Native Rust · Node · TypeScript · Chromium</text>
+</svg><figcaption>The counter is the shortest path through the experiment. The dashed line follows the proof.</figcaption></figure>
 </header>
 <section aria-labelledby="register"><h2 id="register" class="section-title">Demos</h2><p class="mode-note">Choose a demo below, or <a href="sizes/#build-types">compare build types and download sizes</a>.</p>
 <article class="demo"><div><h3>Counter</h3><p>Change the count. Rust owns the update; browser JavaScript connects it to the page.</p><p class="evidence"><strong>Checked in Lean</strong> Selected original counter modules <span><strong>Tested</strong> Browser glue</span></p></div><a class="launch" href="browser/">Try the counter</a><details class="rust-source"><summary>Read the Rust</summary><p>The counter’s exported update calls the Rust method.</p><pre><code>pub fn update_mut(count: u32, increment: bool) -&gt; u32 {
