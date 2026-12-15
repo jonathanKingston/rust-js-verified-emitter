@@ -57,6 +57,13 @@ differential test. `tools/proof_coverage.py` enforces this in the quick tier.
   `Proof-exempt: <reason>` trailer to a commit in the pull request. Ratchet
   failures then print as warnings. Ledger consistency errors still fail.
 
+- CI checks a pull request against `main` as it was at the last push, so a PR
+  whose CI ran before a newer `main` (or before this ratchet) can still break
+  `main`. Right before merging, run `tools/premerge_proof_check.sh PR_NUMBER`: it
+  merges the PR head with the current `main` in a scratch worktree and runs the
+  ratchet there in a few seconds. If it fails, merge `main` into the PR and fix
+  the ledger first.
+
 `python3 tools/proof_coverage.py` prints the current numbers. At introduction
 (15 December 2026) it was 15 of 209 feature functions (7.2%) certified, and 196
 of 196 js-dom host calls guarded.
