@@ -5,8 +5,8 @@ bundle=$(cd "${1:?pass the Aeneas bundle directory}" && pwd)
 cd "$(dirname "$0")"
 export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 bash ../../tools/compile_crate.sh "$bundle" portable bindings.json out/portable.mjs
-bash ../../tools/compile_crate.sh "$bundle" ../rustcrypto-sha256 ../rustcrypto-sha256/digest.json out/direct.mjs
-node ../rustcrypto-sha256/check-digest.mjs out/direct.mjs
+bash ../../tools/compile_crate.sh "$bundle" ../rustcrypto-sha256 ../rustcrypto-sha256/hybrid.json out/direct.mjs
+node ../rustcrypto-sha256/check-digest.mjs out/direct.mjs --hybrid
 lean --run Words.lean out
 mkdir -p out/mutant
 modules=(portable.mjs scalar.mjs direct.mjs direct.blocks.mjs)
