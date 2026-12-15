@@ -7,8 +7,9 @@ rustc IR and uses a separate LLBC compressor. Both are synchronous JS.
 
 ## Compiler optimization results
 
-See the [LLBC profile](PROFILE.md) for a revision-by-revision comparison
-against SJCL and the [updated full benchmark](optimized-results.json).
+The [iterator and word profile](WORD-PROFILE.md) measures the latest
+four compiler changes against SJCL. The [earlier LLBC profile](PROFILE.md)
+and [full benchmark](optimized-results.json) cover the prior three changes.
 The historical measurements below are from c004a1bd before the copy,
 index and iterator optimizations. Running the commands now measures the
 current compiler.
