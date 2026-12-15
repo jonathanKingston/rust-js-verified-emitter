@@ -37,7 +37,7 @@ current subset and the planned constructs and tests.
 | **4. Text and allocation** | `&str`, `String::push_str`, `Vec::push`, `text.as_bytes()` | Specify UTF-8 byte positions and string boundaries. Add the collection operations the parser uses, then define clone, move and drop behaviour for supported values. | Unicode, split UTF-8 sequences, end-of-input flushing, overlapping borrows and alias-sensitive differential fixtures. |
 | **5. Browser and npm interfaces** | `element.set_text_content(text)`, listener registration, an imported library call returning a structured value | Typed host signatures, nullable values, receiver calls, callback lifetime and generated bindings for selected Web IDL interfaces. | Use generated bindings with a real DOM element and npm library. Test missing elements, event removal and thrown JS errors. |
 | **Generics and traits** | `fn f<T: Trait>(...)`, `struct Pair<T>`, default and supertrait methods | Landing in the default emitter: [monomorphisation with static dispatch](emitter/GENERICS.md) over the LLBC Aeneas also extracts. `dyn Trait` is next. | `tools/generics.mjs` native/JS parity, refusal fixtures, and `proof/GenericsDispatch.lean` over the Aeneas extraction. |
-| **Later, once workloads need them** | closures, `async fn` | Decide captures and async scheduling based on concrete code. Named `fn` items already cross the checked host boundary as DOM listener and timer callbacks that take the application state as `&mut`. | A representative workload for each feature with native/JS parity, plus compiler errors for unsupported cases. |
+| **Later, once workloads need them** | stored or returned closures, `async fn` | Decide captures and async scheduling based on concrete code. Named `fn` items already cross the checked host boundary as DOM listener and timer callbacks that take the application state as `&mut`. | A representative workload for each feature with native/JS parity, plus compiler errors for unsupported cases. |
 
 Prefer the next feature the Markdown slice actually needs. Borrowed byte scanning
 can precede the full text model. Until their semantics are defined and tested,
@@ -76,3 +76,15 @@ The compiler implementation is Rust/Lean/Oxc. Python remains in 13 verification,
 proof-preparation, mutation and reporting scripts as of PR 6; the supported full
 build still needs Python. Removing that tooling dependency is separate from
 behavioral compiler conformance and must not be described as already complete.
+
+## Deferred tooling
+
+**Parallel Lean proof workers.** Closed PR #74 (branch
+`feature/shared-backend-proof-workers-unsigned`, `tools/proof-workers/`)
+prototyped running the proof gate's Lean drivers in a bounded worker pool,
+with dependency barriers, per-invocation identity and resource accounting, and
+a comparison against a complete serial reference run. A nine-run cohort on one
+machine matched the serial artifacts with two workers. It was never wired into
+CI and is about 700 commits behind main. Revisit it if proof CI time becomes
+the bottleneck; the measured policy is machine-specific and would need
+re-measuring.

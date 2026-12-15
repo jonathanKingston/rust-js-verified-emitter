@@ -88,7 +88,7 @@ Rewrite these before compiling. They are rejected today:
 | `chars()`, `char`, `format!`, `split` | The `&str` methods README.md lists under "Strings and vectors" |
 | A `&mut String` parameter | Return the new `String` |
 | A trait impl or `Result::unwrap` in a crate that uses `String`/`Vec` | Plain functions and an explicit `match` |
-| Closures, `dyn Trait`, `async` | Not general features yet. Say so, and don't fake them |
+| Stored or returned closures, `dyn Trait`, `async` | Not general features yet. Say so, and don't fake them |
 
 A crate that uses `String` or `Vec`, or exports `&str`/`&[T]` parameters, is
 compiled with the owned collection subset automatically: see "Strings and
