@@ -524,7 +524,7 @@ const REJECTED = [
   ['remainder assignment', wrap('  let x = 7;\n  x %= 2;\n  return x;')],
   ['multiplication', wrap('  return a.length * 2;')],
   ['signed right shift', wrap('  return a.length >> 1;')],
-  ['left shift', wrap('  return a.length << 1;')],
+  ['left shift assignment', wrap('  let x = 7;\n  x <<= 2;\n  return x;')],
   ['bitwise not', wrap('  return ~a.length;')],
   ['bitwise and assignment', wrap('  let x = 7;\n  x &= 2;\n  return x;')],
   ['unsigned shift assignment', wrap('  let x = 7;\n  x >>>= 2;\n  return x;')],
@@ -592,7 +592,7 @@ let first = null;
   if (!report) console.log(`rejected programs: ${rejected}/${REJECTED.length}`);
 }
 
-// Every pair of these operands under & | ^ and >>>, then turned back into a u32
+// Every pair of these operands under & | ^ << and >>>, then turned back into a u32
 // as the emitter prints it: ToInt32 / ToUint32 wrap, sign bits, and shift
 // counts at and past 32.
 function bitwiseGrid() {
@@ -603,8 +603,8 @@ function bitwiseGrid() {
   for (const x of values) {
     const row = [];
     for (const y of values) {
-      for (const op of ['&', '|', '^', '>>>']) row.push(`${x} ${op} ${y}`);
-      row.push(`(${x} & ${y}) >>> 0`, `(${x} | ${y}) >>> 0`, `(${x} ^ ${y}) >>> 0`);
+      for (const op of ['&', '|', '^', '>>>', '<<']) row.push(`${x} ${op} ${y}`);
+      row.push(`(${x} & ${y}) >>> 0`, `(${x} | ${y}) >>> 0`, `(${x} ^ ${y}) >>> 0`, `(${x} << ${y}) >>> 0`);
     }
     bodies.push(`return [${row.join(', ')}];`);
   }
@@ -634,6 +634,7 @@ const dense = [
   'return [a.length % 2 === 0, a[0] % 256 === a[0]];',
   'return [a[0] & 4, a[1] | 9, a[0] ^ a[1], 1 & 2 | 4 ^ 6, 7 ^ 2 & 3, (6 | 1) === 7, (5 & 1) === 1];',
   'return [(1 | 2) === 3, 1 + 2 >>> 1, 8 >>> 1 + 1, 3 < 8 >>> 1, 6 >>> 1 >>> 1, (a[0] & 255) === a[0]];',
+  'return [1 << 2 + 1, 1 + 2 << 1, 3 < 1 << 2, 1 << 2 >>> 1, 8 >>> 1 << 2, 1 << 1 << 1, a[0] << a[1]];',
   ...bitwiseGrid(),
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],

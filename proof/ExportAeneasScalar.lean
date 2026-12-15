@@ -862,6 +862,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
+  if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "shifts are currently limited to u32 by a u32 count"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return .shift (if head e ``HShiftLeft.hShiftLeft 6 then .left else .right) left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   if (← read).privateVectorIndex && head e ``Aeneas.Std.alloc.vec.Vec.index 6 then
     let usize := mkConst ``Aeneas.Std.Usize
@@ -1029,6 +1036,7 @@ private def term : Tree → String
       String.intercalate "," (states.map typeTerm) ++ "] [" ++
       String.intercalate "," (initial.map termExpr) ++ "] " ++ termStep body ++ ")"
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
+  | .shift op a b => s!"(.shift .{match op with | .left => "left" | .right => "right"} {termExpr a} {termExpr b})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -1811,6 +1819,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
     | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
     | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
+    | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
@@ -2215,7 +2224,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","global_simps",
+    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","AeneasScalar.ShiftOp.apply","global_simps",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2460,7 +2469,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
-  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, AeneasScalar.WrapOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, AeneasScalar.WrapOp.apply, AeneasScalar.ShiftOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
   -- Keep the source and exact include_str claims unchanged. Simplify the
   -- tree into string fragments before asking the kernel to compare bytes.
   -- Whole-document rfl duplicates the reduction of nested branch encoders.

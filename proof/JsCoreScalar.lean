@@ -86,6 +86,10 @@ inductive SExpr where
   | toU32 (value : SExpr)
   /-- JavaScript `left + right` or `left - right` on 32-bit integers (exact). -/
   | sum (op : Op) (left right : SExpr)
+  /-- JavaScript `left << right` (a signed 32-bit result). -/
+  | shl (left right : SExpr)
+  /-- JavaScript `left >>> right` for a count that may be non-zero. -/
+  | shr (left right : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -199,6 +203,12 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | _ => none
   | .sum op a b => match evalE params locals a, evalE params locals b with
     | some (.num x), some (.num y) => some (.num (match op with | .add => x + y | .sub => x - y))
+    | _, _ => none
+  | .shl a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
+    | _, _ => none
+  | .shr a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (.num (toUint32 x >>> (toUint32 y % 32)))
     | _, _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)

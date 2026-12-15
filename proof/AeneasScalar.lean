@@ -90,6 +90,19 @@ def WrapOp.tag : WrapOp → String
   | .add => "wrapping_add"
   | .sub => "wrapping_sub"
 
+/-- `<<` and `>>` on `u32`: they fail when the count is 32 or more. -/
+inductive ShiftOp where
+  | left | right
+  deriving DecidableEq, Repr
+
+def ShiftOp.apply : ShiftOp → U32 → U32 → Result U32
+  | .left, x, y => x <<< y
+  | .right, x, y => x >>> y
+
+def ShiftOp.tag : ShiftOp → String
+  | .left => "shl"
+  | .right => "shr"
+
 def WordOp.tag : WordOp → String
   | .and => "bit_and"
   | .or => "bit_or"
@@ -172,6 +185,7 @@ inductive Tree where
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   -- The some arm binds the payload as the next local.
   | matchOption (subject : ScalarExpr) (none some : Tree)
+  | shift (op : ShiftOp) (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -469,6 +483,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some .optNone => evalWith params locals no
       | some (.optSome value) => evalWith params (locals ++ [value]) yes
       | _ => .fail .undef
+  | .shift op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← op.apply x y) | _, _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -665,6 +681,7 @@ def encode : Tree → String
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
   | .matchOption subject no yes => "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]"
+  | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"

@@ -615,3 +615,23 @@ whose value needs evaluation (`LIMIT * 2`, `1 << 4`) are still refused.
 `tools/const_items.rs` holds an `f64` constant that Aeneas cannot translate,
 so its fixture entry is extracted with Charon `--start-from` the listed
 exports only (`start-from-exports`). Certified: `capped`, `enabled`, `tier`.
+
+### Shifts on `u32`
+
+`x << y` and `x >> y` on `u32` by a `u32` count fail in Aeneas when the count
+is 32 or more (`x <<< y` is `Result`-valued), so they export as a tree,
+`Tree.shift`, not an expression. The compact-control emitter tests the count
+first, because JavaScript masks it to five bits:
+`if (y >= 32) { throw ... }`, then `x << y >>> 0` or `x >>> y`. JsCore gains
+`<<` (`BinOp.shl`: ToInt32 of the left operand, shifted by the masked count),
+and the symbolic executor types `x << y` on a 32-bit word by a `u32` as
+`Ty.i32` (`SExpr.shl`) and `x >>> y` for a non-zero count as `u32`
+(`SExpr.shr`). The checker reads `shift op a b` against the JavaScript guard
+`32 <= y` with a panic arm, and binds the shifted value as an expression for
+the rest of the tree (`chkB_shift_sound`): a count of 32 or more is an
+`integerOverflow` failure in Aeneas and a panic in JavaScript, and below 32
+`shift_js` proves the JavaScript value equal to Aeneas's. The fuzzer adds `<<`
+to the boundary grid and its precedence cases; `<<=` and `>>` stay rejected.
+Certified: `shl_u32` and `shr_u32` in `tools/bit_ops.rs`. The edits move the
+guard to 33, turn `<<` into `>>>` and back, and drop the `>>> 0`. A count of
+another type (`x << 16` is an `i32` count in Aeneas) is still refused.

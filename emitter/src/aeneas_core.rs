@@ -970,6 +970,22 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, result, &frame, exit)
             }
+            (tag @ ("shl" | "shr"), [a, b]) => {
+                let exit = mode.value()?;
+                let (left, left_type) = self.expression(a, &frame, &mut out)?;
+                let (right, right_type) = self.expression(b, &frame, &mut out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("shift operands must be u32".into());
+                }
+                let op = if tag == "shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                let result = self.push(&mut out, c::Operation::Word32 { op, left, right });
+                self.finish_value(index, result, &frame, exit)
+            }
             (
                 tag @ ("str_is_empty" | "string_from_str" | "str_trim" | "string_as_str"),
                 [operand],
@@ -1651,7 +1667,7 @@ fn lower_document(
                 [_],
             )
             | ("continue", [_])
-            | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("add" | "sub" | "shl" | "shr" | "byte_slice_get", [_, _])
             | ("vector_index", [_, _, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),

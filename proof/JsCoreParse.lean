@@ -56,7 +56,7 @@ def hexValue (c : Char) : Option Nat :=
 def maxLiteral : Nat := 9007199254740992
 
 def puncts3 : List String := ["===", "!==", ">>>"]
-def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-="]
+def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<"]
 def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
@@ -303,7 +303,7 @@ def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
             relTail f (.isBytes l) ts
         | none => some (l, ts)
 
-/-- `>>>` binds tighter than comparisons and looser than `+`. -/
+/-- `<<` and `>>>` bind tighter than comparisons and looser than `+`. -/
 def shiftExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
@@ -315,7 +315,9 @@ def shiftTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | f + 1, l, ts =>
       match punct ">>>" ts with
       | some ts => do let (r, ts) ← addExpr f ts; shiftTail f (.bin .ushr l r) ts
-      | none => some (l, ts)
+      | none => match punct "<<" ts with
+        | some ts => do let (r, ts) ← addExpr f ts; shiftTail f (.bin .shl l r) ts
+        | none => some (l, ts)
 
 def addExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none

@@ -61,6 +61,8 @@ inductive BinOp where
   | rem
   /-- `&`, `|`, `^` and `>>>` on integers, through ToInt32 / ToUint32. -/
   | band | bor | bxor | ushr
+  /-- `<<`: the left operand through ToInt32, shifted by the masked count. -/
+  | shl
   deriving DecidableEq, Repr
 
 /-- A dense literal has own data properties "0", "1", ... . We only model
@@ -304,6 +306,8 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .bxor, .num x, .num y => .ok (bitwise Nat.xor x y)
   -- The shift count is ToUint32 of the right operand, masked to five bits.
   | .ushr, .num x, .num y => .ok (.num ((toUint32 x) >>> (toUint32 y % 32)))
+  -- Shifting the unsigned pattern and keeping 32 bits gives the same bits as ToInt32.
+  | .shl, .num x, .num y => .ok (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value

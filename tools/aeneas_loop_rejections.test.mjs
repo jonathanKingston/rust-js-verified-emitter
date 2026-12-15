@@ -66,7 +66,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(current.models).sort(),['AeneasBorrowedText','AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
  // Retain both older captures. The signed replay must check every live
  // model and reproduce the original four positive result ledgers.
- assert.equal(hash(replayText),'c351d34eec2a7e2167d1b17151550c2d24275b96fc20f5aca379eb1d318762b0');
+ assert.equal(hash(replayText),'960917b8c3471cb32e71f7a38b9d12f935636b7e2c27f2f87a5a075259796e55');
  assert.equal(signed.previousSha256,hash(replayText));
  assert.equal(signed.receiptSha256,hash(combinedText));
  assert.deepEqual(signed.kernelFlags,current.kernelFlags);
@@ -82,7 +82,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  // The borrowed choice lemmas affect the model hash. Every positive
  // ledger and normalized negative stream must reproduce exactly.
  const text=JSON.parse(readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url)));
- assert.equal(text.previousSha256,'87e741bc93e50d081ef53314bee7bc850858154d75e4558de7fa7fa8d704d8ce');
+ assert.equal(text.previousSha256,'b9c9eb5ccc1b0a14cd5f8c106e4d6250444e090f977f7452a2fa22b2e483bbaf');
  assert.equal(text.previousSha256,hash(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url))));
  assert.deepEqual(Object.keys(text.models).sort(),Object.keys(signed.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])

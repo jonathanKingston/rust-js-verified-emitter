@@ -2,7 +2,7 @@
   "scope": "Text value lemmas. All signed projection ledgers and rejections retained.",
   "sourceBase": "1da84efde1ae0cd85669384b4f6424788ef2429a",
   "receiptSha256": "6387f871aeb60736f02ecb0db51b2957e3551b438c11dce1e4edc2ebc5e1d4cb",
-  "previousSha256": "87e741bc93e50d081ef53314bee7bc850858154d75e4558de7fa7fa8d704d8ce",
+  "previousSha256": "b9c9eb5ccc1b0a14cd5f8c106e4d6250444e090f977f7452a2fa22b2e483bbaf",
   "kernelFlags": [
     "-j1",
     "-M4096",
@@ -22,11 +22,11 @@
       "compiledSha256": "dee4f951fc3f79994d84e5398d332f2e8dada601036678345650631860769690"
     },
     "AeneasScalar": {
-      "sourceSha256": "1c7ac94d5718289e856d14f901ddeddebda7f676b44f3a4fd09c9e196bd6d6d8",
+      "sourceSha256": "76fc80987ef4d26c0d06f47344e5be320181cdc2d8e5b053d4bad7450ca18f0b",
       "compiledSha256": "e16bed8fc7f452330247f695b0cc71a020691299acf4421d9d2331115d07f27e"
     },
     "AeneasEncoding": {
-      "sourceSha256": "1bc0ed7942af7ef045850461f55c6cda1e42cbfabbe99c73eeeadb0bfa39c330",
+      "sourceSha256": "d2baa1358aac8886f40e784a317f1ab28123ae9d1b8a4a631933809ffee49c48",
       "compiledSha256": "b293e3dee9dd75893040bed663f1c3e142fa1b0fc40c186199b25c8d21a55699"
     },
     "AeneasUnsigned": {

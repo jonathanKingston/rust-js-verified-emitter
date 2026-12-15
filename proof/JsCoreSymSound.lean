@@ -72,7 +72,7 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
     cases ha : evalE params locals a with
     | none => simp [ha] at h
     | some va => rw [iha va ha]; rw [ha] at h; exact h
-  | rem a b iha ihb | bit _ a b iha ihb | sum _ a b iha ihb =>
+  | rem a b iha ihb | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
     intro v h
     simp only [evalE] at h ⊢
     cases ha : evalE params locals a with
@@ -822,7 +822,8 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .lit _, _ => rfl
   | .boolean _, _ => rfl
   | .less a b, h | .greater a b, h | .lessEq a b, h | .greaterEq a b, h | .equal a b, h
-  | .different a b, h | .plus a b, h | .rem a b, h | .bit _ a b, h | .sum _ a b, h => by
+  | .different a b, h | .plus a b, h | .rem a b, h | .bit _ a b, h | .sum _ a b, h
+  | .shl a b, h | .shr a b, h => by
     simp only [SExpr.below, Bool.and_eq_true] at h
     simp only [evalE, evalE_below L M a h.1, evalE_below L M b h.2]
   | .not a, h | .toU32 a, h => by
@@ -1098,6 +1099,20 @@ theorem ushr_zero (x : Int) : binary .ushr (.num x) (.num 0) = .ok (.num (toUint
 theorem toUint32_le (x : Int) : 0 ≤ (toUint32 x : Int) ∧ (toUint32 x : Int) ≤ u32Max := by
   simp only [toUint32, u32Max]; omega
 
+theorem shl_i32 (x y : Int) :
+    hasTy (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296))) .i32 := by
+  simp only [hasTy, ofInt32Bits]
+  have := Nat.mod_lt (toUint32 x <<< (toUint32 y % 32)) (by decide : 4294967296 > 0)
+  split <;> omega
+
+theorem shr_u32 (x y : Int) :
+    0 ≤ ((toUint32 x >>> (toUint32 y % 32) : Nat) : Int) ∧ ((toUint32 x >>> (toUint32 y % 32) : Nat) : Int) ≤ u32Max := by
+  have h1 : toUint32 x >>> (toUint32 y % 32) ≤ toUint32 x := by
+    rw [Nat.shiftRight_eq_div_pow]; exact Nat.div_le_self _ _
+  have h2 := toUint32_le x
+  generalize toUint32 x >>> (toUint32 y % 32) = n at h1 ⊢
+  omega
+
 theorem den_bool {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .bool) w) :
     ∃ b, w = .bool b ∧ evalE ps lv s = some (.bool b) := by
   obtain ⟨h1, h2⟩ := h
@@ -1332,6 +1347,23 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
               subst hy0
               exact ⟨_, ⟨by simp [evalE, hx], by simpa only [hasTy] using toUint32_le x⟩, _, run _ (ushr_zero x)⟩
             · cases hv
+          · split at hv
+            · rename_i hty
+              simp only [Option.some.injEq] at hv; subst hv
+              obtain ⟨hta, rfl⟩ := hty
+              obtain ⟨x, rfl, hx⟩ := den_word hta hwa
+              obtain ⟨y, rfl, hy, -⟩ := den_u32 hwb
+              exact ⟨_, ⟨by simp [evalE, hx, hy], by simpa only [hasTy] using shr_u32 x y⟩, _, run _ rfl⟩
+            · cases hv
+        | -- shl
+          dsimp only at hv
+          split at hv
+          · rename_i hty
+            simp only [Option.some.injEq] at hv; subst hv
+            obtain ⟨hta, rfl⟩ := hty
+            obtain ⟨x, rfl, hx⟩ := den_word hta hwa
+            obtain ⟨y, rfl, hy, -⟩ := den_u32 hwb
+            exact ⟨_, ⟨by simp [evalE, hx, hy], shl_i32 _ _⟩, _, run _ rfl⟩
           · cases hv
     · rename_i x ha hb
       obtain ⟨wa, hwa, fa, hfa⟩ := pureE_sound he hh p path a _ ha
@@ -3214,6 +3246,8 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | bit op a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | toU32 a iha => simp only [SExpr.canon, evalE, iha]
   | sum op a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | shl a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | shr a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
   | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
 
