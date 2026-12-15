@@ -10,6 +10,7 @@ use llbc_emit_js::{llbc, scalar_core};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route {
     Standard,
+    LegacyScalar,
     Extended,
     Options,
     External,

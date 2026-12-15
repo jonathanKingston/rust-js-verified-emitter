@@ -17,6 +17,7 @@ test -s "$work/audit/report.json"
 bash tools/cli_equivalence/build.sh "$target" "$work/build" --audit
 bash tools/cli_equivalence/reference.sh "$bundle" "$work"
 node tools/cli_equivalence/check.mjs "$work" "$work/build" "$work/build/package" "$work/equivalence" "$work/audit"
+node tools/cli_equivalence/legacy_scalar.mjs "$bundle" "$work" "$work/build" "$work/legacy-scalar"
 bash tools/cli_equivalence/callbacks/run.sh "$bundle" "$target" "$work/callbacks" "$work" "$work/build"
 node tools/cli_equivalence/callbacks/join.mjs "$work/equivalence" "$work/callbacks/audit"
 bash tools/cli_equivalence/scalar_options/run.sh "$bundle" "$target" "$work" "$work/build" "$work/scalar-options"

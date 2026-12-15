@@ -14,6 +14,8 @@ mod callbacks;
 mod detached;
 mod host_imports;
 mod host_result;
+mod legacy_scalars;
+pub use legacy_scalars::lower_unit_with_legacy_scalars;
 pub mod named_callbacks;
 pub mod payloads;
 pub use host_imports::{
@@ -314,6 +316,17 @@ fn scalar_into(
     links: Option<FunctionLinks<'_>>,
     tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
+    scalar_into_with_provider(m, function, decls, links, tables, None)
+}
+
+fn scalar_into_with_provider(
+    m: &mut ModuleBuilder,
+    function: &ValidatedFunction,
+    decls: &mut Vec<Stmt>,
+    links: Option<FunctionLinks<'_>>,
+    tables: ScalarTables<'_>,
+    provider: Option<&legacy_scalars::Provider>,
+) -> Result<Symbol, LoweringError> {
     let ScalarTables {
         live_checks,
         byte_reads,
@@ -527,6 +540,17 @@ fn scalar_into(
     let mut helpers = BTreeMap::new();
     for (needed, subtract) in [(add, false), (sub, true)] {
         if needed {
+            if let Some(p) = provider {
+                helpers.insert(
+                    subtract,
+                    if subtract {
+                        p.sub.clone()
+                    } else {
+                        p.add.clone()
+                    },
+                );
+                continue;
+            }
             let f = m.symbol(if subtract {
                 "checkedSubU32"
             } else {
@@ -1278,6 +1302,15 @@ fn scalar_into(
                     Expr::binary(Binary::Equal, Expr::local(&vars[&v]), Expr::boolean(false))
                 }
                 Operation::Compare {
+                    op: op @ (Comparison::Less | Comparison::Greater),
+                    left,
+                    right,
+                    ..
+                } if let Some(p) = provider => Expr::call(
+                    Expr::local(if op == Comparison::Less { &p.lt } else { &p.gt }),
+                    vec![Expr::local(&vars[&left]), Expr::local(&vars[&right])],
+                ),
+                Operation::Compare {
                     op, left, right, ..
                 } => Expr::binary(
                     comparison(op),
@@ -1753,6 +1786,11 @@ fn unit_section(
         }
     });
     let mut decls = vec![];
+    let provider = if matches!(imports, host_imports::PrimitiveImports::LegacyScalar) {
+        Some(legacy_scalars::Provider::bind(&mut m)?)
+    } else {
+        None
+    };
     let host_symbols = host_imports::bind(
         &mut m,
         &mut decls,
@@ -2012,7 +2050,14 @@ fn unit_section(
                 decls.push(text::vector_return(&mut m, &kernel, producer)?);
                 entries.push(kernel);
             } else {
-                entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+                entries.push(scalar_into_with_provider(
+                    &mut m,
+                    function,
+                    &mut decls,
+                    None,
+                    tables,
+                    provider.as_ref(),
+                )?);
             }
         }
         entries
