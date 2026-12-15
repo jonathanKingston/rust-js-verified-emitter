@@ -5,6 +5,14 @@ The LLBC build follows the complete dependency graph from a single Charon
 extraction. The previous hybrid build translates the caller from optimized
 rustc IR and uses a separate LLBC compressor. Both are synchronous JS.
 
+## Compiler optimization results
+
+See the [LLBC profile](PROFILE.md) for a revision-by-revision comparison
+against SJCL and the [updated full benchmark](optimized-results.json).
+The historical measurements below are from c004a1bd before the copy,
+index and iterator optimizations. Running the commands now measures the
+current compiler.
+
 ## Effect of switching from hybrid to LLBC
 
 Warm median µs per call on an Apple M1 Max. Negative changes mean faster.
