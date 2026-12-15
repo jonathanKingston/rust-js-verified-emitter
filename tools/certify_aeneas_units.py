@@ -38,6 +38,9 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    # `TryFrom<u32>` for a field-less enum: a `Result<Enum, ()>` matched in the caller.
+    ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
+     ["classify"], ["--scalar-enum-match"]),
 ]
 
 KERNEL_REJECTION = re.compile(

@@ -171,7 +171,8 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let args := e.getAppArgs
     let ok ← scalar args[0]! (fuel-1)
     let err ← scalar args[1]! (fuel-1)
-    unless [ok, err].all (fun p => p == .u32 || p == .u8 || p == .bool) do
+    unless [ok, err].all (fun p => p == .u32 || p == .u8 || p == .bool || p == .unit ||
+        p matches .enumeration _) do
       throwError "unsupported result payload type"
     return .result ok err
   if head e ``Aeneas.Std.alloc.vec.Vec 1 then
@@ -860,6 +861,10 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if returning then return .ret (← expression ctx fuel e expected)
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
+  -- A function whose body is a single `assert!` returns unit or fails.
+  if head e ``Aeneas.Std.massert 2 then
+    unless expected.all (· == .unit) do throwError "assertion result type mismatch"
+    return ← branchPredicate Tree.branch ctx fuel a[0]! (.ret .unit) .assertFail true
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
