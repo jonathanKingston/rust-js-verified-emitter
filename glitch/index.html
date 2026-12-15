@@ -2,8 +2,9 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" data-vetch-network="same-origin" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; worker-src 'self'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Glitch art maker | Vetch</title><link rel="stylesheet" href="../vetch.css"><link rel="stylesheet" href="glitch.css"><link rel="icon" href="../vetch-pod.svg" type="image/svg+xml"></head>
-<body class="vetch-page"><nav aria-label="Site" class="vetch-nav"><a aria-label="Vetch home" class="vetch-wordmark" href="../"><img alt="Vetch" height="26" src="../vetch-wordmark.svg" width="108"></a><div><a href="../#register">Demos</a><a href="../architecture/">Architecture</a><a href="#build">Builds</a></div></nav>
+<title>Glitch art maker | Vetch</title><link rel="stylesheet" href="../vetch.css"><link rel="stylesheet" href="glitch.css"><link rel="icon" href="../vetch-pod.svg" type="image/svg+xml"><link rel="stylesheet" href="../site-header.css"></head>
+<body class="vetch-page">
+<nav class="vetch-site-header" aria-label="Site"><a class="vetch-site-logo" href="../" aria-label="Vetch home"><img src="../vetch-wordmark.svg" width="108" height="26" alt="Vetch"></a><div class="vetch-site-links"><a href="../#register">Demos</a><a href="../architecture/">Architecture</a><a href="https://github.com/jonathanKingston/vetch">GitHub</a></div></nav><nav class="vetch-section-links" aria-label="On this demo"><a href="#build">Builds</a></nav>
 <main><header><h1>Glitch art maker</h1><p>Pull an image apart, row by row. Split the colours, tear the signal and save the result.</p></header>
 <div class="studio"><section aria-label="Artwork" class="art"><figure><canvas width="640" height="420" id="art" aria-label="Glitch artwork preview"></canvas><figcaption><span id="caption">Glitch preview</span><button id="original" type="button" aria-pressed="false">Show original</button></figcaption></figure></section>
 <section class="controls" aria-label="Glitch controls">
