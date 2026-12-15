@@ -12,12 +12,29 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import test_browser_guards_mutants as guards
 import test_counter_validation as counter
 import validate
 import verify
 import verify_shared_counter
 import verify_compact_scanner
 from validation_timing import Timings
+
+
+class GuardMutationTests(unittest.TestCase):
+    def test_only_completed_guard_disagreement_counts(self):
+        marker = "GUARD_MODEL_MISMATCH\n"
+        result = subprocess.CompletedProcess
+        self.assertTrue(guards.caught(result([], 3, marker, ""), "mutant"))
+        self.assertFalse(guards.caught(result([], 0, "", ""), "survivor"))
+        for status, out, err in [
+            (1, "", "lean check-guards failed"), (1, "", "SyntaxError"), (124, marker, ""),
+            (-9, marker, ""), (137, "", "out of memory"), (3, "", ""),
+            (3, marker, "unexpected error"), (3, marker + marker, ""),
+        ]:
+            with self.subTest(status=status, out=out, err=err), self.assertRaisesRegex(
+                    SystemExit, "guard comparison failed for mutant"):
+                guards.caught(result([], status, out, err), "mutant")
 
 
 class CounterSchedulingTests(unittest.TestCase):
