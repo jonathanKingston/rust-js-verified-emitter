@@ -174,12 +174,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (unit, mappings, wire) = match options {
         [] => match compilation::compile(frontend, &input, &manifest) {
             Ok(unit) => (unit, HostTargets::default(), false),
-            // Plain LLBC payload modules: the scalar admission refuses local
-            // payload enums, tuples, Result and TryFrom. An unhosted module
-            // that uses them takes the checked live payload route, which keeps
-            // the existing emitter's repeated observations. Everything the
-            // scalar admission accepts is unchanged, and if the live route
-            // refuses too, the original refusal is reported.
+            // The scalar admission refuses local payload enums, tuples, Result
+            // and TryFrom, and exported mutable record roots. An unhosted LLBC
+            // module then tries, in order, the checked live payload route
+            // (which keeps the existing emitter's repeated observations) and
+            // the standalone external-view route. Everything the scalar
+            // admission accepts is unchanged, and if every route refuses, the
+            // original refusal is reported.
             Err(refusal) => {
                 if frontend == "llbc"
                     && compilation::payloads::selects_plain_live(&input, &manifest).unwrap_or(false)
@@ -190,7 +191,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     fs::write(Path::new(&output).with_extension("d.mts"), declarations)?;
                     return Ok(());
                 }
-                return Err(refusal.into());
+                if frontend == "llbc"
+                    && let Ok((unit, targets)) =
+                        compilation::compile_standalone_external(&input, &manifest)
+                {
+                    (unit, targets, true)
+                } else {
+                    return Err(refusal.into());
+                }
             }
         },
         [flag, bindings] if frontend == "aeneas" && flag == "--host-bindings" => {

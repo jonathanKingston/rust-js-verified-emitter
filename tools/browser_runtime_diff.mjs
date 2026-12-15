@@ -36,7 +36,21 @@ class EventTarget {
 }
 const captureOf = options => typeof options === "object" && options !== null ? Boolean(options.capture) : Boolean(options);
 
+// fetch: the host settles each request when the test says, and an abort
+// drops it and rejects with an AbortError, as the browser does.
+function hostFetch(_input, { signal }) {
+  return new Promise((resolve, reject) => {
+    const entry = { id: host.nextFetch++, resolve, reject };
+    host.fetches.push(entry);
+    signal.addEventListener("abort", () => {
+      host.fetches = host.fetches.filter(f => f !== entry);
+      reject(new DOMException("aborted", "AbortError"));
+    });
+  });
+}
+
 class Window extends EventTarget {
+  fetch(input, init) { return hostFetch(input, init); }
   setTimeout(fn) { return addTimer(false, fn); }
   clearTimeout(handle) { clearTimer(false, handle); }
   requestAnimationFrame(fn) { return addTimer(true, fn); }
@@ -69,7 +83,12 @@ class Event {
     this.id = host.nextObj++;
   }
 }
-class DOMException extends Error {}
+class DOMException extends Error {
+  constructor(message, name) {
+    super(message);
+    this.name = name;
+  }
+}
 
 // Dispatch at one target: captures first, each in registration order, skipping
 // a listener removed during the dispatch. The browser reports an exception from
@@ -126,7 +145,10 @@ function makeApp(dom, testCase) {
       };
       callbackFor.set(key, kind === "timer" ? function (_app) { run("none"); }
         : kind === "event" ? function (_app, handle) { run(handle.raw); }
-        : function (_app, _result) { run("none"); });
+        : function (_app, result) {
+          run(result === undefined ? undefined
+            : "ok" in result ? { ok: result.ok } : { err: result.err.name });
+        });
     }
     return callbackFor.get(key);
   }
@@ -165,6 +187,9 @@ function makeApp(dom, testCase) {
       } else if (tag === "cancel") {
         if (act[2]) dom.dom_cancel_animation_frame(act[1]); else dom.dom_clear_timeout(act[1]);
         log(["unit"]);
+      } else if (tag === "fetchText") {
+        dom.dom_fetch_text("https://example.test/", act[1]);
+        log(["unit"]);
       } else if (tag === "panic") throw new Panic("panic");
       else throw new Error(`unknown act ${tag}`);
     }
@@ -174,9 +199,14 @@ function makeApp(dom, testCase) {
   return { mount, unmount };
 }
 
+// A panic in a fetch callback rejects a promise nobody handles; the browser
+// reports it, as it reports an exception from a listener.
+process.on("unhandledRejection", error => log(["error", errorName(error)]));
+
 let instance = 0;
 async function runJs(testCase) {
-  host = { regs: [], timers: [], nextTimer: 1, nextObj: 1, elements: new Map(), log: [], budget: testCase.budget };
+  host = { regs: [], timers: [], nextTimer: 1, nextObj: 1, fetches: [], nextFetch: 1, elements: new Map(), log: [],
+    budget: testCase.budget };
   globalThis.window = new Window();
   // A fresh module instance, so its handle counter starts at 1 as in the model.
   const dom = await import(`${pathToFileURL(modulePath).href}?case=${instance++}`);
@@ -198,6 +228,14 @@ async function runJs(testCase) {
       } catch (error) {
         log(["error", errorName(error)]);
       }
+    } else if (step[0] === "settle") {
+      const f = host.fetches[step[1]];
+      if (f === undefined) continue;
+      host.fetches.splice(step[1], 1);
+      if (step[2]) f.resolve({ text: () => Promise.resolve("body") });
+      else f.reject(new TypeError("Failed to fetch"));
+      // Let the promise chain settle and an unhandled rejection be reported.
+      await new Promise(resolve => setImmediate(resolve));
     } else if (step[0] === "stop") {
       if (!stop) continue;
       try {
@@ -211,6 +249,7 @@ async function runJs(testCase) {
     listeners: host.regs.map(r => [r.target instanceof Window ? "window" : `el${r.target.id}`, r.type, r.capture]),
     log: host.log,
     timers: host.timers.map(t => [t.raf, t.handle]),
+    fetches: host.fetches.map(f => f.id),
   };
 }
 
@@ -265,6 +304,15 @@ const curated = [
     handlers: [[[0, "event"], [["createListen", "focus", 2, false], ["focus", 2], ["focus", 2], ["panic"]]],
       [[1, "event"], [["create"]]]],
     steps: [["event", 0, "click"], ["event", 0, "click"]], budget: 10 },
+  // A fetch settles once; one pending at stop is aborted and never calls back.
+  { mount: [["fn", [0, "fetch"]], ["fetchText", 1], ["fetchText", 1]], unmount: [],
+    handlers: [[[0, "fetch"], [["create"]]]],
+    steps: [["settle", 0, true], ["stop"], ["settle", 0, false]], budget: 4 },
+  // A failed fetch, and a fetch callback that panics.
+  { mount: [["fn", [0, "fetch"]], ["fetchText", 1], ["fetchText", 1]], unmount: [],
+    handlers: [[[0, "fetch"], [["panic"]]]], steps: [["settle", 1, false], ["settle", 0, true]], budget: 4 },
+  // An event or timer handle is no fetch callback.
+  { mount: [["fn", [0, "event"]], ["fetchText", 1]], unmount: [], handlers: [], steps: [], budget: 2 },
   // A fetch Function handle is no listener or timer.
   { mount: [["fn", [0, "fetch"]], ["listen", 0, "click", 1, false]], unmount: [], handlers: [], steps: [], budget: 2 },
   { mount: [["fn", [0, "fetch"]], ["schedule", 1, true]], unmount: [], handlers: [], steps: [], budget: 2 },
@@ -287,7 +335,7 @@ function randomCase(next) {
       case 4: case 5: return ["listen", next() < 0.6 ? 0 : pick(4), types[pick(2)], 1 + pick(4), next() < 0.3];
       case 6: return ["unlisten", next() < 0.6 ? 0 : pick(4), types[pick(2)], 1 + pick(4), next() < 0.3];
       case 7: return ["schedule", 1 + pick(4), next() < 0.5];
-      case 8: return ["cancel", pick(4), next() < 0.5];
+      case 8: return next() < 0.5 ? ["cancel", pick(4), next() < 0.5] : ["fetchText", 1 + pick(5)];
       default: return next() < 0.2 ? ["panic"] : ["create"];
     }
   };
@@ -297,13 +345,16 @@ function randomCase(next) {
   const steps = Array.from({ length: pick(12) }, () => {
     const r = pick(10);
     if (r < 5) return ["event", next() < 0.5 ? 0 : pick(12), types[pick(2)]];
-    if (r < 9) return ["timer", pick(3)];
+    if (r < 7) return ["timer", pick(3)];
+    if (r < 9) return ["settle", pick(3), next() < 0.6];
     return ["stop"];
   });
   const setup = next() < 0.7
-    ? [["listen", 0, "click", 1, false], ["listen", 0, "focus", 2, next() < 0.5], ["schedule", 3, next() < 0.5]]
+    ? [["listen", 0, "click", 1, false], ["listen", 0, "focus", 2, next() < 0.5], ["schedule", 3, next() < 0.5],
+       ["fetchText", 5]]
     : [];
-  return { mount: [["fn", [0, "event"]], ["fn", [1, "event"]], ["fn", [2, "timer"]], ["fn", [1, "timer"]], ...setup, ...script(4)], unmount: script(3), handlers, steps, budget: 2 + pick(8) };
+  return { mount: [["fn", [0, "event"]], ["fn", [1, "event"]], ["fn", [2, "timer"]], ["fn", [1, "timer"]],
+    ["fn", [0, "fetch"]], ...setup, ...script(4)], unmount: script(3), handlers, steps, budget: 2 + pick(8) };
 }
 
 const count = Number(countArg);

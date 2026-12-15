@@ -154,7 +154,7 @@ error's name. Stopping the application aborts pending requests, and their
 callbacks never run. The emitted callback checks the `{ ok }` or
 `{ err: { name } }` value it receives, as an export checks its arguments.
 [`examples/fetch-dom`](examples/fetch-dom) is a small app that uses it, and
-`tools/verify_fetch_dom.py` runs it in Chromium. The differing name is
+`tools/verify_dom_examples.py` runs it in Chromium. The differing name is
 tracked in `tools/websys_parity_gaps.json`.
 
 Inline style comes from the pinned `cssom.idl`, as in web-sys:
@@ -164,6 +164,20 @@ Other namespaces do not expose inline style. The handle provides
 `get_property_value`, `set_property(property, value)` and `remove_property`.
 They return `Result`, as web-sys catches them; a read-only declaration throws
 `NoModificationAllowedError`.
+
+Canvas 2D comes from `html.idl`. js-dom has one `Element` handle, so the
+`HTMLCanvasElement` members sit on it: `width`/`set_width`,
+`height`/`set_height` and `get_context(context_id)`, which returns
+`Result<Option<CanvasRenderingContext2d>, DomError>` and keeps only a 2D
+context (web-sys returns an `Object` that callers `dyn_into`). The context has
+web-sys's `clear_rect`, `fill_rect`, `stroke_rect`, `begin_path`,
+`close_path`, `move_to`, `line_to`, `rect`, `arc`, `fill`, `stroke`,
+`fill_text`, `save`, `restore`, `translate`, `rotate`, `scale`,
+`set_fill_style_str`, `set_stroke_style_str`, and getters and setters for
+`line_width`, `font` and `global_alpha`. A fixed arity selects an overload
+(`fill()` over `fill(Path2D)`), and leaves out the optional arguments web-sys's
+plain forms leave out. [`examples/canvas-dom`](examples/canvas-dom) draws
+with it, and its browser page reads the pixels back.
 
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
