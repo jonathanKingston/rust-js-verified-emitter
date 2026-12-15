@@ -452,6 +452,22 @@ def verify_collections(bundle, rust_env, temp):
     run(["node", "tools/collections.mjs", native, output])
 
 
+@timed("opaque string-keyed BTreeMap")
+def verify_text_maps(bundle, rust_env, temp):
+    output = emit_fixture("text_maps", bundle, rust_env, temp)
+    native = temp / "text-maps-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/text_maps_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/text_maps.mjs", native, output])
+    verify_rejection("text_map_order", 'first: foreign Rust call "first_key_value"',
+                     bundle, rust_env, temp)
+    verify_rejection("text_map_key", 'unsupported: foreign Rust call "new"',
+                     bundle, rust_env, temp)
+    verify_rejection("text_map_owned_input", "consume: public map parameters must be borrowed",
+                     bundle, rust_env, temp)
+
+
 @timed("unwrap, expect and unwrap_or")
 def verify_unwrap(bundle, rust_env, temp):
     output = emit_fixture("unwrap", bundle, rust_env, temp)
@@ -984,6 +1000,7 @@ def verify_all(args):
         verify_ranges(bundle, native_env, temp)
         verify_iterators(bundle, native_env, temp)
         verify_collections(bundle, native_env, temp)
+        verify_text_maps(bundle, native_env, temp)
         verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)

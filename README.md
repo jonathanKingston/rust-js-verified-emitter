@@ -160,6 +160,20 @@ and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
 
+**String-keyed maps in the default LLBC emitter.** You can create and return
+`BTreeMap<String, u32>` and `BTreeMap<String, String>`, then pass the opaque
+result back by shared or mutable reference to the same module. The supported
+methods are `new`, `len`, `is_empty`, `contains_key`, `get`, `insert` and
+`remove`. Match borrowed values in Rust before returning them. See
+[the fixture](tools/text_maps.rs) for examples.
+
+The emitted module keeps a private JS Map for each token. It can compare
+well-formed strings for equality without observing JS insertion order.
+Sorted iteration, custom allocators, nested map values, by-value public map
+arguments and host callback contracts are outside this subset. Other modules,
+raw JS maps and the wrong value kind fail the argument check. This path has
+native differential tests and does not carry an end-to-end proof.
+
 The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
 
