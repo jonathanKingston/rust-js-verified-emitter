@@ -15,7 +15,8 @@ from pathlib import Path
 # Not planted, because no case can tell them apart: a fired timer left in
 # `scope.timers` (clearing a spent handle does nothing), a frame not restored
 # after `scopeCall` (callbacks never nest), and a failed `start` that does not
-# set `stopped` (dispose has already removed every native).
+# set `stopped` (dispose has already removed every native), and a fetch whose
+# `settle` ignores the deleted key (`dispatch` drops it once stopped).
 MUTANTS = [
     ("callbacks still run after stop", "      if (stopped) return;\n      pending.push", "      pending.push"),
     ("a callback can run inside another", "    if (busy) return;\n    busy = true;", "    busy = true;"),
@@ -42,6 +43,9 @@ MUTANTS = [
      'const native = callback(listener, "event", "timer", "fetch");'),
     ("a fetch callback can be a timer",
      'const native = callback(id, "event", "timer");', 'const native = callback(id, "event", "timer", "fetch");'),
+    ("stop leaves a fetch running", "timers.set(key, () => controller.abort());", "timers.set(key, () => {});"),
+    ("a failed fetch loses its error name",
+     "error => settle({ err: { name: errorName(error) } })", 'error => settle({ err: { name: "Error" } })'),
     ("stop runs unmount twice", "    if (stopped) return;\n    stopped = true;\n    try {",
      "    stopped = true;\n    try {"),
 ]
