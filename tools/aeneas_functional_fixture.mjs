@@ -22,9 +22,9 @@ export function functionalFixture({root, stage, bundle, lean, out, integrated}) 
   const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
   const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(receipt, null, 2) + '\n');
 
-  function invoke(label, command, argv, input, cwd = out) {
+  function invoke(label, command, argv, input, cwd = out, timeout = 120_000) {
     const result = spawnSync(command, argv, {
-      cwd, env, input, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
+      cwd, env, input, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024,
     });
     for (const stream of ['stdout', 'stderr'])
       writeFileSync(join(out, label + '.' + stream), result[stream] ?? '');

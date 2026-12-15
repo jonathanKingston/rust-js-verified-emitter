@@ -9,10 +9,11 @@ import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {requireLeanSuccess} from './lean_rejection.mjs';
 import {Contracts, absent, hash, load, matchPair, moduleAt, pair, read, root, save} from './cli_parity/checks.mjs';
-import {checkByteReads} from './cli_equivalence/byte_reads.mjs';
+import {checkGuardOrder} from './guard_order_cases.mjs';
+import {checkByteReads, checkGuardReads} from './cli_equivalence/byte_reads.mjs';
 import {scannerCases, observeScanner, checkScannerBoundary, checkScannerChangingLength} from './scanner_unit_cases.mjs';
 import {checkByteIndex} from './byte_index_cases.mjs';
-import {checkClaims, checkRejections, checkEdits} from './aeneas_bounded_controls.mjs';
+import {checkClaims, checkRejections, checkEdits, checkMixedExits, checkMixedBoundary} from './aeneas_bounded_controls.mjs';
 
 assert.equal(process.argv.length, 9);
 const [stage, bundle, bin, compact, runtime, shipped, dest] = process.argv.slice(2).map(v => resolve(v));
@@ -35,14 +36,10 @@ const width = save(join(dest,'Width.lean'), 'def main : IO Unit := IO.println Sy
 const leanBits = Number(native.run('width', 'lean', ['-DwarningAsError=true','--run',width]));
 assert.equal(leanBits, 64);
 
-function extract(f, out, index, bits) {
-  const source = index ? 'tools/byte_index.rs' : 'src/scanner.rs';
-  const name = index ? 'read_byte' : 'scan';
+function extract(f, out, bits, {source,names,module,crate,functions}) {
   // The LLBC file stem also names the module emitted by Aeneas. Isolate
   // module names and paths from Scanner.olean in the existing host gate.
-  const module = index ? 'Offset' : 'Chunk';
   const llbc = join(out, module+'.llbc'), lean = join(out, module+'.lean');
-  const crate = index ? 'byte_index' : 'scanner';
   f.run('charon', join(bundle,'charon'), [
     'rustc', '--preset=aeneas', '--sysroot=default', '--no-dedup-serialized-ast',
     '--dest-file='+llbc, '--', '--crate-type=lib', '--crate-name='+crate, '--edition=2024',
@@ -61,7 +58,7 @@ function extract(f, out, index, bits) {
     lean_pointer_bits:leanBits, llbc_sha256:hash(llbc), llbc_bytes:statSync(llbc).size,
     lean_sha256:hash(lean), lean_bytes:statSync(lean).size};
   const files = [save(join(out,'header.json'),header),llbc,lean];
-  const roots = ['Bounded.'+name];
+  const roots = names.map(name=>'Bounded.'+name);
   const opposite = bits === 32 ? '--source-target64' : '--bounded-byte-slices32';
   const reason = bits === 32 ? 'source target requires matching 64-bit Rust and Lean widths'
     : 'bounded byte slices require a 32-bit source and 64-bit Lean';
@@ -73,27 +70,30 @@ function extract(f, out, index, bits) {
   copyFileSync(join(out,'unit.lean'),certificate);
   assert.deepEqual(load(unit).source_target,header);
   const sourceResult = f.invoke('source', 'lean', [...f.kernel,'-o',join(out,'SourceUnit.olean'),certificate]);
-  requireClosedCompletion(sourceResult, read(certificate), 'bounded source', index ? 1 : 2);
-  const selection = {roots, exports:[{name,function:0}], boundary:'checked_rust_scalars',
+  requireClosedCompletion(sourceResult, read(certificate), 'bounded source', functions);
+  const selection = {roots, exports:names.map((name,i)=>({name,function:i})), boundary:'checked_rust_scalars',
     source_artifacts:{module_name:module, llbc:read(llbc), lean_module:read(lean)}};
   const spec = save(join(out,'selection.json'),selection);
   f.receipt.extraction = {rust:hash(join(root,source)), header, unit:hash(unit),
     certificate:hash(certificate), selection:hash(spec)};
-  return {name, llbc, unit, certificate, spec};
+  return {llbc, unit, certificate, spec};
 }
 
-function certify(f, out, name, profile, js, index) {
+function certify(f, out, names, profile, js, index) {
   const proof = join(out,index ? 'BoundedIndexArtifact.lean' : profile+'.lean');
   const driver = f.invoke(profile+'-driver','lean',[...f.kernel,'--run',join(root,'proof/ValidateAeneasJsMain.lean'),
     'ValidateBytes',proof,'SourceUnit','SourceUnit.lean','unit.json','selection.json','unit.mjs','unit.mjs',js,js]);
-  requireLeanSuccess(driver, profile, 'Aeneas exports certified: 1 ('+name+'); not certified: 0.');
-  const fun = 'e0_'+name;
-  for (const theorem of ['bytes_match0','parses',fun+'_agrees',fun+'_rejects'])
-    assert(read(proof).includes('theorem '+theorem+' '), theorem);
+  requireLeanSuccess(driver,profile,'Aeneas exports certified: '+names.length+' ('+names.join(', ')+'); not certified: 0.');
+  const claims = names.flatMap((name,i)=>['e'+i+'_'+name+'_agrees','e'+i+'_'+name+'_rejects']);
+  const source = read(proof);
+  for (const theorem of ['bytes_match0','parses',...claims])
+    assert(source.includes('theorem '+theorem+' '), theorem);
   const build = index ? ['-o',join(out,'BoundedIndexArtifact.olean')] : [];
-  const result = f.invoke(profile+'-kernel','lean',[...f.kernel,...build,proof]);
-  for (const suffix of ['agrees','rejects'])
-    requireLeanSuccess(result, profile, "'ValidateBytes."+fun+'_'+suffix+"'");
+  // The joint module checks four exports in one kernel process.
+  const result = f.invoke(profile+'-kernel','lean',[...f.kernel,...build,proof],undefined,out,
+    names.length > 1 ? 300_000 : undefined);
+  for (const claim of claims)
+    requireLeanSuccess(result, profile, "'ValidateBytes."+claim+"'");
   if (index) {
     const bounds = join(root,'proof/AeneasBoundedIndex.lean');
     const checked = f.invoke('bounds','lean',[...f.kernel.filter(arg => !arg.startsWith('--root=')),'--root='+join(root,'proof'),bounds]);
@@ -104,13 +104,65 @@ function certify(f, out, name, profile, js, index) {
   return hash(proof);
 }
 
+// The same unchanged mixed unit contains two scalar-only exports, an
+// increment before the loop condition, and a read from a second receiver.
+async function checkMixedUnit() {
+  const out = join(dest,'guard64');
+  mkdirSync(out);
+  const f = functionalFixture({root, stage, bundle, out, lean:'lean', integrated:true});
+  const names = ['guard_order','other_slice','comparison_order','false_only'];
+  const {llbc,unit,spec} = extract(f,out,64,{source:'tools/guard_order.rs',names,
+    module:'Guards',crate:'guard_order',functions:6});
+  const source = join(root,'tools/guard_order_native.rs');
+  f.run('native','rustc',['--edition=2024','-C','overflow-checks=on',source,'-o',join(out,'native')]);
+  const native = f.run('rust',join(out,'native'),[]).trim().split('\n');
+  assert.equal(native.length,27);
+  const local = save(join(out,'compact.json'),{readable_locals:true,compact_locals:true});
+  const legacy = join(out,'legacy.mjs');
+  copyFileSync(join(runtime,'scalar.mjs'),join(out,'scalar.mjs'));
+  f.run('legacy',join(bin,'llbc-emit-js'),[llbc,legacy,local]);
+  await checkGuardOrder(legacy,native);
+  const original = await moduleAt(legacy);
+  const surface = await types.surface(legacy,names);
+  const mixed = {legacy:hash(legacy), variants:{}};
+  for (const [label,command] of [['default',join(bin,'scalar-unit-emit')],['compact',compact]]) {
+    const file = join(out,label+'.mjs');
+    for (const reuse of [false,true]) {
+      const dest = reuse ? join(out,label+'-reuse.mjs') : file;
+      const flags = ['--bounded-byte-slices64',...(reuse ? ['--reuse-byte-guards'] : [])];
+      absent(pair(dest));
+      f.run(label+(reuse ? '-reuse' : ''),command,['aeneas',unit,spec,dest,...flags]);
+      // Neither a different receiver nor a non-leading comparison may
+      // suppress the bounds observation, even with explicit permission.
+      if (reuse) matchPair(file,dest);
+    }
+    types.compare(surface,await types.surface(file,names),Object.fromEntries(names.map(n=>[n,n])));
+    await checkGuardOrder(file,native);
+    const histories = checkGuardReads(original,await moduleAt(file));
+    assert.equal(histories,27);
+    mixed.variants[label] = {sha:hash(file),ts:hash(pair(file)[1]),histories};
+  }
+  f.kernel[f.kernel.indexOf('-M4096')] = '-M8192';
+  mixed.proof = certify(f,out,names,'mixed','compact.mjs',false);
+  checkMixedExits(f,out);
+  mixed.refusals = checkMixedBoundary(f,out,[join(bin,'scalar-unit-emit'),compact],unit,spec);
+  assert.equal(mixed.refusals,8);
+  f.receipt.mixed = mixed;
+  f.receipt.complete = true;
+  f.save();
+  return mixed;
+}
+
 for (const bits of [32,64]) for (const index of [true,false]) {
   const group = (index ? 'index' : 'scanner')+bits;
   const out = join(dest,group);
   mkdirSync(out);
   const f = functionalFixture({root,stage,bundle,out,lean:'lean',integrated:true});
   if (!index) f.kernel[f.kernel.indexOf('-M4096')] = '-M6144';
-  const {name, llbc, unit, certificate, spec} = extract(f,out,index,bits);
+  const name = index ? 'read_byte' : 'scan';
+  const {llbc, unit, certificate, spec} = extract(f,out,bits,index
+    ? {source:'tools/byte_index.rs',names:[name],module:'Offset',crate:'byte_index',functions:1}
+    : {source:'src/scanner.rs',names:[name],module:'Chunk',crate:'scanner',functions:2});
   const mode = '--bounded-byte-slices'+bits;
   const selection = save(join(out,'llbc.json'),{roots:[name],exports:[{name,function:0}],boundary:'checked_rust_scalars'});
   const plain = save(join(out,'plain.json'),{});
@@ -149,7 +201,7 @@ for (const bits of [32,64]) for (const index of [true,false]) {
           : '54528cbcf1e94df40aa825f41005d5ded3db3cddca57c801de7df15275c74f66');
       }
       if (variant === 'compact') {
-        row.proof = certify(f,out,name,profile,label+'.mjs',index);
+        row.proof = certify(f,out,[name],profile,label+'.mjs',index);
         if (reuse) {
           // This identical module is independently checked against the eleven
           // shipped scanner mutations. Charge its runtime in the same budget.
@@ -181,6 +233,7 @@ for (const bits of [32,64]) for (const index of [true,false]) {
   f.save();
   console.log('Bounded',group,profiles,f.receipt.refusals);
 }
+report.guard64 = await checkMixedUnit();
 types.check();
 assert.equal(Object.keys(report.modules).length,6);
 native.receipt.complete = true;

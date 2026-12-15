@@ -73,5 +73,50 @@ for (const group of ['index32','index64','scanner32','scanner64']) {
     }
   }
 }
+// Check live reads before and after the increment, with a byte access
+// through the same object and through a separate second argument.
+function exerciseGuards(api) {
+  function observe(fn, n, stop) {
+    const events = [], marker = {};
+    function event(key) {
+      events.push(key);
+      if (events.length === stop) throw marker;
+      assert(events.length <= 12);
+    }
+    const view = Object.create(Uint8Array.prototype,{
+      length:{get(){event('length');return events.length <= n ? 2 : 0;}},
+      0:{get(){event(0);return 10;}},
+      1:{get(){event(1);return 35;}}
+    });
+    try { return {events,value:fn(view)}; }
+    catch (error) {
+      if (error === marker) return {events,marker:true};
+      assert.equal(error.constructor,Error);
+      assert.equal(error.message,'Rust panic');
+      return {events,panic:true};
+    }
+  }
+  const observations = [];
+  for (const fn of [x=>api.guard_order(x,0),x=>api.guard_order(x,0xffffffff),
+    x=>api.other_slice(x,x),x=>api.other_slice(Uint8Array.of(1,2),x)])
+    for (const n of [2,3,10]) for (let i=0;i<=8;i++) observations.push(observe(fn,n,i));
+  for (const n of [0,1,0xfffffffe,0xffffffff]) {
+    observations.push(observe(()=>api.comparison_order(n),0,0));
+    observations.push(observe(()=>api.false_only(n),0,0));
+  }
+  return observations;
+}
+
+const guard = info.guard64;
+await checked('guard64/legacy.mjs',guard.legacy);
+const reference = exerciseGuards(await import(base+'guard64/legacy.mjs'));
+assert.equal(reference.length,116);
+assert.deepEqual(reference[0],{events:['length','length','length'],panic:true});
+for (const name of ['default','compact']) {
+  const file = 'guard64/'+name;
+  await checked(file+'.mjs',guard.variants[name].sha);
+  await checked(file+'.d.mts',guard.variants[name].ts);
+  assert.deepEqual(exerciseGuards(await import(base+file+'.mjs')),reference);
+}
 document.querySelector('#result').textContent = 'BOUNDED VIEWS PASS';
 </script></body>

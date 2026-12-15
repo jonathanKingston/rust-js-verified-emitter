@@ -13,7 +13,8 @@ fn word(ty: Type) -> bool {
 
 fn bounded_function(f: &ValidatedFunction) -> bool {
     let ir = f.ir();
-    ir.parameters.contains(&Type::ByteSlice)
+    (ir.parameters.contains(&Type::ByteSlice)
+        || (f.profile() == PointerWidth::Bits64 && word(ir.result)))
         && ir
             .parameters
             .iter()
@@ -59,7 +60,12 @@ pub fn compile_bounded_bytes(
         profile,
     )?;
     let unit = close_program(program, profile, manifest, vec![], None)?;
-    if !unit.enums().is_empty()
+    if !unit.exports().iter().any(|e| {
+        unit.functions()[e.function.0]
+            .ir()
+            .parameters
+            .contains(&Type::ByteSlice)
+    }) || !unit.enums().is_empty()
         || !unit
             .records()
             .iter()

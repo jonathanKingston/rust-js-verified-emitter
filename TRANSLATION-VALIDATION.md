@@ -381,8 +381,9 @@ observed widths, LLBC identity and Lean module bytes in the source binding.
 The Rust consumer requires `--bounded-byte-slices32` or
 `--bounded-byte-slices64` to request the bounded representation.
 
-The selected functions take byte slices and fixed-width scalars. No
-`usize` crosses the public boundary or enters arithmetic. The backend
+At least one export takes a byte slice. The 64-bit mode also admits
+fixed-width scalar companions in that same unit. The 32-bit mode still
+requires a slice on every function. No `usize` crosses the public boundary or enters arithmetic. The backend
 checks the origins of offsets and the word arguments of private calls,
 following every incoming edge of loop parameters. A length read or a byte
 getter cannot justify treating an arbitrary value as a trusted offset.
@@ -393,7 +394,9 @@ general equivalence between targets.
 
 The ordinary profile reads the live length again immediately before the
 element access. Only the explicit `--reuse-byte-guards` profile permits
-a dominating guard to replace that check. The original scanner packages
+reuse of a leading loop comparison on the same slice and offset with an
+immediate checked increment. Arithmetic before the comparison or a read
+from a different slice keeps the second observation. The scanner packages
 exercise both schedules. If a getter reports lengths 2, 2, 0, the ordinary
 profile throws before reading element zero. The reused guard permits the
 read. Both observable outcomes are tested against the corresponding
@@ -409,6 +412,15 @@ the ordinary uncompressed build are outside this extra theorem.
 `tools/aeneas_bounded_bytes.mjs` runs both builds, the source and compact
 byte certificates, negative controls, native histories and strict
 declaration checks. Chromium checks the same emitted artifacts.
+
+In `tools/guard_order.rs`, the final unsuccessful loop test still increments
+the tick counter. A different loop has two exits that return different
+offsets. The compact emitter assigns the computed scalar to a carried
+slot before breaking out of the loop. The checker validates each exit
+against its own Rust expression and the continuation against the result
+slot. `evalAll_exit` proves that the computed value occupies that slot and
+the remaining slots keep their original values. Mutating the result at
+either exit must fail at that export's translation claim.
 
 ### Any Aeneas unit: the generic driver
 

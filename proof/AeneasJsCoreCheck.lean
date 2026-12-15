@@ -15,8 +15,9 @@ JavaScript form, and adds what the scanner needs:
   expressions, a field read is resolved while checking, and a returned record
   is a fresh JavaScript object with the field names of the unit's record table;
 * loops: an Aeneas loop is a JsCore `loop`, every `continue` a `next` and every
-  `done` an `exit` that passes the loop state on unchanged, so the done value
-  can be read again from the state after the loop;
+  `done` an `exit`. The exit preserves the state or stores its computed
+  scalar result in the first slot and preserves the remaining slots. The
+  checker requires the continuation to read the same value after the loop.
 * calls to a function whose body is a loop, inlined with its parameters read
   as the caller's argument expressions;
 * when the unit allows it (`lax`), a checked Aeneas `u32` addition may be an
@@ -705,6 +706,18 @@ def doneOf (penv : List SExpr) : List Ent → Nat → AeneasScalar.LoopStep → 
   | env, m, .bind _ _ b => doneOf penv (env ++ [.scalar (.local m)]) (m + 1) b
   | _, _, _ => none
 
+/-- For a value computed after the loop head, try the first carried
+slot as the exit result. Every exit must justify this choice below. -/
+def exitCandidate (base k : Nat) (r : Ent) : Ent :=
+  if r.below (base + k) then r else .scalar (.local base)
+
+def chkExit (base k : Nat) (r : Ent) (value : Option Ent) (ss : List SExpr) : Bool :=
+  (value == some r && ss == stateVars base k) ||
+  match ss with
+  | [] => false
+  | s :: rest => decide (0 < k) && r == .scalar (.local base) &&
+      value == some (.scalar s) && rest == (stateVars base k).tail
+
 /-- A loop's initial state and done value, if its head matches: JavaScript locals
 `n, …, n + k - 1` hold the state, and the done value reads only the locals before
 the loop and the state. -/
@@ -712,7 +725,9 @@ def loopHead (penv : List SExpr) (env : List Ent) (n : Nat) (init : List AExpr) 
     (init' : List SExpr) : Option Ent :=
   if eqcs (readEs penv env init) init' then
     match doneOf penv (env ++ stateEnv n init.length) (n + init.length) body with
-    | some r => if r.below (n + init.length) then some r else none
+    | some r =>
+      if (exitCandidate n init.length r).below (n + init.length) then
+        some (exitCandidate n init.length r) else none
     | none => none
   else none
 
@@ -840,11 +855,11 @@ def chkArms (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (en
       chkT tab cal penv fs env n a (skipJ fs y) && chkArms tab cal penv fs env n s rest (skipJ fs no)
   | _, _ => false
 
-/-- A loop step: `next` for `continue`, and for `done` an `exit` with the state unchanged. -/
+/-- A loop step: `next` for `continue`, and for `done` a checked exit. -/
 def chkS (tab : Tab) (cal : Callee) (penv : List SExpr) (base k : Nat) (r : Ent) (fs : List SExpr) :
     List Ent → Nat → AeneasScalar.LoopStep → Tree → Bool
   | env, _, .cont es, .next ss => eqcs (readEs penv env es) ss && es.length == k
-  | env, _, .done e, .exit ss => readR penv env e == some r && ss == stateVars base k
+  | env, _, .done e, .exit ss => chkExit base k r (readR penv env e) ss
   | env, n, .branch c y no, .branch c' y' n' =>
     (chkC penv env c c' && chkS tab cal penv base k r (newFacts penv env c ++ fs) env n y
         (skipJ (newFacts penv env c ++ fs) y') &&
@@ -1363,6 +1378,34 @@ theorem evalAll_stateVars (JL ws X : List Value) :
       rfl
   have := h 0 ws (by simp) (by simp)
   simpa [stateVars, List.range_eq_range'] using this
+
+/-- The loop may replace its first slot with a computed value on exit.
+The remaining slots are read from the head in the original order. -/
+theorem evalAll_exit {JL X ws : List Value} {s : SExpr} {y : AValue}
+    (pos : 0 < ws.length) (d : Den ctx (JL ++ ws ++ X) s y) :
+    ∃ out : List Value, out.length = ws.length ∧
+      EntRel ctx (JL ++ out) (.scalar (.local JL.length)) y ∧
+      evalAll ctx (JL ++ ws ++ X) (s :: (stateVars JL.length ws.length).tail) = some out := by
+  obtain ⟨v, hv, enc⟩ := d
+  cases ws with
+  | nil => contradiction
+  | cons w ws =>
+    refine ⟨v :: ws, rfl, ⟨v, ?_, enc⟩, ?_⟩
+    · simp only [evalE]
+      rw [List.getElem?_append_right (by omega)]; simp
+    · have prior := evalAll_stateVars (ctx := ctx) JL (w :: ws) X
+      cases he : stateVars JL.length (w :: ws).length with
+      | nil => rw [he] at prior; simp [evalAll] at prior
+      | cons e rest =>
+        rw [he] at prior
+        simp only [evalAll] at prior
+        cases hh : evalE ctx (JL ++ w :: ws ++ X) e <;> rw [hh] at prior
+        · contradiction
+        cases ht : evalAll ctx (JL ++ w :: ws ++ X) rest <;> rw [ht] at prior
+        · contradiction
+        simp [Bind.bind, Option.bind, Pure.pure] at prior
+        simp only [List.tail_cons, evalAll, hv, ht, prior.2]
+        rfl
 
 /-- An exit whose state reads back the done value. -/
 theorem exit_entRel {JL ws X : List Value} {r : Ent} {y : AValue} (hb : r.below (JL.length + ws.length) = true)
@@ -2163,7 +2206,6 @@ theorem chkS_sound : ∀ (s : AeneasScalar.LoopStep) (penv : List SExpr) (base k
   | .done e, penv, base, k, r, env, JL, P, L, j, fs, h, hP, hL, hF, JLb, hb, hJ, hr => by
     cases j <;> simp [chkS] at h
     rename_i ss
-    obtain ⟨he, rfl⟩ := h
     obtain ⟨ws, X, rfl, hk⟩ := hJ
     simp only [AeneasScalar.evalStepCalls]
     cases hv : AeneasScalar.evalExpr P L e with
@@ -2171,10 +2213,25 @@ theorem chkS_sound : ∀ (s : AeneasScalar.LoopStep) (penv : List SExpr) (base k
     | some y =>
       refine ⟨fun v hv' => ?_, fun e he => by simp at he⟩
       simp at hv'; subst hv'
-      have er := readR_sound ctx P _ penv env L hP hL e r he y hv
-      refine ⟨.exit ws, ⟨hk, exit_entRel (by rw [hb, hk]; exact hr) er⟩, 0, fun f _ => ?_⟩
-      show evalT _ _ _ = _
-      rw [evalT.eq_8, evalAll_fuel, ← hb, ← hk, evalAll_stateVars]
+      unfold chkExit at h
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at h
+      rcases h with ⟨he, rfl⟩ | h
+      · have er := readR_sound ctx P _ penv env L hP hL e r he y hv
+        refine ⟨.exit ws, ⟨hk, exit_entRel (by rw [hb, hk]; exact hr) er⟩, 0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT.eq_8, evalAll_fuel, ← hb, ← hk, evalAll_stateVars]
+      · cases ss with
+        | nil => contradiction
+        | cons s rest =>
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+          obtain ⟨⟨⟨pos, rfl⟩, he⟩, rfl⟩ := h
+          have er := readR_sound ctx P _ penv env L hP hL e (.scalar s) he y hv
+          obtain ⟨out, len, rel, ev⟩ := evalAll_exit (ctx := ctx) (JL := JLb) (ws := ws) (X := X)
+            (s := s) (y := y) (by omega) er
+          rw [hb] at rel ev
+          refine ⟨.exit out, ⟨len.trans hk, rel⟩, 0, fun f _ => ?_⟩
+          show evalT _ _ _ = _
+          rw [evalT.eq_8, evalAll_fuel, ← hk, ev]
   | .branch c y no, penv, base, k, r, env, JL, P, L, j, fs, h, hP, hL, hF, JLb, hb, hJ, hr => by
     cases j <;> try (simp [chkS] at h; done)
     rename_i c' y' n'

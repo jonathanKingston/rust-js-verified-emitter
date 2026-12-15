@@ -621,7 +621,7 @@ fn scalar_into(
     });
     // Reusing an index proof changes the observable getter schedule.
     // Both loop emitters must follow the same requested public contract.
-    let word_offsets = matches!(byte_reads, ByteReads::BoundedWords { reuse_guard: false });
+    let word_offsets = matches!(byte_reads, ByteReads::BoundedWords { .. });
     let byte_bounds = match byte_reads {
         ByteReads::ReuseGuard | ByteReads::BoundedWords { reuse_guard: true } => {
             Some(byte_bounds::BoundsReuse::new(function))
@@ -756,7 +756,7 @@ fn scalar_into(
                 && word_offsets
                 && !byte_bounds
                     .as_ref()
-                    .is_some_and(|b| b.for_get(index, instruction_index, slice, at))
+                    .is_some_and(|b| b.for_word_get(index, instruction_index, slice, at))
             {
                 // Preserve one live length observation followed by the
                 // original element read. Never repeat a dominating guard.

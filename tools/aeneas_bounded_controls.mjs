@@ -125,3 +125,75 @@ export function checkEdits(f,out,name,js) {
     assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)/s);
   }
 }
+
+// These edits leave both original source certificates and the statements
+// computing the two offsets intact. Each changes only an exit assignment.
+export function checkMixedExits(f,out) {
+  const selection = load(join(out,'selection.json'));
+  const source = read(join(out,'compact.mjs'));
+  const edits = [
+    ['guard_order','$Z = $2;\n\t\t\tbreak','$Z = $0;\n\t\t\tbreak'],
+    ['other_slice','$19 = $25;\n\t\t\tbreak','$19 = $19;\n\t\t\tbreak'],
+  ];
+  for (const [i,[name,from,to]] of edits.entries()) {
+    assert.equal(source.split(from).length,2);
+    const label = 'exit-'+i;
+    const file = label+'.mjs';
+    save(join(out,file),source.replace(from,to));
+    const target = {name,function:i};
+    assert.deepEqual(selection.exports[i],target);
+    const spec = save(join(out,label+'.json'),{...selection,exports:[target]});
+    const cert = join(out,'Exit'+i+'.lean');
+    const driver = f.invoke(label+'-driver','lean',[...f.kernel,'--run',
+      join(root,'proof/ValidateAeneasJsMain.lean'),'ExitCheck',cert,'SourceUnit','SourceUnit.lean',
+      'unit.json',spec,'unit.mjs','unit.mjs',file,file]);
+    requireLeanSuccess(driver,file,'Aeneas exports certified: 1 ('+name+'); not certified: 0.');
+    const result = f.invoke(label+'-kernel','lean',[...f.kernel,cert],undefined,out,300_000);
+    const failure = requireLeanRejection(result,'altered '+file);
+    const lines = read(cert).split('\n');
+    const first = lines.findIndex(s=>s.startsWith('theorem e'+i+'_'+name+'_checks :'));
+    assert(first>0);
+    assert.equal(lines[first+2],'  decide +kernel');
+    assert.equal(failure.split('error:').length,2);
+    assert(failure.includes(cert+':'+(first+3)+':2: error:'),failure.slice(0,512));
+    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+AeneasJsCoreCheck\.chkT|\(kernel\) application type mismatch.*?decide\s*\(AeneasJsCoreCheck\.chkT/s);
+  }
+}
+
+
+// Scalar companions cannot turn this into a general scalar mode or expose a
+// private callee. Every refusal must precede both artifact writes.
+export function checkMixedBoundary(f,out,commands,unit,manifest) {
+  const doc = load(unit), selection = load(manifest);
+  const scope = 'expected bounded byte-slice functions';
+  const cases = [
+    ['hidden',scope,(_d,m)=>{m.exports = m.exports.slice(2);}],
+    ['only-scalars',scope,(d,m)=>{
+      m.roots = m.roots.slice(2);
+      m.exports = m.exports.slice(2).map(({name},i)=>({name,function:i}));
+      d.functions = d.functions.slice(2,4);
+    }],
+    ['private','export must refer to a selected root',(_d,m)=>{m.exports[0].function=m.roots.length;}],
+    ['word','public Aeneas usize/slice results are outside current admission',d=>{
+      Object.assign(d.functions[2],{parameters:['usize'],result:'usize',body:['ret',['param',0]]});
+    }],
+  ];
+  for (const [key,reason,change] of cases) {
+    const d = structuredClone(doc), m = structuredClone(selection);
+    change(d,m);
+    assert.notDeepEqual([d,m],[doc,selection]);
+    const files = [save(join(out,key+'-unit.json'),d),save(join(out,key+'-spec.json'),m)];
+    for (const [i,command] of commands.entries()) {
+      const label = 'refuse-'+key+'-'+i;
+      const js = join(out,label+'.mjs');
+      absent(pair(js));
+      const result = f.invoke(label,command,['aeneas',...files,js,'--bounded-byte-slices64']);
+      const diagnostic = 'scalar unit refused: '+reason;
+      requireLeanRejection(result,label,diagnostic);
+      assert.equal(result.stdout,'');
+      assert.equal(result.stderr,diagnostic+'\n');
+      absent(pair(js));
+    }
+  }
+  return cases.length * commands.length;
+}
