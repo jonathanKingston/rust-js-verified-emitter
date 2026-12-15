@@ -459,9 +459,12 @@ def stmt : Nat → Bool → Tokens → Option (Stmt × Tokens)
         let rest ← punct ";" rest
         return (.throw e, rest)
     | _ =>
-      -- A label applies only to a `while` loop.
+      -- A label applies only to a `while` loop or a block.
       match name ts with
       | some (l, ⟨.punct ":", _⟩ :: ⟨.ident "while", _⟩ :: rest) => loop f (some l) rest
+      | some (l, ⟨.punct ":", _⟩ :: rest@(⟨.punct "{", _⟩ :: _)) => do
+          let (body, rest) ← stmt f false rest
+          return (.labeled l body, rest)
       | _ => do
           let (e, rest) ← expr f ts
           let assignment : Option AssignOp :=

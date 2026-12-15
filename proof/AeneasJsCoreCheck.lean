@@ -642,6 +642,8 @@ def chkT (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) :
   | env, n, .bind _ v k, j =>
     chkB tab cal penv fs env n v j (fun env' n' j' => chkT tab cal penv fs env' n' k (skipJ fs j'))
   | _, _, .panic, .panic => true
+  -- A failed `assert!` is a JavaScript throw too.
+  | _, _, .assertFail, .panic => true
   | env, n, .loop _ _ init body, .loop init' body' after =>
     match loopHead penv env n init body init' with
     | some r =>
@@ -676,6 +678,7 @@ def chkS (tab : Tab) (cal : Callee) (penv : List SExpr) (base k : Nat) (r : Ent)
   | env, n, .bind _ v b, j =>
     chkB tab cal penv fs env n v j (fun env' n' j' => chkS tab cal penv base k r fs env' n' b (skipJ fs j'))
   | _, _, .panic, .panic => true
+  | _, _, .assertFail, .panic => true
   | _, _, _, _ => false
 
 /-- A value bound to the next Aeneas local, then the rest (`K`). -/
@@ -691,6 +694,8 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
       K (env ++ [.scalar (.local n)]) (n + 1) j
   | .sub a b, .bind .sub sa sb j, K =>
     eqc (readE penv env a) sa && eqc (readE penv env b) sb && K (env ++ [.scalar (.local n)]) (n + 1) j
+  | .panic, .panic, _ => true
+  | .assertFail, .panic, _ => true
   | .byteSliceGet (.param p) i, .let_ (.byteAt q si) j, K =>
     penv[p]? == some (.param q) && eqc (readE penv env i) si && K (env ++ [.scalar (.local n)]) (n + 1) j
   | .loop _ _ init body, .loop init' body' after, K =>
@@ -1719,7 +1724,10 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
   | .matchEnumResult .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOptionalU32 .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOptionalRecord .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
-  | .assertFail, _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
+  | .assertFail, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
+    cases j <;> simp [chkT] at h
+    exact ⟨fun v hv => by simp [AeneasScalar.evalCalls] at hv,
+      fun e he c => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩⟩
   | .byteSliceGet .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorIndex .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorRemoveFront .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
@@ -1840,7 +1848,10 @@ theorem chkS_sound : ∀ (s : AeneasScalar.LoopStep) (penv : List SExpr) (base k
     exact ⟨fun v hv => by simp [AeneasScalar.evalStepCalls] at hv,
       fun e he c => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩⟩
   | .matchOptionalRecord .., _, _, _, _, _, _, _, _, j, _, h, _, _, _, _, _, _, _ => by simp [chkS] at h
-  | .assertFail, _, _, _, _, _, _, _, _, j, _, h, _, _, _, _, _, _, _ => by simp [chkS] at h
+  | .assertFail, penv, base, k, r, env, JL, P, L, j, fs, h, hP, hL, hF, JLb, hb, hJ, hr => by
+    cases j <;> simp [chkS] at h
+    exact ⟨fun v hv => by simp [AeneasScalar.evalStepCalls] at hv,
+      fun e he c => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩⟩
 
 theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasScalar.Tree) (penv : List SExpr)
     (env : List Ent) (JL : List Value) (P L : List AValue) (j : Tree) (K : List Ent → Nat → Tree → Bool)
@@ -1957,8 +1968,14 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
   | .matchOptionalU32 .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .matchOptionalRecord .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .bind .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
-  | .panic, _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
-  | .assertFail, _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
+  | .panic, _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by
+    cases j <;> simp [chkB] at h
+    exact sim_seq (fun y hy => by simp [AeneasScalar.evalCalls] at hy)
+      (fun e _ _ => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩)
+  | .assertFail, _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by
+    cases j <;> simp [chkB] at h
+    exact sim_seq (fun y hy => by simp [AeneasScalar.evalCalls] at hy)
+      (fun e _ _ => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩)
   | .vectorIndex .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .vectorRemoveFront .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .vectorAppend .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
