@@ -63,7 +63,7 @@ def certified_exports(text):
     for node in ast.parse(text).body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "FIXTURES" for t in node.targets):
             fixtures = ast.literal_eval(node.value)
-            return {(source, fn) for _, source, _, _, exports in fixtures for fn in exports}
+            return {(source, fn) for _, source, _, _, exports, *_ in fixtures for fn in exports}
     raise SystemExit("certify_aeneas_units.py has no FIXTURES list")
 
 
