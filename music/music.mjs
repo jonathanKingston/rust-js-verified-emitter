@@ -5,7 +5,7 @@ const $=s=>document.querySelector(s), tracks=[], timeline=$('#seek'), play=$('#p
 const overview=createWaveformOverview($('#overview'),{onSeek:seek});
 const stage=createLiveStage($('#spectrum'));
 let isExample=true;
-let audio, position=0, beganAt=null, active=[], frame;
+let audio, position=0, beganAt=null, active=[], frame, mixAnalyser;
 const duration=()=>Math.max(0,...tracks.map(t=>t.buffer.duration));
 const seconds=()=>beganAt===null?position:normal(audio.currentTime-beganAt,duration());
 const gain=t=>((tracks.some(x=>x.solo.checked)&&!t.solo.checked)||t.mute.checked)?0:10**(Number(t.gain.value)/20);
@@ -16,28 +16,26 @@ function refresh(){
  timeline.max=d;timeline.value=sec;
  $('#time').value=sec.toFixed(2)+' / '+d.toFixed(2)+' s';
  play.disabled=timeline.disabled=save.disabled=d===0;
- overview.setPlayhead(sec);stage.update(active,sec,beganAt!==null);
+ overview.setPlayhead(sec);stage.update(mixAnalyser,beganAt!==null);
  $('#stage-state').textContent=beganAt!==null?'Playing':d?(isExample?'Example ready':'Mix ready'):'Add tracks';
 }
 function halt(){
  position=seconds();beganAt=null;
  cancelAnimationFrame(frame);
- for(const {node,amp,analyser} of active){try{node.stop()}catch{}node.disconnect();amp.disconnect();analyser?.disconnect();}
+ for(const {node,amp} of active){try{node.stop()}catch{}node.disconnect();amp.disconnect();}
+ mixAnalyser?.disconnect();mixAnalyser=null;
  active=[];play.textContent='Play';refresh();
 }
-function graph(ctx,when,offset,monitor=false){
+function graph(ctx,when,offset,destination=ctx.destination){
  const nodes=[];
  for(const t of tracks){
   const [a,b]=bounds(t), start=Math.max(a,offset);
   if(start>=b)continue;
   const node=ctx.createBufferSource(),amp=ctx.createGain();
   node.buffer=t.buffer;amp.gain.value=gain(t);
-  node.connect(amp);
-  const analyser=monitor?ctx.createAnalyser():null;
-  if(analyser){analyser.fftSize=256;analyser.smoothingTimeConstant=.72;amp.connect(analyser);analyser.connect(ctx.destination);}
-  else amp.connect(ctx.destination);
+  node.connect(amp);amp.connect(destination);
   node.start(when+start-offset,start,b-start);
-  nodes.push({t,node,amp,analyser,bands:analyser?new Uint8Array(analyser.frequencyBinCount):null});
+  nodes.push({t,node,amp});
  }
  return nodes;
 }
@@ -46,7 +44,8 @@ function begin(){
  if(position>=duration())position=0;
  const sync=audio.currentTime+.025;
  beganAt=sync-position;
- active=graph(audio,sync,position,true);play.textContent='Pause';tick();
+ mixAnalyser=audio.createAnalyser();mixAnalyser.fftSize=1024;mixAnalyser.smoothingTimeConstant=.62;mixAnalyser.connect(audio.destination);
+ active=graph(audio,sync,position,mixAnalyser);play.textContent='Pause';tick();
 }
 play.onclick=async()=>{
  if(beganAt!==null){halt();return;}
@@ -56,10 +55,14 @@ play.onclick=async()=>{
 };
 function seek(value){const running=beganAt!==null;if(running)halt();position=normal(value,duration());if(running)begin();refresh();}
 timeline.oninput=()=>seek(Number(timeline.value));
+const expand=$('#expand');
+expand.onclick=()=>{
+ const expanded=expand.getAttribute('aria-pressed')!=='true';
+ expand.setAttribute('aria-pressed',String(expanded));
+ expand.textContent=expanded?'Shrink':'Expand';
+ $('.music-page').classList.toggle('music-expanded',expanded);
+};
 function redraw(){
- const legend=$('#stage-tracks');
- legend.replaceChildren(...tracks.map((t,i)=>{t.quiet=gain(t)===0;const li=document.createElement('li');const swatch=document.createElementNS('http://www.w3.org/2000/svg','svg');swatch.setAttribute('viewBox','0 0 12 12');swatch.setAttribute('aria-hidden','true');const dot=document.createElementNS(swatch.namespaceURI,'circle');dot.setAttribute('cx',6);dot.setAttribute('cy',6);dot.setAttribute('r',5);dot.setAttribute('fill',stage.color(i));swatch.append(dot);li.append(swatch,document.createTextNode(t.label+(t.quiet?' (silent)':'')));return li;}));
- stage.setTracks(tracks);
  overview.setLanes(tracks.map(t=>({label:t.label,buffer:t.buffer,trimStart:Number(t.start.value),trimEnd:Number(t.end.value),gain:10**(Number(t.gain.value)/20),muted:gain(t)===0})),duration());
 }
 function add(label,buffer){
