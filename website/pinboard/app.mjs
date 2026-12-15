@@ -7,7 +7,11 @@ try {
   const setCount=n=>{if(n!==total||status.textContent==='Loading physics…'){status.textContent=n+' balls · Direct Wasm';total=n;}};
   const circle=(x,y,r)=>{ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();};
   const extra=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const boardWidth=800, boardHeight=600;
+  let renderedCount=0;
   function draw(n){
+    renderedCount=n;
+    ctx.setTransform(canvas.width/boardWidth,0,0,canvas.height/boardHeight,0,0);
     ctx.fillStyle='#f9f3e8';ctx.fillRect(0,0,800,600);
     ctx.strokeStyle='#b8aa9877';ctx.lineWidth=1;
     for(let j=1;j<16;j++){ctx.beginPath();ctx.moveTo(j*50,0);ctx.lineTo(j*50,600);ctx.stroke();}
@@ -18,12 +22,30 @@ try {
     const xy=new Float32Array(w.memory.buffer,w.positions(),n*2);
     for(let i=0;i<n;i++){ctx.fillStyle=['#633b52','#a45f35','#2f5246'][i%3];circle(xy[i*2]*50,xy[i*2+1]*50,7.6);}
   }
+  function resizeBoard(){
+    const scale=Math.min(devicePixelRatio || 1,3);
+    const width=Math.max(1,Math.round(canvas.clientWidth*scale));
+    const height=Math.max(1,Math.round(canvas.clientHeight*scale));
+    if(canvas.width===width&&canvas.height===height)return;
+    canvas.width=width;
+    canvas.height=height;
+    draw(renderedCount);
+  }
+  function watchPixelRatio(){
+    matchMedia('(resolution: '+devicePixelRatio+'dppx)').addEventListener('change',()=>{
+      resizeBoard();
+      watchPixelRatio();
+    },{once:true});
+  }
   function drop(x){
     w.drop_balls(x,12);
     if(extra){let n=0;for(let i=0;i<280;i++)n=w.tick(Number(el('tilt').value));draw(n);setCount(n);}
   }
   function reset(){w.reset();draw(0);setCount(0);}
   reset();
+  resizeBoard();
+  new ResizeObserver(resizeBoard).observe(canvas);
+  watchPixelRatio();
   el('drop').disabled=el('reset').disabled=false;
   el('drop').onclick=()=>drop(8);
   el('reset').onclick=reset;
