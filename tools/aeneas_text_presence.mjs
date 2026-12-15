@@ -1,5 +1,6 @@
 // Check the original typed-host module's unhosted Option<String> discriminant.
-// The query and ordered-effect callers still require distinct host authority.
+// The lookup has a separate proof and authority. Effect sequencing remains separate.
+import {verifyQuery} from './aeneas_text_query.mjs';
 import assert from 'node:assert/strict';
 import {copyFileSync, mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -100,6 +101,7 @@ for (const name of ['legacy','readable','ordinary','compact']) {
 }
 contracts.check();
 f.receipt.hashes={...hashes,source:hash(cert),unit:hash(doc)};
+f.receipt.query=await verifyQuery(f,out,bin,compact,platform);
 f.receipt.complete=true;
 f.save();
-console.log('Aeneas optional text discriminant passed both legacy profiles and both shared profiles.');
+console.log('Aeneas optional text discriminant and guarded query passed both legacy profiles and both shared profiles.');

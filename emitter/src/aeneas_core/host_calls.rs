@@ -9,6 +9,7 @@ use core_ir as c;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) mod optional_query;
 mod provenance;
 
 pub(super) fn check_dependency_sources(
@@ -88,6 +89,15 @@ impl Source<'_> {
         witness: &llbc_host_capabilities::SchemaWitness,
     ) -> Result<c::Type> {
         match functional {
+            c::Type::Option(c::OptionPayload::String) if witness.contract == "?text" => {
+                let l::Type::Adt(option) = rust else {
+                    return Err(HOST.into());
+                };
+                let declaration = self.records.get(&option.id).ok_or(HOST)?;
+                let payload = l::option_schema::payload(declaration, option)?.ok_or(HOST)?;
+                self.check_type(c::Type::String, payload.get(), 8)?;
+                Ok(functional)
+            }
             c::Type::OptionalRecord(record) if witness.contract.starts_with("?{") => {
                 let l::Type::Adt(option) = rust else {
                     return Err(HOST.into());

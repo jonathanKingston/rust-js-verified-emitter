@@ -20,6 +20,7 @@ pub(crate) mod live_updates;
 pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
+pub(crate) use host_calls::optional_query::lower as lower_optional_query;
 pub(crate) mod products;
 pub(crate) mod render_replay;
 mod source_provenance;
@@ -117,6 +118,8 @@ enum OptionPayload {
     I32,
     #[serde(skip)]
     String,
+    #[serde(skip)]
+    OptionalString,
     U32,
     U8,
     Bool,
@@ -126,6 +129,7 @@ impl OptionPayload {
         match self {
             Self::I32 => c::OptionPayload::I32,
             Self::String => c::OptionPayload::String,
+            Self::OptionalString => c::OptionPayload::OptionalString,
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
             Self::Bool => c::OptionPayload::Bool,
@@ -264,6 +268,7 @@ enum Features<'a> {
     LiveReads,
     SignedCasts,
     OptionValues,
+    OptionalQuery,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -599,6 +604,26 @@ impl Lower<'_> {
                     _ => return Err("functional vector length element type mismatch".into()),
                 };
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
+            }
+            ("none", [payload])
+                if matches!(self.features, Features::OptionalQuery)
+                    && payload == &serde_json::json!({"option":"string"}) =>
+            {
+                let ty = c::OptionPayload::OptionalString;
+                Ok((
+                    self.push(out, c::Operation::OptionNone(ty)),
+                    c::Type::Option(ty),
+                ))
+            }
+            ("some", [value]) if matches!(self.features, Features::OptionalQuery) => {
+                let (value, ty) = self.expression(value, frame, out)?;
+                if ty != c::Type::Option(c::OptionPayload::String) {
+                    return Err("optional query requires original text reply".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::OptionSome(value)),
+                    c::Type::Option(c::OptionPayload::OptionalString),
+                ))
             }
             ("none", [payload]) if self.features.is_scalar() => {
                 let payload = match (self.features, payload.as_str()) {
@@ -1287,8 +1312,15 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("bind", [ty, value, body]) => {
-                let ty: Scalar =
-                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
+                let ty: Scalar = if matches!(self.features, Features::OptionalQuery)
+                    && ty == &serde_json::json!({"option":"string"})
+                {
+                    Scalar::Option {
+                        option: OptionPayload::String,
+                    }
+                } else {
+                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?
+                };
                 if !self.features.hosted() && ty.is_private_optional_word() {
                     return Err("unsupported bind type".into());
                 }

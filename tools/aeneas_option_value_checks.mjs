@@ -79,3 +79,48 @@ export function checkTextPresence({absent}) {
   }
   return {valid:4,invalid,histories:3};
 }
+
+// Browser and Node must see the same unchecked reply identity from a checked
+// platform. Use a sentinel getter to detect unintended eager projections.
+export function checkOptionalQuery({find}, {install}) {
+  const calls = [];
+  const marker = {};
+  const never = () => { throw Error('unexpected platform effect'); };
+  const reply = {get value(){throw Error('read through the host reply');}};
+  const lookup = i => {
+    calls.push(i);
+    if (i === 1) return null;
+    if (i === 2) return {value:'é🦀\0'};
+    return reply;
+  };
+  install(lookup, never);
+  if (find(0)!==null || find(-0)!==null || calls.length) throw Error('query on skipped branch');
+  const empty = find(1);
+  if (!empty || !Object.hasOwn(empty,'value') || empty.value!==null) throw Error('lost Some(None)');
+  if (find(2).value.value!=='é🦀\0') throw Error('incorrect nested text');
+  const a = find(0xffffffff), b = find(0xffffffff);
+  if (a===b || a.value!==reply || b.value!==reply) throw Error('wrong outer or inner identity');
+  let invalid = 0;
+  for (const arg of [-1,0x100000000,0.5,NaN,Infinity,1n,true,null,'1']) {
+    try {find(arg);}
+    catch (e) {
+      if (e.constructor!==RangeError || e.message!=='Expected a Rust u32') throw e;
+      invalid++;
+      continue;
+    }
+    throw Error('invalid u32 admitted');
+  }
+  if (calls.join(',')!=='1,2,4294967295,4294967295') throw Error('unexpected query arguments');
+  calls.length=0;
+  install(i => {calls.push(i);throw marker;},never);
+  try {find(3);throw Error('exception suppressed');} catch(e) {if(e!==marker) throw e;}
+  install(i => {
+    if(i!==4) return lookup(i);
+    calls.push(i);
+    if (find(0)!==null || find(2).value.value!=='é🦀\0') throw Error('bad nested lookup');
+    return reply;
+  }, never);
+  if (find(4).value!==reply || calls.join(',')!=='3,4,2') throw Error('incorrect re-entry');
+  install(never,never);
+  return {invalid, calls:7};
+}

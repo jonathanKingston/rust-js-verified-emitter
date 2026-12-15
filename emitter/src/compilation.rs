@@ -242,6 +242,40 @@ pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<Compilation
     close_program(program, profile, manifest, vec![], None)
 }
 
+/// One protected lookup can wrap a checked host reply without observing it.
+pub fn compile_optional_query(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Options)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err("expected ordered optional query roots".into());
+    }
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("optional query requires source_artifacts")?;
+    let linked = aeneas_core::lower_optional_query(input, &manifest.roots, artifacts, authorized)?;
+    Ok((
+        close_program(
+            linked.program,
+            core_ir::PointerWidth::Bits64,
+            manifest,
+            linked.capabilities,
+            None,
+        )?,
+        linked.targets,
+    ))
+}
+
 /// Link Aeneas's typed opaque calls using the pinned original source
 /// declarations and the caller's generated host table.
 pub fn compile_hosted_aeneas(

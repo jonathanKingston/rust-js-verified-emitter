@@ -426,8 +426,24 @@ guard validates one own `value` read for a present input. The [test](../tools/ae
 selects `absent` from the unchanged [typed host](../tools/typed_host.rs).
 The source, callee and exact document certificates cover the functional
 match. Node and Chromium check the observable guard and getter exceptions.
-This scope excludes the two effectful exports and carries no generic
-JavaScript certificate for the host boundary.
+This discriminant profile excludes both effectful exports.
+
+A separate guarded query profile selects `find` from that same unchanged
+crate. The Aeneas exporter takes the checked 64-bit source artifacts,
+`--host-optional-text` and one declared opaque host. The shared emitter
+requires the same source binding, the checked Option ABI and
+`--host-bindings emitter/src/optional-text-host.json --host-optional-text`.
+It checks a local free caller, the standard nested Option and String
+declarations, and the authorized opaque signature. A skipped call returns
+`null`. A taken call returns a fresh `{value: reply}` without observing
+the checked platform's inner `null | {value: string}` reply.
+
+The [query checks](../tools/aeneas_text_query.mjs) pin the opaque host
+assumption in the caller and callee proofs, check exact document bytes
+and reject altered declarations, callees, replies and bytes. JavaScript
+identity, exceptions and re-entry are differential Node and browser tests.
+The host implementation, extraction and JavaScript lowering remain outside
+these proofs. The separate ordered vector construction still needs support.
 
 ### Option fields in fresh records
 

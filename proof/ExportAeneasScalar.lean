@@ -53,6 +53,7 @@ private structure ExportContext where
   liveUpdate : Bool := false
   signedCasts : Bool := false
   optionValues : Bool := false
+  optionalTextHost : Bool := false
   signedStores : Bool := false
   optionResults : Bool := false
   resultInputs : Bool := false
@@ -176,7 +177,8 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let payload ← scalar payloadType (fuel-1)
     unless payload == .u32 || payload == .u8 || payload == .bool ||
         (policy.liveIndex && (payload == .vector .u32 || payload == .vector .bool)) ||
-        (policy.optionValues && (payload == .i32 || payload == .string)) do
+        (policy.optionValues && (payload == .i32 || payload == .string)) ||
+        (policy.optionalTextHost && (payload == .string || payload == .option .string)) do
       throwError "unsupported option payload type"
     return .option payload
   if (policy.optionResults || policy.resultInputs || policy.textResults) && head e ``Aeneas.Std.core.result.Result 2 then
@@ -1572,6 +1574,9 @@ private partial def hostedTypes (wireRecords : Bool) (signature : Expr) (paramet
     | .optionalRecord _ =>
       unless wireRecords do
         throwError "optional record host results require --host-wire-records"
+    | .option .string =>
+      unless (← read).optionalTextHost do
+        throwError "optional text host results require --host-optional-text"
     | .unit | .u32 | .bool | .string => pure ()
     | _ => throwError "structural functional host results require a separate checked boundary"
     return (parameters, result)
@@ -1617,6 +1622,16 @@ private def scalarOptionValue (entry : ClosedDeclaration) : Bool := Id.run do
   | .branch (.atom (.param flag)) (.ret (.none ty)) (.ret (.some (.param value))) =>
     return ps.length == 2 && ty == payload && ps[flag]? == some .bool && ps[value]? == some payload
   | _ => return false
+
+-- Preserve three distinct outcomes. A skipped call is None. The original
+-- opaque reply (including None) is wrapped once, without reading its payload.
+private def optionalQuery (host : String) (entry : ClosedDeclaration) : Bool := Id.run do
+  unless entry.parameters == [.u32] && entry.result == .option (.option .string) &&
+      entry.loopInfo.isNone do return false
+  let .branch (.atom (.equal (.param 0) (.literal _))) (.ret (.none (.option .string)))
+      (.bind (.option .string) (.call target [.param 0]) (.ret (.some (.local 0)))) := entry.tree
+    | return false
+  return target == host
 
 -- A checked String option is captured once at the JS boundary.
 -- The Rust function may only inspect its discriminant.
@@ -2552,7 +2567,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
-    (scalarEnumMatch := false) : IO UInt32 := do
+    (scalarEnumMatch := false) (optionalTextHost := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2664,7 +2679,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,optionalTextHost,signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2720,6 +2735,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.all optionResultBody do
       throw (IO.userError "expected a scalar Option match returning a Rust Result")
+  if optionalTextHost then
+    let refuse := IO.userError "expected a guarded u32 query returning nested optional text"
+    let [(host, _, [.u32], .option .string)] := hosted | throw refuse
+    unless sourceTarget.isSome && records.isEmpty && enums.isEmpty &&
+        entries.length == roots.length && entries.all (optionalQuery host) do throw refuse
   let textPresence := optionValues && records.isEmpty && hosted.isEmpty && enums.isEmpty &&
     entries.length == roots.length && entries.all textPresenceTest
   let fieldOptions := optionValues && !records.isEmpty
@@ -3122,6 +3142,13 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     | some file => loadHosts file
     | none => pure []
   let args := if hostFile.isSome then args.dropLast.dropLast else args
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64",
+      header, source, leanModule, "--host-optional-text"] := args then
+    unless requestedHosts.length == 1 do
+      throw (IO.userError "optional text queries require one authorized host declaration")
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (requestedHosts := requestedHosts) (optionalTextHost := true)
   let hostWireRecords := args.getLast? == some "--host-wire-records"
   let args := if hostWireRecords then args.dropLast else args
   if hostWireRecords && requestedHosts.isEmpty then
