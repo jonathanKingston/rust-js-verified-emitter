@@ -49,13 +49,13 @@ differential test. `tools/proof_coverage.py` enforces this in the quick tier.
 - Every other feature function is listed in `tools/proof_coverage.json`
   (`unproved`). On a pull request, the check fails if that list gains an entry
   compared with the base commit, if the certified percentage drops, if an entry is
-  now certified or gone and was not removed, or if a js-dom `dom_*` host import has
-  no Lean-guarded call in `proof/BrowserBoundary.lean`.
+  now certified or gone and was not removed, or if a js-dom `dom_*` host import
+  is absent from the guard registry emitted by `proof/BrowserBoundary.lean`.
 - After certifying a function or deleting one, run
   `python3 tools/proof_coverage.py --write` and commit the ledger.
-- For a change that adds no behaviour (such as a rename), add a
-  `Proof-exempt: <reason>` trailer to a commit in the pull request. Ratchet
-  failures then print as warnings. Ledger consistency errors still fail.
+- The DOM check evaluates the Lean binding registry with the pinned toolchain;
+  a comment or unregistered definition is not a guard. Commit text and
+  environment variables do not exempt findings from the ratchet.
 
 `python3 tools/proof_coverage.py` prints the current numbers. At introduction
 (15 December 2026) it was 15 of 209 feature functions (7.2%) certified, and 196
