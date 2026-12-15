@@ -52,6 +52,8 @@ inductive SExpr where
   | byteAt (param : Nat) (index : SExpr)
   /-- JavaScript `null` (Rust's `None`). -/
   | null
+  /-- JavaScript `undefined` (Rust's `()`). -/
+  | undef
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -112,6 +114,7 @@ def compareNum (op : Int → Int → Bool) : Option Value → Option Value → O
 def equalValues (same : Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.bool x), some (.bool y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
+  | some .undef, some .undef => some (.bool same)
   | _, _ => none
 
 def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
@@ -140,6 +143,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
       | none => none
     | _, _ => none
   | .null => some .null
+  | .undef => some .undef
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []

@@ -47,6 +47,7 @@ def Enc (ctx : Ctx) : AValue → Value → Prop
   | .bytes s, w => ∃ a, w = .ref a ∧ ctx.heap[a]? = some (.bytes (s.val.map (·.val))) ∧
       (s.val.length : Int) ≤ u32Max
   | .optNone, w => w = .null
+  | .unit _, w => w = .undef
   | _, _ => False
 
 theorem enc_num {ctx : Ctx} {v : AValue} {w : Value} {n : Nat} (he : Enc ctx v w) (hn : numOf v = some n) :
@@ -365,6 +366,7 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
       first | (simp at h; done) | (rw [iha _ ha]; exact h)
   | byteLen i => intro w h; simpa [evalE] using h
   | null => intro w h; simpa [evalE] using h
+  | undef => intro w h; simpa [evalE] using h
   | byteAt i e ih =>
     intro w h
     simp only [evalE] at h ⊢
