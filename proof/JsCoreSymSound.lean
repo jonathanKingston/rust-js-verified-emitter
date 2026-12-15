@@ -72,6 +72,15 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
     cases ha : evalE params locals a with
     | none => simp [ha] at h
     | some va => rw [iha va ha]; rw [ha] at h; exact h
+  | rem a b iha ihb =>
+    intro v h
+    simp only [evalE] at h ⊢
+    cases ha : evalE params locals a with
+    | none => simp [ha] at h
+    | some va =>
+      cases hb : evalE params locals b with
+      | none => cases va <;> simp [ha, hb] at h
+      | some vb => rw [iha va ha, ihb vb hb]; rw [ha, hb] at h; exact h
 
 theorem hasTy_u32 {v : Value} (h : hasTy v .u32) : ∃ n, v = .num n ∧ 0 ≤ n ∧ n ≤ u32Max := by
   cases v <;> simp_all [hasTy]
@@ -805,7 +814,7 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .lit _, _ => rfl
   | .boolean _, _ => rfl
   | .less a b, h | .greater a b, h | .lessEq a b, h | .greaterEq a b, h | .equal a b, h
-  | .different a b, h | .plus a b, h => by
+  | .different a b, h | .plus a b, h | .rem a b, h => by
     simp only [SExpr.below, Bool.and_eq_true] at h
     simp only [evalE, evalE_below L M a h.1, evalE_below L M b h.2]
   | .not a, h => by
@@ -1195,6 +1204,31 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx⟩ := den_u8 hwa
             obtain ⟨y, rfl, hy⟩ := den_u8 hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+        · cases hv
+      · -- rem, by a positive literal
+        dsimp only at hv
+        split at hv
+        · rename_i m
+          split at hv
+          · rename_i hty
+            simp only [Option.some.injEq] at hv; subst hv
+            obtain ⟨rfl, rfl, hm⟩ := hty
+            obtain ⟨x, rfl, hx, hx0, hx1⟩ := den_u32 hwa
+            obtain ⟨y, rfl, hy, hy0, hy1⟩ := den_u32 hwb
+            have hym : y = (m : Int) ∧ (m : Int) ≤ u32Max := by
+              simp only [evalE] at hy; split at hy
+              · rename_i hmu; simp only [Option.some.injEq, Value.num.injEq] at hy; exact ⟨hy.symm, hmu⟩
+              · cases hy
+            obtain ⟨rfl, hmu⟩ := hym
+            have hm' : (0 : Int) < (m : Int) := by exact_mod_cast hm
+            have hle : x % (m : Int) ≤ x := by
+              have := Int.mul_ediv_add_emod x (m : Int)
+              have := Int.mul_nonneg (Int.le_of_lt hm') (Int.ediv_nonneg hx0 (Int.le_of_lt hm'))
+              omega
+            have hnn : 0 ≤ x % (m : Int) := Int.emod_nonneg _ (by omega)
+            refine ⟨_, ?_, _, run _ (by simp [binary, hx0, hm, hm']; rfl)⟩
+            exact ⟨by simp [evalE, hx, hx0, hm', hmu]; omega, by simp only [hasTy]; omega⟩
+          · cases hv
         · cases hv
     · rename_i x ha hb
       obtain ⟨wa, hwa, fa, hfa⟩ := pureE_sound he hh p path a _ ha
@@ -3020,6 +3054,7 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
     simp only [SExpr.canon, evalE, iha, ihb]
   | «not» a iha => simp only [SExpr.canon, evalE, iha]
   | plus a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | rem a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
   | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
 

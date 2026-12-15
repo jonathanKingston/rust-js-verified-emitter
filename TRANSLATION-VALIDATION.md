@@ -109,7 +109,9 @@ print: imports and exports, function declarations, block-scoped `let` and
 `const`, assignment and `+=`/`-=` to locals and object fields, `if`, labelled
 `while`, labelled blocks (`l: { ... break l; }`), `switch` with fall-through, `break`, `continue`, `return`, `throw`,
 calls, object literals, fixed dense literals, `void 0`,
-`Uint8Array` length and indexing, `+`, `-`,
+`Uint8Array` length and indexing, `+`, `-`, `%` (only a non-negative
+dividend and a positive divisor; anything else is stuck, since it may be
+`-0` or `NaN`),
 comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
 `instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
 the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
@@ -466,7 +468,12 @@ reads that statement as the guard followed by `const x = v`
 (`guards_run`). The name `x` must not be bound already. A `u8` is a number in
 `u32` range, so the executor needs nothing else, and `Ty.u8` admits exactly
 the integers 0 to 255. The edit for these modules widens the guard to 256.
-`local` (`raw as u8`) is not certified yet: its `% 256` is not in JsCore.
+`local` casts with `raw as u8`, which the emitter prints as a helper
+returning `value % 256`. JsCore parses `%` (binding tighter than `+` and `-`;
+`%=` is rejected), the executor reads `x % m` for a positive literal `m` as
+`SExpr.rem`, and the checker reads Aeneas `cast u8` as `% 256`
+(`cast_u8_u32_val`, `cast_u8_u8_val`). The edit for these modules casts with
+`% 255` instead.
 
 `captured` and `nested` return Rust's `()`, which the emitters print as
 `undefined` (`void 0`). `SExpr.undef` lets a tree return it, `Enc` relates
@@ -515,8 +522,10 @@ message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
 string literal as an unknown value (`havoc`, which stands for any value), and
 a local holding one may be copied; neither may be used as a scalar. Its
 soundness case is immediate, since a string literal and a read of a bound
-local always evaluate. This reads `branching`'s `both`, `either` and
-`classify`, whose panics carry messages.
+local always evaluate. With it the executor reads `branching`'s `both`,
+`either` and `classify`, whose panics carry messages; they are not certified
+yet, because the checker does not yet relate a call to a callee that is
+neither a loop nor a single step (`rhs` binds a checked unit, then returns).
 
 Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, the other parameter
