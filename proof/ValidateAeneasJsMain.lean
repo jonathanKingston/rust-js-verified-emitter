@@ -37,7 +37,7 @@ partial def triples : List String → Option (List (String × String × String))
 /-- Tags of the expressions `AeneasJsCoreCheck.readE` reads. -/
 partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
-  | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] => true
+  | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] | .arr #[.str "unit"] => true
   | .arr #[.str "not", a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
@@ -105,6 +105,7 @@ def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "u32" => some "AeneasScalar.Value.uint"
   | .str "bool" => some "AeneasScalar.Value.boolean"
   | .str "u8" => some "AeneasScalar.Value.byte"
+  | .str "unit" => some "AeneasScalar.Value.unit"
   | j => match j.getObjValAs? Nat "record", j.getObjValAs? String "option" with
     | .ok i, _ => if multi then some s!"{art}.encodeRecord{i}" else none
     | _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
@@ -249,7 +250,7 @@ def main (args : List String) : IO UInt32 := do
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
     else
-      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, a record or an option of u32 or bool"]
+      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record or an option of u32 or bool"]
   let mut sources := ""
   let mut keyed : List String := []
   let mut k := 0
