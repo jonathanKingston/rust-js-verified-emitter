@@ -23,6 +23,8 @@ const CAPABILITIES: &[&str] = &[
     "canvas",
     "context2d",
     "putContext2d",
+    "performance",
+    "consoleCall",
     "invoke",
     "read",
     "write",
@@ -123,6 +125,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::CssStyleDeclaration => "styleDeclaration",
         Receiver::Canvas => "canvas",
         Receiver::Context2d => "context2d",
+        Receiver::Performance => "performance",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -458,6 +461,23 @@ fn lower(
             vec![local(0), local(1), Expr::string(fetch), Expr::string(text)],
             None,
         ),
+        Plan::Console(name) => {
+            let Signature::Method { inputs, output } =
+                idl.namespace_operation("console", name)?.signature
+            else {
+                return Err("console members are operations".into());
+            };
+            if output != Value::Unit || !matches!(inputs.as_slice(), [data] if data.variadic) {
+                return Err(format!("console.{name} must take variadic data"));
+            }
+            emit(
+                caps,
+                binding,
+                "consoleCall",
+                vec![Expr::string(name), local(0)],
+                None,
+            )
+        }
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
@@ -502,6 +522,8 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::DomRect => Ok(Value::Object("DOMRect")),
+        // The standard attribute is non-null; `None` mirrors web-sys.
+        Rust::MaybePerformance => Ok(Value::Object("Performance")),
         // `style` is a CSSStyleProperties, which inherits CSSStyleDeclaration.
         Rust::CssStyleDeclaration => Ok(Value::Object("CSSStyleProperties")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
@@ -520,7 +542,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::NodeList
         | Rust::HtmlCollection
         | Rust::DomRect
-        | Rust::CssStyleDeclaration => Some("put"),
+        | Rust::CssStyleDeclaration
+        | Rust::MaybePerformance => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
@@ -569,7 +592,10 @@ fn method<'a>(
                 .or(variadic)
                 .is_some_and(|input| input.value.admits(arg))
         });
-        if output == expected && admitted && omitted.all(|arg| arg.optional || arg.variadic) {
+        // Every `double` result is also an unrestricted one.
+        let output_ok = output == expected
+            || (*expected == Value::UnrestrictedDouble && *output == Value::Double);
+        if output_ok && admitted && omitted.all(|arg| arg.optional || arg.variadic) {
             return Ok(member.name);
         }
     }

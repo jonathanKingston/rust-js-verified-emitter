@@ -22,6 +22,9 @@ EXAMPLES = [
     ("canvas-dom", "canvas_dom", ["test.html"], "CANVAS DOM PASS",
      "Chromium passed js-dom canvas: rectangles, paths, arcs, text and line styles "
      "drawn from Rust, read back as pixels, and a refused negative arc radius."),
+    ("console-dom", "console_dom", ["test.html"], "CONSOLE DOM PASS",
+     "Chromium passed js-dom console and performance: five console levels logged "
+     "from Rust and a click timed with performance.now()."),
 ]
 
 

@@ -223,6 +223,8 @@ const capabilities = {
   context2d: id => get(id, CanvasRenderingContext2D),
   // getContext may return a WebGL or bitmap context; only a 2D one reaches Rust.
   putContext2d: value => put(value instanceof CanvasRenderingContext2D ? value : null),
+  performance: id => get(id, Performance),
+  consoleCall: (member, data) => console[member](data),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,
