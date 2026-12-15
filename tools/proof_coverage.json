@@ -1,5 +1,5 @@
 {
-  "certified_percent": 19.8,
+  "certified_percent": 19.6,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -47,6 +47,7 @@
       "checked_add"
     ],
     "tools/closures.rs": [
+      "bumped",
       "captured",
       "chained",
       "chained_closure",
@@ -57,7 +58,9 @@
       "generic",
       "mapped",
       "once",
+      "running",
       "tally",
+      "tally_fields",
       "tests"
     ],
     "tools/collections.rs": [
