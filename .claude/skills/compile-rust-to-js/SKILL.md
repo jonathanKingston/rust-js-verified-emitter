@@ -80,7 +80,6 @@ Rewrite these before compiling. They are rejected today:
 | `total += x` where `x: &u32` | `total += *x` |
 | `Option<T>` for a record, `String` or `Vec` `T` | A local enum such as `enum Found { Yes(Item), No }` |
 | Other std methods (`unwrap_err`, …) | An explicit `match` |
-| A closure that mutates a captured scalar (`\|x\| total += x`) | `let s = &mut state; move \|x\| s.total += x` with a local struct |
 | `opt.map(named_fn)` | `opt.map(\|v\| named_fn(v))` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | Tuples | A named struct |
@@ -121,8 +120,10 @@ Don't derive `Debug` or other formatting traits. Charon extracts the derived
 - When you report results, be exact about verification. Lean proves properties of
   the scalar expression language described in `EMISSION-PROOF.md`. The repository's
   counter builds and scanner carry kernel-checked certificates. **A user's own crate gets no proof
-  or certificate.** The emitter isn't verified in general. Don't call the output
-  "verified" or "proved". Say it was compiled by the default emitter and tested.
+  or certificate** unless it was compiled with `compile_crate.sh --certify`, and then only
+  the exports that run prints as `certified` (also in `OUTPUT.certified/report.json`).
+  The emitter isn't verified in general. Don't call the output "verified" or "proved"
+  beyond those certified exports. Say the rest was compiled by the default emitter and tested.
 - The shared backend (`llbc-emit-js --shared`, `scalar-unit-emit`) is opt-in and
   admits a different subset (it rejects the quickstart crate, for example). Use
   the default emitter unless asked.
