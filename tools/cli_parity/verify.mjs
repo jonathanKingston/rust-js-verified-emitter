@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import {copyFileSync, cpSync, mkdirSync, readdirSync} from 'node:fs';
 import {extname, join, resolve} from 'node:path';
-import ts from 'typescript';
+// TypeScript 7 has no compatible public JavaScript compiler API.
+import ts from 'typescript-legacy-parser';
 import {names as aliasesForOneRoot, checkExports} from '../export_name_checks.mjs';
 import {checkGuardOrder} from '../guard_order_cases.mjs';
 import {checkLlbcUnsigned} from '../llbc_unsigned_assertions.mjs';
