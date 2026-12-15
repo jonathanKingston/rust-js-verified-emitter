@@ -120,6 +120,8 @@ inductive SVal where
   | havoc
   /-- JavaScript `null`, as the emitters print for Rust's `None`. -/
   | null
+  /-- A string literal (only stored in returned objects). -/
+  | str (s : String)
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -212,6 +214,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
   | .null => some .null
+  | .lit (.str s) => some (.str s)
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
@@ -403,7 +406,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef => true
+  | .null | .undef | .str _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -678,6 +681,7 @@ def initialSlots : Nat → List Name → List Ty → SEnv
 def scalarFields : SRecord → Option (List (Name × SExpr))
   | [] => some []
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
+  | (k, .str t) :: rest => do return (k, .str t) :: (← scalarFields rest)
   | _ => none
 
 /-- A record's fields as returned values: scalars, or records of such. The
@@ -686,6 +690,7 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | 0, _ => none
   | _ + 1, [] => some .nil
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  | d + 1, (k, .str t) :: rest => do return .cons k (.val (.str t)) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none
