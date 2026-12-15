@@ -20,7 +20,7 @@ import sys
 # name, Rust source, crate, Aeneas namespace, exports that must certify
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
-     ["rotate", "flip", "classify", "record"]),
+     ["rotate", "flip", "classify", "record", "calls"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -33,6 +33,9 @@ MUTATIONS = {
     "loop bound": (r"> 0\b", "> 1"),
     "assigned state": (r"(\$\w+ = )(\d+);(\s*continue)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};{m.group(3)}"),
     "result order": (r"\[(\$\w+), (\$\w+)\];\n(\s*)return", r"[\2, \1];\n\3return"),
+    "constant changed": (r"(const \$\w+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
+    "state updates swapped": (r"(\$\w+) = (\$\w+);\n(\s*)(\$\w+) = (\$\w+);\n(\s*)continue",
+                              r"\1 = \5;\n\3\4 = \2;\n\6continue"),
 }
 
 

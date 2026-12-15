@@ -415,16 +415,21 @@ dropped entry guard) and requires the kernel to refute each certificate.
 
 `tools/certify_aeneas_units.py` does the same for Aeneas fixture units:
 it compiles `tools/aeneas_loop_fixture.rs` with Charon and Aeneas, emits
-`rotate`, `flip`, `classify` and `record` with the compact-control emitter,
-and requires each certificate to pass the kernel. Then it applies edits to
-each module and requires the kernel to refute each certificate. The edits are
-a negation flipped, a loop bound or an assigned state changed, and swapped
-record fields. These exports need three more checker rules, each proved:
+`rotate`, `flip`, `classify`, `record` and `calls` with the compact-control
+emitter, and requires each certificate to pass the kernel. Then it applies
+edits to each module and requires the kernel to refute each certificate. The
+edits are a negation flipped, a loop bound, constant or assigned state
+changed, two state updates swapped, and swapped record fields. These exports
+need four more checker rules, each proved:
 
 - a function whose body is a call checks as `let x = call; return x`;
 - a value chosen by a branch (`let x = if c { a } else { b }; rest`) checks
   against JavaScript that runs the rest in each arm;
 - `x === false` reads as `!x`; both are stuck unless `x` is a Boolean.
+- a call to a helper whose tree is one return or one checked `+` or `-`,
+  which the emitter inlines, checks as that step with the call's arguments
+  in place of the helper's parameters (`chkLeafB`). The certificate's
+  `fns_ok` ties the helper's name to its tree.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
