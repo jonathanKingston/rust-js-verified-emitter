@@ -35,6 +35,8 @@ CHAINS = {
     "HTMLCollection": ["HtmlCollection"],
     "DOMRect": ["DomRect", "DomRectReadOnly"],
     "CSSStyleDeclaration": ["CssStyleDeclaration"],
+    "HTMLCanvasElement": ["HtmlCanvasElement", "HtmlElement", "Element", "Node", "EventTarget"],
+    "CanvasRenderingContext2D": ["CanvasRenderingContext2d"],
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "MouseEvent": ["MouseEvent", "UiEvent", "Event"],

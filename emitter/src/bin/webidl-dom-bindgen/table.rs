@@ -40,6 +40,7 @@ impl Target {
             Self::Direct(Receiver::CssStyleDeclaration) => {
                 (Scope::CssStyleDeclaration, Some("style"))
             }
+            Self::Direct(Receiver::Context2d) => (Scope::Context2d, Some("context")),
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             Self::MouseEvent => (Scope::MouseEvent, Some("event")),
@@ -143,7 +144,10 @@ pub fn resolve(
     policy: Overrides,
 ) -> Result<Vec<Binding>, String> {
     let interface = target.interface();
-    let signature = idl.member(interface, member)?.signature;
+    let arity = matches!(access, Access::Method)
+        .then_some(policy.arity)
+        .flatten();
+    let signature = idl.member_with_arity(interface, member, arity)?.signature;
     resolve_member(target, member, access, &policy, signature)
         .map_err(|error| format!("{interface}.{member}: {error}"))
 }
@@ -437,6 +441,9 @@ fn resolve_member(
             ResultPolicy::BoolUnion if native_output.bool_union() => Rust::Bool,
             ResultPolicy::ElementNode if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("Node")) => {
                 Rust::MaybeElement
+            }
+            ResultPolicy::Context2d if matches!(native_output, Value::Optional(inner) if **inner == Value::Object("RenderingContext")) => {
+                Rust::MaybeContext2d
             }
             _ => return Err(format!("result policy cannot project {native_output:?}")),
         };
@@ -787,6 +794,35 @@ mod tests {
         let javascript = javascript::generate(&idl, &bindings)?;
         assert!(javascript.contains(r#""setTimeout", "clearTimeout""#));
         assert!(javascript.contains(r#""requestAnimationFrame", "cancelAnimationFrame""#));
+        Ok(())
+    }
+
+    #[test]
+    fn overloads_resolve_by_fixed_arity() -> Result<(), Box<dyn std::error::Error>> {
+        let source = "
+            interface Path2D {};
+            interface mixin CanvasDrawPath {
+              undefined fill(optional DOMString fillRule = \"nonzero\");
+              undefined fill(Path2D path, optional DOMString fillRule = \"nonzero\");
+            };
+            interface CanvasRenderingContext2D {};
+            CanvasRenderingContext2D includes CanvasDrawPath;
+        ";
+        let idl = Idl::parse(&[("canvas.idl", source)])?;
+        let context = Target::Direct(Receiver::Context2d);
+        let fixed = |arity| Overrides {
+            arity,
+            ..Overrides::NONE
+        };
+        let bindings = resolve(&idl, context, "fill", Access::Method, fixed(Some(0)))?;
+        let rust = bindings::rust(&bindings, &[]);
+        assert!(rust.contains("pub fn fill(&self) {"), "{rust}");
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#""fill""#), "{javascript}");
+        // Without a fixed arity an overloaded operation is ambiguous, and an
+        // arity that both overloads accept is refused too.
+        assert!(resolve(&idl, context, "fill", Access::Method, fixed(None)).is_err());
+        assert!(idl.overload("CanvasRenderingContext2D", "fill", 1).is_err());
         Ok(())
     }
 

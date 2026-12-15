@@ -72,6 +72,12 @@ pub struct CssStyleDeclaration {
     raw: u32,
 }
 
+/// A canvas's 2D drawing context, from `Element::get_context("2d")`, valid
+/// within the current browser callback.
+pub struct CanvasRenderingContext2d {
+    raw: u32,
+}
+
 /// The browser window, as web-sys's `Window`.
 pub struct Window {
     raw: u32,
@@ -157,6 +163,14 @@ fn optional_storage(raw: u32) -> Option<Storage> {
         None
     } else {
         Some(Storage { raw })
+    }
+}
+
+fn optional_context_2d(raw: u32) -> Option<CanvasRenderingContext2d> {
+    if raw == 0 {
+        None
+    } else {
+        Some(CanvasRenderingContext2d { raw })
     }
 }
 
