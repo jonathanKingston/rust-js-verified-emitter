@@ -91,6 +91,9 @@ partial def treeOk : Json → Bool
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "match_option", .arr #[.str "local", _], n, s] => treeOk n && treeOk s
+  | .arr #[.str "match_enum", _, s, .arr arms] => exprOk s && arms.all fun
+    | .arr #[_, t] => treeOk t
+    | _ => false
   | _ => false
 
 structure Param where

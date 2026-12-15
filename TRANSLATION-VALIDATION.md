@@ -495,6 +495,17 @@ table's names. `Returns` now says a record result is an object whose record
 fields are objects in turn (`RecAt`). The edits for these modules rename an
 outer field and convert the wrong inner record.
 
+`dispatch` in the same enum fixture matches on a field-less enum. The exporter
+writes `match_enum` into a plain scalar unit only when asked
+(`--scalar-enum-match`; the private TodoMVC route still needs its product
+envelope), and only the compact-control build of the emitter admits it there
+(`backend_js::COMPACT_CONTROL`). The emitter prints the match as a chain of
+`===` tests on the discriminant whose last arm has no test. `chkArms` checks
+the arms in order against that chain (`chkArms_sound`): Aeneas takes the first
+arm whose tag is the discriminant, and an unmatched tag is `undef`, which is not
+claimed, so the untested last arm needs no exhaustiveness argument. The edit
+for this module changes an arm's result.
+
 `tools/aeneas_unsigned_fixture.rs` needs nothing new: its `u8` identity,
 constants, widening and narrowing casts, comparisons, a call and a record
 with a `u8` field certify with the `u8` and `%` support above. Its

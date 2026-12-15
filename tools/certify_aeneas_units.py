@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 
-# name, Rust source, crate, Aeneas namespace, exports that must certify
+# name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
      ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded"]),
@@ -32,6 +32,9 @@ FIXTURES = [
       "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
     ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
      ["pair", "choose"]),
+    # Field-less enum matches are exported only on request (--scalar-enum-match).
+    ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
+     ["dispatch"], ["--scalar-enum-match"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -56,6 +59,7 @@ MUTATIONS = {
     "u8 cast narrowed": (r"% 256;", "% 255;"),
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
+    "enum arm result": (r"= 71;", "= 72;"),
 }
 
 
@@ -91,7 +95,8 @@ def main():
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
-    for name, source, crate, namespace, exports in FIXTURES:
+    for name, source, crate, namespace, exports, *flags in FIXTURES:
+        flags = flags[0] if flags else []
         out = out_root / name
         out.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
@@ -104,7 +109,7 @@ def main():
         for fn in exports:
             unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
             run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls"], env)
+                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
             run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
                  "-o", out / f"{fn}Artifact.olean", artifact], env)
             (out / f"{fn}.manifest.json").write_text(json.dumps({
