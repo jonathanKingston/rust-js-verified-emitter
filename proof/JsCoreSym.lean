@@ -384,7 +384,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null => true
+  | .null | .undef => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -609,6 +609,7 @@ def scalarFields : SRecord → Option (List (Name × SExpr))
 def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
   | .ret .null _ _ => some (.ret .null)
+  | .ret .undef _ _ => some (.ret .undef)
   | .ret (.ref a) sh _ => match sh[a]? with
     | some ⟨.record, fs⟩ => .record <$> scalarFields fs
     | _ => none
