@@ -612,6 +612,13 @@ def chkLeafB (tab : Tab) (penv : List SExpr) (fs : List SExpr) (env : List Ent) 
     chkC penv env c c' && chkLeafB tab penv fs env n y y' K && chkLeafB tab penv fs env n no n' K
   | _, _, _ => false
 
+/-- A returned checked operation `return a + b` read as `let x = a + b; return x`
+(`x` the next local), so that a tail call to a callee that adds checks like any
+other call. -/
+def tailBind (n : Nat) : Tree → Tree
+  | .arith op a b => .bind op a b (.ret (.local n))
+  | j => j
+
 /-- The caller's continuation after an inlined callee: the callee's last local is the call's value. -/
 def afterCall (env : List Ent) (K : List Ent → Nat → Tree → Bool) : List Ent → Nat → Tree → Bool :=
   fun env' n' j' => match env' with
@@ -655,7 +662,7 @@ def chkT (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) :
     | _ => false
   -- A function that returns a call checks as `let x = call; return x`.
   | env, n, .call f args, j =>
-    chkB tab cal penv fs env n (.call f args) j (fun env' _ j' => chkRet tab penv env' (.local env.length) j')
+    chkB tab cal penv fs env n (.call f args) (tailBind n j) (fun env' _ j' => chkRet tab penv env' (.local env.length) j')
   | _, _, _, _ => false
 
 /-- A loop step: `next` for `continue`, and for `done` an `exit` with the state unchanged. -/
@@ -1240,6 +1247,24 @@ theorem evalT_loop_at (JL : List Value) (f : Nat) (init' : List SExpr) (body' af
   rw [evalT.eq_6]; simp only [evalAll_fuel]
   cases evalAll ctx JL init' <;> rfl
 
+theorem evalT_tailBind (c : Ctx) (L : List Value) (j : Tree) :
+    evalT c L (tailBind L.length j) = evalT c L j := by
+  cases j with
+  | arith op a b =>
+    simp only [tailBind, evalT]
+    have hc : ∀ x y, (∃ v, checked op x y = .ok v) ∨ checked op x y = .panic ∨ checked op x y = .stuck := by
+      intro x y
+      unfold checked
+      split
+      · split
+        · split
+          · exact .inl ⟨_, rfl⟩
+          · exact .inr (.inl rfl)
+        · exact .inr (.inr rfl)
+      · exact .inr (.inr rfl)
+    rcases hc (evalE c L a) (evalE c L b) with ⟨v, hv⟩ | hv | hv <;> rw [hv] <;> simp [evalE]
+  | _ => rfl
+
 theorem sim_congr_ev {x : Result α} {o1 o2 : Nat → Outcome} (h : Sim lax Q x o1) (he : Ev fun f => o2 f = o1 f) :
     Sim lax Q x o2 := by
   refine ⟨fun v hv => ?_, fun e hx c => ?_⟩
@@ -1713,10 +1738,11 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
   | .call f args, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
     simp only [chkT] at h
     rw [evalCalls_call_ret calls P L f args]
-    exact chkB_sound (.call f args) penv env JL P L j _ _ fs h hP hL hF
+    refine sim_congr_ev (chkB_sound (.call f args) penv env JL P L (tailBind JL.length j) _ _ fs h hP hL hF
       (fun env' X j' y hK hL' => by
         rw [← hL.1]
-        exact chkRet_sound tab calls ctx _ _ env' (JL ++ X) P (L ++ [y]) j' hK (paramsRel_append X hP) hL')
+        exact chkRet_sound tab calls ctx _ _ env' (JL ++ X) P (L ++ [y]) j' hK (paramsRel_append X hP) hL'))
+      ⟨0, fun f _ => (evalT_tailBind _ JL j).symm⟩
   | .matchEnumResult .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOptionalU32 .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOptionalRecord .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h

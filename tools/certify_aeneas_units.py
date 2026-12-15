@@ -14,7 +14,8 @@ With DEFAULT_EMITTER_PATH (llbc-emit-js) and SCALAR_MJS (the Lean-generated scal
 runtime its modules import), each fixture in DEFAULT_EMITTER is instead compiled to
 one module the way tools/compile_crate.sh compiles a user's crate, and every
 listed export of that module must be certified against its Aeneas tree in the
-same way. Edits in DEFAULT_MUTATIONS are applied inside the exported function only.
+same way. Edits in DEFAULT_MUTATIONS are applied inside the functions the export reaches
+(the exported function and its callees, such as closure bodies).
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
 import json
@@ -40,11 +41,13 @@ FIXTURES = [
      ["guard_order", "comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
     ("ByteIndex", "tools/byte_index.rs", "byte_index", "ByteIndexSource", ["read_byte"]),
+    ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
+     ["direct", "captured", "chained", "picked"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js), whole crate at a
 # time as tools/compile_crate.sh compiles them, instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "ByteIndex"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "ByteIndex", "Closures"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -76,6 +79,8 @@ DEFAULT_MUTATIONS = {
     "literal changed": (r"(\bv\d+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
     "condition negated": (r"if \((v\d+)\) \{", r"if (!\1) {"),
     "returned the other value": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\1v1;\3"),
+    "subtract made add": (r"\$sub\(", "$add("),
+    "comparison flipped": (r"\$lt\(", "$gt("),
 }
 
 
@@ -151,11 +156,22 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
     print(f"  {label}: refused", flush=True)
 
 
-def function_span(text, exported):
-    """Start and end of the function the module exports as `exported`."""
-    local = re.search(rf"(\$\w+) as {re.escape(exported)}\b", text).group(1)
-    start = text.index(f"function {local}(")
-    return start, text.index("\n}\n", start) + 3
+FUNCTION = re.compile(r"^function (\$\w+)\(.*?^}\n", re.S | re.M)
+
+
+def reached_spans(text, exported):
+    """Start and end of each function the export `exported` reaches through calls, in
+    module order: the exported function and, for example, the closure bodies it calls."""
+    spans = {m.group(1): (m.start(), m.end()) for m in FUNCTION.finditer(text)}
+    seen, todo = set(), [re.search(rf"(\$\w+) as {re.escape(exported)}\b", text).group(1)]
+    while todo:
+        local = todo.pop()
+        if local in seen or local not in spans:
+            continue
+        seen.add(local)
+        start, end = spans[local]
+        todo += re.findall(r"(\$f\d+)\(", text[start:end])
+    return sorted(spans[local] for local in seen)
 
 
 def main():
@@ -197,9 +213,12 @@ def main():
         for fn in exports:
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
             certified += 1
-            start, end = function_span(text, fn)
             for label, (pattern, replacement) in DEFAULT_MUTATIONS.items():
-                body, count = re.subn(pattern, replacement, text[start:end], count=1)
+                # The first match in code the export reaches.
+                for start, end in reached_spans(text, fn):
+                    body, count = re.subn(pattern, replacement, text[start:end], count=1)
+                    if count:
+                        break
                 if count == 0:
                     continue
                 refuted(root, env, out, label, fn, js, text, text[:start] + body + text[end:], extra)

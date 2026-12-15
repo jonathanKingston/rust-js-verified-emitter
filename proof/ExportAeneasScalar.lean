@@ -131,6 +131,9 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- A closure that captures nothing: Aeneas gives it a reducible alias of `Unit`.
+  if let .const aliasName [] := e then
+    if (← isReducible aliasName) && (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8

@@ -507,10 +507,26 @@ unchanged), which is the same claim, so nested loops read. `symLoop` takes the
 names to generalise as an argument, and its soundness proof was already
 stated for any choice.
 
-Its edits are made inside the exported function only (the module holds every
-export): a loop bound or step changed, a checked add dropped, a negation
-dropped, a literal changed, a condition negated, and the other parameter
-returned.
+Its edits are made inside the functions the export reaches through calls
+(the module holds every export, and closure bodies are functions of their
+own): a loop bound or step changed, a checked add dropped, a negation
+dropped, a literal changed, a condition negated, the other parameter
+returned, a checked subtract made an add and a `<` made a `>`.
+
+`tools/aeneas_closure_fixture.rs` holds closures called directly: one that
+captures nothing, one that captures a `u32`, two chained, and one that
+branches on its capture. Aeneas gives each closure a type (a reducible alias of
+`Unit` when it captures nothing, of the captured value's type when it captures
+one) and a `call` function taking the closure and the argument. The exporter
+reads the alias of `Unit` as `()`; the call is an ordinary call of a function
+of the unit, which the checker inlines. The default emitter passes the
+closure as `{ _0: k }` and the argument as `[x]`, which the executor reads as a
+record and a dense array. A tail call whose callee returns a checked add
+(`return $add(a, b)` once inlined) is read as `let x = a + b; return x`
+(`tailBind`, with `evalT_tailBind` proving the two evaluate alike), so it
+checks as any other call. Closures with several captures (a tuple), closures
+passed to a generic `F: Fn*` parameter and the `Option` combinators are not
+read yet.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
