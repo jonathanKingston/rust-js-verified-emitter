@@ -201,7 +201,7 @@ host, and after `stop` no event or timer runs a callback or logs anything
 proved: `tools/browser_runtime_diff.mjs` runs the real `start` from
 `dom-checked.mjs`, with the generated `dom-idl.mjs`, on a stub DOM with the same
 rules and compares the callback log and the host's final listeners and timers,
-and `tools/test_browser_runtime_mutants.py` plants 13 bugs (callbacks after
+and `tools/test_browser_runtime_mutants.py` plants 15 bugs (callbacks after
 `stop`, nested callbacks, LIFO queue, listeners or timers left after `stop`, and
 others), all caught.
 

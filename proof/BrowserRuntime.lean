@@ -23,11 +23,19 @@ inductive Obj where
   | ev (n : Nat)
   deriving DecidableEq, Repr, Inhabited
 
-/-- A Rust callback: its index and whether it is a timer callback
-    (`fn(&mut state)`) rather than an event callback. -/
+/-- The kind of a Function handle: an event callback
+    (`fn(&mut state, {raw})`), a timer callback (`fn(&mut state)`) or a
+    fetch callback (`fn(&mut state, result)`). -/
+inductive CbKind where
+  | event
+  | timer
+  | fetch
+  deriving DecidableEq, Repr
+
+/-- A Rust callback: its index and kind. -/
 structure Key where
   handler : Nat
-  timer : Bool
+  kind : CbKind
   deriving DecidableEq, Repr
 
 /-- One js-dom call. Handles and Function ids are absolute numbers, so a
@@ -37,7 +45,7 @@ inductive Act where
   | create
   /-- `dom_focus(h)`: fires `focus` at the element synchronously. -/
   | focus (h : Nat)
-  /-- `dom_event_function` or `dom_timer_function` for a callback. -/
+  /-- `dom_event_function`, `dom_timer_function` or `dom_fetch_function`. -/
   | fn (k : Key)
   /-- `dom_add_event_listener_with_options(h, type, f, capture, 0, 0)`; `h = 0` is `window`. -/
   | listen (h : Nat) (type : String) (f : Nat) (capture : Bool)
@@ -197,11 +205,16 @@ def hostFunction (k : Key) : M Nat := do
     modify fun t => { t with nextFunction := id + 1, functions := s.functions ++ [(id, k)] }
     pure id
 
-/-- `callback(id)`. -/
-def callback (id : Nat) : M Nat := do
+/-- `callback(id, ...kinds)`: a Function handle of one of `kinds`. -/
+def callback (id : Nat) (kinds : List CbKind) : M Nat := do
   let s ← get
   if s.frame.isNone then throw .typeError
-  if (s.functions.lookup id).isSome then pure id else throw .typeError
+  match s.functions.lookup id with
+  | some k => if kinds.contains k.kind then pure id else throw .typeError
+  | none => throw .typeError
+
+/-- The kinds a listener or a timer accepts. -/
+def scheduled : List CbKind := [.event, .timer]
 
 /-- `target.addEventListener(type, native, options)` (no second equal
     listener on the host), then the push onto `scope.listeners`. -/
@@ -251,7 +264,7 @@ def freshEvent : M Obj := modifyGet fun s => (.ev s.nextObj, { s with nextObj :=
 /-- What a native does with an event: a timer native drops it. -/
 def nativeRun (s : St) (n : Nat) (event : Option Obj) : Run :=
   match s.functions.lookup n with
-  | some k => if k.timer then ⟨n, none⟩ else ⟨n, event⟩
+  | some k => if k.kind == .timer then ⟨n, none⟩ else ⟨n, event⟩
   | none => ⟨n, event⟩
 
 /-- `focus` fired from inside a callback: each still-registered native queues. -/
@@ -275,7 +288,7 @@ def focus (h : Nat) : M Unit := do
 
 def listen (h : Nat) (type : String) (f : Nat) (cap : Bool) : M Unit := do
   let t ← eventTarget h
-  let n ← callback f
+  let n ← callback f scheduled
   addListener t type n cap
   emit .unit
 
@@ -288,11 +301,11 @@ def execAct : Act → M Unit
   | .listen h type f cap => listen h type f cap
   | .unlisten h type f cap => do
     let t ← eventTarget h
-    let n ← callback f
+    let n ← callback f scheduled
     removeListener t type n cap
     emit .unit
   | .schedule f raf => do
-    let n ← callback f
+    let n ← callback f scheduled
     emit (.val (← addTimer raf n))
   | .cancel h raf => do
     clearTimer raf h
@@ -329,7 +342,7 @@ def runQueued (app : App) (r : Run) : M Unit :=
     | none => throw .typeError
     | some k =>
       spend
-      emit (.run k (if k.timer then .none else .handle (h.getD 0)))
+      emit (.run k (if k.kind == .event then .handle (h.getD 0) else .none))
       execScript (app.script k)
 
 /-- The `while (pending.length)` loop; `fuel` exceeds the budget. -/
@@ -433,7 +446,12 @@ def Err.name : Err → String
   | .panic => "panic"
   | .budget => "budget"
 
-def Key.toJson (k : Key) : Json := Json.arr #[k.handler, k.timer]
+def CbKind.name : CbKind → String
+  | .event => "event"
+  | .timer => "timer"
+  | .fetch => "fetch"
+
+def Key.toJson (k : Key) : Json := Json.arr #[k.handler, k.kind.name]
 
 def Out.toJson : Out → Json
   | .mount => Json.arr #["mount"]
@@ -446,8 +464,11 @@ def Out.toJson : Out → Json
 
 def keyOf (j : Json) : Except String Key := do
   let h ← (← j.getArrVal? 0).getNat?
-  let t ← (← j.getArrVal? 1).getBool?
-  pure ⟨h, t⟩
+  match ← (← j.getArrVal? 1).getStr? with
+  | "event" => pure ⟨h, .event⟩
+  | "timer" => pure ⟨h, .timer⟩
+  | "fetch" => pure ⟨h, .fetch⟩
+  | k => throw s!"unknown callback kind {k}"
 
 def actOf (j : Json) : Except String Act := do
   let tag ← (← j.getArrVal? 0).getStr?
