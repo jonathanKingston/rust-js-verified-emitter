@@ -13,12 +13,14 @@ const CAPABILITIES: &[&str] = &[
     "queryRoot",
     "element",
     "htmlElement",
+    "inlineStyleElement",
     "input",
     "tokenList",
     "storage",
     "nodeList",
     "htmlCollection",
     "domRect",
+    "styleDeclaration",
     "invoke",
     "read",
     "write",
@@ -43,6 +45,7 @@ const CAPABILITIES: &[&str] = &[
     "unlisten",
     "schedule",
     "cancel",
+    "fetchText",
     "dictionary",
 ];
 
@@ -109,12 +112,14 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::QueryRoot => "queryRoot",
         Receiver::Element => "element",
         Receiver::Html => "htmlElement",
+        Receiver::InlineStyle => "inlineStyleElement",
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
         Receiver::Storage => "storage",
         Receiver::NodeList => "nodeList",
         Receiver::HtmlCollection => "htmlCollection",
         Receiver::DomRect => "domRect",
+        Receiver::CssStyleDeclaration => "styleDeclaration",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -441,6 +446,13 @@ fn lower(
             vec![local(0), Expr::string(set), Expr::string(clear)],
             None,
         ),
+        Plan::FetchText { fetch, text } => emit(
+            caps,
+            binding,
+            "fetchText",
+            vec![local(0), local(1), Expr::string(fetch), Expr::string(text)],
+            None,
+        ),
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
@@ -485,6 +497,8 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::DomRect => Ok(Value::Object("DOMRect")),
+        // `style` is a CSSStyleProperties, which inherits CSSStyleDeclaration.
+        Rust::CssStyleDeclaration => Ok(Value::Object("CSSStyleProperties")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -500,7 +514,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::MaybeStorage
         | Rust::NodeList
         | Rust::HtmlCollection
-        | Rust::DomRect => Some("put"),
+        | Rust::DomRect
+        | Rust::CssStyleDeclaration => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
