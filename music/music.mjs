@@ -1,6 +1,10 @@
+import {exampleTracks} from './example.mjs';
+import {createLiveStage} from './live-stage.mjs';
 import {createWaveformOverview} from './waveform-overview.mjs';
 const $=s=>document.querySelector(s), tracks=[], timeline=$('#seek'), play=$('#play'), save=$('#export'), status=$('#status');
 const overview=createWaveformOverview($('#overview'),{onSeek:seek});
+const stage=createLiveStage($('#spectrum'));
+let isExample=true;
 let audio, position=0, beganAt=null, active=[], frame;
 const duration=()=>Math.max(0,...tracks.map(t=>t.buffer.duration));
 const seconds=()=>beganAt===null?position:normal(audio.currentTime-beganAt,duration());
@@ -12,24 +16,28 @@ function refresh(){
  timeline.max=d;timeline.value=sec;
  $('#time').value=sec.toFixed(2)+' / '+d.toFixed(2)+' s';
  play.disabled=timeline.disabled=save.disabled=d===0;
- overview.setPlayhead(sec);
+ overview.setPlayhead(sec);stage.update(active,sec,beganAt!==null);
+ $('#stage-state').textContent=beganAt!==null?'Playing':d?(isExample?'Example ready':'Mix ready'):'Add tracks';
 }
 function halt(){
  position=seconds();beganAt=null;
  cancelAnimationFrame(frame);
- for(const {node,amp} of active){try{node.stop()}catch{}node.disconnect();amp.disconnect();}
+ for(const {node,amp,analyser} of active){try{node.stop()}catch{}node.disconnect();amp.disconnect();analyser?.disconnect();}
  active=[];play.textContent='Play';refresh();
 }
-function graph(ctx,when,offset){
+function graph(ctx,when,offset,monitor=false){
  const nodes=[];
  for(const t of tracks){
   const [a,b]=bounds(t), start=Math.max(a,offset);
   if(start>=b)continue;
   const node=ctx.createBufferSource(),amp=ctx.createGain();
   node.buffer=t.buffer;amp.gain.value=gain(t);
-  node.connect(amp);amp.connect(ctx.destination);
+  node.connect(amp);
+  const analyser=monitor?ctx.createAnalyser():null;
+  if(analyser){analyser.fftSize=256;analyser.smoothingTimeConstant=.72;amp.connect(analyser);analyser.connect(ctx.destination);}
+  else amp.connect(ctx.destination);
   node.start(when+start-offset,start,b-start);
-  nodes.push({t,node,amp});
+  nodes.push({t,node,amp,analyser,bands:analyser?new Uint8Array(analyser.frequencyBinCount):null});
  }
  return nodes;
 }
@@ -38,22 +46,25 @@ function begin(){
  if(position>=duration())position=0;
  const sync=audio.currentTime+.025;
  beganAt=sync-position;
- active=graph(audio,sync,position);play.textContent='Pause';tick();
+ active=graph(audio,sync,position,true);play.textContent='Pause';tick();
 }
 play.onclick=async()=>{
  if(beganAt!==null){halt();return;}
  if(!tracks.length)return;
- play.disabled=true;try{await audio.resume();if(tracks.length)begin();}
+ play.disabled=true;try{audio??=new AudioContext();await audio.resume();if(tracks.length)begin();}
  catch{status.textContent='Playback could not start.';}finally{refresh();}
 };
 function seek(value){const running=beganAt!==null;if(running)halt();position=normal(value,duration());if(running)begin();refresh();}
 timeline.oninput=()=>seek(Number(timeline.value));
 function redraw(){
+ const legend=$('#stage-tracks');
+ legend.replaceChildren(...tracks.map((t,i)=>{t.quiet=gain(t)===0;const li=document.createElement('li');const swatch=document.createElementNS('http://www.w3.org/2000/svg','svg');swatch.setAttribute('viewBox','0 0 12 12');swatch.setAttribute('aria-hidden','true');const dot=document.createElementNS(swatch.namespaceURI,'circle');dot.setAttribute('cx',6);dot.setAttribute('cy',6);dot.setAttribute('r',5);dot.setAttribute('fill',stage.color(i));swatch.append(dot);li.append(swatch,document.createTextNode(t.label+(t.quiet?' (silent)':'')));return li;}));
+ stage.setTracks(tracks);
  overview.setLanes(tracks.map(t=>({label:t.label,buffer:t.buffer,trimStart:Number(t.start.value),trimEnd:Number(t.end.value),gain:10**(Number(t.gain.value)/20),muted:gain(t)===0})),duration());
 }
-function add(file,buffer){
+function add(label,buffer){
  const el=$('#track').content.firstElementChild.cloneNode(true);
- const t={buffer,el,label:file.name.replace(/\.[^.]+$/,''),gain:el.querySelector('[data-gain]'),start:el.querySelector('[data-in]'),end:el.querySelector('[data-out]'),mute:el.querySelector('[data-mute]'),solo:el.querySelector('[data-solo]')};
+ const t={buffer,el,label,gain:el.querySelector('[data-gain]'),start:el.querySelector('[data-in]'),end:el.querySelector('[data-out]'),mute:el.querySelector('[data-mute]'),solo:el.querySelector('[data-solo]')};
  el.querySelector('h2').textContent=t.label;
  t.start.max=t.end.max=t.end.value=buffer.duration;
  [t.gain,t.mute,t.solo].forEach(input=>input.oninput=()=>{el.querySelector('output').value=t.gain.value+' dB';for(const x of active)x.amp.gain.setTargetAtTime(gain(x.t),audio.currentTime,.01);redraw();});
@@ -74,7 +85,8 @@ $('#files').onchange=async e=>{
  let n=0; const failed=[];
  for(const file of files){
   if(tracks.length>=16||file.size>32*1024*1024){failed.push(file.name);continue;}
-  try{const data=await audio.decodeAudioData(await file.arrayBuffer());if(data.duration>120)throw Error();add(file,data);n++;}catch{failed.push(file.name);}
+  try{const data=await audio.decodeAudioData(await file.arrayBuffer());if(data.duration>120)throw Error();if(isExample){halt();for(const t of tracks)t.el.remove();tracks.length=0;isExample=false;position=0;}
+   add(file.name.replace(/\.[^.]+$/,''),data);n++;}catch{failed.push(file.name);}
  }
  redraw();refresh();status.textContent=n+' track'+(n===1?'':'s')+' added.'+(failed.length?' Could not open: '+failed.join(', '):'');
 };
@@ -93,7 +105,7 @@ save.onclick=async()=>{
  let d=duration();if(!d)return;
  save.disabled=true;
  try{
- const ctx=new OfflineAudioContext(2,Math.ceil(d*audio.sampleRate),audio.sampleRate);
+ const ctx=new OfflineAudioContext(2,Math.ceil(d*(audio?.sampleRate??48000)),audio?.sampleRate??48000);
  graph(ctx,0,0);
  const {raw,scale}=encode(await ctx.startRendering());
  const url=URL.createObjectURL(new Blob([raw],{type:'audio/wav'}));
@@ -102,3 +114,5 @@ save.onclick=async()=>{
  }catch{status.textContent='Could not export the mix.';}finally{refresh();}
 };
 document.addEventListener('visibilitychange',()=>{if(!document.hidden && beganAt!==null && seconds()>=duration())halt();});
+
+try{for(const [name,buffer] of exampleTracks())add(name,buffer);redraw();refresh();}catch{isExample=false;status.textContent='Example unavailable. Add audio to start.';}
