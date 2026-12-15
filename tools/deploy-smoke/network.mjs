@@ -19,6 +19,9 @@ for (const route of ["", "architecture/", "sizes/", "browser/todo-wasm/", ...siz
   assert.ok(routes.includes(route), "Missing " + route + "index.html");
 }
 
+const guitarTake = "sequencer/guitar/take.html";
+if (routes.includes("sequencer/")) routes.push(guitarTake);
+
 function switches(route) {
   const demo = demos[route];
   if (!demo?.control) return [];
@@ -58,6 +61,22 @@ async function check(browser, base, requests, route, mode) {
       assert.equal(await page.inputValue(demo.control), selection);
     } else if (demo) {
       await interact(page, route, demo.initial ?? Object.keys(demo.engines)[0]);
+    }
+    if (route === guitarTake) {
+      const response = page.waitForResponse(r => r.url() === base + "sequencer/guitar/live-take.wav" && r.ok());
+      await page.locator("#play").click();
+      const wav = await (await response).body();
+      assert.equal(wav.subarray(0, 4).toString(), "RIFF");
+      assert.equal(wav.subarray(8, 12).toString(), "WAVE");
+      await page.waitForFunction(() => Number.parseFloat(document.querySelector("#position").value) > 0.10);
+      await page.locator("#dry").click();
+      assert.equal(await page.locator("#dry").getAttribute("aria-pressed"), "true");
+      const position = Number.parseFloat(await page.locator("#position").evaluate(node => node.value));
+      await page.waitForFunction(prev => Number.parseFloat(document.querySelector("#position").value) > prev + 0.10, position);
+      await page.locator("#dry").click();
+      assert.equal(await page.locator("#dry").getAttribute("aria-pressed"), "false");
+      await page.getByRole("button", {name: "Pause", exact: true}).click();
+      assert.equal(await page.getByRole("button", {name: "Play", exact: true}).count(), 1);
     }
     // The initial networkidle event has already fired. Keep observing
     // deferred worker and telemetry requests after the interaction.
