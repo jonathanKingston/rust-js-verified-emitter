@@ -61,6 +61,16 @@ trap 'rm -rf -- "$lean_out"' EXIT
 # a separate sibling for the LLBC kernel and a private rustc IR input.
 selection=$(node -e '
     const config = JSON.parse(require("fs").readFileSync(process.argv[1]));
+    if ("monomorphic" in config) {
+        const {entry, include} = config.monomorphic;
+        const ident = s => typeof s === "string" && /^[a-zA-Z_]\w*$/.test(s);
+        if (Object.keys(config).length !== 1 || typeof entry !== "string" ||
+            !entry.includes("::") || !entry.split("::").every(ident) ||
+            !Array.isArray(include) || !include.every(ident))
+            throw Error("invalid monomorphic LLBC selection");
+        process.stdout.write("mono:" + [entry, ...include].join(","));
+        process.exit(0);
+    }
     const root = config.dependency_root ?? "";
     if (root !== "" && (typeof root !== "string" || !/^[a-zA-Z_]\w*(::[a-zA-Z_]\w*)+$/.test(root)))
         throw Error("expected a dependency path");
@@ -80,11 +90,22 @@ llbc="${kernel%.mjs}.llbc"
     # An opt-in root limits Charon to one dependency call graph. Ordinary
     # builds still start at the local crate.
     set -- --dest-file="$llbc"
-    if [[ -n $root ]]; then
-        set -- "$@" --start-from "$root" --include "${root%%::*}"
+    if [[ $selection == mono:* ]]; then
+        # Charon monomorphization needs concrete tuple declarations, which
+        # are incompatible with the Aeneas preset's synthetic tuple type.
+        IFS=, read -r -a paths <<< "$root"
+        set -- "$@" --monomorphize --start-from "${paths[0]}" \
+            --reconstruct-fallible-operations --reconstruct-asserts \
+            --reconstruct-matches --reconstruct-panic-calls --inline-anon-consts
+        for dep in "${paths[@]:1}"; do set -- "$@" --include "$dep"; done
+    else
+        set -- "$@" --preset=aeneas
+        if [[ -n $root ]]; then
+            set -- "$@" --start-from "$root" --include "${root%%::*}"
+        fi
     fi
     RUSTUP_TOOLCHAIN="$toolchain" CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true \
-        "$aeneas/charon" cargo --preset=aeneas --sysroot=default --no-dedup-serialized-ast \
+        "$aeneas/charon" cargo --sysroot=default --no-dedup-serialized-ast \
         "$@"
 )
 
