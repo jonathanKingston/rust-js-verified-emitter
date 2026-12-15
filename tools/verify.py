@@ -360,6 +360,33 @@ def verify_quickstart(bundle, rust_env, temp):
     run(["node", "examples/quickstart/check.mjs", quickstart])
 
 
+def verify_certify_crate(bundle, rust_env, temp):
+    """`compile_crate.sh --certify`: certified exports come from checked modules, the rest are reported."""
+    fixture = ROOT / "tools/fixtures/certify-crate"
+    output = temp / "certify-crate" / "fixture.mjs"
+    compile_crate = ["bash", "tools/compile_crate.sh", "--certify", bundle, fixture, fixture / "bindings.json", output]
+    subprocess.run(compile_crate, cwd=ROOT, env=rust_env, check=True)
+    report = json.loads(output.with_suffix(".certified").joinpath("report.json").read_text())
+    certified = sorted(entry["export"] for entry in report["certified"])
+    unverified = [entry["export"] for entry in report["unverified"]]
+    if certified != ["flip", "rotate"] or unverified != ["area"]:
+        raise SystemExit(f"Unexpected certify report: {report}")
+    facade = output.read_text()
+    for line in ['export { rotate } from "./fixture.certified/rotate.mjs";',
+                 'export { area } from "./fixture.unverified.mjs";']:
+        if line not in facade:
+            raise SystemExit(f"Certified facade lacks {line!r}:\n{facade}")
+    check = ("const m = await import(process.argv[1]);"
+             "if (m.rotate(3, 1, 2) !== 2 || m.flip(3, false) !== true || m.area(6, 7) !== 42) process.exit(1);"
+             "try { m.rotate(-1, 1, 2); process.exit(1); } catch (e) { if (!(e instanceof RangeError)) process.exit(1); }")
+    subprocess.run(["node", "--input-type=module", "-e", check, output.as_uri()], check=True)
+    required = subprocess.run(["bash", "tools/compile_crate.sh", "--certify=require", bundle, fixture,
+                               fixture / "bindings.json", output], cwd=ROOT, env=rust_env, text=True,
+                              capture_output=True)
+    if required.returncode == 0 or "some exports are unverified" not in required.stderr:
+        raise SystemExit(f"--certify=require accepted an unverified export:\n{required.stdout}\n{required.stderr}")
+
+
 def verify_shared_numeric(output, native, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
     run(["node", "tools/verify_shared_signed_float.mjs", ROOT / "target/emitter/debug",
@@ -1035,6 +1062,7 @@ def verify_all(args):
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
         verify_quickstart(bundle, native_env, temp)
+        verify_certify_crate(bundle, native_env, temp)
         # Reuse the same LLBC files, native references and runtime already checked above.
         run(["node", "tools/verify_retirement.mjs", temp, retirement,
              ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
