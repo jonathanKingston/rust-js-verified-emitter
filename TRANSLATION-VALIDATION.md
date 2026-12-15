@@ -522,8 +522,10 @@ message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
 string literal as an unknown value (`havoc`, which stands for any value), and
 a local holding one may be copied; neither may be used as a scalar. Its
 soundness case is immediate, since a string literal and a read of a bound
-local always evaluate. This reads `branching`'s `both`, `either` and
-`classify`, whose panics carry messages.
+local always evaluate. With it the executor reads `branching`'s `both`,
+`either` and `classify`, whose panics carry messages; they are not certified
+yet, because the checker does not yet relate a call to a callee that is
+neither a loop nor a single step (`rhs` binds a checked unit, then returns).
 
 Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, the other parameter

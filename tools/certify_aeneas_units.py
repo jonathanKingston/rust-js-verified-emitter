@@ -37,7 +37,7 @@ FIXTURES = [
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
-     ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either", "classify"]),
+     ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["guard_order", "comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
