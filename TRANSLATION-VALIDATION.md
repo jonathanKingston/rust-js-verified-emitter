@@ -486,17 +486,20 @@ drops the first `break` out of a join, so the code falls into the next check.
 #### The default emitter
 
 The same script certifies the output of the default emitter, `llbc-emit-js`,
-which is what `tools/compile_crate.sh` gives a user. It compiles each fixture
-named in `DEFAULT_EMITTER` whole, as `compile_crate.sh` does (the default emitter
-compiles every function of a crate, so each fixture holds only what it
-accepts), into one module that imports the Lean-generated `scalar.mjs`. Every
-listed export must get a kernel-checked certificate against the tree Aeneas
-exports for the same Rust function. The fixtures are
-`tools/default_emitter_fixture.rs` (branches and checked arithmetic, and the
-loop shapes of `aeneas_loop_fixture.rs`: rotated state, a negated flag, a
-`switch`, calls in a loop, a dead checked add and nested loops) and the
-existing compiler fixtures `branching.rs`, `guard_order.rs`,
-`checked_add.rs` and `byte_index.rs`, as far as the checker reads them.
+which is what `tools/compile_crate.sh` gives a user. For each fixture named in
+`DEFAULT_EMITTER` it compiles one module per listed export: Charon starts from
+that function (`--start-from`), so the module holds it and what it calls, and
+imports the Lean-generated `scalar.mjs`. (The default emitter refuses a crate
+when any of its functions is outside its subset, and a small module keeps the
+certificate's parse proof cheap.) Every listed export must get a
+kernel-checked certificate against the tree Aeneas exports for the same Rust
+function. The fixtures are `tools/default_emitter_fixture.rs` (branches and
+checked arithmetic, and the loop shapes of `aeneas_loop_fixture.rs`: rotated
+state, a negated flag, a `switch`, calls in a loop, a dead checked add and
+nested loops) and the existing compiler fixtures `branching.rs`,
+`guard_order.rs`, `checked_add.rs`, `byte_index.rs`, `compare_not.rs` and
+`const_items.rs`, as far as the checker
+reads them.
 
 The default emitter writes a loop as `$loopN: while (true)` whose body ends in
 `continue $loopN` or `break $loopN`, with the locals the loop body never
@@ -507,10 +510,19 @@ unchanged), which is the same claim, so nested loops read. `symLoop` takes the
 names to generalise as an argument, and its soundness proof was already
 stated for any choice.
 
-Its edits are made inside the exported function only (the module holds every
-export): a loop bound or step changed, a checked add dropped, a negation
+Before `throw new Error("Rust panic")` the default emitter stores the panic
+message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
+string literal as an unknown value (`havoc`, which stands for any value), and
+a local holding one may be copied; neither may be used as a scalar. Its
+soundness case is immediate, since a string literal and a read of a bound
+local always evaluate. This reads `branching`'s `both`, `either` and
+`classify`, whose panics carry messages.
+
+Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, and the other parameter
-returned.
+returned. They are not run on `nested`: refuting a false claim about two
+nested loops makes the kernel exhaust memory, and the loop edits are covered
+by the single-loop exports.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word

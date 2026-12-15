@@ -1055,10 +1055,8 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
       ∃ w, SVal.Den ps base lv v w ∧ ∃ f, evalExpr f p path ls h e = .ok (w, h)
   | .var x, v, hv => by
     simp only [pureE] at hv
-    split at hv
-    · cases hv
-    · obtain ⟨w, h1, h2⟩ := lookupS_sound he hv
-      exact ⟨w, h2, 1, by simp [evalExpr, h1, bind, Except.bind, pure, Except.pure]⟩
+    obtain ⟨w, h1, h2⟩ := lookupS_sound he hv
+    exact ⟨w, h2, 1, by simp [evalExpr, h1, bind, Except.bind, pure, Except.pure]⟩
   | .lit (.num n), v, hv => by
     simp only [pureE] at hv
     split at hv
@@ -1068,7 +1066,9 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
       · simp [evalE, Int.toNat_of_nonneg hn.1, hn.2]
       · simpa [hasTy] using hn
     · cases hv
-  | .lit (.str _), v, hv => by simp [pureE] at hv
+  | .lit (.str s), v, hv => by
+    simp only [pureE, Option.some.injEq] at hv; subst hv
+    exact ⟨.str s, trivial, 1, by simp [evalExpr, Lit.value]⟩
   | .bool b, v, hv => by
     simp only [pureE, Option.some.injEq] at hv; subst hv
     exact ⟨.bool b, ⟨by simp [evalE], by simp [hasTy]⟩, 1, by simp [evalExpr]⟩
