@@ -1063,6 +1063,13 @@ theorem litBool_eval {s : SExpr} {b : Bool} (h : litBool s = some b) {ps} {lv : 
   split at h
   · cases h; rfl
   · cases h; rfl
+  · rename_i x y
+    split at h
+    · rename_i hr
+      cases h
+      simp only [evalE, hr.1, hr.2, ↓reduceIte, equalValues, Int.ofNat_inj, Option.some.injEq, Value.bool.injEq]
+      by_cases e : x = y <;> simp [e]
+    · cases h
   · cases h
 
 theorem den_bool {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .bool) w) :

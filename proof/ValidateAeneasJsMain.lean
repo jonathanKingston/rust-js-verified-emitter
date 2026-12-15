@@ -180,7 +180,7 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
 
 /-- The table of record field names, inlined callees and whether unchecked `+` is accepted. -/
 def tableFor (art : String) (multi : Bool) (records : List (List String)) (functions : List (String × Nat))
-    (lax : Bool) : String :=
+    (lax : Bool) (views : List (Nat × List (String × List (String × Nat))) := []) : String :=
   let names := String.join (records.zipIdx.map fun (fs, i) =>
     s!"    if i = {i} then some {reprStr fs} else\n")
   let fns := if multi then
@@ -192,7 +192,9 @@ def tableFor (art : String) (multi : Bool) (records : List (List String)) (funct
   "def tab : AeneasJsCoreCheck.Tab where\n" ++
   (if records.isEmpty then "  names := fun _ => none\n" else "  names := fun i =>\n" ++ names ++ "    none\n") ++
   fns ++
-  s!"  lax := {lax}\n\n"
+  s!"  lax := {lax}\n" ++
+  (if views.isEmpty then "" else "  views := fun i =>\n" ++ String.join (views.map fun (i, v) =>
+    s!"    if i = {i} then some {reprStr v} else\n") ++ "    none\n") ++ "\n"
 
 /-- Each inlined callee computes as its artifact tree. -/
 def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) (hasCallOk : Nat → Bool := fun _ => false) : String :=
@@ -231,6 +233,23 @@ def main (args : List String) : IO UInt32 := do
       | .ok fs => fs.toList.filterMap fun f => (f.getObjValAs? String "name").toOption
       | .error _ => []
     | .error _ => []
+  -- Payload enum views from the manifest: variant `V`'s field `i` reads the
+  -- record slot named `V_i`, as the emitter reads it.
+  let viewSpecs := (manifest.getObjValAs? (Array Json) "payload_views").toOption.getD #[]
+  let mut views : List (Nat × List (String × List (String × Nat))) := []
+  for spec in viewSpecs do
+    let id ← IO.ofExcept (spec.getObjValAs? Nat "record")
+    let vs ← IO.ofExcept (spec.getObjValAs? (Array (String × Array String)) "variants")
+    let some fields := records[id]? | throw (IO.userError "payload view names an unknown record")
+    let mut variants := []
+    for (variant, keys) in vs do
+      let mut shown := []
+      for (key, k) in keys.toList.zipIdx do
+        let some slot := fields.findIdx? (· == s!"{variant}_{k}")
+          | throw (IO.userError "payload view field has no record slot")
+        shown := shown ++ [(key, slot)]
+      variants := variants ++ [(variant, shown)]
+    views := views ++ [(id, variants)]
   let mut callees : List (String × Nat × Nat) := []
   let mut i := 0
   for fn in functions do
@@ -283,7 +302,7 @@ def main (args : List String) : IO UInt32 := do
     keyed := keyed ++ [s!"({reprStr spec}, characters{k})"]
     k := k + 1
   let skippedText := String.join (skipped.map fun s => s!"-- Not certified: {s}\n")
-  let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax
+  let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax views
   let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees (fun i => (artText.splitOn s!"theorem call_ok{i} ").length > 1) else ""
   let certificate :=
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++

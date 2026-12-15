@@ -927,11 +927,15 @@ def skipJ (fs : List SExpr) : Tree → Tree
 parameters read as `penv'`) against `j`, continuing with `K` from its locals. -/
 abbrev Inliner := List Ent → List SExpr → Nat → String → Tree → (List Ent → Nat → Tree → Bool) → Bool
 
+/-- A condition whose value is known on this path (a payload enum's tag tested
+against a literal after its constructor was inlined). -/
+def litC (penv : List Ent) (env : List Ent) (c : AeneasScalar.Condition) : Option Bool :=
+  (readE penv env (AeneasJsCoreSound.condExpr c)).bind litBool
+
 /-- A callee inlined by the emitter: one checked step or a return, a branch
 between such trees, or a call (to a loop callee or, through `inl`, to another
 inlined callee) followed by such a tree. The same checks as `chkB` for `ret`,
 `add` and `sub`. -/
-
 def chkLeafB (tab : Tab) (cal : Callee) (inl : Inliner) (penv : List Ent) (fs : List SExpr) (env : List Ent) (n : Nat) :
     AeneasScalar.Tree → Tree → (List Ent → Nat → Tree → Bool) → Bool
   | .ret e, j, K => match readR penv env e with
@@ -953,7 +957,16 @@ def chkLeafB (tab : Tab) (cal : Callee) (inl : Inliner) (penv : List Ent) (fs : 
       K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
   -- A callee that branches: the emitter inlines it, so the caller's rest runs in each arm.
   | .branch c y no, .branch c' y' n', K =>
-    chkC penv env c c' && chkLeafB tab cal inl penv fs env n y y' K && chkLeafB tab cal inl penv fs env n no n' K
+    (chkC penv env c c' && chkLeafB tab cal inl penv fs env n y y' K && chkLeafB tab cal inl penv fs env n no n' K) ||
+    (match litC penv env c with
+      | some true => chkLeafB tab cal inl penv fs env n y (.branch c' y' n') K
+      | some false => chkLeafB tab cal inl penv fs env n no (.branch c' y' n') K
+      | none => false)
+  -- A condition known on this path: the JavaScript already took its arm.
+  | .branch c y no, j, K => match litC penv env c with
+    | some true => chkLeafB tab cal inl penv fs env n y j K
+    | some false => chkLeafB tab cal inl penv fs env n no j K
+    | none => false
   -- A panic or a failed `assert!` is a JavaScript throw.
   | .panic, .panic, _ => true
   | .assertFail, .panic, _ => true
@@ -1002,7 +1015,16 @@ def chkT (tab : Tab) (cal : Callee) (penv : List Ent) (fs : List SExpr) :
       | .atom (.not e) => chkC penv env c (.atom e) &&
           chkT tab cal penv (newFacts penv env c ++ fs) env n y (skipJ (newFacts penv env c ++ fs) n') &&
           chkT tab cal penv fs env n no (skipJ fs y')
-      | _ => false)
+      | _ => false) ||
+    -- The JavaScript already took the arm a known condition selects.
+    (match litC penv env c with
+      | some true => chkT tab cal penv fs env n y (.branch c' y' n')
+      | some false => chkT tab cal penv fs env n no (.branch c' y' n')
+      | none => false)
+  | env, n, .branch c y no, j => match litC penv env c with
+    | some true => chkT tab cal penv fs env n y j
+    | some false => chkT tab cal penv fs env n no j
+    | none => false
   | env, n, .bind _ v k, j =>
     chkB tab cal penv fs env n v j (fun env' n' j' => chkT tab cal penv fs env' n' k (skipJ fs j'))
   | _, _, .panic, .panic => true
@@ -1818,6 +1840,18 @@ theorem branch_cond {ctx : Ctx} {P : List AValue} {JL : List Value} {penv : List
     (AeneasJsCoreSound.condExpr_eval P L c b hb)
   simp [Enc] at e; subst e; exact hw
 
+theorem litC_sound {ctx : Ctx} {P : List AValue} {JL : List Value} {penv : List Ent} {env : List Ent}
+    {L : List AValue} (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
+    {c : AeneasScalar.Condition} {b b' : Bool} (hl : litC penv env c = some b')
+    (hb : AeneasScalar.evalCondition P L c = some b) : b = b' := by
+  simp only [litC, Option.bind_eq_some_iff] at hl
+  obtain ⟨s, hs, hlit⟩ := hl
+  have hc : chkC penv env c (.atom s) = true := by simp [chkC, eqc, hs, Cond.expr]
+  have e1 := branch_cond hP hL hc hb
+  have e2 : evalE ctx JL s = some (.bool b') := litBool_eval hlit
+  simp only [Cond.expr] at e1
+  rw [e1] at e2; simpa using e2
+
 theorem evalT_branch_at {ctx : Ctx} {JL : List Value} (f : Nat) (c : Cond) (y n : Tree) {b : Bool}
     (h : evalE ctx JL c.expr = some (.bool b)) :
     evalT { ctx with fuel := f } JL (.branch c y n) =
@@ -2107,14 +2141,37 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSoun
     chkLeafB tab cal inl penv fs env JL.length t j K = true →
     Sim tab.lax Q (do let y ← AeneasScalar.evalCalls calls vs L t; g y) fun f => evalT { ctx with fuel := f } JL j
   | .branch c y no, penv, fs, env, JL, vs, L, K, j, hP, hF, hL, hK, h => by
-    cases j <;> try (simp [chkLeafB] at h; done)
-    rename_i c' y' n'
-    simp only [chkLeafB, Bool.and_eq_true] at h
-    obtain ⟨⟨hc, hy⟩, hn⟩ := h
     simp only [AeneasScalar.evalCalls]
     cases hb : AeneasScalar.evalCondition vs L c with
     | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
     | some b =>
+    have lit : ∀ jj, (match litC penv env c with
+        | some true => chkLeafB tab cal inl penv fs env JL.length y jj K
+        | some false => chkLeafB tab cal inl penv fs env JL.length no jj K
+        | none => false) = true →
+        Sim tab.lax Q (do let y ← (if b = true then AeneasScalar.evalCalls calls vs L y
+          else AeneasScalar.evalCalls calls vs L no); g y) fun f => evalT { ctx with fuel := f } JL jj := by
+      intro jj hj
+      cases hl : litC penv env c with
+      | none => simp [hl] at hj
+      | some b' =>
+        obtain rfl := litC_sound hP hL hl hb
+        cases b
+        · simp only [hl] at hj
+          simp only [Bool.false_eq_true, ite_false]
+          exact chkLeafB_sound hcal hinl g no penv fs env JL vs L K jj hP hF hL hK hj
+        · simp only [hl] at hj
+          simp only [ite_true]
+          exact chkLeafB_sound hcal hinl g y penv fs env JL vs L K jj hP hF hL hK hj
+    cases j
+    case branch c' y' n' => ?_
+    all_goals first
+      | (simp only [chkLeafB] at h; exact lit _ h)
+      | skip
+    simp only [chkLeafB, Bool.or_eq_true, Bool.and_eq_true] at h
+    rcases h with ⟨⟨hc, hy⟩, hn⟩ | hlit
+    rotate_right
+    · exact lit _ hlit
     have ev := branch_cond hP hL hc hb
     cases b
     · simp only [Bool.false_eq_true, ite_false]
@@ -2276,14 +2333,37 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List Ent) (env : List E
     · obtain ⟨-, hp⟩ := A.2 e (by simpa using he) c.1
       exact ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_2]; simp only [evalE_fuel]; rw [hp]⟩
   | .branch c y no, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
-    cases j <;> try (simp [chkT] at h; done)
-    rename_i c' y' n'
-    simp only [chkT, Bool.or_eq_true, Bool.and_eq_true] at h
     simp only [AeneasScalar.evalCalls]
     cases hb : AeneasScalar.evalCondition P L c with
     | none => exact sim_undef _ _ _
     | some b =>
-    rcases h with ⟨⟨hc, hy⟩, hn⟩ | hneg
+    have lit : ∀ jj, (match litC penv env c with
+        | some true => chkT tab cal penv fs env JL.length y jj
+        | some false => chkT tab cal penv fs env JL.length no jj
+        | none => false) = true →
+        Sim tab.lax (VRel tab ctx) (if b = true then AeneasScalar.evalCalls calls P L y
+          else AeneasScalar.evalCalls calls P L no) fun f => evalT { ctx with fuel := f } JL jj := by
+      intro jj hj
+      cases hl : litC penv env c with
+      | none => simp [hl] at hj
+      | some b' =>
+        obtain rfl := litC_sound hP hL hl hb
+        cases b
+        · simp only [hl] at hj
+          simp only [Bool.false_eq_true, ite_false]
+          exact chkT_sound no penv env JL P L jj fs hj hP hL hF
+        · simp only [hl] at hj
+          simp only [ite_true]
+          exact chkT_sound y penv env JL P L jj fs hj hP hL hF
+    cases j
+    case branch c' y' n' => ?_
+    all_goals first
+      | (simp only [chkT] at h; exact lit _ h)
+      | skip
+    simp only [chkT, Bool.or_eq_true, Bool.and_eq_true] at h
+    rcases h with (⟨⟨hc, hy⟩, hn⟩ | hneg) | hlit
+    rotate_right
+    · exact lit _ hlit
     · have ev := branch_cond hP hL hc hb
       cases b
       · simp only [Bool.false_eq_true, ite_false]

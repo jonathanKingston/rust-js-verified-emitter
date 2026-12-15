@@ -198,6 +198,8 @@ def litBool : SExpr → Option Bool
   | .boolean b => some b
   -- `!r[0]` on a result whose arm is known on this path.
   | .not (.boolean b) => some (!b)
+  -- `r[0] === k` on a payload record whose tag is known on this path.
+  | .equal (.lit x) (.lit y) => if (x : Int) ≤ u32Max ∧ (y : Int) ≤ u32Max then some (x == y) else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
