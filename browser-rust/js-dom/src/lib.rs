@@ -22,6 +22,22 @@ pub struct KeyboardEvent {
     raw: u32,
 }
 
+/// An input event, from `Event::dyn_ref_input_event`. It shares the event's
+/// handle, so it is scoped to the same listener callback.
+pub struct InputEvent {
+    raw: u32,
+}
+
+/// A focus event, from `Event::dyn_ref_focus_event`.
+pub struct FocusEvent {
+    raw: u32,
+}
+
+/// A form submission event, from `Event::dyn_ref_submit_event`.
+pub struct SubmitEvent {
+    raw: u32,
+}
+
 /// The DOMException a throwing member reported, such as `SyntaxError` for an
 /// invalid selector. Other JavaScript errors are not caught.
 pub struct DomError {
@@ -190,6 +206,30 @@ fn optional_performance(raw: u32) -> Option<Performance> {
         None
     } else {
         Some(Performance { raw })
+    }
+}
+
+fn optional_input_event(raw: u32) -> Option<InputEvent> {
+    if raw == 0 {
+        None
+    } else {
+        Some(InputEvent { raw })
+    }
+}
+
+fn optional_focus_event(raw: u32) -> Option<FocusEvent> {
+    if raw == 0 {
+        None
+    } else {
+        Some(FocusEvent { raw })
+    }
+}
+
+fn optional_submit_event(raw: u32) -> Option<SubmitEvent> {
+    if raw == 0 {
+        None
+    } else {
+        Some(SubmitEvent { raw })
     }
 }
 
