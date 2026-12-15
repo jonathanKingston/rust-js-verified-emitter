@@ -110,6 +110,46 @@ fn check(t: &V, d: &V, depth: usize, budget: &mut usize) -> bool {
     }
     true
 }
+// Only populated in the straight-line subset checked above. There are no
+// joins or borrows of locals, and calls can only replace their destination.
+#[derive(Default)]
+pub(super) struct Indices(std::collections::BTreeMap<usize, usize>);
+
+impl Indices {
+    pub(super) fn forget(&mut self, local: &V) {
+        if let Ok(i) = id(local) {
+            self.0.remove(&i);
+        }
+    }
+
+    pub(super) fn update(&mut self, key: &str, x: &V) {
+        match key {
+            "Assign" => {
+                let local = &x[0]["kind"]["Local"];
+                self.forget(local);
+                if let (Ok(i), Ok(n)) = (id(local), size(&x[1]["Use"][0]["Const"])) {
+                    self.0.insert(i, n);
+                }
+            }
+            "Call" => self.forget(&x["dest"]["kind"]["Local"]),
+            _ => (),
+        }
+    }
+
+    pub(super) fn resolve(&self, ty: &V, offset: &V) -> Option<usize> {
+        let n = match tag(offset).ok()? {
+            ("Const", c) => {
+                literal(c).ok()?;
+                size(c).ok()?
+            }
+            ("Copy", pair) => *self.0.get(&id(&pair[0]["kind"]["Local"]).ok()?)?,
+            _ => return None,
+        };
+        let len = size(&ty["Untagged"]["Array"][1]).ok()?;
+        (n < len).then_some(n)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +191,29 @@ mod tests {
         assert!(read_only_words(&json!({"fun_decls":[example()]}), &f));
         assert!(!read_only_words(&json!({"fun_decls":[f]}), &f));
         assert!(!read_only_words(&V::Null, &f));
+    }
+
+    #[test]
+    fn only_fold_in_bounds_live_literal_offsets() {
+        let mut indices = Indices::default();
+        let n = |x: &str| json!({"Untagged":{"kind":{"Integer":{"Unsigned":["Usize",x]}}}});
+        let ty = json!({"Untagged":{"Array":[null,n("4")]}});
+        let p = json!({"kind":{"Local":3}});
+        let offset = json!({"Copy":[p,null]});
+        assert_eq!(indices.resolve(&ty, &json!({"Const":n("3")})), Some(3));
+        assert_eq!(indices.resolve(&ty, &json!({"Const":n("4")})), None);
+        let assign = |x: &str| json!([p,{"Use":[{"Const":n(x)}]}]);
+        assert_eq!(indices.resolve(&ty, &offset), None);
+        indices.update("Assign", &assign("3"));
+        assert_eq!(indices.resolve(&ty, &offset), Some(3));
+        assert_eq!(indices.resolve(&V::Null, &offset), None);
+        indices.update("Assign", &assign("4"));
+        assert_eq!(indices.resolve(&ty, &offset), None);
+        indices.update("Assign", &assign("1"));
+        indices.update("Call", &json!({"dest":p}));
+        assert_eq!(indices.resolve(&ty, &offset), None);
+        indices.update("Assign", &assign("0"));
+        indices.update("Assign", &json!([p,{"BinaryOp":[]}]));
+        assert_eq!(indices.resolve(&ty, &offset), None);
     }
 }
