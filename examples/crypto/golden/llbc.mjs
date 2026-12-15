@@ -118,6 +118,10 @@ function $next(it) {
   const x = it.next();
   return x.done ? {tag: 0} : {tag: 1, 0: x.value};
 }
+function $readBE(bytes) {
+  if (bytes.length !== 4) $panic();
+  return ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+}
 function $tryArray(a, n) {
   return a.length === n ? {tag: 0, 0: a.slice()} : {tag: 1};
 }
@@ -980,9 +984,7 @@ function $f106(v1, v2) {
       v24 = v21[0][0];
       v25 = v21[0][1];
       v29 = v25;
-      v28 = $tryArray(v29, 4);
-      v27 = $unwrap(v28);
-      v26 = (((v27[0]<<24) | (v27[1]<<16) | (v27[2]<<8) | v27[3]) >>> 0);
+      v26 = $readBE(v29);
       v24.value = v26;
       continue;
     }

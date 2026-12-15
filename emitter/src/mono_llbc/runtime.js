@@ -117,6 +117,10 @@ function $next(it) {
   const x = it.next();
   return x.done ? {tag: 0} : {tag: 1, 0: x.value};
 }
+function $readBE(bytes) {
+  if (bytes.length !== 4) $panic();
+  return ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+}
 function $tryArray(a, n) {
   return a.length === n ? {tag: 0, 0: a.slice()} : {tag: 1};
 }
