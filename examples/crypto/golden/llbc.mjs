@@ -163,9 +163,16 @@ function $unwrap(x) {
 }
 function $be(x, n) {
   const out = new Uint8Array(n);
-  const view = new DataView(out.buffer);
-  if (n === 8) view.setBigUint64(0, x);
-  else view.setUint32(0, x);
+  if (n === 8) {
+    new DataView(out.buffer).setBigUint64(0, x);
+  } else {
+    // The emitter only admits u32 and u64 here. Each store truncates
+    // to one byte and the returned array remains independently owned.
+    out[0] = x >>> 24;
+    out[1] = x >>> 16;
+    out[2] = x >>> 8;
+    out[3] = x;
+  }
   return out;
 }
 function $overwrite(dest, src) {
