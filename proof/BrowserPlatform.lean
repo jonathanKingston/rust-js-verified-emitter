@@ -212,6 +212,14 @@ const capabilities = {
   queryRoot: id => id === 0 ? document : element(id),
   element,
   htmlElement: id => get(id, HTMLElement),
+  inlineStyleElement: id => {
+    const value = element(id);
+    if (!(value instanceof HTMLElement || value instanceof SVGElement ||
+          (typeof MathMLElement === "function" && value instanceof MathMLElement))) {
+      throw new TypeError("Element does not support inline style");
+    }
+    return value;
+  },
   input,
   tokenList: id => get(id, DOMTokenList),
   storage: id => get(id, Storage),

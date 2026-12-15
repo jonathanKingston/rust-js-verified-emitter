@@ -36,7 +36,8 @@ def build(bundle, rust_env, temp, example, crate, files):
     oleans = temp / "dom-examples-lean"
     oleans.mkdir(parents=True, exist_ok=True)
     lean_env = dict(rust_env, LEAN_PATH=str(oleans))
-    for module in ["BrowserPlatform", "BrowserWire", "TodoSnapshot", "BrowserBoundary"]:
+    for module in ["BrowserPlatform", "BrowserWire", "BrowserGuards", "TodoSnapshot", "BrowserJson",
+                   "BrowserBoundary"]:
         run(["lean", "-DwarningAsError=true", "--root=proof", "-o", oleans / f"{module}.olean",
              f"proof/{module}.lean"], cwd=ROOT, env=lean_env)
     site = temp / f"{example}-site"
