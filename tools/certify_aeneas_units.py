@@ -40,7 +40,7 @@ FIXTURES = [
      ["or_zero", "code", "either"]),
     # `TryFrom<u32>` for a field-less enum: a `Result<Enum, ()>` matched in the caller.
     ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
-     ["classify"], ["--scalar-enum-match"]),
+     ["classify", "remapped"], ["--scalar-enum-match"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -66,6 +66,8 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    # The nested helper's assert!: `99` is the rejected code.
+    "assert code": (r"= 99;", "= 98;"),
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),

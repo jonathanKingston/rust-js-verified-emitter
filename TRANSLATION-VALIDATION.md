@@ -557,9 +557,16 @@ it. Result arms may also carry a field-less enum or unit: the exporter admits
 those payloads, the emitter lowers them as Core `Enum` and `Unit` result
 payloads (the enum is its discriminant, unit is `void 0`), and the checker
 needs nothing new. A function whose whole body is an `assert!` now exports as
-a branch to `assertFail`. `remapped` in the same fixture is still refused: its
-`try_from` calls a second helper before it returns, and the checker inlines
-only one level of non-loop helpers.
+a branch to `assertFail`.
+
+`remapped` in the same fixture has a `try_from` that calls a second helper
+(`check_rejection`, an `assert!`) before it returns. An inlined callee may now
+call another inlined callee: `chkLeafB` takes an `Inliner`, and `leafAt d`
+inlines non-loop callees up to `d` levels deep (the caller's `chkB` uses
+depth 2). `InlSound` says an inliner's accepted callee runs as the resolver
+does, and `leafAt_sound` proves it for every depth from `chkLeafB_sound` and
+`FnsOk`. Inlined callees may also end in `panic` or a failed `assert!`. The
+edit for this module changes the rejected code.
 
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
