@@ -453,6 +453,16 @@ def verify_collections(bundle, rust_env, temp):
     run(["node", "tools/collections.mjs", native, output])
 
 
+@timed("closures and Option combinators")
+def verify_closures(bundle, rust_env, temp):
+    output = emit_fixture("closures", bundle, rust_env, temp)
+    native = temp / "closures-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/closures_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/closures.mjs", native, output])
+
+
 @timed("unwrap, expect and unwrap_or")
 def verify_unwrap(bundle, rust_env, temp):
     output = emit_fixture("unwrap", bundle, rust_env, temp)
@@ -984,6 +994,7 @@ def verify_all(args):
         verify_const_items(bundle, native_env, temp)
         verify_ranges(bundle, native_env, temp)
         verify_iterators(bundle, native_env, temp)
+        verify_closures(bundle, native_env, temp)
         verify_collections(bundle, native_env, temp)
         verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
