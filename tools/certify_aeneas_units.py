@@ -35,6 +35,8 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
+    ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
+     ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -60,6 +62,11 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
+    "bitwise or made xor": (r"\| (\$\w+)\) >>> 0", r"^ \1) >>> 0"),
+    "bitwise xor made and": (r"\^ (\$\w+)\) >>> 0", r"& \1) >>> 0"),
+    "unsigned read dropped": (r"\((\$\w+ [&|^] \$\w+)\) >>> 0;", r"\1;"),
+    "hex constant changed": (r"(const \$\w+ = 0x)([0-9a-f]+);", lambda m: f"{m.group(1)}{int(m.group(2), 16) + 1:x};"),
 }
 
 
@@ -95,7 +102,11 @@ def main():
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
+    # CERTIFY_ONLY=Name,Name narrows a local run to some fixtures.
+    only = set(filter(None, os.environ.get("CERTIFY_ONLY", "").split(",")))
     for name, source, crate, namespace, exports, *flags in FIXTURES:
+        if only and name not in only:
+            continue
         flags = flags[0] if flags else []
         out = out_root / name
         out.mkdir(parents=True, exist_ok=True)

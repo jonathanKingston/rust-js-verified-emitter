@@ -112,6 +112,9 @@ calls, object literals, fixed dense literals, `void 0`,
 `Uint8Array` length and indexing, `+`, `-`, `%` (only a non-negative
 dividend and a positive divisor; anything else is stuck, since it may be
 `-0` or `NaN`),
+`&`, `|`, `^` and `>>>` on integers (through ToInt32 / ToUint32, with the
+shift count masked to five bits; `>>`, `<<`, `~` and compound assignments
+are rejected),
 comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
 `instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
 the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
@@ -569,3 +572,20 @@ overflow bound in `scalar-add.mjs`.
 The byte theorems assume, as JavaScript guarantees for a `Uint8Array`, that
 every element is at most 255; the chunk's length and contents are stable
 during the call.
+
+### Bitwise operators on `u32`
+
+Rust `x & y`, `x | y` and `x ^ y` on `u32` are pure in Aeneas
+(`ok (x &&& y)`) and export as `ScalarExpr.word`. The compact-control emitter
+prints them as `(x & y) >>> 0`: JavaScript's operators give a signed 32-bit
+result, and `>>> 0` reads it back as a `u32`. The symbolic executor types
+`x & y` on 32-bit operands as `Ty.i32` (`SExpr.bit`) and `v >>> 0` as `u32`
+(`SExpr.toU32`); `pureE_sound` proves both against JsCore. The checker reads
+`word op a b` as `toU32 (bit op a b)`, and `word_js` proves that this equals
+Aeneas's `UScalar` operator for every pair of `u32` values. The fuzzer
+compares every pair of 19 boundary operands (signs, 2^31, 2^32, 2^53) under
+each operator with Node, and wraps random numeric expressions in a bitwise
+operator chosen by a hash of their text. `tools/aeneas_bit_ops_fixture.rs`
+certifies six exports; the edits for this fixture swap one operator for
+another, drop the `>>> 0`, and change a hexadecimal constant.
+

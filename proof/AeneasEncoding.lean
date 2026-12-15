@@ -48,6 +48,9 @@ theorem encodeExpr_byteSliceLength_bytes (slice : ScalarExpr) :
 theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
     encode (.byteSliceGet slice index) = "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]" := rfl
 
+theorem encodeExpr_word_bytes (op : WordOp) (a b : ScalarExpr) :
+    encodeExpr (.word op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
 theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List OptionalField) (value : ScalarExpr) :
@@ -228,6 +231,7 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_less_bytes
 #print axioms encodeExpr_greater_bytes
 #print axioms encodeExpr_not_bytes
+#print axioms encodeExpr_word_bytes
 #print axioms encodeExpr_field_bytes
 #print axioms encodeExpr_record_bytes
 #print axioms encodeExpr_none_bytes

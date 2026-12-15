@@ -23,7 +23,25 @@ inductive Ty where
   | bytes
   /-- An integer from 0 to 255 (Rust's `u8`). -/
   | u8
+  /-- A signed 32-bit integer: what JavaScript's `&`, `|` and `^` return. -/
+  | i32
   deriving DecidableEq, Repr
+
+/-- The JavaScript bitwise operators on numbers. -/
+inductive BitOp where
+  | and | or | xor
+  deriving DecidableEq, Repr
+
+/-- The operation on the unsigned 32-bit patterns. -/
+def BitOp.bits : BitOp → Nat → Nat → Nat
+  | .and => Nat.land
+  | .or => Nat.lor
+  | .xor => Nat.xor
+
+def BitOp.js : BitOp → BinOp
+  | .and => .band
+  | .or => .bor
+  | .xor => .bxor
 
 /-- What a tree is evaluated against: the arguments, the heap the caller
 built them in (byte arrays live there), and a bound on loop iterations. -/
@@ -56,6 +74,10 @@ inductive SExpr where
   | undef
   /-- `%` of a `u32` by a positive `u32`. -/
   | rem (left right : SExpr)
+  /-- JavaScript `left op right` for `&`, `|` or `^` (a signed 32-bit result). -/
+  | bit (op : BitOp) (left right : SExpr)
+  /-- JavaScript `value >>> 0`: the unsigned 32-bit pattern of `value`. -/
+  | toU32 (value : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -113,6 +135,7 @@ def hasTy : Value → Ty → Prop
   | .num n, .u32 => 0 ≤ n ∧ n ≤ u32Max
   | .bool _, .bool => True
   | .num n, .u8 => 0 ≤ n ∧ n ≤ 255
+  | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
   | _, _ => False
 
 /-- The contents of the byte array passed as argument `i`. -/
@@ -163,6 +186,12 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
   | .rem a b => match evalE params locals a, evalE params locals b with
     | some (.num x), some (.num y) => if 0 ≤ x ∧ 0 < y then some (.num (x % y)) else none
     | _, _ => none
+  | .bit op a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (bitwise op.bits x y)
+    | _, _ => none
+  | .toU32 a => match evalE params locals a with
+    | some (.num x) => some (.num (toUint32 x))
+    | _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []

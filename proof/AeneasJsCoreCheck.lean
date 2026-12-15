@@ -68,6 +68,32 @@ inductive Ent where
   | nested (r : NRec)
   deriving DecidableEq, Repr
 
+/-- The JavaScript operator of a Rust bitwise operator. -/
+def wordBit : AeneasScalar.WordOp → BitOp
+  | .and => .and
+  | .or => .or
+  | .xor => .xor
+
+theorem toUint32_nat (n : Nat) (h : n < 4294967296) : toUint32 (n : Int) = n := by
+  simp only [toUint32]; omega
+
+theorem toUint32_ofInt32Bits (n : Nat) (h : n < 4294967296) : toUint32 (ofInt32Bits n) = n := by
+  simp only [toUint32, ofInt32Bits]; split <;> omega
+
+/-- A Rust bitwise operator on `u32` is JavaScript's on the operands, read back by `>>> 0`. -/
+theorem word_js (op : AeneasScalar.WordOp) (x y : U32) :
+    (match bitwise (wordBit op).bits (x.val : Int) (y.val : Int) with
+      | .num n => some (Value.num (toUint32 n)) | _ => none) = some (.num (op.apply x y).val) := by
+  have hx : x.val < 4294967296 := by have := x.hBounds; simpa using this
+  have hy : y.val < 4294967296 := by have := y.hBounds; simpa using this
+  have hb : (wordBit op).bits x.val y.val < 4294967296 := by
+    cases op
+    · exact Nat.and_lt_two_pow (n := 32) _ hy
+    · exact Nat.or_lt_two_pow (n := 32) hx hy
+    · exact Nat.xor_lt_two_pow (n := 32) hx hy
+  simp only [bitwise, toUint32_nat _ hx, toUint32_nat _ hy, Nat.mod_eq_of_lt hb, toUint32_ofInt32Bits _ hb]
+  cases op <;> simp [wordBit, BitOp.bits, AeneasScalar.WordOp.apply]
+
 /-- Read an Aeneas expression. Parameter `i` is `penv[i]`, local `i` is `env[i]`. -/
 def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
   | .param i => penv[i]?
@@ -95,6 +121,8 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
   | .field id k (.local i) => match env[i]? with
     | some (.record id' fs) => if id' = id then fs[k]? else none
     | _ => none
+  -- `(a op b) >>> 0`: JavaScript's signed bitwise result read back as a u32.
+  | .word op a b => return .toU32 (.bit (wordBit op) (← readE penv env a) (← readE penv env b))
   | _ => none
 
 def readEs (penv : List SExpr) (env : List Ent) (es : List AExpr) : Option (List SExpr) :=
@@ -180,6 +208,22 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     simp only [readE, Option.some.injEq] at hs; subst hs
     simp only [AeneasScalar.evalExpr, Option.some.injEq] at hv; subst hv
     exact ⟨_, by simp [evalE], rfl⟩
+  | .word op a b, s, hs, v, hv => by
+    cases ha : readE penv env a <;> cases hb : readE penv env b <;> simp [readE, ha, hb] at hs
+    subst hs; rename_i sa sb
+    simp only [AeneasScalar.evalExpr] at hv
+    cases hva : AeneasScalar.evalExpr P L a with
+    | none => simp [hva] at hv
+    | some va =>
+    cases hvb : AeneasScalar.evalExpr P L b with
+    | none => cases va <;> simp [hva, hvb] at hv
+    | some vb =>
+    obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
+    obtain ⟨wb, ewb, eb⟩ := readE_sound hP hL b sb hb vb hvb
+    cases va <;> cases vb <;> simp [hva, hvb] at hv
+    subst hv
+    simp only [Enc] at ea eb; subst ea eb
+    exact ⟨_, by simp only [evalE, ewa, ewb]; exact word_js op _ _, rfl⟩
   | .not a, s, hs, v, hv => by
     cases ha : readE penv env a <;> simp [readE, ha] at hs
     subst hs
@@ -451,9 +495,9 @@ def below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y =>
+  | .rem x y | .bit _ x y =>
     below b x && below b y
-  | .not x => below b x
+  | .not x | .toU32 x => below b x
   | .byteLen _ => true
   | .byteAt _ x => below b x
   | .null | .undef => true
@@ -478,11 +522,12 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | lit n => intro _; rfl
   | boolean b => intro _; rfl
   | less a b iha ihb | greater a b iha ihb | lessEq a b iha ihb | greaterEq a b iha ihb
-  | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb =>
+  | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb
+  | bit _ a b iha ihb =>
     intro h
     simp only [below, Bool.and_eq_true] at h
     simp only [evalE, iha h.1, ihb h.2]
-  | not a iha => intro h; simp only [below] at h; simp only [evalE, iha h]
+  | not a iha | toU32 a iha => intro h; simp only [below] at h; simp only [evalE, iha h]
   | byteLen i => intro _; rfl
   | null => intro _; rfl
   | undef => intro _; rfl

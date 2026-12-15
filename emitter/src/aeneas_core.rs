@@ -549,6 +549,23 @@ impl Lower<'_> {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
             }
+            (tag @ ("bit_and" | "bit_or" | "bit_xor"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("bitwise operands must be u32".into());
+                }
+                let op = match tag {
+                    "bit_and" => c::WordOp::And,
+                    "bit_or" => c::WordOp::Or,
+                    _ => c::WordOp::Xor,
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
             (
                 tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
                 [a, b],

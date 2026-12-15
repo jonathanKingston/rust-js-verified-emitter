@@ -265,6 +265,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .none payload => return .option payload
   | .some value => return .option (← operandType ctx value)
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
+  | .word .. => return .u32
 
 -- New text/vector types are value/codec groundwork, not an operation policy.
 private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar)))
@@ -502,6 +503,18 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       return .some value
     | _ => throwError "unsupported functional Option constructor"
   if head e ``Bool.not 1 then return .not (← expression ctx (fuel-1) a[0]!)
+  if head e ``HAnd.hAnd 6 || head e ``HOr.hOr 6 || head e ``HXor.hXor 6 then
+    let u32 := mkConst ``Aeneas.Std.U32
+    unless (← isDefEq a[0]! u32) && (← isDefEq a[1]! u32) && (← isDefEq a[2]! u32) do
+      throwError "bitwise operators are currently limited to u32"
+    unless expected.all (· == .u32) do throwError "bitwise result type mismatch"
+    let op := if head e ``HAnd.hAnd 6 then WordOp.and else if head e ``HOr.hOr 6 then WordOp.or else WordOp.xor
+    -- The operator's meaning is not trusted here: source_eq proves it in the kernel.
+    let left ← expression ctx (fuel-1) a[4]! (some .u32)
+    let right ← expression ctx (fuel-1) a[5]! (some .u32)
+    unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
+      throwError "bitwise operand type mismatch"
+    return .word op left right
   if head e ``BEq.beq 4 then
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
@@ -909,6 +922,16 @@ private def strLiteralArguments (text : String) : String :=
   let term := if compactLiteral text then quotedLiteral text else stringTerm text
   term ++ " (by rw [Aeneas.Std.U32.max_eq]; decide +kernel)"
 
+private def wordOpName : WordOp → String
+  | .and => "and"
+  | .or => "or"
+  | .xor => "xor"
+
+private def wordOpSource : WordOp → String
+  | .and => "&&&"
+  | .or => "|||"
+  | .xor => "^^^"
+
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .vectorEmpty element => s!"(.vectorEmpty {elementTerm element})"
@@ -941,6 +964,7 @@ private def termExpr : ScalarExpr → String
   | .field id index base => s!"(.field {id} {index} {termExpr base})"
   | .none payload => s!"(.none {typeTerm payload})"
   | .some value => s!"(.some {termExpr value})"
+  | .word op a b => s!"(.word .{wordOpName op} {termExpr a} {termExpr b})"
 
 private def textOpTerm : TextOp → String
   | .isEmpty => ".isEmpty"
@@ -1726,6 +1750,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
     | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
+    | .word _ a b => pure ("encodeExpr_word_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   let literalProof := match e with
     | .strLiteral text _ => if compactLiteral text then some (longStrLiteralProof text) else none
@@ -1828,6 +1853,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .field id index base => "(_root_." ++ records[id]!.fields[index]!.projection.toString ++ " " ++ sourceOperand records params locals base ++ ")"
   | .none _ => "none"
   | .some value => "(some " ++ sourceOperand records params locals value ++ ")"
+  | .word op a b => "(" ++ sourceOperand records params locals a ++ " " ++ wordOpSource op ++ " " ++
+      sourceOperand records params locals b ++ ")"
   | .strLiteral text _ => "(Aeneas.Std.toStr " ++ strLiteralArguments text ++ ")"
 
 private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
@@ -2159,7 +2186,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2404,7 +2431,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
-  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
   -- Keep the source and exact include_str claims unchanged. Simplify the
   -- tree into string fragments before asking the kernel to compare bytes.
   -- Whole-document rfl duplicates the reduction of nested branch encoders.

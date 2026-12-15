@@ -67,6 +67,21 @@ def encodeVector {α : Type} (element : VectorElement) (encode : α → Value)
     encodeVector element encode (alloc.vec.Vec.new α) = .vector element [] := by
   rfl
 #print axioms encodeVector_new
+/-- The bitwise operators on `u32` (Rust `&`, `|` and `^`). -/
+inductive WordOp where
+  | and | or | xor
+  deriving DecidableEq, Repr
+
+def WordOp.apply : WordOp → U32 → U32 → U32
+  | .and, x, y => x &&& y
+  | .or, x, y => x ||| y
+  | .xor, x, y => x ^^^ y
+
+def WordOp.tag : WordOp → String
+  | .and => "bit_and"
+  | .or => "bit_or"
+  | .xor => "bit_xor"
+
 inductive ScalarExpr where
   | unit
   | param (index : Nat)
@@ -98,6 +113,8 @@ inductive ScalarExpr where
   | enumTag (id : Nat) (value : ScalarExpr)
   | none (payload : Scalar)
   | some (value : ScalarExpr)
+  /-- `left op right` on two `u32` operands. -/
+  | word (op : WordOp) (left right : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -285,6 +302,9 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       | _ => none
   | .none _ => some .optNone
   | .some value => do return .optSome (← evalExpr params locals value)
+  | .word op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
+      | _, _ => none
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -536,6 +556,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .enumTag id value => "[\"enum_tag\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
   | .none payload => "[\"none\"," ++ encodeScalar payload ++ "]"
   | .some value => "[\"some\"," ++ encodeExprRuntime value ++ "]"
+  | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -573,6 +594,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun id _ value => "[\"enum_tag\"," ++ toString id ++ "," ++ value ++ "]")
     (fun payload => "[\"none\"," ++ encodeScalar payload ++ "]")
     (fun _ value => "[\"some\"," ++ value ++ "]")
+    (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

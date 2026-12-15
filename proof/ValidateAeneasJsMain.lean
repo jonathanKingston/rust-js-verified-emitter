@@ -44,7 +44,7 @@ partial def exprOk : Json → Bool
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
   | .arr #[.str "field", _, _, .arr #[.str "local", _]] => true
   | .arr #[.str t, a, b] =>
-    ["less", "greater", "less_equal", "greater_equal", "equal", "different"].contains t &&
+    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor"].contains t &&
       exprOk a && exprOk b
   | _ => false
 

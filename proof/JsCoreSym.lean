@@ -202,6 +202,11 @@ def nullTest : SVal → Option Bool
   | .ref _ => some false
   | _ => none
 
+/-- A type whose values are 32-bit integers, signed or not. -/
+def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
+
+instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
+
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => match lookupS env x with
     | some .havoc => none
@@ -231,6 +236,14 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       -- Only by a positive literal, so the remainder is defined.
       | .rem => match sb with
         | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
+        | _ => none
+      -- Bitwise operators on 32-bit operands give a signed 32-bit result.
+      | .band => if ta.word ∧ tb.word then some (.scalar (.bit .and sa sb) .i32) else none
+      | .bor => if ta.word ∧ tb.word then some (.scalar (.bit .or sa sb) .i32) else none
+      | .bxor => if ta.word ∧ tb.word then some (.scalar (.bit .xor sa sb) .i32) else none
+      -- Only `x >>> 0`, which reads a 32-bit operand back as a u32.
+      | .ushr => match sb with
+        | .lit 0 => if ta.word ∧ tb = .u32 then some (.scalar (.toU32 sa) .u32) else none
         | _ => none
       | _ => none
     -- `x === null` where `x` is known to be `null` or an object.
@@ -396,9 +409,9 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y =>
+  | .rem x y | .bit _ x y =>
     SExpr.below b x && SExpr.below b y
-  | .not x => SExpr.below b x
+  | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
   | .null | .undef => true
@@ -730,6 +743,8 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
   | .rem a b => .rem a.canon b.canon
+  | .bit op a b => .bit op a.canon b.canon
+  | .toU32 a => .toU32 a.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 

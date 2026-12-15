@@ -55,9 +55,9 @@ def hexValue (c : Char) : Option Nat :=
 
 def maxLiteral : Nat := 9007199254740992
 
-def puncts3 : List String := ["===", "!=="]
+def puncts3 : List String := ["===", "!==", ">>>"]
 def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-="]
-def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%']
+def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
   | [] => ([], [])
@@ -213,14 +213,55 @@ def orTail : Nat → Expr → Tokens → Option (Expr × Tokens)
 def andExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
-      let (l, ts) ← eqExpr f ts
+      let (l, ts) ← borExpr f ts
       andTail f l ts
 
 def andTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
   | f + 1, l, ts =>
       match punct "&&" ts with
-      | some ts => do let (r, ts) ← eqExpr f ts; andTail f (.and l r) ts
+      | some ts => do let (r, ts) ← borExpr f ts; andTail f (.and l r) ts
+      | none => some (l, ts)
+
+/-- `|`, then `^`, then `&`, each binding tighter than the last and looser
+than `===`. -/
+def borExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← bxorExpr f ts
+      borTail f l ts
+
+def borTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "|" ts with
+      | some ts => do let (r, ts) ← bxorExpr f ts; borTail f (.bin .bor l r) ts
+      | none => some (l, ts)
+
+def bxorExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← bandExpr f ts
+      bxorTail f l ts
+
+def bxorTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "^" ts with
+      | some ts => do let (r, ts) ← bandExpr f ts; bxorTail f (.bin .bxor l r) ts
+      | none => some (l, ts)
+
+def bandExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← eqExpr f ts
+      bandTail f l ts
+
+def bandTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "&" ts with
+      | some ts => do let (r, ts) ← eqExpr f ts; bandTail f (.bin .band l r) ts
       | none => some (l, ts)
 
 def eqExpr : Nat → Tokens → Option (Expr × Tokens)
@@ -240,7 +281,7 @@ def eqTail : Nat → Expr → Tokens → Option (Expr × Tokens)
 def relExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
-      let (l, ts) ← addExpr f ts
+      let (l, ts) ← shiftExpr f ts
       relTail f l ts
 
 def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
@@ -254,13 +295,27 @@ def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
         | _, _, _, some ts => some (.ge, ts)
         | _, _, _, _ => none
       match op with
-      | some (op, ts) => do let (r, ts) ← addExpr f ts; relTail f (.bin op l r) ts
+      | some (op, ts) => do let (r, ts) ← shiftExpr f ts; relTail f (.bin op l r) ts
       | none =>
         match word "instanceof" ts with
         | some ts => do
             let ts ← word "Uint8Array" ts
             relTail f (.isBytes l) ts
         | none => some (l, ts)
+
+/-- `>>>` binds tighter than comparisons and looser than `+`. -/
+def shiftExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← addExpr f ts
+      shiftTail f l ts
+
+def shiftTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct ">>>" ts with
+      | some ts => do let (r, ts) ← addExpr f ts; shiftTail f (.bin .ushr l r) ts
+      | none => some (l, ts)
 
 def addExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
