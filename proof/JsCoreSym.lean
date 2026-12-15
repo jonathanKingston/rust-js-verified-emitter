@@ -79,6 +79,18 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ isThrow t = true then some .bytes else none
   | _, _ => none
 
+/-- The `u8` guard the emitters print for a parameter, which returns its
+argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
+else throw; return v;`. -/
+def u8Guard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.branch (.isInteger (.var v1))
+      (.block [.branch (.bin .lt (.var v2) (.lit (.num 0))) t1 none,
+               .branch (.bin .gt (.var v3) (.lit (.num 255))) t2 none]) (some t3),
+      .ret (some (.var v4))] =>
+    v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ isThrow t1 = true ∧ isThrow t2 = true ∧ isThrow t3 = true
+  | _, _ => false
+
 /-- `typeof v === "bigint"`: false for every value JsCore models. -/
 def bigintTest? : Expr → Option Name
   | .bin .strictEq (.typeOf (.var v)) (.lit (.str "bigint")) => some v
@@ -560,19 +572,31 @@ end
 
 /-! ## Entry -/
 
-/-- Every parameter is checked by its guard, in order. -/
-def checkGuards (p : Program) (path : String) : List Name → List Ty → List Stmt → Option (List Stmt)
+/-- Every parameter is checked by its guard, in order. `seen` holds the names
+already bound (the parameters, and locals the guards declared). -/
+def checkGuards (p : Program) (path : String) (seen : List Name) :
+    List Name → List Ty → List Stmt → Option (List Stmt)
   | [], [], rest => some rest
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
-    | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path qs ts rest else none
+    | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
+    | none => none
+  -- `const x = checkU8(q)`: the guard returns `q`, so the rest reads `const x = q`.
+  | q :: qs, .u8 :: ts, .decl true [(x, some (.call g [.var q']))] :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ u8Guard? fn = true ∧ seen.contains x = false then
+        (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
+      else none
     | none => none
   | q :: qs, t :: ts, s :: rest =>
-    if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path qs ts rest else none
+    if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
   | _, _, _ => none
 
 def initialSlots : Nat → List Name → List Ty → SEnv
   | i, q :: qs, .bytes :: ts => ⟨q, false, .bytes i⟩ :: initialSlots (i + 1) qs ts
+  -- A `u8` is a number in `u32` range.
+  | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
@@ -599,7 +623,7 @@ def symExport (k : Nat) (p : Program) (path : String) (exported : Name) (tys : L
   let (localName, _) ← m.exports.find? (·.2 == exported)
   let fn ← m.function? localName
   if fn.params.length = tys.length ∧ distinct fn.params = true then
-    let rest ← checkGuards p path fn.params tys fn.body
+    let rest ← checkGuards p path fn.params fn.params tys fn.body
     let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest
     finishTree t
   else none

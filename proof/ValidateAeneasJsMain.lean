@@ -96,6 +96,7 @@ structure Param where
 def param? : Json → Option Param
   | .str "u32" => some ⟨".u32", "U32", "AeneasScalar.Value.uint", false⟩
   | .str "bool" => some ⟨".bool", "Bool", "AeneasScalar.Value.boolean", false⟩
+  | .str "u8" => some ⟨".u8", "U8", "AeneasScalar.Value.byte", false⟩
   | .str "byte_slice" => some ⟨".bytes", "Slice U8", "AeneasScalar.Value.bytes", true⟩
   | _ => none
 
@@ -103,6 +104,7 @@ def param? : Json → Option Param
 def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "u32" => some "AeneasScalar.Value.uint"
   | .str "bool" => some "AeneasScalar.Value.boolean"
+  | .str "u8" => some "AeneasScalar.Value.byte"
   | j => match j.getObjValAs? Nat "record", j.getObjValAs? String "option" with
     | .ok i, _ => if multi then some s!"{art}.encodeRecord{i}" else none
     | _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
@@ -237,7 +239,7 @@ def main (args : List String) : IO UInt32 := do
     let tree ← IO.ofExcept (fn.getObjVal? "body")
     let params := ps.toList.filterMap param?
     if params.length != ps.size then
-      skipped := skipped ++ [s!"{exported}: a parameter is not u32, bool or a byte slice"]
+      skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, bool or a byte slice"]
     else if let some enc := encoder? art multi result then
       if !treeOk tree then
         skipped := skipped ++ [s!"{exported}: the tree uses something the checker does not cover yet"]
@@ -247,7 +249,7 @@ def main (args : List String) : IO UInt32 := do
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
     else
-      skipped := skipped ++ [s!"{exported}: the result is not u32, bool, a record or an option of u32 or bool"]
+      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, a record or an option of u32 or bool"]
   let mut sources := ""
   let mut keyed : List String := []
   let mut k := 0

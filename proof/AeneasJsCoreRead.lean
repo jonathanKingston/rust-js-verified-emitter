@@ -671,18 +671,21 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
 def Good : AValue → Prop
   | .uint _ => True
   | .boolean _ => True
+  | .byte _ => True
   | .bytes s => (s.val.length : Int) ≤ u32Max
   | _ => False
 
 def input : AValue → Input
   | .uint x => .num x.val
   | .boolean b => .bool b
+  | .byte x => .num x.val
   | .bytes s => .bytes (s.val.map (·.val))
   | _ => .undef
 
 def tyOf : AValue → Ty
   | .uint _ => .u32
   | .boolean _ => .bool
+  | .byte _ => .u8
   | _ => .bytes
 
 /-- `Enc` depends only on the heap, and only on cells already there. -/
@@ -715,6 +718,13 @@ theorem alloc_rel : ∀ (args : List AValue) (h : Heap), (∀ v ∈ args, Good v
       cases i with
       | zero => simp at hu; subst hu; exact ⟨_, rfl, fun c _ => by simp [Enc]⟩
       | succ i => simpa using hr i u (by simpa using hu)
+    case byte x =>
+      obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest h grest
+      refine ⟨.num x.val :: ws, h', by simp [allocateAll, allocate, input, ha], by simp [hlen], ?_⟩
+      intro i u hu
+      cases i with
+      | zero => simp at hu; subst hu; exact ⟨_, rfl, fun c _ => by simp [Enc]⟩
+      | succ i => simpa using hr i u (by simpa using hu)
     case bytes sl =>
       obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest (h ++ [.bytes (sl.val.map (·.val))]) grest
       refine ⟨.ref h.length :: ws, [.bytes (sl.val.map (·.val))] ++ h',
@@ -732,9 +742,10 @@ theorem alloc_rel : ∀ (args : List AValue) (h : Heap), (∀ v ∈ args, Good v
 theorem okTy_tyOf (c : Ctx) (v : AValue) (w : Value) (g : Good v) (e : Enc c v w) :
     okTy c.heap w (tyOf v) = true := by
   cases v <;> simp [Good] at g <;> simp [Enc] at e
-  · subst e; simp [okTy, tyOf, u32_val_le]
-  · subst e; simp [okTy, tyOf]
-  · obtain ⟨a, rfl, ha, -⟩ := e; simp [okTy, tyOf, ha, g]
+  case uint => subst e; simp [okTy, tyOf, u32_val_le]
+  case byte x => subst e; simp [okTy, tyOf]; have := x.hBounds; simp at this; omega
+  case boolean => subst e; simp [okTy, tyOf]
+  case bytes => obtain ⟨a, rfl, ha, -⟩ := e; simp [okTy, tyOf, ha, g]
 
 theorem allOk_of (c : Ctx) : ∀ (args : List AValue) (ws : List Value), ws.length = args.length →
     (∀ v ∈ args, Good v) → (∀ (i : Nat) v, args[i]? = some v → ∃ w, ws[i]? = some w ∧ Enc c v w) →
