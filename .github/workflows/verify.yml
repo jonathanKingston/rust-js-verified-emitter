@@ -4,7 +4,7 @@ name: Verify compiler
 # stacked PRs and drafts too), every push to main and manual dispatch:
 # - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
 #   tooling unit tests, for fast feedback.
-# - "Pinned Linux verification" (~85 min full gate): starts once quick checks
+# - "Pinned Linux verification" (full gate): starts once quick checks
 #   pass. Docs-only changes skip both tiers.
 on:
   pull_request:
@@ -129,9 +129,9 @@ jobs:
     # a broken earlier job can never show this check as passed.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
     runs-on: ubuntu-24.04
-    # Allow for fresh proof generation plus the new retirement checks.
+    # The complete suite can exceed three hours on a clean runner.
     # Individual proof budgets and process timeouts remain fixed.
-    timeout-minutes: 180
+    timeout-minutes: 225
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
