@@ -34,6 +34,7 @@ CHAINS = {
     "NodeList": ["NodeList"],
     "HTMLCollection": ["HtmlCollection"],
     "DOMRect": ["DomRect", "DomRectReadOnly"],
+    "CSSStyleDeclaration": ["CssStyleDeclaration"],
     "Event": ["Event"],
     "KeyboardEvent": ["KeyboardEvent", "UiEvent", "Event"],
     "MouseEvent": ["MouseEvent", "UiEvent", "Event"],

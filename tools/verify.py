@@ -18,6 +18,7 @@ import uuid
 from test_validation import require_rejection
 from verify_shared_counter import verify_shared_counter_browser
 from verify_compact_scanner import verify_compact_scanner
+from verify_fetch_dom import verify as verify_fetch_dom
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -1041,6 +1042,8 @@ def verify_all(args):
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile", retirement)
         with TIMINGS.stage("shared LLBC counter demo"):
             verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
+        with TIMINGS.stage("js-dom fetch example"):
+            verify_fetch_dom(bundle, native_env, temp, args.chrome, args.chrome_no_sandbox)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         benchmark_backends(args.chrome, args.chrome_no_sandbox, revised_todo, retirement)
