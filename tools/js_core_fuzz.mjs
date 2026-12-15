@@ -508,7 +508,9 @@ const REJECTED = [
   ['break to a closed block label', wrap('  $b: {\n  }\n  while (true) {\n    break $b;\n  }')],
   ['labelled return', wrap('  $b: return 1;')],
   ['remainder assignment', wrap('  let x = 7;\n  x %= 2;\n  return x;')],
-  ['multiplication', wrap('  return a.length * 2;')],
+  ['division outside Math.floor', wrap('  return a.length / 2;')],
+  ['Math.floor of a non-quotient', wrap('  return Math.floor(a.length);')],
+  ['multiplication assignment', wrap('  let x = 7;\n  x *= 2;\n  return x;')],
 ];
 
 // ---------------------------------------------------------------- running
@@ -594,6 +596,8 @@ const dense = [
   'let r = 0; $b: { $c: { r = 1; break $b; } r = 2; } return r;',
   'return [a[0] % 4, a[1] % 6, 7 % 7, 0 % 3, 4294967295 % 256, 1 + 9 % 4, 9 % 4 + 1, 17 % 9 % 5];',
   'return [a.length % 2 === 0, a[0] % 256 === a[0]];',
+  'return [a[0] * 3, a[1] * a[0], 7 * 0, 2 * 3 + 1, 1 + 2 * 3, 4294967295 * 2097152];',
+  'return [Math.floor(a[0] / 2), Math.floor(a[1] / a[0]), Math.floor(7 / 7), Math.floor(0 / 3), Math.floor(4294967295 / 4294967295)];',
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,

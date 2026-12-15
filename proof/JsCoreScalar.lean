@@ -71,6 +71,8 @@ def Cond.expr : Cond → SExpr
 
 inductive Op where
   | add | sub
+  /-- `u32` division and remainder: a zero divisor is a Rust panic. -/
+  | div | rem
   deriving DecidableEq, Repr
 
 inductive Tree where
@@ -176,9 +178,13 @@ def iterate (step : List Value → Outcome) (after : List Value → Outcome) : N
     | .panic => .panic
     | _ => .stuck
 
+/-- The result of an operation, out of `u32` range exactly where Rust panics:
+a zero divisor gives `-1`. -/
 def Op.apply : Op → Int → Int → Int
   | .add, x, y => x + y
   | .sub, x, y => x - y
+  | .div, x, y => if y = 0 then -1 else x / y
+  | .rem, x, y => if y = 0 then -1 else x % y
 
 /-- Checked `u32` arithmetic: an out-of-range result is a Rust panic. -/
 def checked (op : Op) : Option Value → Option Value → Outcome
