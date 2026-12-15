@@ -2858,7 +2858,19 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
     simp only [SExpr.canon, evalE, iha, ihb]
     cases evalE ps lv a <;> cases evalE ps lv b <;> simp [compareNum]
     rename_i x y; cases x <;> cases y <;> simp [compareNum]
-  | less a b iha ihb | lessEq a b iha ihb | equal a b iha ihb | different a b iha ihb =>
+  | equal a b iha ihb =>
+    cases b with
+    | boolean c =>
+      cases c
+      · simp only [SExpr.canon, evalE, iha]
+        cases evalE ps lv a with
+        | none => rfl
+        | some x => cases x <;> simp [equalValues]
+      · simp only [SExpr.canon, evalE, iha]
+    | _ =>
+      show _ = equalValues true (evalE ps lv a) (evalE ps lv _)
+      rw [← iha, ← ihb]; rfl
+  | less a b iha ihb | lessEq a b iha ihb | different a b iha ihb =>
     simp only [SExpr.canon, evalE, iha, ihb]
   | «not» a iha => simp only [SExpr.canon, evalE, iha]
   | plus a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
