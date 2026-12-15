@@ -2,6 +2,15 @@
 //! Closed units add typed calls, nominal values and explicit ordered record storage.
 #![doc = include_str!("../README.md")]
 
+mod numeric;
+pub mod record_options;
+pub mod word_vectors;
+pub use numeric::Numeric;
+pub mod result_inputs;
+pub mod result_packing;
+mod result_value;
+pub use result_value::{ResultArm, ResultPayload, ResultType};
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -36,6 +45,8 @@ impl UInt {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VectorElement {
+    I32,
+    F64,
     Bool,
     UInt(UInt),
     String,
@@ -44,6 +55,8 @@ pub enum VectorElement {
 impl VectorElement {
     pub fn ty(self) -> Type {
         match self {
+            Self::I32 => Type::I32,
+            Self::F64 => Type::F64,
             Self::Bool => Type::Bool,
             Self::UInt(width) => Type::UInt(width),
             Self::String => Type::String,
@@ -52,11 +65,15 @@ impl VectorElement {
     }
 }
 
-/// Payload of a general `Option<T>`. Nested options and references are not
-/// payloads; nominal record and enum identities are checked against the unit.
+/// Payload of a general `Option<T>`. Only owned text may be nested once.
+/// Nominal record and enum identities are checked against the unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionPayload {
+    /// An inner `Option<String>`, distinct from the outer absence.
+    OptionalString,
     Unit,
+    I32,
+    F64,
     Bool,
     UInt(UInt),
     Str,
@@ -67,6 +84,9 @@ pub enum OptionPayload {
 impl OptionPayload {
     pub fn ty(self) -> Type {
         match self {
+            Self::OptionalString => Type::Option(Self::String),
+            Self::I32 => Type::I32,
+            Self::F64 => Type::F64,
             Self::Unit => Type::Unit,
             Self::Bool => Type::Bool,
             Self::UInt(width) => Type::UInt(width),
@@ -79,6 +99,9 @@ impl OptionPayload {
     /// The payload descriptor for a value type, if `Option<ty>` is admitted.
     pub fn of(ty: Type) -> Option<Self> {
         Some(match ty {
+            Type::Option(Self::String) => Self::OptionalString,
+            Type::I32 => Self::I32,
+            Type::F64 => Self::F64,
             Type::Unit => Self::Unit,
             Type::Bool => Self::Bool,
             Type::UInt(width) => Self::UInt(width),
@@ -128,6 +151,8 @@ pub enum Type {
     OptionalRecord(RecordId),
     /// General `Option<T>`: the default emitter's `null | { value: T }`.
     Option(OptionPayload),
+    /// Private tagged value with an owned payload on each branch.
+    Result(ResultType),
     /// An opaque borrowed record identity owned by a checked host.
     WireRecord(RecordId),
     /// An opaque host array containing records of the given nominal element type.
@@ -143,6 +168,8 @@ pub enum Type {
     Record(RecordId),
     Unit,
     UInt(UInt),
+    I32,
+    F64,
     Bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +189,11 @@ pub enum Value {
     Option {
         payload: OptionPayload,
         value: Option<Arc<Value>>,
+    },
+    Result {
+        layout: ResultType,
+        arm: ResultArm,
+        payload: Arc<Value>,
     },
     WireRecord {
         record: RecordId,
@@ -187,6 +219,10 @@ pub enum Value {
         ty: UInt,
         value: u64,
     },
+    I32(i32),
+    /// IEEE 754 binary64 bits. Structural equality distinguishes signed zero
+    /// and NaN encodings. Rust comparisons decode the operands first.
+    F64(u64),
     Bool(bool),
 }
 impl Value {
@@ -219,11 +255,14 @@ impl Value {
             Self::Vector { element, .. } => Type::Vector(*element),
             Self::OptionalRecord { record, .. } => Type::OptionalRecord(*record),
             Self::Option { payload, .. } => Type::Option(*payload),
+            Self::Result { layout, .. } => Type::Result(*layout),
             Self::WireRecord { record, .. } => Type::WireRecord(*record),
             Self::WireVector { element, .. } => Type::WireVector(*element),
             Self::OptionalWireRecord { record, .. } => Type::OptionalWireRecord(*record),
             Self::Enum { layout, .. } => Type::Enum(*layout),
             Self::UInt { ty, .. } => Type::UInt(*ty),
+            Self::I32(_) => Type::I32,
+            Self::F64(_) => Type::F64,
             Self::Bool(_) => Type::Bool,
             Self::Unit => Type::Unit,
             Self::Record(value) => Type::Record(value.record_id()),
@@ -237,7 +276,7 @@ impl Value {
     fn in_range(&self, profile: PointerWidth) -> bool {
         match self {
             Self::UInt { ty, value } => u128::from(*value) < ty.modulus(profile),
-            Self::Str(_) | Self::Bool(_) | Self::Unit => true,
+            Self::I32(_) | Self::F64(_) | Self::Str(_) | Self::Bool(_) | Self::Unit => true,
             Self::Option { value: None, .. } => true,
             Self::Option {
                 payload,
@@ -249,6 +288,7 @@ impl Value {
             | Self::String(_)
             | Self::Vector { .. }
             | Self::OptionalRecord { .. }
+            | Self::Result { .. }
             | Self::OptionalWireRecord { .. }
             | Self::WireRecord { .. }
             | Self::WireVector { .. }
@@ -295,8 +335,32 @@ pub enum Trap {
     Explicit,
 }
 
+/// Bitwise operations on two u32 values. Rust checked shifts trap at 32;
+/// the count is never masked to fit the machine instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
 #[derive(Debug, Clone)]
 pub enum Operation {
+    /// Rust u32::checked_* returns a private Option, unlike overflow-checking
+    /// binary operators which trap on the same invalid inputs.
+    CheckedU32 {
+        op: Arithmetic,
+        left: ValueId,
+        right: ValueId,
+    },
+    Numeric(Numeric),
+    Word32 {
+        op: WordOp,
+        left: ValueId,
+        right: ValueId,
+    },
     EnumConstruct {
         layout: EnumId,
         discriminant: u32,
@@ -334,8 +398,16 @@ pub enum Operation {
     OptionalRecordSome(ValueId),
     /// `None` of a general `Option<T>`.
     OptionNone(OptionPayload),
+    /// Observe only the scalar discriminant. Unlike a Some edge this never
+    /// requests the payload. A live boundary can observe the difference.
+    ScalarOptionIsSome(ValueId),
     /// `Some(value)`; the payload type is the operand's validated type.
     OptionSome(ValueId),
+    Result {
+        layout: ResultType,
+        arm: ResultArm,
+        payload: ValueId,
+    },
     StringFromStr(ValueId),
     StringAsStr(ValueId),
     Array {
@@ -354,6 +426,35 @@ pub enum Operation {
     },
     /// Borrow the substring with Rust's Unicode whitespace removed at both edges.
     StrTrim(ValueId),
+    /// Replace non-overlapping literal matches, including every scalar
+    /// boundary for an empty pattern. The replacement is literal text.
+    StrReplace {
+        text: ValueId,
+        pattern: ValueId,
+        replacement: ValueId,
+    },
+    /// Strip one literal string prefix. The private result distinguishes
+    /// an empty suffix from no match, borrowing only the original text.
+    StrStripPrefix {
+        text: ValueId,
+        prefix: ValueId,
+    },
+    StrStripSuffix {
+        text: ValueId,
+        suffix: ValueId,
+    },
+    /// The two substrings use private immutable content snapshots. The
+    /// source checker still tracks both as views of the original input.
+    StrSplitOnce {
+        text: ValueId,
+        delimiter: ValueId,
+        pair: RecordId,
+    },
+    /// Rust String + &str. The source consumes the left operand.
+    StringAppendStr {
+        owned: ValueId,
+        view: ValueId,
+    },
     /// Check whether the borrowed UTF-8 contents are empty.
     StrIsEmpty(ValueId),
     ByteSliceLength(ValueId),
@@ -456,6 +557,12 @@ pub enum Terminator {
         some: Edge,
         none: Edge,
     },
+    /// The selected successor receives its typed payload before the edge operands.
+    MatchResult {
+        result: ValueId,
+        ok: Edge,
+        err: Edge,
+    },
     Trap(Trap),
 }
 #[derive(Debug, Clone)]
@@ -490,6 +597,7 @@ pub enum ValidationError {
     UnknownRecord(RecordId),
     ExpectedRecord(ValueId),
     RecordArity(RecordId),
+    ExpectedStringPair(RecordId),
     UnknownField {
         record: RecordId,
         field: usize,
@@ -510,6 +618,7 @@ pub enum ValidationError {
     ExpectedVector(ValueId),
     ExpectedWireVector(ValueId),
     ExpectedOptionalRecord(ValueId),
+    ExpectedResult(ValueId),
     /// The operand's type cannot be an `Option` payload.
     OptionPayload(ValueId),
     OptionalPayloadType {
@@ -667,6 +776,13 @@ impl Function {
                     edge(some, Some(payload))?;
                     edge(none, None)?;
                 }
+                Terminator::MatchResult { result, ok, err } => {
+                    let Type::Result(layout) = lookup(&local, *result)? else {
+                        return Err(ValidationError::ExpectedResult(*result));
+                    };
+                    edge(ok, Some(layout.payload(ResultArm::Ok)))?;
+                    edge(err, Some(layout.payload(ResultArm::Err)))?;
+                }
                 Terminator::Trap(_) => {}
             }
             types.push(local);
@@ -686,6 +802,10 @@ fn check_type(
     records: &[RecordLayout],
     enums: &[EnumLayout],
 ) -> Result<(), ValidationError> {
+    if let Type::Result(layout) = ty {
+        check_type(layout.payload(ResultArm::Ok), records, enums)?;
+        check_type(layout.payload(ResultArm::Err), records, enums)?;
+    }
     if let Type::Record(id)
     | Type::RecordRef { record: id, .. }
     | Type::OptionalRecord(id)
@@ -865,6 +985,28 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             Type::WireRecord(element)
         }
+        Operation::Result {
+            layout,
+            arm,
+            payload,
+        } => {
+            expect(local, payload, layout.payload(arm))?;
+            Type::Result(layout)
+        }
+        Operation::ScalarOptionIsSome(id) => {
+            if !matches!(
+                lookup(local, id)?,
+                Type::Option(
+                    OptionPayload::UInt(UInt::U32)
+                        | OptionPayload::I32
+                        | OptionPayload::Bool
+                        | OptionPayload::F64
+                )
+            ) {
+                return Err(ValidationError::OptionPayload(id));
+            }
+            Type::Bool
+        }
         Operation::OptionNone(payload) => Type::Option(payload),
         Operation::OptionSome(value) => {
             let ty = lookup(local, value)?;
@@ -923,6 +1065,50 @@ fn operation_type(
             expect(local, index, Type::UInt(UInt::Usize))?;
             expect(local, value, Type::UInt(element))?;
             Type::Array { element, length }
+        }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            for id in [text, pattern, replacement] {
+                expect(local, id, Type::Str)?;
+            }
+            Type::String
+        }
+        Operation::StrSplitOnce {
+            text,
+            delimiter,
+            pair,
+        } => {
+            expect(local, text, Type::Str)?;
+            expect(local, delimiter, Type::Str)?;
+            let layout = records
+                .get(pair.0)
+                .ok_or(ValidationError::UnknownRecord(pair))?;
+            if !layout
+                .fields
+                .iter()
+                .map(|f| f.ty)
+                .eq([Type::String, Type::String])
+            {
+                return Err(ValidationError::ExpectedStringPair(pair));
+            }
+            Type::OptionalRecord(pair)
+        }
+        Operation::StringAppendStr { owned, view } => {
+            expect(local, owned, Type::String)?;
+            expect(local, view, Type::Str)?;
+            Type::String
+        }
+        Operation::StrStripPrefix { text, prefix }
+        | Operation::StrStripSuffix {
+            text,
+            suffix: prefix,
+        } => {
+            expect(local, text, Type::Str)?;
+            expect(local, prefix, Type::Str)?;
+            Type::Option(OptionPayload::Str)
         }
         Operation::StrTrim(view) => {
             expect(local, view, Type::Str)?;
@@ -1123,6 +1309,17 @@ fn operation_type(
             expect(local, id, Type::Bool)?;
             Type::Bool
         }
+        Operation::CheckedU32 { left, right, .. } => {
+            expect(local, left, Type::UInt(UInt::U32))?;
+            expect(local, right, Type::UInt(UInt::U32))?;
+            Type::Option(OptionPayload::UInt(UInt::U32))
+        }
+        Operation::Numeric(op) => op.validate(local)?,
+        Operation::Word32 { left, right, .. } => {
+            expect(local, left, Type::UInt(UInt::U32))?;
+            expect(local, right, Type::UInt(UInt::U32))?;
+            Type::UInt(UInt::U32)
+        }
         Operation::Binary {
             ty, left, right, ..
         } => {
@@ -1143,6 +1340,7 @@ fn operation_type(
                     | Type::Vector(_)
                     | Type::OptionalRecord(_)
                     | Type::Option(_)
+                    | Type::Result(_)
                     | Type::OptionalWireRecord(_)
                     | Type::WireRecord(_)
                     | Type::WireVector(_)
@@ -1366,6 +1564,16 @@ impl ValidatedFunction {
                         None => (none, None),
                     }
                 }
+                Terminator::MatchResult { result, ok, err } => {
+                    let Value::Result { arm, payload, .. } = &frame.values[result] else {
+                        unreachable!("validated Result operand");
+                    };
+                    let edge = match arm {
+                        ResultArm::Ok => ok,
+                        ResultArm::Err => err,
+                    };
+                    (edge, Some(payload.as_ref().clone()))
+                }
             };
             let incoming: Vec<_> = payload
                 .into_iter()
@@ -1454,6 +1662,17 @@ impl<'a> Frame<'a> {
     }
 }
 
+fn compare<T: PartialOrd>(op: Comparison, a: T, b: T) -> Value {
+    Value::Bool(match op {
+        Comparison::Equal => a == b,
+        Comparison::NotEqual => a != b,
+        Comparison::Less => a < b,
+        Comparison::LessEqual => a <= b,
+        Comparison::Greater => a > b,
+        Comparison::GreaterEqual => a >= b,
+    })
+}
+
 fn integer(value: &Value) -> u128 {
     match value {
         Value::UInt { value, .. } => u128::from(*value),
@@ -1464,12 +1683,15 @@ fn integer(value: &Value) -> u128 {
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
         | Value::Option { .. }
+        | Value::Result { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
         | Value::External(_)
         | Value::Enum { .. }
         | Value::Bool(_)
+        | Value::I32(_)
+        | Value::F64(_)
         | Value::Unit
         | Value::Record(_)
         | Value::RecordRef(_) => {
@@ -1487,12 +1709,15 @@ fn boolean(value: &Value) -> bool {
         | Value::Vector { .. }
         | Value::OptionalRecord { .. }
         | Value::Option { .. }
+        | Value::Result { .. }
         | Value::OptionalWireRecord { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
         | Value::External(_)
         | Value::Enum { .. }
         | Value::UInt { .. }
+        | Value::I32(_)
+        | Value::F64(_)
         | Value::Unit
         | Value::Record(_)
         | Value::RecordRef(_) => {
@@ -1671,6 +1896,18 @@ fn evaluate(
             // The full-width comparison makes the native index conversion lossless.
             elements[index as usize].clone()
         }
+        Operation::Result {
+            layout,
+            arm,
+            payload,
+        } => Value::Result {
+            layout,
+            arm,
+            payload: Arc::new(values[&payload].clone()),
+        },
+        Operation::ScalarOptionIsSome(id) => {
+            Value::Bool(matches!(values[&id], Value::Option { value: Some(_), .. }))
+        }
         Operation::OptionNone(payload) => Value::Option {
             payload,
             value: None,
@@ -1739,6 +1976,65 @@ fn evaluate(
             };
             Value::Str(Arc::clone(contents))
         }
+        Operation::StrReplace {
+            text,
+            pattern,
+            replacement,
+        } => {
+            let (Value::Str(text), Value::Str(pattern), Value::Str(replacement)) =
+                (&values[&text], &values[&pattern], &values[&replacement])
+            else {
+                unreachable!("validated literal replacement operands")
+            };
+            Value::String(text.replace(pattern.as_ref(), replacement).into())
+        }
+        Operation::StringAppendStr { owned, view } => {
+            let (Value::String(owned), Value::Str(view)) = (&values[&owned], &values[&view]) else {
+                unreachable!("validated string concatenation")
+            };
+            Value::String((owned.to_string() + view).into())
+        }
+        Operation::StrSplitOnce {
+            text,
+            delimiter,
+            pair,
+        } => {
+            let (Value::Str(text), Value::Str(delimiter)) = (&values[&text], &values[&delimiter])
+            else {
+                unreachable!("validated string split")
+            };
+            Value::OptionalRecord {
+                record: pair,
+                payload: text.split_once(delimiter.as_ref()).map(|(left, right)| {
+                    RecordValue::new(
+                        pair,
+                        vec![Value::String(left.into()), Value::String(right.into())],
+                    )
+                }),
+            }
+        }
+        Operation::StrStripSuffix { text, suffix } => {
+            let (Value::Str(text), Value::Str(suffix)) = (&values[&text], &values[&suffix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_suffix(suffix.as_ref())
+                    .map(|prefix| Arc::new(Value::Str(prefix.into()))),
+            }
+        }
+        Operation::StrStripPrefix { text, prefix } => {
+            let (Value::Str(text), Value::Str(prefix)) = (&values[&text], &values[&prefix]) else {
+                unreachable!("validated borrowed strings")
+            };
+            Value::Option {
+                payload: OptionPayload::Str,
+                value: text
+                    .strip_prefix(prefix.as_ref())
+                    .map(|suffix| Arc::new(Value::Str(suffix.into()))),
+            }
+        }
         Operation::StrTrim(view) => {
             let Value::Str(contents) = &values[&view] else {
                 unreachable!("validated UTF-8 view");
@@ -1781,6 +2077,43 @@ fn evaluate(
             ty: target,
             value: (integer(&values[&value]) % target.modulus(profile)) as u64,
         },
+        Operation::CheckedU32 { op, left, right } => {
+            let a = integer(&values[&left]) as u32;
+            let b = integer(&values[&right]) as u32;
+            let result = match op {
+                Arithmetic::Add => a.checked_add(b),
+                Arithmetic::Sub => a.checked_sub(b),
+                Arithmetic::Mul => a.checked_mul(b),
+                Arithmetic::Div => a.checked_div(b),
+                Arithmetic::Rem => a.checked_rem(b),
+            };
+            Value::Option {
+                payload: OptionPayload::UInt(UInt::U32),
+                value: result.map(|n| {
+                    Arc::new(Value::UInt {
+                        ty: UInt::U32,
+                        value: u64::from(n),
+                    })
+                }),
+            }
+        }
+        Operation::Numeric(op) => op.evaluate(values)?,
+        Operation::Word32 { op, left, right } => {
+            // The validator establishes the width of both operands.
+            let a = integer(&values[&left]) as u32;
+            let b = integer(&values[&right]) as u32;
+            let word = match op {
+                WordOp::And => a & b,
+                WordOp::Or => a | b,
+                WordOp::Xor => a ^ b,
+                WordOp::Shl => a.checked_shl(b).ok_or(Trap::Overflow)?,
+                WordOp::Shr => a.checked_shr(b).ok_or(Trap::Overflow)?,
+            };
+            Value::UInt {
+                ty: UInt::U32,
+                value: u64::from(word),
+            }
+        }
         Operation::Binary {
             ty,
             op,
@@ -1831,6 +2164,18 @@ fn evaluate(
             right,
         } => {
             let (a, b) = match ty {
+                Type::I32 => {
+                    let (Value::I32(a), Value::I32(b)) = (&values[&left], &values[&right]) else {
+                        unreachable!("validated i32 comparison")
+                    };
+                    return Ok(compare(op, *a, *b));
+                }
+                Type::F64 => {
+                    let (Value::F64(a), Value::F64(b)) = (&values[&left], &values[&right]) else {
+                        unreachable!("validated f64 comparison")
+                    };
+                    return Ok(compare(op, f64::from_bits(*a), f64::from_bits(*b)));
+                }
                 Type::Unit => (0, 0),
                 Type::Str | Type::String => {
                     let text = |id: &ValueId| match &values[id] {
@@ -1849,6 +2194,7 @@ fn evaluate(
                 | Type::Vector(_)
                 | Type::OptionalRecord(_)
                 | Type::Option(_)
+                | Type::Result(_)
                 | Type::OptionalWireRecord(_)
                 | Type::WireRecord(_)
                 | Type::WireVector(_)
@@ -1864,14 +2210,7 @@ fn evaluate(
                     u128::from(boolean(&values[&right])),
                 ),
             };
-            Value::Bool(match op {
-                Comparison::Equal => a == b,
-                Comparison::NotEqual => a != b,
-                Comparison::Less => a < b,
-                Comparison::LessEqual => a <= b,
-                Comparison::Greater => a > b,
-                Comparison::GreaterEqual => a >= b,
-            })
+            compare(op, a, b)
         }
     })
 }

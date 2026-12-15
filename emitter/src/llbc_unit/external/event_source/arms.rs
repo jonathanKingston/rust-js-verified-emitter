@@ -8,7 +8,7 @@ use crate::{
     llbc_host_capabilities::{self, ResolvedCapability},
     scalar_core::{
         RecordContext,
-        dispatch_prefix::direct_arms::{self, Direct, Dispatch},
+        dispatch_prefix::direct_arms::{self, Dispatch},
         owned_text::projected_mut::{
             change_click::Authority,
             edits::{begin, finish, keyboard, model_title},
@@ -18,6 +18,8 @@ use crate::{
     },
 };
 use std::collections::BTreeSet;
+
+pub(in crate::llbc_unit) mod registered;
 
 type Removal = indexed_removal::change::Wrapper;
 
@@ -58,35 +60,42 @@ pub(in crate::llbc_unit::external) struct Mutations {
     pub(in crate::llbc_unit::external) model_title: model_title::Witness,
 }
 
-struct Branch<'s, 'd> {
+struct Branch<'s> {
     tag: u32,
-    direct: &'d Direct,
+    literal: Option<bool>,
     declaration: &'s l::Declaration,
     calls: Vec<l::Id>,
 }
 
-impl Branch<'_, '_> {
+impl Branch<'_> {
     fn tagged<T>(&self, checked: T) -> Tagged<T> {
         Tagged {
             tag: self.tag,
             declaration: self.declaration.def_id,
-            literal: self.direct.literal,
+            literal: self.literal,
             checked,
         }
     }
 
     fn selectors<'s>(&self, records: &RecordContext<'s>) -> Result<Vec<&'s str>> {
-        let original = structured(self.declaration)?;
-        let mut strings = vec![];
-        each_statement(&original.body, &mut |statement| {
-            if let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind
-                && let Ok(literal) = promoted_str::literal(borrow, records)
-            {
-                strings.push(literal);
-            }
-        });
-        Ok(strings)
+        selectors(self.declaration, records)
     }
+}
+
+fn selectors<'s>(
+    declaration: &l::Declaration,
+    records: &RecordContext<'s>,
+) -> Result<Vec<&'s str>> {
+    let original = structured(declaration)?;
+    let mut strings = vec![];
+    each_statement(&original.body, &mut |statement| {
+        if let l::StatementKind::Assign(_, l::Rvalue::Ref(borrow)) = &statement.kind
+            && let Ok(literal) = promoted_str::literal(borrow, records)
+        {
+            strings.push(literal);
+        }
+    });
+    Ok(strings)
 }
 
 fn structured(declaration: &l::Declaration) -> Result<l::StructuredBody> {
@@ -171,14 +180,13 @@ pub(in crate::llbc_unit::external) fn check(
             let declaration = graph.get(direct.declaration)?;
             Ok(Branch {
                 tag,
-                direct,
+                literal: direct.literal,
                 declaration,
                 calls: calls(declaration)?,
             })
         })
         .collect::<Result<_>>()?;
     let apply = graph.get(apply_decl_id)?;
-    let required = graph.get(required_helper_id)?;
     let renderer = last_call(body(apply)?)?;
     let apply_flow = llbc_host_capabilities::apply::check(
         source,
@@ -192,18 +200,74 @@ pub(in crate::llbc_unit::external) fn check(
     let app = dispatch.prefix.record;
     let event = dispatch.prefix.event_nominal;
 
+    check_bodies(
+        source,
+        records,
+        approved,
+        branches,
+        BodyRoles {
+            app,
+            event,
+            model_field,
+            editing_field,
+            apply_decl_id,
+            required_helper_id,
+            registered: false,
+        },
+    )
+}
+
+struct BodyRoles {
+    app: l::Id,
+    event: l::Id,
+    model_field: usize,
+    editing_field: usize,
+    apply_decl_id: l::Id,
+    required_helper_id: l::Id,
+    registered: bool,
+}
+
+fn check_bodies(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    approved: &[ResolvedCapability],
+    branches: Vec<Branch<'_>>,
+    roles: BodyRoles,
+) -> Result<Arms> {
+    let BodyRoles {
+        app,
+        event,
+        model_field,
+        editing_field,
+        apply_decl_id,
+        required_helper_id,
+        registered,
+    } = roles;
+    let graph = Graph::new(source)?;
+    let apply = graph.get(apply_decl_id)?;
+    let required = graph.get(required_helper_id)?;
+    if branches.len() != 6 {
+        return Err(GRAPH.into());
+    }
     // The only direct arm with a Boolean parameter links the shared target,
     // readonly Element lookup and private edit path. The exact witnesses
     // below authenticate the complete bodies after discovering these roles.
-    let finish = unique(branches.iter().filter(|b| b.direct.literal.is_some()))?;
+    let finish = unique(branches.iter().filter(|b| b.literal.is_some()))?;
     let [target_id, closest, value, str_view, editor, finish_apply] = values(&finish.calls)?;
     let closest_decl = graph.get(closest)?;
-    let closest_leaf = leaf(source, closest_decl, approved, "dom_closest", records)?;
-    let readonly_host_leaf::Output::OptionalRecord {
-        record: element, ..
-    } = closest_leaf.result
-    else {
-        return Err(GRAPH.into());
+    let closest_host = host(approved, "dom_closest")?.declaration;
+    let element = if registered {
+        let lookup = readonly_host_leaf::lookup::checked(source, closest_decl, records)?;
+        if lookup.receiver != event || lookup.host != closest_host {
+            return Err(GRAPH.into());
+        }
+        lookup.element
+    } else {
+        let closest_leaf = leaf(source, closest_decl, approved, "dom_closest", records)?;
+        let readonly_host_leaf::Output::OptionalRecord { record, .. } = closest_leaf.result else {
+            return Err(GRAPH.into());
+        };
+        record
     };
     let target_decl = graph.get(target_id)?;
     let [id_closest, id] = values(&calls(target_decl)?)?;
@@ -345,12 +409,20 @@ pub(in crate::llbc_unit::external) fn check(
         },
     )?;
 
-    let keyboard = unique(branches.iter().filter(|b| matches!(b.calls.as_slice(),
-        [matching,_,view,compare,stop,finalize,view_again,compare_again,stop_again,finalize_again]
-            if *matching==matches && *view==str_view && *view_again==str_view && compare==compare_again
+    let keyboard = unique(branches.iter().filter(|b|
+        matches!(b.calls.as_slice(),
+        [matching,conversion @ ..,_,view,compare,stop,finalize,view_again,compare_again,stop_again,finalize_again]
+            if conversion.len()==usize::from(registered) && *matching==matches && *view==str_view && *view_again==str_view && compare==compare_again
                 && *stop==prevent && *stop_again==prevent && *finalize==finish.declaration.def_id
                 && *finalize_again==finish.declaration.def_id)))?;
-    let [_, key, _, compare, _, _, _, _, _, _] = values(&keyboard.calls)?;
+    let [_, conversion @ .., key, _, compare, _, _, _, _, _, _] = keyboard.calls.as_slice() else {
+        return Err(GRAPH.into());
+    };
+    let narrow = conversion.first().map(|id| graph.get(*id)).transpose()?;
+    if let Some(d) = narrow {
+        leaf(source, d, approved, "dom_keyboard_event", records)?;
+    }
+    let (key, compare) = (*key, *compare);
     let key_leaf = leaf(source, graph.get(key)?, approved, "dom_key", records)?;
     let [keyboard_selector, first, second] = values(&keyboard.selectors(records)?)?;
     let checked_keyboard = edits::CheckedKeyboard::verify(
@@ -358,6 +430,7 @@ pub(in crate::llbc_unit::external) fn check(
         records,
         keyboard::Authority {
             handler: keyboard.declaration,
+            narrow,
             matches: matches_decl,
             key: graph.get(key)?,
             compare: graph.get(compare)?,
@@ -369,7 +442,8 @@ pub(in crate::llbc_unit::external) fn check(
             selector: keyboard_selector,
             keys: [first, second],
         },
-    )?;
+    )
+    .map_err(|reason| format!("keyboard: {reason}"))?;
     let compare_host = host(approved, "dom_text_eq")?.declaration;
     if calls(graph.get(compare)?)? != [compare_host] {
         return Err(GRAPH.into());
@@ -412,7 +486,7 @@ pub(in crate::llbc_unit::external) fn check(
         helpers,
         mutations: mutation,
         ordinary_hosts: [
-            closest_leaf.host,
+            closest_host,
             id_leaf.host,
             checked_leaf.host,
             value_leaf.host,

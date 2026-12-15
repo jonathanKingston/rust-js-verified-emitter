@@ -4,6 +4,7 @@ use super::*;
 use crate::scalar_core::{RecordContext, dispatch_prefix, fieldless_enums, vectors};
 
 pub(crate) mod apply;
+pub(crate) mod checked;
 
 const SHAPE: &str =
     "route dispatch requires a distinct option write, mutable capture and readonly parent call";
@@ -529,7 +530,7 @@ fn check_route_cleanup(
     ends(&drop["on_unwind"], &[1], "UnwindResume")
 }
 
-fn check_setter(
+pub(super) fn check_setter(
     source: &l::Source,
     setter: &l::Declaration,
     ty: &Value,
@@ -689,7 +690,7 @@ impl<'a> Scope<'a> {
     fn local(&self, place: &Value) -> Result<l::Id> {
         check_local(self.slots, place)
     }
-    fn unit(&self) -> Result<&Value> {
+    fn unit(&self) -> Result<&'a Value> {
         let unit = local_type(self.slots, 0)?;
         if !unit_type(unit) {
             return Err(SHAPE.into());

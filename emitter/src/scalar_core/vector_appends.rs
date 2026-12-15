@@ -10,7 +10,11 @@ pub(crate) struct Sites<'body> {
     calls: BTreeMap<*const l::CallStatement, &'body l::Place>,
     locals: BTreeSet<l::Id>,
     direct: Option<*const l::CallStatement>,
-    wire: BTreeSet<*const l::CallStatement>,
+    pub(crate) returned_owner: Option<l::Id>,
+    pub(crate) returned_cleanup: BTreeSet<*const l::CallStatement>,
+    transfers: BTreeSet<*const l::Operand>,
+    pub(super) vacated: BTreeSet<*const l::Statement>,
+    checked_capacity: BTreeSet<*const l::CallStatement>,
 }
 
 impl<'body> Sites<'body> {
@@ -22,6 +26,50 @@ impl<'body> Sites<'body> {
     ) -> Result<Self> {
         let body = &structured.body;
         let mut sites = Self::default();
+        // Argument-driven fresh vectors are a closed, unhosted path. The
+        // older no-input path still needs its explicit Option policy.
+        let from_scalar_arguments = structured.locals.arg_count > 0
+            && records.shared_profile.is_some()
+            && records.host_regions.is_empty()
+            && !records.wire_scope;
+        let sequence = if let Some(&shape) = records.private_row_producers.get(&ptr::from_ref(raw))
+        {
+            if plan.is_some() || records.wire_scope || !records.host_regions.is_empty() {
+                return Err("private Vec producer requires a closed value frame".into());
+            }
+            let checked = vectors::fresh_rows::bind(structured, raw, records, shape)?;
+            sites
+                .transfers
+                .extend(checked.moves.into_iter().map(ptr::from_ref));
+            sites
+                .vacated
+                .extend(checked.drops.into_iter().map(ptr::from_ref));
+            Some(checked.sequence)
+        } else if (records.checked_options && structured.locals.arg_count == 0
+            || from_scalar_arguments)
+            && plan.is_none()
+        {
+            vectors::returned::bind(structured, raw, records)?
+        } else {
+            None
+        };
+        if let Some(sequence) = sequence {
+            sites.returned_owner = Some(sequence.owner);
+            sites
+                .returned_cleanup
+                .extend(sequence.calls.into_iter().map(ptr::from_ref));
+            for site in sequence.appends {
+                let call = ptr::from_ref(site.call);
+                if !sites.reservations.insert(ptr::from_ref(site.reservation))
+                    || !sites.locals.insert(site.loan)
+                    || sites.calls.insert(call, &site.receiver.place).is_some()
+                    || !sites.checked_capacity.insert(call)
+                {
+                    return Err("duplicate fresh Vec append site".into());
+                }
+            }
+            return Ok(sites);
+        }
         for site in plan.into_iter().flat_map(|plan| &plan.vector_appends) {
             if !site
                 .max_len_before
@@ -56,9 +104,24 @@ impl<'body> Sites<'body> {
                 return Err("planned Vec activation inventory mismatch".into());
             }
         }
-        if records.wire_scope {
+        if records.wire_scope || records.owned_traversal.is_some() {
             let cleanup = wire_drop::Cleanup::build(structured, raw, records)?;
             sites.bind_wire(body, &cleanup, plan)?;
+            if records.text_fold(structured) {
+                if !sites.calls.is_empty() {
+                    return Err("text traversal refuses any vector writes".into());
+                }
+            } else if records.owned_traversal.is_some() && sites.checked_capacity.len() != 1 {
+                return Err("owned traversal requires one witnessed accumulator append".into());
+            }
+        }
+        if sites.calls.is_empty()
+            && !records.wire_scope
+            && records.owned_traversal.is_none()
+            && let Some(site) = vectors::accumulator::find(structured, raw, records)?
+        {
+            sites.bind_direct(&site)?;
+            sites.checked_capacity.insert(ptr::from_ref(site.call));
         }
         Ok(sites)
     }
@@ -96,7 +159,7 @@ impl<'body> Sites<'body> {
                         || !self.reservations.insert(ptr::from_ref(reservation))
                         || self.calls.insert(activation, &borrow.place).is_some()
                         || !self.locals.insert(loan)
-                        || !self.wire.insert(activation)
+                        || !self.checked_capacity.insert(activation)
                     {
                         return Err("wire Vec activation requires an unaliased product".into());
                     }
@@ -125,6 +188,34 @@ impl<'body> Sites<'body> {
         }
         self.direct = Some(ptr::from_ref(site.call));
         Ok(())
+    }
+
+    pub(super) fn transfers(&self, operand: &l::Operand) -> bool {
+        self.transfers.contains(&ptr::from_ref(operand))
+    }
+
+    pub(super) fn vacated_drop(&self, statement: &l::Statement) -> bool {
+        self.vacated.contains(&ptr::from_ref(statement))
+    }
+
+    pub(super) fn local_ty(
+        &self,
+        records: &RecordContext<'_>,
+        id: l::Id,
+        ty: &l::Type,
+    ) -> Result<c::Type> {
+        if self
+            .returned_owner
+            .is_some_and(|owner| id == 0 || id == owner)
+        {
+            records.returned_ty(ty)
+        } else {
+            records.ty(ty)
+        }
+    }
+
+    pub(crate) fn returned_call(&self, call: &l::CallStatement) -> bool {
+        self.returned_cleanup.contains(&ptr::from_ref(call))
     }
 
     pub(crate) fn is_reservation(&self, statement: &l::Statement) -> bool {
@@ -160,10 +251,18 @@ impl Lower<'_> {
             cleanup_free_call(call)?;
         }
         let site = ptr::from_ref(call);
-        let wire = self.vector_appends.wire.contains(&site);
-        let by_value = wire || self.vector_appends.direct == Some(site);
-        if by_value && !self.records.vectors.validate_push_call(call)? {
-            return Err("by-value Vec call lost its checked source operation".into());
+        let checked_capacity = self.vector_appends.checked_capacity.contains(&site);
+        let by_value = checked_capacity || self.vector_appends.direct == Some(site);
+        if by_value {
+            let vectors = &self.records.vectors;
+            let checked = if self.vector_appends.returned_call(call) {
+                vectors.validate_returned_push(call)?
+            } else {
+                vectors.validate_push_call(call)?
+            };
+            if !checked {
+                return Err("by-value Vec call lost its checked source operation".into());
+            }
         }
         self.check_unwind_storage(call)?;
         // The source plan protects the owner. The field is read at activation,
@@ -181,9 +280,10 @@ impl Lower<'_> {
         if item_type != element_type.ty() {
             return Err("planned Vec activation element type mismatch".into());
         }
-        let operation = if wire {
-            // The wire length can change. Preserve the capacity failure at
-            // the original activation without assuming a static loop bound.
+        let operation = if checked_capacity {
+            // Preserve the capacity failure at the original activation.
+            // Neither an owned traversal nor a changing host array grants
+            // an unchecked append at the representational limit.
             c::Operation::VectorAppendWithCapacityTrap {
                 vector,
                 value: item,

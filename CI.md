@@ -1,14 +1,37 @@
 # Reproducible verification
 
-`.github/workflows/verify.yml` runs the entire existing suite on pull requests to
-`main`, pushes to `main`, and manual dispatch. It starts from a clean Ubuntu 24.04
-x86-64 checkout without pre-generated `dist/` files. CI caches dependency downloads,
-not compiler build outputs or successful verification results.
-The workflow uses read-only repository permissions and immutable action SHAs.
+`.github/workflows/verify.yml` runs in two tiers (see "CI tiers" below) on every
+pull request, every push to `main` and manual dispatch: quick checks first, then
+the entire existing suite (the pinned full gate). The full gate starts from a
+clean Ubuntu 24.04 x86-64 checkout without pre-generated `dist/` files. CI caches
+dependency downloads, not compiler build outputs or successful verification
+results. The workflow uses read-only repository permissions and immutable action
+SHAs.
 
 Charon LLBC feeds the Rust ES-module emitter and Aeneas Lean model generation.
 Opt-in scalar units, closed calls and immutable nominal records additionally pass
 through validated Core IR and restricted Oxc builders; default output is unchanged.
+
+## CI tiers
+
+Both tiers run on every pull request whatever its base (stacked PRs and drafts
+included), every push to `main` and manual dispatch.
+
+| Job | What it checks |
+| --- | --- |
+| `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
+| `Quick checks` (~7 min) | `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
+| `Pinned Linux verification` (~85 min) | Everything below |
+
+- The full gate waits for quick checks, so a broken lint or unit test reports in
+  minutes and does not hold a runner for 85. If quick checks or classification
+  fail, the full gate job still starts and fails at once, so it can never show
+  as passed (GitHub counts a *skipped* job as passing a required check).
+- **Docs-only changes** skip both tiers. A change counts as docs-only when every
+  changed file is `*.md`, `*.png`, `*.jpg` or `*.svg` outside `crates/` (crate
+  READMEs are compiled into rustdoc, so they run doctests). Pull requests are
+  classified on their whole diff against the base, not the last push.
+- A newer push to the same branch or PR cancels the older run.
 
 ## Pinned inputs
 
@@ -31,8 +54,70 @@ The Ubuntu runner image, system libraries, rustup bootstrap supplied by the runn
 and remote package services remain environmental dependencies: this is a pinned,
 repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 
+## Dependency updates
+
+- **Dependabot** (`.github/dependabot.yml`) opens weekly, grouped PRs for the
+  Cargo lockfiles, `package-lock.json` and the pinned GitHub Actions. Each PR
+  runs the full gate like any other.
+- **Green Dependabot updates merge themselves.**
+  `.github/workflows/dependabot-merge.yml` runs when "Verify compiler" finishes
+  on a Dependabot PR. If the run passed, including the full pinned gate (not
+  skipped), and the PR is one of the grouped updates (`cargo-minor-and-patch`,
+  `npm-minor-and-patch`, `github-actions`) still at the verified commit, it
+  squash-merges it and dispatches the gate on `main` (a merge made with
+  `GITHUB_TOKEN` starts no push workflow). Major updates arrive as separate PRs
+  and wait for review, as does the Aeneas toolchain bump. `main` has no
+  required checks, which is why this does not use GitHub's auto-merge.
+- **The Rust nightly is not updated on its own.** Charon links against rustc
+  internals (`rustc-dev`), so the nightly must be exactly the one the pinned
+  Charon was built for (`charon toolchain-version`, checked by
+  `tools/build.sh`). The nightly, Charon, Aeneas and Lean only move together,
+  by moving to a newer Aeneas release bundle. A newer Charon usually changes
+  the LLBC JSON format, and the emitter accepts only its pinned Charon version
+  (`emitter/src/compilation.rs`), so that update is a reviewed code change, not
+  an automatic bump.
+- **Upstream watch** (`.github/workflows/upstream-toolchain-watch.yml`, Mondays
+  and on dispatch) runs `tools/upstream_toolchain_watch.py`, which compares the
+  pins with the newest Aeneas release and what it pins. When the pins are
+  behind it:
+  - attempts the bump with `--apply`: records the new bundle's SHA-256 and
+    replaces every old pin (Aeneas tag, Charon commit and version, nightly,
+    Lean) in source, scripts, proofs and docs, leaving recorded `fixtures/` and
+    `*.json` outputs alone. It force-pushes the result to
+    `automation/aeneas-toolchain-bump`, opens or updates a draft PR, and
+    dispatches the full gate on that branch (pushes made with `GITHUB_TOKEN`
+    start no workflows, so the gate is started by `workflow_dispatch`). A green
+    PR is ready for review; a red one usually means the LLBC format changed and
+    the emitter and recorded fixtures need a person.
+  - opens or updates one issue, "Upstream Aeneas toolchain update available",
+    with the report, the PR link and the manual steps. It closes that issue
+    once the pins match.
+
+  Opening the PR needs "Allow GitHub Actions to create and approve pull
+  requests" under Settings → Actions → General; without it only the issue is
+  opened. Run the script locally (without `--apply`) to see the same report.
+- Elan, Chromium, Node and Python are pinned by hand in `tools/setup_ci.sh` and
+  the workflow, with digests, and are not watched.
+
 ## Checks retained
 
+- `tools/js_core_fuzz.mjs` compares the shared JavaScript specification
+  (`proof/JsCore.lean`) with Node on 3,000 random programs, the shipped counter
+  and scanner modules, 200 calls of the shared LLBC counter, seven dense-array
+  controls and 51 programs it must reject.
+- The JsCore symbolic executor (`proof/JsCoreSym.lean`) is proved sound once
+  (`proof/JsCoreSymSound.lean`). For each counter build (LLBC with `scalar.mjs`,
+  Core/Oxc, Aeneas scalar unit, shared two-root LLBC unit) the kernel parses
+  the generated bytes, checks both exports compute the tree Aeneas exported
+  and derives the model theorems and bounds. `tools/test_counter_validation.py`
+  requires 16, 13, 14 and 13 mutations respectively to be refused. The last
+  group runs serially. It distinguishes parser, computation and stale-byte
+  failures and treats resource limits as errors.
+- The scanner (`scanner.mjs` with `scalar-add.mjs`) goes through the same
+  executor: `proof/ScannerCheck.lean` proves its loop tree implements the Aeneas
+  scanner model, the kernel checks that the executor computes that tree from
+  the bytes, and `tools/test_counter_validation.py scanner` requires 23
+  mutations to be refused.
 - The pinned `rustfmt` and Clippy check the counter crate, emitter, both browser
   crates, the isolated Oxc/Core IR/JS backend crates, and the standalone host and
   scanner. Clippy treats warnings as errors
@@ -51,10 +136,7 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
   straight-line lowering models are checked separately in Lean; the concrete
   Rust/Oxc/native-JS correspondence remains unproved.
 - Lean scalar lowering/printing proofs and Aeneas counter bounds proofs.
-- Exact counter JavaScript translation certificate, including its bounds corollary,
-  18 mutation rejections, and a forged-certificate rejection.
-- The opt-in Core counter artifact receives a separate exact-byte Lean certificate
-  for both exports and bounds, with 17 parser/kernel mutation checks; fresh renamed
+- The opt-in Core counter path also has fresh renamed
   LLBC/native/Core/Node parity, full-width counter comparisons, refusal regressions
   and a functional Chromium document exercise the path.
 - A generated scalar corpus compares native Rust, the Core interpreter and five
@@ -77,13 +159,29 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Chromium TodoMVC editing, routing, reload/persistence recovery, single and bulk
   actions (including empty filtered views), later event-loop callbacks and DOM
   listener cleanup.
+- An opt-in LLBC build uses the current browser workspace extraction and both
+  public exports. Two fresh emissions must agree byte for byte and typecheck
+  against production. Chromium runs the unchanged page and compares all seven
+  private callbacks, nested dispatch, storage, DOM errors and listener cleanup.
+  A separate renderer check injects failures. The build manifest and Chromium
+  receipts are under `target/browser-fixtures/todo-shared-llbc/revised-*`.
+- With `--aeneas-todo`, the revised app also runs through the private Aeneas
+  integration. A fresh extraction includes both roots, the JSON code and
+  seven callback targets. Lean checks the source equations, selected imports,
+  role and teardown bytes, and mutations. The shared backend uses these roles
+  together with the original Charon closure for borrows, helper lowering and
+  observable host effects. The resulting JS and declarations must reproduce
+  twice, match the separate LLBC build, and pass the same strict TypeScript
+  and Chromium checks. See `target/browser-fixtures/todo-shared-aeneas/revised-*`
+  for the role, build and browser receipts. The source checks leave general
+  translation preservation and the imported host and library behavior open.
 - A separate opt-in LLBC check builds the original browser TodoMVC from the
   Git revision in `tools/fixtures/original-todo-revision`. The same archived
   inputs feed both emitters. CI requires repeatable shared JavaScript and
   TypeScript declarations, the original browser replay, and matching
   observations for 13 named ABI controls. The production browser check above
   continues to build and run the current checkout.
-- The opt-in Aeneas TodoMVC gate uses that same archived revision and Charon
+- The original Aeneas TodoMVC gate uses that same archived revision and Charon
   output. It regenerates Lean with the pinned Aeneas release and applies the
   fixture's exact printer and borrowed-text linkage patches. The gate kernel
   checks the mount closure, stable storage role, event roles, and ordered drain
@@ -94,6 +192,10 @@ repeatable verification recipe, not a hermetic or bit-reproducible OS image.
 - Unsupported Rust remainder rejected by the emitter.
 - A real Chromium DOM, npm formatter import, both counter bounds, explicit and
   bounds-check panic paths, and counter clicks after the next event-loop turn.
+  A second fresh Chromium document serves the original counter demo using
+  just the two LLBC/Core/Oxc modules. It verifies their hashes first.
+  The inventory and browser receipts live in the same directory under
+  `target/retirement-*`.
 - A clean Git diff for regenerated, tracked proof artifacts.
 
 CI fails on any stage failure. The suite's output is retained as an Actions
@@ -133,7 +235,7 @@ interpreted using mathematical primitive contracts, not proved ECMAScript semant
 
 PR 6 also runs complete scalar units from both frontends, fresh renamed Rust →
 Aeneas fixtures with varied signatures, exact functional-source/JSON certificates,
-and the whole Oxc counter artifact certificate and mutation checks. A separate
+and the counter artifact certificates and mutation checks. A separate
 Chromium document loads both units and TypeScript checks both declarations.
 See `emitter/SHARED-UNITS.md` for the precise admission and open proof obligations.
 
@@ -164,6 +266,12 @@ python3 tools/validate.py payload_enum --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py wrapping_checked --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py compare_not --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py const_items --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py ranges --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py iterators --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py collections --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py unwrap --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py generics --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
@@ -174,7 +282,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps and ScalarWrapping in
+CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps, ScalarWrapping, ScalarCompare, ScalarRanges, ScalarIterators and ScalarUnwrap in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout

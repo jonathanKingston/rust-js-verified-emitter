@@ -139,9 +139,9 @@ fn original_local_vector_observer_binds_private_roles() {
     ] {
         let input = fs::read(&path).unwrap();
         if actual {
-            use sha2::{Digest, Sha256};
+            use llbc_emit_js::sha256_hex;
             assert_eq!(
-                format!("{:x}", Sha256::digest(&input)),
+                sha256_hex(&input),
                 "079a2d0fa9c6e0ea2f4b9efd59cfb6d1ddbde3ec854da9b47221b26af444aeba"
             );
         }
@@ -163,6 +163,20 @@ fn fresh_local_vector_observer_binds_private_roles() {
     for profile in ["host", "wasm32"] {
         let input = fs::read(Path::new(&fixtures).join(format!("{profile}.llbc"))).unwrap();
         let receipt = check(&input, false, true).unwrap();
+        // In addition to the isolated observation witness below, check
+        // both complete producer/traversal/consumer executions.
+        use core_ir as c;
+        let manifest=br#"{"roots":["observe"],"exports":[{"name":"observe","function":0}],"boundary":"checked_rust_scalars"}"#;
+        let unit = llbc_emit_js::compilation::compile("llbc", &input, manifest).unwrap();
+        for enabled in [false, true] {
+            assert_eq!(
+                unit.execute(c::FunctionId(0), &[c::Value::Bool(enabled)], 1024),
+                Ok(c::Value::UInt {
+                    ty: c::UInt::U32,
+                    value: 23
+                })
+            );
+        }
         assert_eq!(receipt.argument, 0);
         forged_observations(&input, false, receipt);
         assert_eq!(
@@ -336,6 +350,7 @@ fn check_lowered_fragment(
             .unwrap(),
         storage_plan: None,
         type_only: false,
+        arrays: Default::default(),
         slice_plan: Default::default(),
         moved_vectors: Default::default(),
         vector_loans: plan,

@@ -11,7 +11,7 @@
     "/private/tmp/rust-js-verified-test/elan/bin/lean",
     "-DwarningAsError=true",
     "--run",
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/ExportAeneasScalar.lean",
+    "$REPO/proof/ExportAeneasScalar.lean",
     "Counter",
     "Refusal.paired",
     "/private/tmp/batch29-31-33-models/paired.json",

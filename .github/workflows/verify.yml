@@ -1,8 +1,13 @@
 name: Verify compiler
 
+# Two tiers (see CI.md, "CI tiers"), both on every pull request (any base, so
+# stacked PRs and drafts too), every push to main and manual dispatch:
+# - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
+#   tooling unit tests, for fast feedback.
+# - "Pinned Linux verification" (~85 min full gate): starts once quick checks
+#   pass. Docs-only changes skip both tiers.
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -15,11 +20,108 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      full: ${{ steps.classify.outputs.full }}
+    steps:
+      - name: Check out history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test change classification
+        run: bash tools/test_ci_classify.sh
+
+      - name: Decide which tiers run
+        id: classify
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: bash tools/ci_classify.sh
+
+  quick:
+    name: Quick checks
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Check out a clean source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.12
+
+      - name: Restore pinned toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler-toolchains/downloads
+          key: toolchain-downloads-quick-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup_ci.sh', 'rust-toolchain.toml', 'lean-toolchain') }}
+
+      - name: Restore Cargo dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Install pinned Rust and Lean toolchains
+        run: bash tools/setup_ci.sh --quick "$RUNNER_TEMP/compiler-toolchains"
+
+      - name: Check Rust formatting and lints
+        run: bash tools/lint_rust.sh
+
+      - name: Run compiler crate tests
+        run: python3 tools/validate.py rust
+
+      - name: Check Std-only Lean models
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          python3 tools/validate.py lean-models
+
+      - name: Test validation tooling
+        run: python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
+
+      - name: Run tooling unit tests
+        run: node --test tools/*.test.mjs
+
   verify:
     name: Pinned Linux verification
+    needs: [changes, quick]
+    # Keep this job's name: it is the merge gate. It is skipped (which counts as
+    # passing) only for docs-only changes. If the
+    # classification or quick checks fail it still starts, then fails at once, so
+    # a broken earlier job can never show this check as passed.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
     runs-on: ubuntu-24.04
-    # Includes clean regeneration of all three original Aeneas TodoMVC exports.
-    timeout-minutes: 120
+    # Allow for fresh proof generation plus the new retirement checks.
+    # Individual proof budgets and process timeouts remain fixed.
+    timeout-minutes: 180
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
@@ -28,6 +130,15 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
+      - name: Require change classification and quick checks to pass first
+        if: needs.changes.result != 'success' || (needs.quick.result != 'success' && needs.quick.result != 'skipped')
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          QUICK: ${{ needs.quick.result }}
+        run: |
+          echo "::error::Classification '$CHANGES', quick checks '$QUICK'; the full gate was not run."
+          exit 1
+
       # The full gate now fills the runner's ~14 GB of free disk; drop
       # preinstalled SDKs this workflow never uses before anything is built.
       - name: Free runner disk space
@@ -54,6 +165,13 @@ jobs:
           path: target/original-todo-repo
           persist-credentials: false
 
+      - name: Fetch the production comparison compiler
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 3769bd9cf01e5d05ab036a0cef144ded7c1ea92b
+          path: target/production-oracle
+          persist-credentials: false
+
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -77,13 +195,13 @@ jobs:
 
       # Download caches only: no target/, dist/, .olean or successful-check cache.
       - name: Restore pinned toolchain archives
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/compiler-toolchains/downloads
           key: toolchain-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup_ci.sh', 'rust-toolchain.toml', 'lean-toolchain') }}
 
       - name: Restore Cargo dependency downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -93,6 +211,9 @@ jobs:
 
       - name: Install pinned compiler and browser toolchains
         run: bash tools/setup_ci.sh "$RUNNER_TEMP/compiler-toolchains"
+
+      - name: Fetch locked dependencies for the offline production comparison
+        run: bash tools/cli_equivalence/prefetch_oracle.sh
 
       - name: Check Rust formatting and lints
         run: bash tools/lint_rust.sh
@@ -131,6 +252,69 @@ jobs:
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
+            target/retirement-*/report.json
+            target/retirement-*/observations.json
+            target/retirement-*/cli/audit/report.json
+            target/retirement-*/cli/build/package/package.json
+            target/retirement-*/cli/equivalence/report.json
+            target/retirement-*/cli/scalar-options/report.json
+            target/retirement-*/cli/scalar-options/float/float-report.json
+            target/retirement-*/cli/record-options/report.json
+            target/retirement-*/cli/owned-outputs/report.json
+            target/retirement-*/cli/package-proof/report.json
+            target/retirement-*/cli/plain-values/report.json
+            target/retirement-*/cli/indexed/report.json
+            target/retirement-*/cli/returned-vectors/report.json
+            target/retirement-*/cli/private-rows/report.json
+            target/retirement-*/cli/scalar-dispatch/report.json
+            target/retirement-*/cli/consumed-records/report.json
+            target/retirement-*/cli/standalone/report.json
+            target/retirement-*/cli/reviewed/report.json
+            target/retirement-*/cli/live-products/report.json
+            target/retirement-*/cli/result-inputs/report.json
+            target/retirement-*/cli/unit-results/report.json
+            target/retirement-*/cli/word-vectors/report.json
+            target/retirement-*/cli/record-vectors/report.json
+            target/retirement-*/cli/nested-vectors/report.json
+            target/retirement-*/cli/vector-index/report.json
+            target/retirement-*/cli/vector-offsets/report.json
+            target/retirement-*/cli/paired-reads/report.json
+            target/retirement-*/cli/numeric-vectors/report.json
+            target/retirement-*/cli/ordered-pushes/report.json
+            target/retirement-*/cli/push-remove/report.json
+            target/retirement-*/cli/module-link/comparison.json
+            target/retirement-*/cli/inventory/*.json
+            target/retirement-*/cli/inventory/runtime/results.json
+            target/retirement-*/cli/inventory/scenarios/results.json
+            target/retirement-*/cli/inventory/observations/results.json
+            target/retirement-*/cli/bool-vectors/report.json
+            target/retirement-*/cli/word-removal/report.json
+            target/retirement-*/cli/word-fields/report.json
+            target/retirement-*/cli/scalar-fields/report.json
+            target/retirement-*/cli/text-arguments/report.json
+            target/retirement-*/cli/returned-views/report.json
+            target/retirement-*/historical-scanner/proof/generated/ScannerArtifact.lean
+            target/retirement-*/cli/chromium/*/result.json
+            target/retirement-*/payloads/receipt.json
+            target/retirement-*/payloads/live-receipt.json
+            target/retirement-*/payloads/live-observations.json
+            target/retirement-*/forward/*.traces.json
+            target/retirement-*/live-browser/result.json
+            target/retirement-*/compact/replay/report.json
+            target/retirement-*/compact/replay/browser-*/result.json
+            target/retirement-*/compact/replay/*.stderr
+            target/retirement-*/counter-browser.json
+            target/retirement-*/counter-browser/result.json
+            target/browser-fixtures/aeneas-records/fresh/report.json
+            target/browser-fixtures/aeneas-records/text/report.json
+            target/bench/report.json
+            target/bench/report.md
+            target/browser-fixtures/todo-shared-llbc/revised-*/build.json
+            target/browser-fixtures/todo-shared-llbc/revised-*/chromium/*/result.json
+            target/browser-fixtures/todo-shared-aeneas/revised-*/build.json
+            target/browser-fixtures/todo-shared-aeneas/revised-*/receipt.json
+            target/browser-fixtures/todo-shared-aeneas/revised-*/checked/*.json
+            target/browser-fixtures/todo-shared-aeneas/revised-*/chromium/*/result.json
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/report.json
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stdout
             target/browser-fixtures/todo-shared-aeneas/run-*/proof/*.stderr

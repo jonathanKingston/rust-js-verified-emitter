@@ -10,9 +10,13 @@ use std::{
     ptr,
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Default)]
 pub(crate) struct Intrinsics {
     glue: Option<l::Id>,
+    result_glue: Option<l::Id>,
     products: BTreeMap<l::Id, Result<l::Id>>,
     panic_in_cleanup: Option<l::Id>,
 }
@@ -24,6 +28,12 @@ impl Intrinsics {
             json!({"Untagged":{"Adt":{"id":option,"builtin":null,"generics":{
                 "regions":[],"const_generics":[],"trait_refs":[],
                 "types":[{"Untagged":{"TypeVar":{"Free":0}}}]
+            }}}})
+        });
+        let result_type = l::result_schema::identify(source)?.map(|result| {
+            json!({"Untagged":{"Adt":{"id":result.def_id,"builtin":null,"generics":{
+                "regions":[],"const_generics":[],"trait_refs":[],
+                "types":[{"Untagged":{"TypeVar":{"Free":0}}},{"Untagged":{"TypeVar":{"Free":1}}}]
             }}}})
         });
         let kind = source
@@ -44,6 +54,7 @@ impl Intrinsics {
             .map(|decl| decl.def_id)
             .collect();
         let mut glue = None;
+        let mut result_glue = None;
         let mut products = BTreeMap::new();
         for entry in source.translated.trait_impls.iter().flatten() {
             if entry["src"] != "Builtin" {
@@ -59,6 +70,11 @@ impl Intrinsics {
                 let id = l::generated_destruct::check(source, entry)?;
                 if glue.replace(id).is_some() {
                     return Err("duplicate generated Option destructor".into());
+                }
+            } else if Some(self_type) == result_type.as_ref() {
+                let id = l::generated_destruct::check(source, entry)?;
+                if result_glue.replace(id).is_some() {
+                    return Err("duplicate generated Result destructor".into());
                 }
             } else if kind.is_some()
                 && entry["impl_trait"]["id"]
@@ -77,16 +93,25 @@ impl Intrinsics {
                 }
             }
         }
-        let panic_in_cleanup = if option.is_some() || !products.is_empty() {
+        let panic_in_cleanup = if option.is_some() || result_glue.is_some() || !products.is_empty()
+        {
             l::generated_destruct::panic_in_cleanup(source)?
         } else {
             None
         };
         Ok(Self {
             glue,
+            result_glue,
             products,
             panic_in_cleanup,
         })
+    }
+
+    /// Identity of the generated generic Result destructor only. The
+    /// caller still has to validate its instantiated payloads and cleanup.
+    pub(crate) fn result_destructor(&self) -> Result<l::Id> {
+        self.result_glue
+            .ok_or_else(|| "missing generated Result destructor".into())
     }
 
     #[allow(dead_code)] // Used by shared-unit drop discovery.
@@ -102,7 +127,13 @@ impl Intrinsics {
             .clone()
     }
 
-    fn check_drop(&self, function: &Value, kind: &Value, adt: &l::Adt, bound: u64) -> Result<()> {
+    pub(super) fn check_drop(
+        &self,
+        function: &Value,
+        kind: &Value,
+        adt: &l::Adt,
+        bound: u64,
+    ) -> Result<()> {
         let product = self.products.get(&adt.id);
         let id = if let Some(product) = product {
             *product.as_ref().map_err(String::clone)?
@@ -175,6 +206,8 @@ pub(super) fn check_cleanup_termination(
 
 #[derive(Default)]
 pub(crate) struct Plan {
+    pub(crate) patterns: super::owned_text::prefix::Plan,
+    pub(super) strings: super::owned_text::prefix::Owners,
     calls: BTreeSet<*const l::CallStatement>,
     drops: BTreeSet<*const l::Statement>,
     host_text_targets: BTreeMap<*const l::CallStatement, l::Id>,
@@ -190,6 +223,7 @@ enum Cleanup {
     Reachable(Option<UnwindOwner>),
     AfterElidedDrop(l::Id),
     AfterVecNew,
+    ResultOnly,
 }
 
 impl Plan {
@@ -199,22 +233,40 @@ impl Plan {
         records: &RecordContext<'_>,
         storage: Option<&FunctionPlan>,
     ) -> Result<Self> {
-        let mut plan = Self::default();
-        if records.option_declaration.is_some() || !records.option_drops.products.is_empty() {
+        let mut plan = Self {
+            patterns: super::owned_text::prefix::Plan::build(body, raw, records)?,
+            ..Self::default()
+        };
+        plan.strings =
+            super::owned_text::prefix::Owners::build(body, raw, records, &plan.patterns)?;
+        if records.option_declaration.is_some()
+            || records.option_drops.result_glue.is_some()
+            || !records.option_drops.products.is_empty()
+        {
             let body_json = &raw["Structured"];
             let bound = body_json["bound_body_regions"].as_u64().unwrap_or(0);
-            let locals = body
-                .locals
-                .locals
-                .iter()
-                .map(|local| (local.index, local.ty.get()))
-                .collect();
-            let witness = Witness {
-                records,
-                bound,
-                locals,
-                borrowed: borrowed_locals(&body.body),
-            };
+            let mut witness = Witness::for_body(body, records, bound);
+            witness.owned_reader = storage.is_some_and(|plan| plan.owned_reader);
+            if records.checked_options {
+                plan.check_text_observer(body, &witness)?;
+                // The input check snapshots the text once. A body which
+                // projects, moves, or returns that input needs live semantics.
+                for param in body
+                    .locals
+                    .locals
+                    .iter()
+                    .filter(|p| (1..=body.locals.arg_count).contains(&p.index))
+                {
+                    if let l::Type::Adt(adt) = param.ty.get()
+                        && records.general_option(adt)? == Some(super::c::OptionPayload::String)
+                        && plan.ignored_optional_payload.is_none()
+                    {
+                        return Err(
+                            "optional text inputs require a discriminant-only observer".into()
+                        );
+                    }
+                }
+            }
             plan.walk(
                 &body.body,
                 &body_json["body"],
@@ -228,7 +280,123 @@ impl Plan {
             super::wire_drop::Cleanup::build(body, raw, records)?.into_quiet_sites();
         plan.calls.extend(calls);
         plan.drops.extend(drops);
+        check_pattern_cleanup(&body.body, &plan)?;
         Ok(plan)
+    }
+
+    // A by-value Option<String> can be tested without extracting its field.
+    // Bind the emitted Option<String> destructor and both branch bodies.
+    // The normal drop is not evidence that this local is empty.
+    fn check_text_observer(
+        &mut self,
+        body: &l::StructuredBody,
+        witness: &Witness<'_, '_>,
+    ) -> Result<()> {
+        use l::StatementKind as S;
+        let [start, branch, drop, end, ret] = body.body.statements.as_slice() else {
+            return Ok(());
+        };
+        let (
+            S::StorageLive(0),
+            S::Switch(switch),
+            S::Drop {
+                place,
+                fn_ptr,
+                kind,
+                on_unwind,
+            },
+            S::StorageDead(1),
+            S::Return,
+        ) = (&start.kind, &branch.kind, &drop.kind, &end.kind, &ret.kind)
+        else {
+            return Ok(());
+        };
+        let l::Scrutinee::Discriminant(subject) = &switch.data.scrutinee else {
+            return Ok(());
+        };
+        let (l::Type::Adt(adt), l::Type::Adt(released)) = (subject.ty.get(), place.ty.get()) else {
+            return Ok(());
+        };
+        if body.locals.arg_count != 1
+            || body.locals.locals.len() != 2
+            || !matches!(subject.kind, l::PlaceKind::Local(1))
+            || !matches!(place.kind, l::PlaceKind::Local(1))
+            || adt != released
+            || !witness.local_type(1, adt)
+            || witness.records.general_option(adt)? != Some(super::c::OptionPayload::String)
+        {
+            return Ok(());
+        }
+        optional_records::optional_arms(switch, adt)?;
+        for arm in &switch.branches {
+            let [statement] = arm.statements.as_slice() else {
+                return Ok(());
+            };
+            let S::Assign(dest, l::Rvalue::Use(l::Operand::Const(value), mode)) = &statement.kind
+            else {
+                return Ok(());
+            };
+            if !matches!(dest.kind, l::PlaceKind::Local(0))
+                || !matches!(value.get().kind, l::ConstantKind::Bool(_))
+                || mode != "Yes"
+            {
+                return Ok(());
+            }
+        }
+        let source = witness
+            .records
+            .pattern_source
+            .ok_or("missing text source")?;
+        // Charon emits the generic Option drop here and no direct String
+        // call. Only the canonical opaque alloc String has the assumed
+        // effect-free release. Never infer this for a user-defined payload.
+        let payload = witness
+            .records
+            .optional_payload(adt)?
+            .ok_or("missing text payload")?;
+        let l::Type::Adt(inner) = payload.get() else {
+            return Err("invalid String type".into());
+        };
+        let ty = source
+            .translated
+            .type_decls
+            .get(inner.id)
+            .and_then(Option::as_ref)
+            .ok_or("missing String declaration")?;
+        if ty.def_id != inner.id
+            || ty.src != "Normal"
+            || ty.kind != "Opaque"
+            || !ty
+                .item_meta
+                .name
+                .iter()
+                .all(|p| matches!(p,l::PathPart::Ident {ident:(_,n)} if n == 0))
+            || !witness.records.owned_text.is_string(payload.get())
+        {
+            return Err("unexpected optional String declaration".into());
+        }
+        witness
+            .records
+            .option_drops
+            .check_drop(fn_ptr, kind, adt, witness.bound)?;
+        let cleanup: l::Block =
+            serde_json::from_value(on_unwind.clone()).map_err(|_| "malformed text drop unwind")?;
+        if !matches!(
+            cleanup.statements.as_slice(),
+            [
+                l::Statement {
+                    kind: S::StorageDead(1)
+                },
+                l::Statement {
+                    kind: S::UnwindResume
+                }
+            ]
+        ) {
+            return Err("unexpected text observer cleanup".into());
+        }
+        self.bind_ignored_optional_payload(switch);
+        self.drops.insert(ptr::from_ref(drop));
+        Ok(())
     }
 
     pub(super) fn bind_ignored_optional_payload(&mut self, switch: &l::Switch) {
@@ -293,12 +461,20 @@ impl Plan {
         self.host_text_targets.get(&ptr::from_ref(call)).copied()
     }
 
-    pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
-        self.calls.contains(&ptr::from_ref(call))
+    pub(crate) fn strip_receivers(&self) -> &BTreeSet<l::Id> {
+        self.strings.strip_receivers()
+    }
+    pub(crate) fn bind_returned(&mut self, appends: &super::vector_appends::Sites<'_>) {
+        self.calls.extend(appends.returned_cleanup.iter().copied());
+        self.drops.extend(appends.vacated.iter().copied());
     }
 
-    pub(super) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
-        self.drops.contains(&ptr::from_ref(statement))
+    pub(crate) fn call_has_elidable_cleanup(&self, call: &l::CallStatement) -> bool {
+        self.strings.call(call) || self.calls.contains(&ptr::from_ref(call))
+    }
+
+    pub(crate) fn is_elidable_drop(&self, statement: &l::Statement) -> bool {
+        self.strings.drop_site(statement) || self.drops.contains(&ptr::from_ref(statement))
     }
 
     fn walk<'a>(
@@ -344,6 +520,7 @@ impl Plan {
                         empty.remove(&id);
                     }
                     let mut join = matched.is_some();
+                    let mut preserved = empty.clone();
                     for (arm, branch) in switch.branches.iter().enumerate() {
                         let mut input = empty.clone();
                         let mut skip = 0;
@@ -363,11 +540,15 @@ impl Plan {
                             skip,
                             None,
                         )?;
+                        preserved.retain(|id, ty| after.get(id) == Some(ty));
                         if let Some((_, _, local, adt)) = matched {
                             join &= after.get(&local).is_some_and(|value| *value == adt);
                         }
                     }
                     empty.clear();
+                    if witness.owned_reader && !switch.branches.is_empty() {
+                        empty = preserved;
+                    }
                     if join && let Some((_, _, local, adt)) = matched {
                         empty.insert(local, adt);
                     }
@@ -397,6 +578,14 @@ impl Plan {
                     kind,
                     on_unwind,
                 } => {
+                    if self.patterns.has_fields() && self.strings.drop_site(statement) {
+                        // This product stack includes live, partially moved records.
+                        // It was checked in full, including every exceptional edge.
+                        if let l::PlaceKind::Local(id) = place.kind {
+                            empty.remove(&id);
+                        }
+                        continue;
+                    }
                     let mut local = witness.check_local_drop(place, fn_ptr, kind, &empty)?;
                     if local.is_none() {
                         let owner = storage
@@ -477,6 +666,7 @@ pub(super) fn check_moved_vector_unwind(
     let block: l::Block = serde_json::from_value(cleanup.clone())
         .map_err(|_| "conditional Vec drop requires an exact unwind resume")?;
     let witness = Witness {
+        owned_reader: false,
         records,
         bound: raw["Structured"]["bound_body_regions"]
             .as_u64()
@@ -530,9 +720,102 @@ struct Witness<'a, 'source> {
     bound: u64,
     locals: BTreeMap<l::Id, &'a l::Type>,
     borrowed: BTreeSet<l::Id>,
+    owned_reader: bool,
 }
 
-impl Witness<'_, '_> {
+/// A normal Result release with an unwind tail checked by its caller.
+pub(super) fn check_result_release(
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+    bound: u64,
+    raw: &Value,
+) -> Result<()> {
+    let l::StatementKind::Drop {
+        place,
+        fn_ptr,
+        kind,
+        ..
+    } = serde_json::from_value(raw.clone()).map_err(|_| "invalid Result release")?
+    else {
+        return Err("expected Result release".into());
+    };
+    if !matches!(place.ty.get(), l::Type::Adt(adt) if records.is_result(adt))
+        || Witness::for_body(body, records, bound)
+            .check_local_drop(&place, &fn_ptr, &kind, &BTreeMap::new())?
+            .is_none()
+    {
+        return Err("expected the original conditional Result release".into());
+    }
+    Ok(())
+}
+
+/// Validate a single result slot before a separately witnessed owned
+/// product release. The caller checks the complete cleanup sequence.
+pub(super) fn check_result_cleanup_slot(
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+    bound: u64,
+    raw: &Value,
+) -> Result<bool> {
+    let l::StatementKind::Drop {
+        place,
+        fn_ptr,
+        kind,
+        on_unwind,
+    } = serde_json::from_value(raw.clone()).map_err(|_| "invalid Result cleanup slot")?
+    else {
+        return Ok(false);
+    };
+    if !matches!(place.ty.get(),l::Type::Adt(adt) if records.is_result(adt)) {
+        return Ok(false);
+    }
+    let witness = Witness::for_body(body, records, bound);
+    records
+        .option_drops
+        .check_double_unwind(&on_unwind, &witness.locals)?;
+    Ok(witness
+        .check_local_drop(&place, &fn_ptr, &kind, &BTreeMap::new())?
+        .is_some())
+}
+
+pub(super) fn check_result_only_unwind(
+    body: &l::StructuredBody,
+    records: &RecordContext<'_>,
+    bound: u64,
+    cleanup: &Value,
+) -> Result<bool> {
+    if records.result_drop_source.is_none() {
+        return Ok(false);
+    }
+    let cleanup: l::Block =
+        serde_json::from_value(cleanup.clone()).map_err(|_| "invalid conditional Result unwind")?;
+    Witness::for_body(body, records, bound).check_cleanup(
+        &cleanup,
+        &BTreeMap::new(),
+        Cleanup::ResultOnly,
+    )
+}
+
+impl<'scope, 'source> Witness<'scope, 'source> {
+    fn for_body(
+        body: &'scope l::StructuredBody,
+        records: &'scope RecordContext<'source>,
+        bound: u64,
+    ) -> Self {
+        Self {
+            records,
+            bound,
+            locals: body
+                .locals
+                .locals
+                .iter()
+                .map(|local| (local.index, local.ty.get()))
+                .collect(),
+            borrowed: borrowed_locals(&body.body),
+            owned_reader: false,
+        }
+    }
+
     fn local_type(&self, id: l::Id, expected: &l::Adt) -> bool {
         matches!(self.locals.get(&id), Some(l::Type::Adt(adt)) if adt == expected)
     }
@@ -576,6 +859,7 @@ impl Witness<'_, '_> {
                     Some(written),
                     original,
                     retired_owner,
+                    false,
                 ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(option, Some(SOME_TAG), None), fields)
@@ -587,7 +871,36 @@ impl Witness<'_, '_> {
                 let Some(l::Type::Adt(expected)) = payload.as_ref().map(l::Untagged::get) else {
                     return Ok(None);
                 };
-                return Ok(self.moved_product(*dest, operand, Some(expected), original, None));
+                return Ok(self.moved_product(
+                    *dest,
+                    operand,
+                    Some(expected),
+                    original,
+                    None,
+                    *dest == 0,
+                ));
+            }
+            l::Rvalue::Aggregate(l::Aggregate::Adt(result, Some(tag), None), fields)
+                if self.records.is_result(result)
+                    && result == written
+                    && let [operand] = fields.as_slice() =>
+            {
+                super::result_value::arm(*tag)?;
+                let payloads = self
+                    .records
+                    .result_payloads(result)?
+                    .ok_or("missing Result payloads")?;
+                let l::Type::Adt(expected) = payloads[*tag].get() else {
+                    return Ok(None);
+                };
+                return Ok(self.moved_product(
+                    *dest,
+                    operand,
+                    Some(expected),
+                    original,
+                    None,
+                    false,
+                ));
             }
             l::Rvalue::Aggregate(l::Aggregate::Adt(record, None, None), fields)
                 if record == written && record.builtin.is_none() =>
@@ -600,7 +913,7 @@ impl Witness<'_, '_> {
         // A unique Move of this whole local vacates it only on the normal edge.
         let mut moves = operands
             .iter()
-            .filter_map(|operand| self.moved_product(*dest, operand, None, original, None));
+            .filter_map(|operand| self.moved_product(*dest, operand, None, original, None, false));
         let first = moves.next();
         Ok(first.filter(|_| moves.next().is_none()))
     }
@@ -612,6 +925,7 @@ impl Witness<'_, '_> {
         expected: Option<&l::Adt>,
         original: &Value,
         retired_owner: Option<l::Id>,
+        nested_return: bool,
     ) -> Option<(l::Id, &'a l::Adt)> {
         let l::Operand::Move(source) = operand else {
             return None;
@@ -621,7 +935,15 @@ impl Witness<'_, '_> {
         };
         (*id != dest
             && (!self.borrowed.contains(id) || retired_owner == Some(*id))
-            && self.records.option_drops.products.contains_key(&adt.id)
+            && (self.records.option_drops.products.contains_key(&adt.id)
+                || (self.owned_reader || (nested_return && self.records.checked_options))
+                    && self.records.is_optional(adt)
+                    && self
+                        .records
+                        .optional_payload(adt)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|inner| self.records.owned_text.is_string(inner.get())))
             && expected.is_none_or(|ty| ty == adt)
             && self.local_type(*id, adt)
             && local_place_occurrences(original, *id) == 1)
@@ -650,6 +972,42 @@ impl Witness<'_, '_> {
             return Ok(Some(id));
         }
         if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
+            && self.records.is_result(adt)
+            && self.local_type(*id, adt)
+        {
+            if self.borrowed.contains(id) {
+                return Err("Result cleanup requires an unborrowed local".into());
+            }
+            self.check_result_drop(adt, glue, kind)?;
+            return Ok(Some(*id));
+        }
+        if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
+            && self.owned_reader
+            && *id != 0
+            && self.local_type(*id, adt)
+            && let Some(source) = self.records.result_drop_source
+        {
+            let destructor = if self.records.owned_text.is_string(place.ty.get()) {
+                Some(self.records.owned_text.standard_destructor(source)?)
+            } else if self.records.option_drops.has_product_metadata(adt.id) {
+                super::wire_drop::Releases::check_closed_product(source, self.records, adt)?;
+                Some(self.records.option_drops.product(adt.id)?)
+            } else {
+                None
+            };
+            if let Some(destructor) = destructor {
+                super::wire_drop::check_pointer(
+                    glue,
+                    kind,
+                    "Conditional",
+                    destructor,
+                    json!([]),
+                    self.bound,
+                )?;
+                return Ok(Some(*id));
+            }
+        }
+        if let (l::PlaceKind::Local(id), l::Type::Adt(adt)) = (&place.kind, place.ty.get())
             && self.records.is_wire(place.ty.get())
             && self.local_type(*id, adt)
             && self
@@ -660,6 +1018,49 @@ impl Witness<'_, '_> {
             return Ok(Some(*id));
         }
         Ok(None)
+    }
+
+    fn check_result_drop(&self, result: &l::Adt, pointer: &Value, kind: &Value) -> Result<()> {
+        let source = self
+            .records
+            .result_drop_source
+            .ok_or("unwitnessed Result source")?;
+        let glue = self.records.option_drops.result_destructor()?;
+        let payloads = self
+            .records
+            .result_payloads(result)?
+            .ok_or("missing Result payloads")?;
+        for payload in &payloads {
+            let ty = payload.get();
+            let option = match ty {
+                l::Type::Adt(adt) if self.records.is_optional(adt) => {
+                    self.records.optional_payload(adt)?
+                }
+                _ => None,
+            };
+            let leaf = option.as_ref().map_or(ty, l::Untagged::get);
+            if matches!(
+                super::ty(leaf),
+                Ok(core_ir::Type::Unit | core_ir::Type::Bool | core_ir::Type::UInt(_))
+            ) {
+                continue;
+            }
+            if self.records.owned_text.is_string(leaf) {
+                self.records.owned_text.standard_destructor(source)?;
+            } else if let l::Type::Adt(product) = leaf {
+                super::wire_drop::Releases::check_closed_product(source, self.records, product)?;
+            } else {
+                return Err("Result drop requires allocation-only payloads".into());
+            }
+        }
+        super::wire_drop::check_pointer(
+            pointer,
+            kind,
+            "Conditional",
+            glue,
+            json!(result.generics["types"]),
+            self.bound,
+        )
     }
 
     fn check_owner_release(
@@ -723,12 +1124,12 @@ impl Witness<'_, '_> {
         }
         let retired = match edge {
             Cleanup::AfterElidedDrop(id) => Some(id),
-            Cleanup::AfterVecNew | Cleanup::Reachable(_) => None,
+            Cleanup::AfterVecNew | Cleanup::Reachable(_) | Cleanup::ResultOnly => None,
         };
         let unreachable_inventory = match edge {
             Cleanup::AfterElidedDrop(_) => true,
             Cleanup::AfterVecNew => true,
-            Cleanup::Reachable(_) => false,
+            Cleanup::Reachable(_) | Cleanup::ResultOnly => false,
         };
         let mut dropped = BTreeSet::new();
         let mut dead = BTreeSet::new();
@@ -745,6 +1146,11 @@ impl Witness<'_, '_> {
                     // On a proved nonthrowing edge, validate generated cleanup
                     // metadata independently of the outer path's move facts. A
                     // reachable call unwind still needs its own vacancy or wire facts.
+                    if matches!(edge, Cleanup::ResultOnly)
+                        && !matches!(place.ty.get(), l::Type::Adt(adt) if self.records.is_result(adt))
+                    {
+                        return Ok(false);
+                    }
                     let mut local = self.check_local_drop(place, fn_ptr, kind, empty)?;
                     if local.is_none()
                         && let Cleanup::Reachable(owner) = edge
@@ -795,4 +1201,25 @@ impl Witness<'_, '_> {
         }
         Ok(!dropped.is_empty())
     }
+}
+
+fn check_pattern_cleanup(block: &l::Block, plan: &Plan) -> Result<()> {
+    for statement in &block.statements {
+        match &statement.kind {
+            l::StatementKind::Call(call)
+                if plan.patterns.method(call).is_some()
+                    && !plan.call_has_elidable_cleanup(call) =>
+            {
+                super::cleanup_free_call(call)?
+            }
+            l::StatementKind::Switch(s) => {
+                for branch in &s.branches {
+                    check_pattern_cleanup(branch, plan)?
+                }
+            }
+            l::StatementKind::Loop(b) => check_pattern_cleanup(b, plan)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }

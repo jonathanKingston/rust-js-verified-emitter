@@ -1,8 +1,10 @@
 //! Typed subset of Charon 0.1.336's untagged LLBC JSON.
 //! The full AST is version-specific. Only bodies selected for emission are decoded.
 
+pub(crate) mod callback_routes;
 pub(crate) mod enum_conversion;
 pub(crate) mod option_schema;
+pub(crate) mod result_schema;
 
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
@@ -36,6 +38,10 @@ pub struct Translated {
     #[serde(default)]
     #[allow(dead_code)]
     pub target_information: Vec<TargetInformation>,
+    // The opt-in integer method witness cross-checks the independent item index.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub item_names: Value,
     pub fun_decls: Vec<Option<Declaration>>,
     pub type_decls: Vec<Option<TypeDeclaration>>,
     pub global_decls: Vec<Option<GlobalDeclaration>>,
@@ -319,6 +325,13 @@ impl Type {
     pub(crate) fn unsigned(&self, width: &str) -> bool {
         matches!(self, Self::Scalar(Scalar::Integer(IntegerType::Unsigned(name))) if name == width)
     }
+
+    /// `u32` or `usize`. The emitter gives `usize` wasm32's width, so both
+    /// are 32-bit unsigned words and share the checked `u32` arithmetic.
+    #[allow(dead_code)] // Only the default emitter (main.rs) uses it.
+    pub(crate) fn word(&self) -> bool {
+        self.unsigned("U32") || self.unsigned("Usize")
+    }
 }
 
 #[derive(Deserialize)]
@@ -340,6 +353,7 @@ pub enum Scalar {
     Integer(IntegerType),
     Float(String),
     Bool,
+    Char,
     #[serde(other)]
     Unsupported,
 }
@@ -471,13 +485,15 @@ pub enum Operand {
     Const(Untagged<Constant>),
     Copy(Place, IgnoredAny),
     Move(Place),
+    /// A read of a named `const` item (a global place).
+    Read(Place),
 }
 
 impl Operand {
     pub(crate) fn ty(&self) -> &Type {
         match self {
             Self::Const(value) => value.get().ty.get(),
-            Self::Copy(place, _) | Self::Move(place) => place.ty.get(),
+            Self::Copy(place, _) | Self::Move(place) | Self::Read(place) => place.ty.get(),
         }
     }
 }
@@ -493,6 +509,8 @@ pub enum ConstantKind {
     Integer(IntegerConstant),
     Float(FloatConstant),
     Bool(bool),
+    /// A `char` literal, as a one-character string.
+    Char(String),
     Str(String),
     Discriminant(Adt, Id),
     /// A named function, reified by a following `FnDefToFnPtr` cast.
@@ -574,6 +592,8 @@ pub enum BorrowKind {
     Shared,
     Mut,
     TwoPhaseMut,
+    /// A borrowck-only borrow of a match scrutinee while a guard runs.
+    Shallow,
     #[serde(other)]
     Unsupported,
 }

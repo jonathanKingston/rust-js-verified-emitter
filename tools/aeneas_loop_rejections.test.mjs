@@ -19,7 +19,11 @@ const optionText=readFileSync(new URL('./fixtures/option-loop-result-adapter-ref
 const optionVariant=JSON.parse(optionText);
 const actionText=readFileSync(new URL('./fixtures/action-result-loop-result-adapter-refusals.json',import.meta.url),'utf8');
 const actionVariant=JSON.parse(actionText);
-const current=JSON.parse(readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url)));
+const combinedText=readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url),'utf8');
+const current=JSON.parse(combinedText);
+const replayText=readFileSync(new URL('./fixtures/large-encoding-loop-replay.json',import.meta.url));
+const replay=JSON.parse(replayText);
+const signed=JSON.parse(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -33,7 +37,7 @@ for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop 
 });
 test('captured adapter mutations match the actual current test-only source',()=>{
  const cases=[['swap','AeneasLoopStateTests.lean','.cont [n1, b, a]','.cont [n1, a, b]'],['unused-effect','AeneasLoopStateTests.lean','let _unused ← value + 1#u32','let _unused := value'],['result','AeneasLoopResultTests.lean','.done (.uint a)','.done (.uint b)'],['decoder','AeneasLoopResultTests.lean','| .uint value => some value','| .uint value => some 0#u32']];
- for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(current.cases[kind]??receipt.cases[kind]).mutatedSource)}
+ for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(signed.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
 });
 
 function checkReplayCapture(capture, kinds, requiredLedgers) {
@@ -60,8 +64,65 @@ test('prior slice-aware captures remain immutable and strictly checked',()=>{ass
 
 test('combined Option captures bind current model and positive source bytes',()=>{
  assert.deepEqual(Object.keys(current.models).sort(),['AeneasBorrowedText','AeneasEncoding','AeneasLoopResult','AeneasLoopState','AeneasScalar','AeneasSourceTarget','AeneasUnsigned']);
- for(const[model,row]of Object.entries(current.models))assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),row.sourceSha256);
- assert.equal(hash(readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8')),current.positiveSourceSha256);
+ // Retain both older captures. The signed replay must check every live
+ // model and reproduce the original four positive result ledgers.
+ assert.equal(hash(replayText),'50da1017128179fb244d2fe4f9d8b299dda220820b51a3b3460f99c4f64a8ee1');
+ assert.equal(signed.previousSha256,hash(replayText));
+ assert.equal(signed.receiptSha256,hash(combinedText));
+ assert.deepEqual(signed.kernelFlags,current.kernelFlags);
+ assert.deepEqual(Object.keys(signed.models).sort(),Object.keys(current.models).sort());
+ assert.equal(signed.actualSourceSha256,replay.actualSourceSha256);
+ assert.deepEqual(signed.positives.AeneasLoopStateTests,replay.positives.AeneasLoopStateTests);
+ assert.deepEqual(signed.positives.AeneasLoopResultTests,
+    {...replay.positives.AeneasLoopResultTests,sourceSha256:signed.positiveSourceSha256});
+ assert.equal(hash(combinedText),'6387f871aeb60736f02ecb0db51b2957e3551b438c11dce1e4edc2ebc5e1d4cb');
+ assert.equal(replay.receiptSha256,hash(combinedText));
+ assert.deepEqual(replay.kernelFlags,current.kernelFlags);
+ assert.deepEqual(Object.keys(replay.models).sort(),Object.keys(current.models).sort());
+ // The borrowed choice lemmas affect the model hash. Every positive
+ // ledger and normalized negative stream must reproduce exactly.
+ const text=JSON.parse(readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url)));
+ assert.equal(text.previousSha256,'e6a80457d5f11c63c7c92e11f725aca0dcb3702c24e182df2eaebb3a601b6614');
+ assert.equal(text.previousSha256,hash(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(text.models).sort(),Object.keys(signed.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(text[k],signed[k],k);
+ for(const [model,row] of Object.entries(replay.models)){
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),text.models[model].sourceSha256,model);
+  if(model!=='AeneasBorrowedText')assert.equal(text.models[model].sourceSha256,signed.models[model].sourceSha256,model);
+  if(model!=='AeneasScalar')assert.equal(signed.models[model].sourceSha256,row.sourceSha256,model);
+  if(model!=='AeneasEncoding')assert.equal(row.sourceSha256,current.models[model].sourceSha256,model);
+ }
+ assert.deepEqual(Object.keys(replay.refusals).sort(),['decoder','result','swap','unused-effect']);
+ for(const [suite,capture] of [['AeneasLoopStateTests',current.stateReplay],['AeneasLoopResultTests',current]]){
+  for(const [kind,row] of Object.entries(capture.cases)){
+   assert.deepEqual(replay.positives[suite],row.positive);
+   assert.deepEqual(replay.refusals[kind],{
+    inputSha256:hash(row.mutatedSource),status:row.status,
+    stdoutSha256:hash(row.rawStreams.stdout.replaceAll(row.argv.at(-1),'/fresh/Negative.lean')),
+    stderrSha256:hash(row.rawStreams.stderr),
+   });
+  }
+ }
+ const source=readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8');
+ assert.equal(hash(source),signed.positiveSourceSha256);
+ assert.equal(hash(source.replace('  | signed _ => cases decoded\n','')),current.positiveSourceSha256);
+ assert.deepEqual(Object.keys(signed.refusals).sort(),Object.keys(replay.refusals).sort());
+ for(const kind of ['swap','unused-effect']) assert.deepEqual(signed.refusals[kind],replay.refusals[kind]);
+ for(const [kind,row] of Object.entries(signed.cases)){
+  const old=current.cases[kind];
+  const prior=old.rawStreams.stdout.replaceAll(old.argv.at(-1),row.argv.at(-1));
+  // The additional impossible case shifts only the later result error by one line.
+  assert.equal(row.rawStreams.stdout,kind==='result'?prior.replace(':57:2: error:',':58:2: error:'):prior);
+  assert.equal(row.rawStreams.stderr,old.rawStreams.stderr);
+  assert.deepEqual(row.positive,signed.positives.AeneasLoopResultTests);
+  assert.deepEqual(signed.refusals[kind],{
+   inputSha256:hash(row.mutatedSource),status:row.status,
+   stdoutSha256:hash(row.rawStreams.stdout.replaceAll(row.argv.at(-1),'/fresh/Negative.lean')),
+   stderrSha256:hash(row.rawStreams.stderr),
+  });
+ }
+ checkResultCapture(signed);
  checkResultCapture(current);
 });
 

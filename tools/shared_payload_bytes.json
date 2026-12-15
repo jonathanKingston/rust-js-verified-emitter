@@ -1,0 +1,76 @@
+{
+  "result_unwrap": {
+    "llbc": "983d8972c867439601fb6f19e47e8883e32f2460669eff3149395a736cff9048",
+    "refused": true
+  },
+  "owned_drop": {
+    "llbc": "46606a3ff8e776335fca14a21d2b47fef432999997fb7c25789ac999cba6823c",
+    "refused": true
+  },
+  "payload_enum": {
+    "roots": [
+      "shape",
+      "event",
+      "perimeter",
+      "pair",
+      "score",
+      "tag",
+      "tagged_size",
+      "reshape"
+    ],
+    "cases": 561,
+    "panics": 35,
+    "refusals": 21,
+    "llbc": "a8555ed0efd58ce4416ad22d0bd089d9465bf5f02d4464e7ec10feeb55acae42",
+    "rust": "1114d6a29f27c022cbe480ea122c75939d9156d311094f02c8bbf51d0811968c",
+    "manifest": "9156fd2b14d5dd6860e2d69d2a504b11fe8f131da8b0c70f6c5752d51fc28de3",
+    "legacy": "f9df4b76ee95f90f254b401de6739b3754f36df5dfa7e4cff0134cce033f7c14",
+    "scalar": "07df53f42ac5278b4e66dce07da1d23de65230cff752d1f3abc7432379b2a18f",
+    "legacyTypes": "9d90fe4700a5b40fa0d2758eb3301f2575d1f821df477f4a210acb1b2494bdaa",
+    "oxc": "d295ef4178e5af5a8dc55980f0692394d52a2f43b6c2b7a6ec7a10d5a3084706",
+    "types": "eb165a8fd959bb0a6b2e92792120e109a60dfbf87368be5566ca5e3000602485",
+    "changedOxc": "83567c9b2ec7736b1bcc3f03a5b4f5901aa90725263f80a04b6985d6dda7db8d"
+  },
+  "result_try": {
+    "roots": [
+      "checked_sub",
+      "span",
+      "chain",
+      "guarded",
+      "recover",
+      "describe",
+      "nested",
+      "widen"
+    ],
+    "cases": 1500,
+    "panics": 148,
+    "refusals": 14,
+    "llbc": "56878e08c4af763cfa03ee006301aa39a452cf8a8d0525e61a1fdb3f988a4ec9",
+    "rust": "fd8ca189224f1d716e2fc026c2c8b4d6f31cca01e7be5ce9b34019ecd32f5e5f",
+    "manifest": "e9f1a7430c41e55312ae5916fcfe79872566e78b6505989b4568bdd0040e0681",
+    "legacy": "49f4583018c54498cb779be6005f0fa25f11cb10402b34bb55ea04458b8dfdf2",
+    "scalar": "07df53f42ac5278b4e66dce07da1d23de65230cff752d1f3abc7432379b2a18f",
+    "legacyTypes": "467b20006b779f114b0c9724803e5ed800e192f5a44b3f2f1e96f4a25ce18453",
+    "oxc": "cb497d4a0e4202ea5d2c749853cb3be92894f377f6e009e89a06418041dcbf5f",
+    "types": "4d052653c4999d38770163f64f85912dea38fe779694552cbe3c62cd92d3a371",
+    "changedOxc": "232fbfb6ac020e0b57109512dfe7521158fe32725f1f6323852a1e6a745218d9"
+  },
+  "try_from_enum": {
+    "roots": [
+      "classify",
+      "remapped"
+    ],
+    "cases": 262,
+    "panics": 1,
+    "refusals": 7,
+    "llbc": "d597cada14671951c9911942ccf05de3e228261038f6fd1e43a4779445abd161",
+    "rust": "87ddfa81c76857767c895da39cf129c1327745b342a964ba0f5bcb2ba664f12c",
+    "manifest": "fc7781928495d8828dad2d252694c0c7c8574dea6ead4da270b4f868fadc2d33",
+    "legacy": "c88d16afc8612dbf0b6123eac427f8876e4e0b172325e5a27529ed00643138f3",
+    "scalar": null,
+    "legacyTypes": "f85e27de6112209c1680620af00312815bb7f7b694dd15188b0b030657b81032",
+    "oxc": "5cfb7dffb09ad495c0074fd6a5fc9adc10f19d80a66b880fae8927e8716543ef",
+    "types": "5c2f538aad15bbc027b21e37c727bf624cf023af7806d3bfe92872965002fe8d",
+    "changedOxc": "0a44fa2fdb9f28582c075e13b591ede31f87f9733a495fa16d40a0376cb2abb6"
+  }
+}

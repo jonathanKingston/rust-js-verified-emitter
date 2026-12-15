@@ -338,14 +338,24 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
         let (global_text, selector_text, text_type) =
             self.scope
                 .literal(self.records, global, selector, self.auth.selector)?;
-        let leaf = readonly_host_leaf::check(self.source, self.auth.closest, self.records)?;
-        if leaf.receiver != self.auth.event
-            || leaf.arguments != [Input::ReceiverField(0), Input::Argument(1)]
-            || !matches!(leaf.result,Output::OptionalRecord{record,..} if record==self.auth.element)
-            || leaf.static_text_argument.is_some()
-        {
-            return Err(SOURCE.into());
-        }
+        let (closest_host, closest_helper) = if self.auth.closest.src == "Normal" {
+            let selected =
+                readonly_host_leaf::lookup::checked(self.source, self.auth.closest, self.records)?;
+            if selected.receiver != self.auth.event || selected.element != self.auth.element {
+                return Err(SOURCE.into());
+            }
+            (selected.host, selected.helper)
+        } else {
+            let leaf = readonly_host_leaf::check(self.source, self.auth.closest, self.records)?;
+            if leaf.receiver != self.auth.event
+                || leaf.arguments != [Input::ReceiverField(0), Input::Argument(1)]
+                || !matches!(leaf.result,Output::OptionalRecord{record,..} if record==self.auth.element)
+                || leaf.static_text_argument.is_some()
+            {
+                return Err(SOURCE.into());
+            }
+            (leaf.host, leaf.helper().ok_or(SOURCE)?)
+        };
         let field_option = self.scope.call(
             closest,
             self.auth.closest.def_id,
@@ -466,8 +476,8 @@ impl<'a, 'b, 'r> Checked<'a, 'b, 'r> {
                 model_field: self.auth.model_field,
                 selector: self.auth.selector.into(),
                 target_id: self.auth.target_id.def_id,
-                closest_host: leaf.host,
-                closest_helper: leaf.helper().ok_or(SOURCE)?,
+                closest_host,
+                closest_helper,
                 value_host: body.host,
                 edit: self.auth.edit.def_id,
                 apply: self.auth.apply.def_id,

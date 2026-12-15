@@ -12,10 +12,16 @@ clippy_flags=(
     -D unsafe_op_in_unsafe_fn
 )
 
-for manifest in Cargo.toml emitter/Cargo.toml browser-rust/Cargo.toml crates/js-tooling/Cargo.toml crates/core-ir/Cargo.toml crates/backend-js/Cargo.toml; do
+for manifest in Cargo.toml emitter/Cargo.toml browser-rust/Cargo.toml crates/js-tooling/Cargo.toml crates/core-ir/Cargo.toml crates/backend-js/Cargo.toml examples/quickstart/Cargo.toml; do
     cargo fmt --manifest-path "$manifest" --all --check
     cargo clippy --manifest-path "$manifest" --locked --workspace --all-targets \
         --target-dir "$PWD/target/lint" -- "${clippy_flags[@]}"
+done
+
+# Each optional control-flow policy must also pass the strict backend lints.
+for profile in compact-dispatch compact-control; do
+    cargo clippy --manifest-path crates/backend-js/Cargo.toml --locked --all-targets \
+        --features "$profile" --target-dir "$PWD/target/lint" -- "${clippy_flags[@]}"
 done
 
 # These entry points are compiled separately by Charon.

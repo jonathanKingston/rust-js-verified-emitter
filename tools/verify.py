@@ -1,4 +1,6 @@
 import hashlib
+import verify_live_payloads
+import verify_cli_package
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
@@ -14,6 +16,8 @@ import threading
 import uuid
 
 from test_validation import require_rejection
+from verify_shared_counter import verify_shared_counter_browser
+from verify_compact_scanner import verify_compact_scanner
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -29,7 +33,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 @timed("browser")
-def verify_browser(chrome, no_sandbox, profile):
+def verify_browser(chrome, no_sandbox, profile, retirement):
     handler = partial(QuietHandler, directory=ROOT)
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -37,6 +41,9 @@ def verify_browser(chrome, no_sandbox, profile):
         try:
             flags = ["--no-sandbox"] if no_sandbox else []
             root = f"http://127.0.0.1:{server.server_port}"
+            verify_live_payloads.browser(chrome, flags, root, retirement)
+            verify_cli_package.browser(chrome, flags, retirement / "cli",
+                                       retirement / "cli/equivalence")
             checks = [
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
@@ -49,6 +56,7 @@ def verify_browser(chrome, no_sandbox, profile):
                 ("browser/core-unsigned-test.html", "CORE UNSIGNED PASS", "Chromium passed synthetic Core unsigned ABI for explicit 32/64 profiles, canonical scalars, casts, noncoercion and bounds-before-conversion."),
                 ("browser/aeneas-loops-test.html", "AENEAS LOOPS PASS", "Chromium passed actual Aeneas source loops, simultaneous swaps, captured overflow and public boundaries."),
                 ("browser/llbc-loops-test.html", "LLBC LOOPS PASS", "Chromium passed freshly extracted LLBC loops, nested jumps, initialization, calls and records."),
+                ("browser/core-events-test.html", "CORE EVENTS PASS", "Chromium passed stable private handler identity, live state, queued dispatch and stop with the checked DOM host."),
                 ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
                 ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
                 ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS", "Chromium passed freshly extracted Aeneas records, nested updates and private calls."),
@@ -152,6 +160,102 @@ def verify_shared_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
           f"against the existing emitter. CDP evidence at {evidence}", flush=True)
 
 
+@timed("revised TodoMVC browser")
+def verify_revised_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
+    if frontend not in {"aeneas", "llbc"}:
+        raise SystemExit("Unknown revised TodoMVC frontend")
+    fixture = fixture.resolve()
+    report = json.loads((fixture / "build.json").read_text())
+    files = report["files"]
+    required = {"dist/todo-dom.mjs", "dist/todo-dom.d.mts", "dist/todo-entry.mjs",
+                "dist/todo-app.mjs", "dist/dom-checked.mjs", "dist/dom-idl.mjs",
+                "browser/todo/test.html", "browser/todo/index.html", "abi/test.html",
+                "abi/checks.mjs", "abi/dom-checked.mjs", "abi/production.mjs", "abi/consumer.mts",
+                "abi/shared.mjs", "abi/shared.d.mts", "abi/production.d.mts"}
+    if frontend == "llbc":
+        required.update({"isolated/render.mjs", "isolated/todo-dom.mjs"})
+    else:
+        required.update({"checked/roles.json", "checked/schedule.json"})
+    if (report.get("complete") is not True or report.get("frontend") != frontend
+            or not required <= files.keys()):
+        raise SystemExit(f"Incomplete revised {frontend} TodoMVC build at {fixture}")
+    for name, expected in files.items():
+        path = (fixture / name).resolve()
+        if not path.is_relative_to(fixture) or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+            raise SystemExit(f"Revised browser fixture changed at {path}")
+    if frontend == "aeneas":
+        receipt = json.loads((fixture / "receipt.json").read_text())
+        if (receipt["source"] != report["source"] or receipt["bindings"] != report["bindings"]
+                or receipt["roles"] != files["checked/roles.json"]
+                or receipt["teardown"] != files["checked/schedule.json"]
+                or any(receipt["hashes"][name] != files[f"dist/{name}"]
+                       for name in ("todo-dom.mjs", "todo-dom.d.mts"))):
+            raise SystemExit("Revised browser inputs differ from the checked Aeneas assembly")
+    for ext in ("mjs", "d.mts"):
+        if not (files[f"dist/todo-dom.{ext}"] == files[f"repeat/todo-dom.{ext}"]
+                == files[f"abi/shared.{ext}"]):
+            raise SystemExit(f"Revised browser modules disagree for {ext}")
+    for name in ("browser/todo/test.html", "browser/todo/index.html", "tools/dom_listener_lifetime_checks.mjs"):
+        if (fixture / name).read_bytes() != (ROOT / name).read_bytes():
+            raise SystemExit(f"Revised application fixture changed at {name}")
+    print(f"Revised {frontend} TodoMVC input {report['source']} bindings {report['bindings']} "
+          f"JS {files['dist/todo-dom.mjs']} declarations {files['dist/todo-dom.d.mts']}", flush=True)
+    evidence = fixture / "chromium"
+    flags = ["--no-sandbox"] if no_sandbox else []
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=fixture)) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for path, expected, directory in [
+                    ("browser/todo/test.html", "TODO BROWSER PASS", "ordinary"),
+                    ("abi/test.html", "REVISED APP ABI PASS", "differential")]:
+                url = f"http://127.0.0.1:{server.server_port}/{path}"
+                subprocess.run(["node", ROOT / "tools/browser_completion.mjs", chrome, url,
+                                expected, "WAITING", evidence / directory, "--activate-page", *flags],
+                               check=True, timeout=45, stdout=subprocess.DEVNULL)
+        finally:
+            server.shutdown()
+            thread.join()
+    if frontend == "llbc":
+        subprocess.run(["node", ROOT / "emitter/src/llbc_unit/external/revised_renderer/browser.mjs",
+                        fixture / "isolated", fixture / "isolated/render.mjs", chrome,
+                        evidence / "renderer", *flags], check=True, timeout=45)
+    print(f"Revised {frontend} browser and callback comparison passed at {evidence}", flush=True)
+
+
+@timed("backend size and speed comparison")
+def benchmark_backends(chrome, no_sandbox, revised, retirement):
+    """Informational: compare the shipped default-emitter modules with the
+    shared backend's checked equivalents. See BENCHMARKS.md. No thresholds."""
+    dist = ROOT / "dist"
+    if (dist / "default").is_dir():
+        raise SystemExit("Benchmark the default JS_BACKEND build")
+    output = ROOT / "target/bench"
+    shutil.rmtree(output, ignore_errors=True)
+    variants = {
+        "default": {"todo-app.mjs": dist / "todo-app.mjs", "scanner.mjs": dist / "scanner.mjs",
+                    "scalar-add.mjs": dist / "scalar-add.mjs", "counter.mjs": dist / "counter.mjs",
+                    "scalar.mjs": dist / "scalar.mjs"},
+        "shared": {"todo-app.mjs": revised / "dist/todo-app.mjs",
+                   "scanner.mjs": retirement / "scanner-unit-llbc.mjs",
+                   "counter.mjs": dist / "counter-shared-llbc.mjs"},
+    }
+    command = ["node", ROOT / "tools/bench/run.mjs", "--chrome", chrome, "--rounds", "7",
+               "--json", output / "report.json", "--markdown", output / "report.md"]
+    for name, files in variants.items():
+        for target, source in files.items():
+            (output / name).mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, output / name / target)
+        command += ["--variant", f"{name}={output / name}"]
+    if no_sandbox:
+        command.append("--no-sandbox")
+    subprocess.run(command, check=True, timeout=600)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as out:
+            out.write("## Default emitter vs shared backend\n\n" + (output / "report.md").read_text())
+
+
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
     output = ROOT / directory
     report = output / "report.json"
@@ -237,6 +341,29 @@ def emit_fixture(name, bundle, rust_env, temp):
     return output
 
 
+def verify_quickstart(bundle, rust_env, temp):
+    """The README's "Compile your own crate" walkthrough, run as an outside user would."""
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    quickstart = temp / "quickstart" / "quickstart.mjs"
+    compile_crate = ["bash", "tools/compile_crate.sh", bundle, ROOT / "examples/quickstart",
+                     ROOT / "examples/quickstart/bindings.json"]
+    runtime = quickstart.with_name("scalar.mjs")
+    collision = subprocess.run([*compile_crate, runtime], cwd=ROOT, env=rust_env,
+                               text=True, capture_output=True)
+    if collision.returncode != 2 or "scalar.mjs is reserved" not in collision.stderr:
+        raise SystemExit(f"Expected reserved runtime name refusal: {collision.stderr}")
+    require_no_emitter_outputs(runtime, "Reserved runtime name")
+    run([*compile_crate, quickstart], env=rust_env)
+    run(["node", "examples/quickstart/check.mjs", quickstart])
+
+
+def verify_shared_numeric(output, native, temp):
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["node", "tools/verify_shared_signed_float.mjs", ROOT / "target/emitter/debug",
+         output.with_suffix(".llbc"), native, output, temp / f"shared-numeric-{output.stem}",
+         ROOT / "node_modules/typescript/bin/tsc"])
+
+
 @timed("signed and float scalars")
 def verify_signed_float(bundle, rust_env, temp):
     output = emit_fixture("signed_float", bundle, rust_env, temp)
@@ -245,6 +372,7 @@ def verify_signed_float(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/signed_float_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/signed_float.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
 
 
 @timed("remainder, bitwise and shift scalars")
@@ -255,6 +383,9 @@ def verify_bit_ops(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/bit_ops_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/bit_ops.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
+    run(["node", "tools/verify_shared_words.mjs", ROOT / "target/emitter/debug",
+         temp / "bit_ops.llbc", native, output, temp / "shared-words"])
 
 
 @timed("wrapping and checked scalar methods")
@@ -265,6 +396,70 @@ def verify_wrapping_checked(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/wrapping_checked_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/wrapping_checked.mjs", native, output])
+    run(["node", "tools/verify_shared_methods.mjs", ROOT / "target/emitter/debug",
+         temp / "wrapping_checked.llbc", native, output, temp / "shared-methods"])
+
+
+@timed("unsigned ordering and boolean negation")
+def verify_compare_not(bundle, rust_env, temp):
+    output = emit_fixture("compare_not", bundle, rust_env, temp)
+    native = temp / "compare-not-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/compare_not_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/compare_not.mjs", native, output])
+
+
+@timed("scalar const items")
+def verify_const_items(bundle, rust_env, temp):
+    output = emit_fixture("const_items", bundle, rust_env, temp)
+    native = temp / "const-items-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/const_items_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/const_items.mjs", native, output])
+    verify_rejection("const_array", "first: const items must be u8, u32, usize, i32, f64 or bool",
+                     bundle, rust_env, temp)
+
+
+@timed("range loops")
+def verify_ranges(bundle, rust_env, temp):
+    output = emit_fixture("ranges", bundle, rust_env, temp)
+    native = temp / "ranges-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/ranges_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/ranges.mjs", native, output])
+
+
+@timed("iterator loops and Option arms")
+def verify_iterators(bundle, rust_env, temp):
+    output = emit_fixture("iterators", bundle, rust_env, temp)
+    native = temp / "iterators-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/iterators_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/iterators.mjs", native, output])
+
+
+@timed("String and Vec at the boundary")
+def verify_collections(bundle, rust_env, temp):
+    output = emit_fixture("collections", bundle, rust_env, temp)
+    native = temp / "collections-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/collections_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/collections.mjs", native, output])
+
+
+@timed("unwrap, expect and unwrap_or")
+def verify_unwrap(bundle, rust_env, temp):
+    output = emit_fixture("unwrap", bundle, rust_env, temp)
+    native = temp / "unwrap-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/unwrap_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/unwrap.mjs", native, output])
 
 
 @timed("payload enums")
@@ -295,6 +490,9 @@ def verify_generics(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/generics_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/generics.mjs", native, output])
+    verify_shared_numeric(output, native, temp)
+    run(["node", "tools/verify_shared_generics.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+         ROOT / "target/emitter/debug/scalar-unit-check", temp / "generics.llbc", native, output])
     for name, diagnostic in [
         ("generic_export", "generic_export::identity: public generic functions cannot be exported"),
         ("const_generic", "const_generic::head: const generics are outside the subset"),
@@ -311,6 +509,8 @@ def verify_branching(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/branching_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/branching.mjs", native, output])
+    run(["node", "tools/verify_shared_branching.mjs", ROOT / "target/emitter/debug",
+         temp / "branching.llbc", native, output, temp / "shared-branching"])
 
 
 SCANNER_PUBLISHED = ("scanner.mjs", "scanner.d.mts", "expected.json", "scanner-cases.mjs", "scanner-types.mts", "legacy-scalar.mjs", "legacy.mjs", "scalar.mjs", "scalar-add.mjs")
@@ -526,16 +726,23 @@ def verify_dom_rust_types(rust_env, temp):
     print("Rust rejected using an Event where an Element operation is required.")
 
 
+def stage_scalar_runtimes(temp):
+    for runtime in ("scalar.mjs", "scalar-add.mjs"):
+        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+
+
 @timed("todo")
 def verify_todo(bundle, rust_env, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
-    for runtime in ["scalar.mjs", "scalar-add.mjs"]:
-        shutil.copyfile(ROOT / "dist" / runtime, temp / runtime)
+    stage_scalar_runtimes(temp)
     native = temp / "todo-native"
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/todo_native.rs", "-o", native], env=rust_env)
     llbc = extract_fixture("todo", bundle, rust_env, temp, ROOT / "src/todo.rs")
     json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
+    for source in (llbc, json_llbc):
+        run(["node", "tools/llbc_public_collections.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
+             source, ROOT / "dist/todo.mjs", native, ROOT / "node_modules/.bin/tsc"])
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]
@@ -567,6 +774,44 @@ def verify_todo(bundle, rust_env, temp):
         print(f"Checking todo output profile: {name}", flush=True)
         run(["node", "tools/todo.mjs", native, module])
         run(["node", "tools/todo_sequences.mjs", native, module])
+
+
+@timed("explicit unit profiles")
+def verify_explicit_units(temp, retirement, native_env, bundle):
+    """Join the focused comparisons to the exact artifacts in the admission audit."""
+    run = partial(subprocess.run, cwd=ROOT, check=True, env=native_env)
+    comparison = retirement / "comparison"
+    target = ROOT / "target/emitter"
+    compiler = target / "debug/scalar-unit-emit"
+    tsc = ROOT / "node_modules/typescript/bin/tsc"
+    for suffix in ("mjs", "d.mts"):
+        checked = retirement / f"scanner-unit-llbc.{suffix}"
+        run(["cmp", checked, comparison / f"scanner.whole.{suffix}"])
+        run(["cmp", checked, temp / f"scanner-unit-llbc.{suffix}"])
+
+    for name in ("todo", "todo_json_fixture"):
+        run(["node", "tools/llbc_standalone.mjs", compiler, temp / f"{name}.llbc",
+             comparison / f"{name}.old.mjs", temp / "todo-native", tsc,
+             "--compare", comparison / f"{name}.explicit.mjs"])
+    cargo = ["--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", target]
+    subprocess.run(["cargo", "test", *cargo, "--test", "llbc_standalone",
+                    "--", "--ignored", "--test-threads=1"], cwd=ROOT, check=True,
+                   env={**native_env, "LLBC_STANDALONE": str(temp / "todo.llbc"),
+                        "LLBC_STANDALONE_JSON": str(temp / "todo_json_fixture.llbc")})
+
+    refs = retirement / "native"
+    refs.mkdir()
+    for name in ("payload_enum", "result_try"):
+        shutil.copy2(temp / (name.replace("_", "-") + "-native"), refs / f"{name}-native")
+    # The production TryFrom executable is a Rust unit-test binary. Keep
+    # that gate and build the line-oriented oracle separately.
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/try_from_enum_native.rs", "-o", refs / "try_from_enum-native"])
+    out = retirement / "payloads"
+    verify_live_payloads.replay(temp, retirement, bundle, target, native_env)
+    for name in ("payload_enum", "result_try", "try_from_enum"):
+        for suffix in ("mjs", "d.mts"):
+            run(["cmp", out / f"{name}.{suffix}", comparison / f"{name}.explicit.{suffix}"])
 
 
 @timed("records")
@@ -675,19 +920,30 @@ def verify_all(args):
     run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
          "--target-dir", ROOT / "target/lint"])
     run(["cargo", "test", "--locked", "--manifest-path", "emitter/Cargo.toml", "--target-dir", ROOT / "target/lint"])
+    for profile in ("compact-dispatch", "compact-control"):
+        run(["cargo", "test", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml",
+             "--target-dir", ROOT / "target/lint", "--features", profile])
     shared_todo_runs = ROOT / "target/browser-fixtures/todo-shared-llbc"
     shared_todo_runs.mkdir(parents=True, exist_ok=True)
     shared_todo = Path(tempfile.mkdtemp(prefix="run-", dir=shared_todo_runs))
-    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo)}
+    revised_todo = Path(tempfile.mkdtemp(prefix="revised-", dir=shared_todo_runs))
+    retirement = Path(tempfile.mkdtemp(prefix="retirement-", dir=ROOT / "target"))
+    build_env = {**os.environ, "LLBC_TODO_SHARED_BROWSER_OUTPUT": str(shared_todo),
+                 "LLBC_RETIREMENT_INPUTS": str(retirement),
+                 "LLBC_REVISED_BROWSER_OUTPUT": str(revised_todo)}
     if args.aeneas_todo:
         aeneas_runs = ROOT / "target/browser-fixtures/todo-shared-aeneas"
         aeneas_runs.mkdir(parents=True, exist_ok=True)
         aeneas_todo = Path(tempfile.mkdtemp(prefix="run-", dir=aeneas_runs))
+        revised_aeneas = Path(tempfile.mkdtemp(prefix="revised-", dir=aeneas_runs))
         build_env.update(AENEAS_TODO_SHARED_BROWSER_OUTPUT=str(aeneas_todo / "browser"),
+                         AENEAS_REVISED_BROWSER_OUTPUT=str(revised_aeneas),
                          AENEAS_TODO_PROOF_OUTPUT=str(aeneas_todo / "proof"))
     run(["bash", "tools/build.sh", args.aeneas_dir.resolve()], env=build_env)
     print("Lean checked scalar emission, LLBC checked addition, scalar branching, Rust model proofs, "
           "the counter JavaScript translation certificate, and the DOM boundary model.", flush=True)
+    run(["node", "tools/verify_llbc_loop_panic.mjs", ROOT / "target/emitter/debug",
+         ROOT / "target", ROOT / "node_modules/typescript/bin/tsc", retirement])
     run(["node", "tools/verify_core_arrays.mjs"])
     run(["node", "tools/scalars.mjs"])
     run(["node", "tools/verify_core_storage.mjs"])
@@ -695,6 +951,12 @@ def verify_all(args):
     run(["python3", "tools/todo_size.py"])
     toolchain = re.search(r'^channel = "([^"]+)"$', (ROOT / "rust-toolchain.toml").read_text(), re.M)[1]
     native_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
+    run(["node", "tools/verify_llbc_local_arrays.mjs", ROOT / "target/emitter/debug",
+         args.aeneas_dir.resolve() / "charon", ROOT / "dist", ROOT / "node_modules/typescript/bin/tsc",
+         retirement], env=native_env)
+    run(["node", "tools/verify_llbc_local_arrays.mjs", ROOT / "target/emitter/debug",
+         args.aeneas_dir.resolve() / "charon", ROOT / "dist", ROOT / "node_modules/typescript/bin/tsc",
+         retirement, "--temporary"], env=native_env)
     verify_llbc_unsigned(args.aeneas_dir.resolve(), native_env)
     verify_llbc_u8_switches(args.aeneas_dir.resolve(), native_env)
     run(["node", "node_modules/typescript/bin/tsc", "--noEmit", "--strict",
@@ -706,8 +968,7 @@ def verify_all(args):
         run(["rustc", "--edition=2021", "tools/native.rs", "-o", native], env=native_env)
         run(["node", "tools/compare.mjs", native])
         bundle = args.aeneas_dir.resolve()
-        shutil.copyfile(ROOT / "dist/scalar.mjs", temp / "scalar.mjs")
-        shutil.copyfile(ROOT / "dist/scalar-add.mjs", temp / "scalar-add.mjs")
+        stage_scalar_runtimes(temp)
         verify_generated_scalars(ROOT, bundle, native_env, temp)
         run(["node", "tools/checked_add.mjs", emit_fixture("checked_add", bundle, native_env, temp)])
         with TIMINGS.stage("scalar Core integration"):
@@ -718,10 +979,19 @@ def verify_all(args):
         verify_signed_float(bundle, native_env, temp)
         verify_bit_ops(bundle, native_env, temp)
         verify_wrapping_checked(bundle, native_env, temp)
+        verify_compare_not(bundle, native_env, temp)
+        verify_const_items(bundle, native_env, temp)
+        verify_ranges(bundle, native_env, temp)
+        verify_iterators(bundle, native_env, temp)
+        verify_collections(bundle, native_env, temp)
+        verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
         verify_generics(bundle, native_env, temp)
         verify_scanner(bundle, native_env, temp)
+        with TIMINGS.stage("compact scanners, exact bytes and browser replays"):
+            verify_compact_scanner(bundle, temp / "scanner.llbc", retirement / "compact",
+                                   args.chrome, args.chrome_no_sandbox, SCANNER_PUBLISHED, run)
         typed_host = extract_fixture("typed_host", bundle, native_env, temp)
         with TIMINGS.stage("typed host integration"):
             verify_typed_host(ROOT / "target/emitter/debug/llbc-emit-js", typed_host, temp)
@@ -741,7 +1011,7 @@ def verify_all(args):
                          bundle, native_env, temp)
         verify_rejection("owned_drop", "trait implementations are outside the owned collection subset",
                          bundle, native_env, temp, "todo-bindings.json")
-        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap"',
+        verify_rejection("result_unwrap", 'force: foreign Rust call "unwrap_err"',
                          bundle, native_env, temp)
         # Generate diagnostic call modules outside dist and production packaging.
         call_fixtures = ROOT / "target/browser-fixtures"
@@ -750,10 +1020,33 @@ def verify_all(args):
             with (call_fixtures / f"calls-{case}.mjs").open("w") as output:
                 run(["cargo", "run", "--quiet", "--locked", "--manifest-path", "crates/backend-js/Cargo.toml", "--target-dir", ROOT / "target/lint", "--example", "call-fixtures", "--", case], stdout=output)
         verify_records(bundle, native_env, temp)
-        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile")
+        verify_quickstart(bundle, native_env, temp)
+        # Reuse the same LLBC files, native references and runtime already checked above.
+        run(["node", "tools/verify_retirement.mjs", temp, retirement,
+             ROOT / "target/emitter/debug", ROOT / "node_modules/typescript/bin/tsc"])
+        verify_explicit_units(temp, retirement, native_env, bundle)
+        run(["node", "tools/verify_observable_views.mjs", retirement / "comparison",
+             retirement / "observations.json"])
+        with TIMINGS.stage("opt-in CLI and package comparisons"):
+            run(["bash", "tools/cli_parity/run.sh", bundle, ROOT / "target/emitter",
+                 retirement / "cli"])
+        with TIMINGS.stage("packaged CLI, production reference and scanner certificates"):
+            run(["bash", "tools/cli_equivalence/verify.sh", bundle, ROOT / "target/cli-package",
+                 retirement / "cli", retirement / "compact/replay"])
+        # The certified artifact must be the one exercised by the differential inventory.
+        for suffix in ("mjs", "d.mts"):
+            checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"
+            replayed = retirement / "comparison" / f"counter.whole.{suffix}"
+            run(["cmp", checked, replayed])
+        verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile", retirement)
+        with TIMINGS.stage("shared LLBC counter demo"):
+            verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
+        verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
+        benchmark_backends(args.chrome, args.chrome_no_sandbox, revised_todo, retirement)
         if args.aeneas_todo:
             verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, aeneas_todo / "browser", "aeneas")
+            verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_aeneas, "aeneas")
 
 
 if __name__ == "__main__":

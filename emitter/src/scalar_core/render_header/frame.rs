@@ -6,6 +6,7 @@ pub(super) struct Frame<'s> {
     pub(super) root: &'s [Value],
     pub(super) bound: u64,
     locals: BTreeMap<l::Id, &'s Value>,
+    releases: BTreeSet<l::Id>,
 }
 
 pub(super) struct Steps<'s>(std::vec::IntoIter<&'s Value>);
@@ -92,6 +93,31 @@ impl<'s> Frame<'s> {
         inputs: usize,
         regions: usize,
     ) -> Result<Self> {
+        require(declaration.src == "Normal")?;
+        Self::build(declaration, inputs, regions, false)
+    }
+
+    pub(super) fn method(
+        declaration: &'s l::Declaration,
+        inputs: usize,
+        regions: usize,
+        owner: &Value,
+        mutable: bool,
+    ) -> Result<Self> {
+        let binder = json!({"Impl":{"Ty":{"params":{"regions":[],"types":[],"const_generics":[],"trait_clauses":[],"outlives":[],"trait_type_constraints":[]},"skip_binder":owner,"kind":"InherentImplBlock"}}});
+        require(
+            declaration.src == json!({"InherentImpl":{"self_ty":owner}})
+                && matches!(declaration.item_meta.name.as_slice(),[..,l::PathPart::Other(block),_] if *block==binder),
+        )?;
+        Self::build(declaration, inputs, regions, mutable)
+    }
+
+    fn build(
+        declaration: &'s l::Declaration,
+        inputs: usize,
+        regions: usize,
+        mutable: bool,
+    ) -> Result<Self> {
         let raw = shape(declaration.body.get("Structured"))?;
         let bound = shape(raw["bound_body_regions"].as_u64())?;
         let root = rows(&raw["body"])?;
@@ -114,10 +140,10 @@ impl<'s> Frame<'s> {
             root,
             bound,
             locals,
+            releases: BTreeSet::new(),
         };
         require(
-            declaration.src == "Normal"
-                && declaration.item_meta.is_local
+            declaration.item_meta.is_local
                 && !declaration.item_meta.is_extern
                 && declaration.item_meta.opacity == "Transparent"
                 && raw["locals"]["arg_count"] == inputs
@@ -138,8 +164,17 @@ impl<'s> Frame<'s> {
                 .and_then(Value::as_array)
                 .map(Vec::as_slice)
             {
-                require(*region == json!({"Var":{"Free":free}}) && access == "Shared")?;
-                frame.ref_type(local, inner)?;
+                let mode = if mutable && index == 0 {
+                    "Mut"
+                } else {
+                    "Shared"
+                };
+                require(*region == json!({"Var":{"Free":free}}) && access == mode)?;
+                let local_region = &local["Untagged"]["Ref"][0];
+                require(
+                    body_region(local_region, bound)
+                        && *local == json!({"Untagged":{"Ref":[local_region,inner,mode]}}),
+                )?;
                 free += 1;
             } else {
                 require(ty == local)?;
@@ -359,6 +394,15 @@ impl<'s> Frame<'s> {
         Ok(dest)
     }
 
+    /// Called only after checking the normal release and all its unwind
+    /// edges. The ordinary frame and loop still admit no normal drops.
+    pub(super) fn check_released_scope(mut self, arguments: usize, slots: &[&Value]) -> Result<()> {
+        for slot in slots {
+            let id = local(slot)?;
+            require(id > arguments && self.releases.insert(id))?;
+        }
+        self.check_scope(self.root, arguments, &[])
+    }
     pub(super) fn check_scope(
         &self,
         rows: &[Value],
@@ -445,6 +489,11 @@ impl<'s> Frame<'s> {
                     }
                 }
                 self.initialize(&mut scope, &call["dest"], overwrite)?;
+            } else if let Some(drop) = kind.get("Drop") {
+                let id = local(&drop["place"])?;
+                require(self.releases.contains(&id))?;
+                self.check_reads(&drop["place"], &scope)?;
+                scope.initialized.remove(&id);
             } else if let Some(switch) = kind.get("Switch") {
                 self.check_reads(&switch["data"], &scope)?;
                 let mut joined = None;

@@ -44,6 +44,18 @@ pub trait Host {
         arguments: &[Value],
     ) -> Result<Value, HostFailure>;
 
+    /// Bind the checked, module-local target identity in the current host
+    /// scope. Hosts without dispatch support refuse this effect by default.
+    fn register_event(
+        &mut self,
+        _capability: &HostCapability,
+        _target: crate::FunctionId,
+    ) -> Result<Value, HostFailure> {
+        Err(HostFailure {
+            message: "host does not provide event registration".into(),
+        })
+    }
+
     fn wire_vector_length(&mut self, _element: RecordId, _token: u64) -> Result<u64, HostFailure> {
         Err(HostFailure {
             message: "host does not provide wire vector lengths".into(),
@@ -98,6 +110,7 @@ pub(crate) fn validate_capabilities(
 pub(crate) struct HostContext<'a> {
     pub capabilities: &'a [HostCapability],
     pub host: &'a mut dyn Host,
+    pub external: Option<&'a ExternalAbi>,
 }
 impl HostContext<'_> {
     pub(crate) fn invoke(
@@ -109,10 +122,13 @@ impl HostContext<'_> {
         profile: PointerWidth,
     ) -> Result<Value, ExecutionError> {
         let entry = &self.capabilities[capability.0];
-        let value = self
-            .host
-            .call(entry, arguments)
-            .map_err(|error| ExecutionError::HostFailure { capability, error })?;
+        let value = match self.external.and_then(|abi| abi.effect(capability)) {
+            Some(crate::ExternalEffect::RegisterEvent { target, .. }) => {
+                self.host.register_event(entry, target)
+            }
+            _ => self.host.call(entry, arguments),
+        }
+        .map_err(|error| ExecutionError::HostFailure { capability, error })?;
         match records::check_value(&value, entry.result, records, enums, profile) {
             Ok(()) => Ok(value),
             Err(records::ValueError::Shape) => Err(ExecutionError::HostResultShape(capability)),

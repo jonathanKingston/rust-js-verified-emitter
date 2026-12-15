@@ -3,15 +3,36 @@
 use super::{Result, c, l, ty};
 use std::collections::BTreeSet;
 
-pub(super) enum SwitchPlan {
+pub(crate) enum SwitchPlan {
     Bool([usize; 2]), // false, true
-    Unsigned {
-        kind: c::UInt,
-        cases: Vec<(u32, usize)>,
+    Integer {
+        ty: c::Type,
+        cases: Vec<(c::Value, usize)>,
         fallback: usize,
     },
 }
-pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPlan> {
+impl SwitchPlan {
+    pub(super) fn unsigned(kind: c::UInt, cases: Vec<(u32, usize)>, fallback: usize) -> Self {
+        Self::Integer {
+            ty: c::Type::UInt(kind),
+            cases: cases
+                .into_iter()
+                .map(|(n, arm)| {
+                    (
+                        c::Value::UInt {
+                            ty: kind,
+                            value: n.into(),
+                        },
+                        arm,
+                    )
+                })
+                .collect(),
+            fallback,
+        }
+    }
+}
+
+pub(crate) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPlan> {
     if subject == c::Type::Bool {
         if switch
             .data
@@ -45,6 +66,30 @@ pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPla
             return Err("unselected LLBC branch".into());
         }
         return Ok(SwitchPlan::Bool(selected));
+    }
+    if subject == c::Type::I32 {
+        let fallback = switch.data.fallback.ok_or("i32 switch requires fallback")?;
+        let mut used = BTreeSet::from([fallback]);
+        let mut tags = BTreeSet::new();
+        let mut cases = vec![];
+        for (tag, arm) in &switch.data.branches {
+            let value = super::numeric::signed(tag.get())?;
+            if !tags.insert(value) {
+                return Err("duplicate i32 switch tag".into());
+            }
+            used.insert(*arm);
+            cases.push((c::Value::I32(value), *arm));
+        }
+        if used.len() != switch.branches.len()
+            || used.iter().any(|&arm| arm >= switch.branches.len())
+        {
+            return Err("unknown or unselected i32 switch branch".into());
+        }
+        return Ok(SwitchPlan::Integer {
+            ty: subject,
+            cases,
+            fallback,
+        });
     }
     let (kind, width, name) = match subject {
         c::Type::UInt(c::UInt::U8) => (c::UInt::U8, "U8", "u8"),
@@ -89,15 +134,11 @@ pub(super) fn validate(switch: &l::Switch, subject: c::Type) -> Result<SwitchPla
     if used.iter().any(|&arm| arm >= switch.branches.len()) || used.len() != switch.branches.len() {
         return Err(format!("unknown or unselected {name} switch branch"));
     }
-    Ok(SwitchPlan::Unsigned {
-        kind,
-        cases,
-        fallback,
-    })
+    Ok(SwitchPlan::unsigned(kind, cases, fallback))
 }
 
 /// Switch on a checked nominal enum's Rust discriminant, not its variant index.
-pub(super) fn fieldless(
+pub(crate) fn fieldless(
     switch: &l::Switch,
     enums: &super::fieldless_enums::Enums,
 ) -> Result<Option<SwitchPlan>> {
@@ -139,9 +180,5 @@ pub(super) fn fieldless(
     if used.len() != switch.branches.len() || used.iter().any(|&arm| arm >= switch.branches.len()) {
         return Err("unknown or unselected fieldless switch branch".into());
     }
-    Ok(Some(SwitchPlan::Unsigned {
-        kind: c::UInt::U32,
-        cases,
-        fallback,
-    }))
+    Ok(Some(SwitchPlan::unsigned(c::UInt::U32, cases, fallback)))
 }

@@ -43,6 +43,7 @@ pub enum RecordError {
     ReferenceField { record: RecordId, field: usize },
     UnknownRecord(RecordId),
     DuplicateField { record: RecordId, name: String },
+    ResultField { record: RecordId, field: usize },
     RecursiveLayouts,
 }
 impl std::fmt::Display for RecordError {
@@ -61,6 +62,12 @@ pub(crate) fn validate_layouts(layouts: &[RecordLayout]) -> Result<(), RecordErr
         for (index, field) in layout.fields.iter().enumerate() {
             if matches!(field.ty, Type::Array { .. }) {
                 return Err(RecordError::ArrayField {
+                    record: RecordId(i),
+                    field: index,
+                });
+            }
+            if matches!(field.ty, Type::Result(_)) {
+                return Err(RecordError::ResultField {
                     record: RecordId(i),
                     field: index,
                 });
@@ -217,6 +224,11 @@ pub(crate) fn check_value(
                 payload,
                 value: Some(value),
             } => work.push((value, payload.ty())),
+            Value::Result {
+                layout,
+                arm,
+                payload,
+            } => work.push((payload, layout.payload(*arm))),
             Value::RecordRef(_) => return Err(ValueError::Shape),
             Value::External(_)
             | Value::WireRecord { .. }
@@ -226,6 +238,8 @@ pub(crate) fn check_value(
             | Value::Option { value: None, .. }
             | Value::Str(_)
             | Value::String(_)
+            | Value::I32(_)
+            | Value::F64(_)
             | Value::Bool(_)
             | Value::Unit => {}
         }

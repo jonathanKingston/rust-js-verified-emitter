@@ -163,6 +163,33 @@ pub(super) fn discover<'source>(
     Ok(witnessed)
 }
 
+/// Only one fresh, direct, argument-free producer may introduce this
+/// traversal owner. Its exact source body is checked before use.
+pub(super) fn producer(
+    body: &l::StructuredBody,
+    witness: &private_observation::Witness<'_>,
+) -> Option<l::Id> {
+    use l::StatementKind as S;
+    let mut inputs = body
+        .body
+        .statements
+        .get(..witness.field.traversal)?
+        .windows(2)
+        .filter_map(|steps| {
+            let (S::StorageLive(id), S::Call(call)) = (&steps[0].kind, &steps[1].kind) else {
+                return None;
+            };
+            let l::Function::Regular(target) = &call.call.func;
+            let l::FunctionKind::Fun(callee) = target.kind;
+            (*id == witness.field.owner
+                && matches!(call.dest.kind,l::PlaceKind::Local(k) if k==*id)
+                && call.call.args.is_empty())
+            .then_some(callee)
+        });
+    let id = inputs.next()?;
+    inputs.next().is_none().then_some(id)
+}
+
 fn readonly_target(source: &l::Source, used: private_observation::ReadonlyUse) -> bool {
     let Some(callee) = source
         .translated

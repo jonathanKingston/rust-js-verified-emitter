@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "query_value": ["./typed-host-platform.mjs", "query_value"],
+    "mark": ["./typed-host-platform.mjs", "mark"]
+  },
+  "host_signatures": {
+    "query_value": [["u32"], "?text"],
+    "mark": [["u32"], "u32"]
+  }
+}

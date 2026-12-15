@@ -1,5 +1,7 @@
 //! Restricted, owned construction language. Oxc types never cross this API.
+mod array_length;
 use crate::{ScopeReport, generate_module};
+pub use array_length::ArrayLength;
 use oxc::{
     allocator::{Allocator, ArenaVec},
     ast::{ast::*, builder::AstBuilder},
@@ -75,6 +77,12 @@ pub enum Binary {
     Mul,
     Div,
     Rem,
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightUnsigned,
     Equal,
     NotEqual,
     Less,
@@ -87,6 +95,7 @@ pub enum Binary {
 #[derive(Debug, Clone, Copy)]
 pub enum Typeof {
     Boolean,
+    Number,
     Object,
     BigInt,
     String,
@@ -96,6 +105,7 @@ impl Typeof {
     fn spelling(self) -> &'static str {
         match self {
             Self::Boolean => "boolean",
+            Self::Number => "number",
             Self::Object => "object",
             Self::BigInt => "bigint",
             Self::String => "string",
@@ -117,17 +127,29 @@ enum ExprKind {
     RecordField(Box<Expr>, u64),
     SchemaPathRead(Symbol, Vec<SchemaField>),
     SchemaPathHasOwn(Symbol, Vec<SchemaField>, SchemaField),
+    OwnEnumerableKeys(Symbol),
     IndexedRead(Symbol, Symbol),
     ArrayPushOne(Symbol, Box<Expr>),
     SpliceOne(Symbol, Symbol),
     IndexValue(NumericIndex),
     ByteSliceLength(Symbol),
+    TextIndexOf(Symbol, Symbol),
+    TextBefore(Symbol, Symbol),
+    TextAfter(Symbol, Symbol, Symbol),
+    TextCodeUnit(Symbol, NumericIndex),
+    TextStartsWith(Symbol, Symbol),
+    TextAfterPrefix(Symbol, Symbol),
+    TextEndsWith(Symbol, Symbol),
+    TextBeforeSuffix(Symbol, Symbol),
+    Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     IsInteger(Box<Expr>),
+    IsNegativeZero(Box<Expr>),
     IsArray(Box<Expr>),
     Object(Vec<(String, Expr)>),
     Unit,
     Null,
     Number(u64),
+    FiniteMagnitude(f64),
     BigInt(u128),
     TypeofIs(Box<Expr>, Typeof),
     WellFormedText(Symbol),
@@ -138,6 +160,7 @@ enum ExprKind {
     Binary(Binary, Box<Expr>, Box<Expr>),
     Logical(LogicalOperator, Box<Expr>, Box<Expr>),
     LogicalNot(Box<Expr>),
+    Negate(Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
 }
 impl Expr {
@@ -163,6 +186,13 @@ impl Expr {
     pub fn indexed_read(array: &Symbol, index: &NumericIndex) -> Self {
         Self(ExprKind::IndexedRead(array.clone(), index.0.clone()))
     }
+    /// Use the ordinary splice method and read element zero from its result.
+    /// The caller proves the bound on this receiver. Do not repeat the length
+    /// observation here, since even a successful read may change the array.
+    pub fn array_remove_one(array: &Symbol, index: &NumericIndex) -> Self {
+        Self::record_field(Self(ExprKind::SpliceOne(array.clone(), index.0.clone())), 0)
+            .expect("exact zero")
+    }
     /// Invoke the captured object's ordinary push method with one value.
     /// The method lookup, receiver, mutation and any exception belong to JS.
     pub fn array_push_one(array: &Symbol, value: Self) -> Self {
@@ -173,7 +203,50 @@ impl Expr {
     pub fn byte_slice_length(slice: &Symbol) -> Self {
         Self(ExprKind::ByteSliceLength(slice.clone()))
     }
-    /// Trim a caller-admitted string using Rust's Unicode White_Space set.
+    /// Position of a literal match, in the captured text's UTF-16 units.
+    pub fn text_index_of(text: &Symbol, pattern: &Symbol) -> Self {
+        Self(ExprKind::TextIndexOf(text.clone(), pattern.clone()))
+    }
+    /// Caller proves a successful indexOf on this same text.
+    pub fn text_before_match(text: &Symbol, position: &Symbol) -> Self {
+        Self(ExprKind::TextBefore(text.clone(), position.clone()))
+    }
+    /// Caller proves a successful indexOf for this same text and pattern.
+    pub fn text_after_match(text: &Symbol, position: &Symbol, pattern: &Symbol) -> Self {
+        Self(ExprKind::TextAfter(
+            text.clone(),
+            position.clone(),
+            pattern.clone(),
+        ))
+    }
+    /// One UTF-16 unit from a checked or controlled-loop index.
+    pub fn text_code_unit(text: &Symbol, index: &NumericIndex) -> Self {
+        Self(ExprKind::TextCodeUnit(text.clone(), index.clone()))
+    }
+    /// Test one literal prefix of a captured, well-formed string.
+    pub fn text_starts_with(text: &Symbol, prefix: &Symbol) -> Self {
+        Self(ExprKind::TextStartsWith(text.clone(), prefix.clone()))
+    }
+    /// Slice past a previously matched prefix in the same UTF-16 units.
+    pub fn text_after_prefix(text: &Symbol, prefix: &Symbol) -> Self {
+        Self(ExprKind::TextAfterPrefix(text.clone(), prefix.clone()))
+    }
+    /// Test one literal suffix of a captured, well-formed string.
+    pub fn text_ends_with(text: &Symbol, suffix: &Symbol) -> Self {
+        Self(ExprKind::TextEndsWith(text.clone(), suffix.clone()))
+    }
+    /// Caller has checked this suffix on the same string.
+    pub fn text_before_suffix(text: &Symbol, suffix: &Symbol) -> Self {
+        Self(ExprKind::TextBeforeSuffix(text.clone(), suffix.clone()))
+    }
+    /// Only the selected expression evaluates.
+    pub fn conditional(condition: Self, yes: Self, no: Self) -> Self {
+        Self(ExprKind::Conditional(
+            Box::new(condition),
+            Box::new(yes),
+            Box::new(no),
+        ))
+    }
     /// The checked or controlled-loop Number value, without exposing its binding.
     pub fn index_value(index: &NumericIndex) -> Self {
         Self(ExprKind::IndexValue(index.clone()))
@@ -214,6 +287,10 @@ impl Expr {
             field.clone(),
         ))
     }
+    /// Enumerate own, enumerable string keys via the explicit Object builtin.
+    pub fn own_enumerable_keys(object: &Symbol) -> Self {
+        Self(ExprKind::OwnEnumerableKeys(object.clone()))
+    }
     /// A closed null literal, distinct from Rust Unit (`void 0`).
     pub fn null() -> Self {
         Self(ExprKind::Null)
@@ -226,6 +303,39 @@ impl Expr {
     pub fn unit() -> Self {
         Self(ExprKind::Unit)
     }
+    /// Unary minus preserves the sign of zero.
+    pub fn negate(value: Self) -> Self {
+        Self(ExprKind::Negate(Box::new(value)))
+    }
+
+    pub fn i32(value: i32) -> Self {
+        let magnitude = Self::number(value.unsigned_abs().into()).expect("exact i32 magnitude");
+        if value < 0 {
+            Self::negate(magnitude)
+        } else {
+            magnitude
+        }
+    }
+
+    /// A binary64 constant supplied as bits. Keep the integer constructor's
+    /// exactness restriction separate. Never depend on global NaN or Infinity.
+    pub fn f64_bits(bits: u64) -> Self {
+        let n = f64::from_bits(bits);
+        if n.is_nan() {
+            return Self::binary(Binary::Div, Self::i32(0), Self::i32(0));
+        }
+        let magnitude = if n.is_infinite() {
+            Self::binary(Binary::Div, Self::i32(1), Self::i32(0))
+        } else {
+            Self(ExprKind::FiniteMagnitude(n.abs()))
+        };
+        if n.is_sign_negative() {
+            Self::negate(magnitude)
+        } else {
+            magnitude
+        }
+    }
+
     /// Only exact nonnegative Number integers. Never round or switch to BigInt.
     pub fn number(value: u64) -> Result<Self, BuildError> {
         if value > MAX_SAFE_INTEGER {
@@ -254,6 +364,10 @@ impl Expr {
     /// A fixed `Number.isInteger` call with one evaluation of its argument.
     pub fn is_integer(value: Self) -> Self {
         Self(ExprKind::IsInteger(Box::new(value)))
+    }
+    /// A fixed Object.is comparison that evaluates its argument once.
+    pub fn is_negative_zero(value: Self) -> Self {
+        Self(ExprKind::IsNegativeZero(Box::new(value)))
     }
     /// A fixed `Array.isArray` call with one evaluation of its argument.
     pub fn is_array(value: Self) -> Self {
@@ -307,6 +421,17 @@ impl Expr {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum IndexForm {
+    Separate,
+    Combined,
+}
+
+/// An unforgeable statement label. It names one labelled `while (true)` or
+/// block, is never a binding, and may only be targeted from inside it.
+#[derive(Debug, Clone)]
+pub struct Label(Symbol);
+
 /// Opaque statement; nested bodies introduce lexical scopes.
 #[derive(Debug, Clone)]
 pub struct Stmt(StmtKind);
@@ -318,16 +443,20 @@ enum StmtKind {
     Assign(Symbol, Expr),
     RecordWrite(Symbol, u64, Expr),
     SchemaFieldWrite(Symbol, SchemaField, Expr),
-    CheckedIndex(NumericIndex, Expr, u32),
+    CheckedIndex(NumericIndex, Expr, u64, IndexForm),
     CheckedByteIndex(NumericIndex, Symbol, Expr),
-    CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation),
+    CheckedWireArray(Symbol, Symbol, Symbol, WireArrayOperation, Expr),
     IndexedWrite(Symbol, NumericIndex, Expr),
     While(Expr, Vec<Stmt>),
-    ForEachIndex(Symbol, NumericIndex, Vec<Stmt>),
+    LabeledLoop(Label, Vec<Stmt>),
+    LabeledBlock(Label, Vec<Stmt>),
+    Break(Label),
+    ContinueLabel(Label),
+    ForEachIndex(Expr, NumericIndex, Vec<Stmt>),
     Continue,
     Function(Symbol, Vec<Symbol>, Vec<Stmt>),
     Block(Vec<Stmt>),
-    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    If(Expr, Vec<Stmt>, Option<Vec<Stmt>>),
     Return(Expr),
     Throw(Expr),
     Expression(Expr),
@@ -336,6 +465,8 @@ enum StmtKind {
     InvalidRustValue,
     CheckUnsigned(Symbol, NumberAdmission),
     CheckUsizeBigInt(Symbol),
+    CheckI32(Symbol),
+    CheckF64(Symbol),
     CheckBool(Symbol),
     CheckByteSlice(Symbol),
     CheckBorrowedText(Symbol),
@@ -376,6 +507,12 @@ impl Stmt {
         Self(StmtKind::FunctionGroup(functions))
     }
     /// Closed noncoercing primitive scalar admission intrinsics.
+    pub fn check_f64(value: &Symbol) -> Self {
+        Self(StmtKind::CheckF64(value.clone()))
+    }
+    pub fn check_i32(value: &Symbol) -> Self {
+        Self(StmtKind::CheckI32(value.clone()))
+    }
     pub fn check_u32(value: &Symbol) -> Self {
         Self(StmtKind::CheckUnsigned(value.clone(), NumberAdmission::U32))
     }
@@ -434,7 +571,32 @@ impl Stmt {
     /// Invalid indices throw the fixed Rust panic without coercion. This binds
     /// the token in the current lexical scope; it proves no array-shape fact.
     pub fn checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
-        Self(StmtKind::CheckedIndex(index.clone(), source, upper_bound))
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            u64::from(upper_bound),
+            IndexForm::Separate,
+        ))
+    }
+    /// Normalize the complete u32 domain, including u32::MAX. The caller
+    /// must independently establish the receiver bound before element access.
+    pub fn checked_word_index(index: &NumericIndex, source: Expr) -> Self {
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            1_u64 << 32,
+            IndexForm::Separate,
+        ))
+    }
+    /// The same opaque checked binding with shared full-width range tests.
+    /// A u32 bound is exact as a Number even when compared with a BigInt.
+    pub fn compact_checked_index(index: &NumericIndex, source: Expr, upper_bound: u32) -> Self {
+        Self(StmtKind::CheckedIndex(
+            index.clone(),
+            source,
+            u64::from(upper_bound),
+            IndexForm::Combined,
+        ))
     }
     /// Evaluate an index once and check its full primitive Number/BigInt value
     /// against the admitted view's ordinary length before conversion/read.
@@ -453,12 +615,7 @@ impl Stmt {
     /// The comparison observes `length` once and the lookup uses the original
     /// index. Property observations can throw and retain their original effects.
     pub fn checked_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedWireArray(
-            destination.clone(),
-            array.clone(),
-            index.clone(),
-            WireArrayOperation::Read,
-        ))
+        ArrayLength::default().index(destination, array, index)
     }
     /// Read from a captured wire array using [Self::checked_array_read].
     pub fn checked_wire_array_read(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
@@ -468,12 +625,7 @@ impl Stmt {
     /// as `checked_wire_array_read`. Use one ordinary `array.splice(index, 1)`
     /// call and one result lookup. The original index reaches the method.
     pub fn checked_wire_array_remove(destination: &Symbol, array: &Symbol, index: &Symbol) -> Self {
-        Self(StmtKind::CheckedWireArray(
-            destination.clone(),
-            array.clone(),
-            index.clone(),
-            WireArrayOperation::Remove,
-        ))
+        ArrayLength::default().remove(destination, array, index)
     }
     /// Write through a checked numeric token. The array binding need not be
     /// mutable: this changes a property, not the binding or token value.
@@ -512,10 +664,27 @@ impl Stmt {
     /// is scoped to the body. Length observations and comparison effects follow
     /// JavaScript semantics. A dense array or stable length is a caller fact.
     pub fn for_each_index(array: &Symbol, index: &NumericIndex, body: Vec<Self>) -> Self {
-        Self(StmtKind::ForEachIndex(array.clone(), index.clone(), body))
+        ArrayLength::default().each(array, index, body)
     }
     pub fn continue_() -> Self {
         Self(StmtKind::Continue)
+    }
+    /// `label: while (true) { body }`. Only `continue label`, `break label`
+    /// or an outer transfer leaves it; falling off the body repeats it.
+    pub fn labeled_loop(label: &Label, body: Vec<Self>) -> Self {
+        Self(StmtKind::LabeledLoop(label.clone(), body))
+    }
+    /// `label: { body }`. `break label` resumes after the block.
+    pub fn labeled_block(label: &Label, body: Vec<Self>) -> Self {
+        Self(StmtKind::LabeledBlock(label.clone(), body))
+    }
+    /// `break label` to an enclosing labelled loop or block in this function.
+    pub fn break_to(label: &Label) -> Self {
+        Self(StmtKind::Break(label.clone()))
+    }
+    /// `continue label` to an enclosing labelled loop in this function.
+    pub fn continue_to(label: &Label) -> Self {
+        Self(StmtKind::ContinueLabel(label.clone()))
     }
     pub fn constant(symbol: &Symbol, value: Expr) -> Self {
         Self(StmtKind::Const(symbol.clone(), value))
@@ -527,7 +696,12 @@ impl Stmt {
         Self(StmtKind::Block(body))
     }
     pub fn if_else(condition: Expr, yes: Vec<Self>, no: Vec<Self>) -> Self {
-        Self(StmtKind::If(condition, yes, no))
+        Self(StmtKind::If(condition, yes, Some(no)))
+    }
+    /// A lexical branch without an alternate. Existing if_else callers
+    /// retain their explicit else block even when it is empty.
+    pub fn if_then(condition: Expr, yes: Vec<Self>) -> Self {
+        Self(StmtKind::If(condition, yes, None))
     }
     pub fn return_(value: Expr) -> Self {
         Self(StmtKind::Return(value))
@@ -555,6 +729,7 @@ pub enum BuildError {
     OutOfScope(String),
     ReturnOutsideFunction,
     ContinueOutsideLoop,
+    UnknownLabel(String),
     ImmutableAssignment(String),
     DuplicateExport(String),
     DuplicateImport(String),
@@ -619,11 +794,20 @@ struct NamedImport {
 pub struct ModuleBuilder {
     owner: Arc<()>,
     next: usize,
+    short_names: bool,
     imports: Vec<NamedImport>,
 }
 impl ModuleBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Keep symbol identity and validation, but omit internal spelling hints.
+    /// The dollar prefix keeps generated names separate from all intrinsics.
+    pub fn with_short_names() -> Self {
+        Self {
+            short_names: true,
+            ..Self::default()
+        }
     }
     /// Register an already-admitted schema label as literal data. This does
     /// not validate a host schema or authorize a read; the trusted caller does.
@@ -641,7 +825,15 @@ impl ModuleBuilder {
         Ok(Symbol {
             owner: self.owner.clone(),
             id,
-            name: format!("$s{id}_{hint}"),
+            name: if self.short_names {
+                const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+                match LETTERS.get(id) {
+                    Some(&letter) => format!("${}", char::from(letter)),
+                    None => format!("${}", id - LETTERS.len()),
+                }
+            } else {
+                format!("$s{id}_{hint}")
+            },
         })
     }
     /// Bind a named ESM export to a fresh immutable, module-owned local.
@@ -710,6 +902,11 @@ impl ModuleBuilder {
         });
         Ok(symbol)
     }
+    /// Mint a fresh statement label. Labels share the symbol counter, so their
+    /// spelling never collides with a binding, but they are not bindings.
+    pub fn label(&mut self, hint: &str) -> Result<Label, BuildError> {
+        Ok(Label(self.symbol(hint)?))
+    }
     /// Mint an opaque unbound index token; only checked_index may bind it.
     pub fn numeric_index(&mut self, hint: &str) -> Result<NumericIndex, BuildError> {
         Ok(NumericIndex(self.symbol(hint)?))
@@ -730,6 +927,8 @@ impl ModuleBuilder {
             mutable: BTreeSet::new(),
             imported: self.imports.iter().map(|import| import.local.id).collect(),
             loop_depth: 0,
+            labels: vec![],
+            used_labels: BTreeSet::new(),
         };
         let mut visible = BTreeSet::new();
         for import in &self.imports {
@@ -935,9 +1134,43 @@ fn valid_name(name: &str) -> Result<(), BuildError> {
     }
 }
 
-fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32) -> Vec<Stmt> {
+fn checked_index_statements(
+    index: &NumericIndex,
+    source: Expr,
+    upper_bound: u64,
+    form: IndexForm,
+) -> Vec<Stmt> {
     let value = &index.0;
     let reject = |test| Stmt::if_else(test, vec![Stmt::rust_panic()], vec![]);
+    if matches!(form, IndexForm::Combined) {
+        // Keep the type test first. No hostile value reaches the relational
+        // operators, and no BigInt is converted before both range checks.
+        let invalid_type = Expr::logical_not(Expr::logical_or(
+            Expr::is_bigint(value),
+            Expr::is_integer(Expr::local(value)),
+        ));
+        let negative = Expr::binary(
+            Binary::Less,
+            Expr::local(value),
+            Expr::number(0).expect("zero"),
+        );
+        let outside = Expr::binary(
+            Binary::GreaterEqual,
+            Expr::local(value),
+            Expr::number(upper_bound).expect("exact index bound"),
+        );
+        return vec![
+            Stmt::mutable(value, source),
+            Stmt::if_then(
+                Expr::logical_or(Expr::logical_or(invalid_type, negative), outside),
+                vec![Stmt::rust_panic()],
+            ),
+            Stmt::if_then(
+                Expr::is_bigint(value),
+                vec![Stmt::assign(value, Expr::number_from_bigint(value))],
+            ),
+        ];
+    }
     let bounds = |bigint: bool| {
         vec![
             reject(Expr::binary(
@@ -955,7 +1188,7 @@ fn checked_index_statements(index: &NumericIndex, source: Expr, upper_bound: u32
                 if bigint {
                     Expr::bigint(u128::from(upper_bound))
                 } else {
-                    Expr::number(u64::from(upper_bound)).expect("exact u32 bound")
+                    Expr::number(upper_bound).expect("exact index bound")
                 },
             )),
         ]
@@ -1021,6 +1254,7 @@ fn checked_wire_array_statements(
     array: &Symbol,
     index: &Symbol,
     operation: WireArrayOperation,
+    length: &Expr,
 ) -> [Stmt; 2] {
     let value = match operation {
         WireArrayOperation::Read => Expr(ExprKind::IndexedRead(array.clone(), index.clone())),
@@ -1031,11 +1265,7 @@ fn checked_wire_array_statements(
     };
     [
         Stmt::if_else(
-            Expr::binary(
-                Binary::GreaterEqual,
-                Expr::local(index),
-                Expr::byte_slice_length(array),
-            ),
+            Expr::binary(Binary::GreaterEqual, Expr::local(index), length.clone()),
             vec![Stmt::rust_panic()],
             vec![],
         ),
@@ -1051,6 +1281,9 @@ struct Validator<'a> {
     mutable: BTreeSet<usize>,
     imported: BTreeSet<usize>,
     loop_depth: usize,
+    /// Enclosing labels of the current function: (id, labels a loop).
+    labels: Vec<(usize, bool)>,
+    used_labels: BTreeSet<usize>,
 }
 impl Validator<'_> {
     fn owned(&self, symbol: &Symbol) -> Result<(), BuildError> {
@@ -1116,6 +1349,10 @@ impl Validator<'_> {
                 }
                 self.schema_path(object, path, visible)
             }
+            ExprKind::OwnEnumerableKeys(object) => {
+                self.globals.insert("Object".into());
+                self.reference(object, visible)
+            }
             ExprKind::ArrayPushOne(array, value) => {
                 self.reference(array, visible)?;
                 self.expr(value, visible)
@@ -1126,6 +1363,37 @@ impl Validator<'_> {
             }
             ExprKind::IndexValue(index) => self.reference(&index.0, visible),
             ExprKind::ByteSliceLength(slice) => self.reference(slice, visible),
+            ExprKind::TextCodeUnit(text, index) => {
+                self.reference(text, visible)?;
+                self.reference(&index.0, visible)
+            }
+            ExprKind::TextBeforeSuffix(text, suffix) => {
+                self.reference(text, visible)?;
+                self.reference(text, visible)?;
+                self.reference(suffix, visible)
+            }
+            ExprKind::TextAfter(text, position, pattern) => {
+                self.reference(text, visible)?;
+                self.reference(position, visible)?;
+                self.reference(pattern, visible)
+            }
+            ExprKind::TextIndexOf(text, prefix)
+            | ExprKind::TextBefore(text, prefix)
+            | ExprKind::TextEndsWith(text, prefix)
+            | ExprKind::TextStartsWith(text, prefix)
+            | ExprKind::TextAfterPrefix(text, prefix) => {
+                self.reference(text, visible)?;
+                self.reference(prefix, visible)
+            }
+            ExprKind::Conditional(test, yes, no) => {
+                self.expr(test, visible)?;
+                self.expr(yes, visible)?;
+                self.expr(no, visible)
+            }
+            ExprKind::IsNegativeZero(value) => {
+                self.globals.insert("Object".into());
+                self.expr(value, visible)
+            }
             ExprKind::IsInteger(value) => {
                 self.globals.insert("Number".into());
                 self.expr(value, visible)
@@ -1135,7 +1403,9 @@ impl Validator<'_> {
                 self.expr(value, visible)
             }
             ExprKind::Local(symbol) => self.reference(symbol, visible),
-            ExprKind::TypeofIs(value, _) | ExprKind::LogicalNot(value) => self.expr(value, visible),
+            ExprKind::Negate(value)
+            | ExprKind::TypeofIs(value, _)
+            | ExprKind::LogicalNot(value) => self.expr(value, visible),
             ExprKind::WellFormedText(value) => {
                 self.reference(value, visible)?;
                 self.reference(value, visible)
@@ -1157,6 +1427,7 @@ impl Validator<'_> {
             }
             ExprKind::Unit
             | ExprKind::Null
+            | ExprKind::FiniteMagnitude(_)
             | ExprKind::Number(_)
             | ExprKind::BigInt(_)
             | ExprKind::Bool(_)
@@ -1192,9 +1463,9 @@ impl Validator<'_> {
                         self.loop_depth = outer_depth;
                     }
                 }
-                StmtKind::CheckedIndex(index, source, upper_bound) => {
+                StmtKind::CheckedIndex(index, source, upper_bound, form) => {
                     self.statements(
-                        &checked_index_statements(index, source.clone(), *upper_bound),
+                        &checked_index_statements(index, source.clone(), *upper_bound, *form),
                         visible,
                         in_function,
                     )?;
@@ -1206,7 +1477,7 @@ impl Validator<'_> {
                         in_function,
                     )?;
                 }
-                StmtKind::CheckedWireArray(destination, array, index, operation) => {
+                StmtKind::CheckedWireArray(destination, array, index, operation, length) => {
                     for operand in [array, index] {
                         self.owned(operand)?;
                         if self.mutable.contains(&operand.id) || self.imported.contains(&operand.id)
@@ -1215,7 +1486,13 @@ impl Validator<'_> {
                         }
                     }
                     self.statements(
-                        &checked_wire_array_statements(destination, array, index, *operation),
+                        &checked_wire_array_statements(
+                            destination,
+                            array,
+                            index,
+                            *operation,
+                            length,
+                        ),
                         visible,
                         in_function,
                     )?;
@@ -1234,6 +1511,13 @@ impl Validator<'_> {
                 }
                 StmtKind::InvalidRustValue => {
                     self.globals.insert("TypeError".into());
+                }
+                StmtKind::CheckI32(value) => {
+                    for _ in 0..4 {
+                        self.reference(value, visible)?;
+                    }
+                    self.globals
+                        .extend(["Number".into(), "RangeError".into(), "Object".into()]);
                 }
                 StmtKind::CheckUnsigned(value, _) => {
                     // The intrinsic references its argument in three expressions.
@@ -1261,7 +1545,7 @@ impl Validator<'_> {
                     self.globals
                         .extend(["TextEncoder".into(), "TypeError".into()]);
                 }
-                StmtKind::CheckBool(value) => {
+                StmtKind::CheckBool(value) | StmtKind::CheckF64(value) => {
                     self.reference(value, visible)?;
                     self.globals.insert("TypeError".into());
                 }
@@ -1297,8 +1581,8 @@ impl Validator<'_> {
                     self.statements(body, &mut visible.clone(), in_function)?;
                     self.loop_depth -= 1;
                 }
-                StmtKind::ForEachIndex(array, index, body) => {
-                    self.reference(array, visible)?;
+                StmtKind::ForEachIndex(length, index, body) => {
+                    self.expr(length, visible)?;
                     let mut inner = visible.clone();
                     self.bind(&index.0, &mut inner)?;
                     // Condition and the two update references; the controlled
@@ -1315,6 +1599,30 @@ impl Validator<'_> {
                         return Err(BuildError::ContinueOutsideLoop);
                     }
                 }
+                StmtKind::LabeledLoop(label, body) | StmtKind::LabeledBlock(label, body) => {
+                    self.owned(&label.0)?;
+                    // A label is declared once in the whole module.
+                    if !self.used_labels.insert(label.0.id) || self.bound.contains(&label.0.id) {
+                        return Err(BuildError::DuplicateBinding(label.0.name.clone()));
+                    }
+                    let is_loop = matches!(statement.0, StmtKind::LabeledLoop(..));
+                    self.labels.push((label.0.id, is_loop));
+                    self.loop_depth += usize::from(is_loop);
+                    self.statements(body, &mut visible.clone(), in_function)?;
+                    self.loop_depth -= usize::from(is_loop);
+                    self.labels.pop();
+                }
+                StmtKind::Break(label) | StmtKind::ContinueLabel(label) => {
+                    self.owned(&label.0)?;
+                    let need_loop = matches!(statement.0, StmtKind::ContinueLabel(..));
+                    if !self
+                        .labels
+                        .iter()
+                        .any(|&(id, is_loop)| id == label.0.id && (is_loop || !need_loop))
+                    {
+                        return Err(BuildError::UnknownLabel(label.0.name.clone()));
+                    }
+                }
                 StmtKind::Const(symbol, expr) => {
                     self.expr(expr, visible)?;
                     self.bind(symbol, visible)?;
@@ -1326,9 +1634,11 @@ impl Validator<'_> {
                         self.bind(param, &mut inner)?;
                     }
                     let outer_depth = self.loop_depth;
+                    let outer_labels = std::mem::take(&mut self.labels);
                     self.loop_depth = 0;
                     self.statements(body, &mut inner, true)?;
                     self.loop_depth = outer_depth;
+                    self.labels = outer_labels;
                 }
                 StmtKind::Block(body) => {
                     self.statements(body, &mut visible.clone(), in_function)?
@@ -1336,7 +1646,9 @@ impl Validator<'_> {
                 StmtKind::If(test, yes, no) => {
                     self.expr(test, visible)?;
                     self.statements(yes, &mut visible.clone(), in_function)?;
-                    self.statements(no, &mut visible.clone(), in_function)?;
+                    if let Some(no) = no {
+                        self.statements(no, &mut visible.clone(), in_function)?;
+                    }
                 }
                 StmtKind::Return(expr) => {
                     if !in_function {
@@ -1351,6 +1663,9 @@ impl Validator<'_> {
     }
 }
 
+fn lower_label<'a>(label: &Label, ast: &AstBuilder<'a>) -> LabelIdentifier<'a> {
+    LabelIdentifier::new(SPAN, Ident::from_str_in(&label.0.name, ast), ast)
+}
 fn lower_schema_path<'a>(
     object: &Symbol,
     path: &[SchemaField],
@@ -1367,7 +1682,7 @@ fn lower_schema_path<'a>(
             )
         })
 }
-fn lower_builtin_predicate<'a>(
+fn lower_builtin_call<'a>(
     object: &'static str,
     method: &'static str,
     value: &Expr,
@@ -1384,6 +1699,28 @@ fn lower_builtin_predicate<'a>(
         ),
         None,
         ArenaVec::from_array_in([Argument::from(lower_expr(value, ast))], ast),
+        false,
+        ast,
+    )
+}
+
+fn text_call<'a, const N: usize>(
+    text: &Symbol,
+    method: &'static str,
+    args: [Expr; N],
+    ast: &AstBuilder<'a>,
+) -> Expression<'a> {
+    Expression::new_call_expression(
+        SPAN,
+        Expression::new_static_member_expression(
+            SPAN,
+            lower_expr(&Expr::local(text), ast),
+            IdentifierName::new(SPAN, method, ast),
+            false,
+            ast,
+        ),
+        None,
+        ArenaVec::from_array_in(args.map(|v| Argument::from(lower_expr(&v, ast))), ast),
         false,
         ast,
     )
@@ -1429,6 +1766,9 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
+        ExprKind::OwnEnumerableKeys(object) => {
+            lower_builtin_call("Object", "keys", &Expr::local(object), ast)
+        }
         ExprKind::ArrayPushOne(array, value) => Expression::new_call_expression(
             SPAN,
             Expression::new_static_member_expression(
@@ -1471,6 +1811,58 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ast,
         ),
         ExprKind::IndexValue(index) => lower_expr(&Expr::local(&index.0), ast),
+        ExprKind::Conditional(test, yes, no) => Expression::new_conditional_expression(
+            SPAN,
+            lower_expr(test, ast),
+            lower_expr(yes, ast),
+            lower_expr(no, ast),
+            ast,
+        ),
+        ExprKind::TextIndexOf(text, pattern) => {
+            text_call(text, "indexOf", [Expr::local(pattern)], ast)
+        }
+        ExprKind::TextBefore(text, position) => text_call(
+            text,
+            "slice",
+            [Expr(ExprKind::Number(0)), Expr::local(position)],
+            ast,
+        ),
+        ExprKind::TextAfter(text, position, pattern) => text_call(
+            text,
+            "slice",
+            [Expr::binary(
+                Binary::Add,
+                Expr::local(position),
+                Expr::byte_slice_length(pattern),
+            )],
+            ast,
+        ),
+        ExprKind::TextCodeUnit(text, index) => {
+            text_call(text, "charCodeAt", [Expr::index_value(index)], ast)
+        }
+        ExprKind::TextStartsWith(text, prefix) => {
+            text_call(text, "startsWith", [Expr::local(prefix)], ast)
+        }
+        ExprKind::TextAfterPrefix(text, prefix) => {
+            text_call(text, "slice", [Expr::byte_slice_length(prefix)], ast)
+        }
+        ExprKind::TextEndsWith(text, suffix) => {
+            text_call(text, "endsWith", [Expr::local(suffix)], ast)
+        }
+        // slice(0,-0) is empty. Subtract lengths for the empty suffix too.
+        ExprKind::TextBeforeSuffix(text, suffix) => text_call(
+            text,
+            "slice",
+            [
+                Expr(ExprKind::Number(0)),
+                Expr::binary(
+                    Binary::Sub,
+                    Expr::byte_slice_length(text),
+                    Expr::byte_slice_length(suffix),
+                ),
+            ],
+            ast,
+        ),
         ExprKind::ByteSliceLength(slice) => Expression::new_static_member_expression(
             SPAN,
             lower_expr(&Expr::local(slice), ast),
@@ -1478,8 +1870,28 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             false,
             ast,
         ),
-        ExprKind::IsInteger(value) => lower_builtin_predicate("Number", "isInteger", value, ast),
-        ExprKind::IsArray(value) => lower_builtin_predicate("Array", "isArray", value, ast),
+        ExprKind::IsNegativeZero(value) => Expression::new_call_expression(
+            SPAN,
+            Expression::new_static_member_expression(
+                SPAN,
+                Expression::new_identifier(SPAN, "Object", ast),
+                IdentifierName::new(SPAN, "is", ast),
+                false,
+                ast,
+            ),
+            None,
+            ArenaVec::from_array_in(
+                [
+                    Argument::from(lower_expr(value, ast)),
+                    Argument::from(lower_expr(&Expr::negate(Expr::i32(0)), ast)),
+                ],
+                ast,
+            ),
+            false,
+            ast,
+        ),
+        ExprKind::IsInteger(value) => lower_builtin_call("Number", "isInteger", value, ast),
+        ExprKind::IsArray(value) => lower_builtin_call("Array", "isArray", value, ast),
         ExprKind::Object(fields) => Expression::new_object_expression(
             SPAN,
             ArenaVec::from_iter_in(
@@ -1509,6 +1921,7 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             Expression::new_numeric_literal(SPAN, 0.0, None, ast),
             ast,
         ),
+        ExprKind::FiniteMagnitude(n) => Expression::new_numeric_literal(SPAN, *n, None, ast),
         ExprKind::Number(n) => Expression::new_numeric_literal(SPAN, *n as f64, None, ast),
         ExprKind::BigInt(n) => Expression::new_big_int_literal(
             SPAN,
@@ -1555,6 +1968,12 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
             ),
             ast,
         ),
+        ExprKind::Negate(value) => Expression::new_unary_expression(
+            SPAN,
+            UnaryOperator::UnaryNegation,
+            lower_expr(value, ast),
+            ast,
+        ),
         ExprKind::LogicalNot(value) => Expression::new_unary_expression(
             SPAN,
             UnaryOperator::LogicalNot,
@@ -1585,6 +2004,12 @@ fn lower_expr<'a>(expr: &Expr, ast: &AstBuilder<'a>) -> Expression<'a> {
                 Binary::Mul => BinaryOperator::Multiplication,
                 Binary::Div => BinaryOperator::Division,
                 Binary::Rem => BinaryOperator::Remainder,
+                Binary::BitAnd => BinaryOperator::BitwiseAnd,
+                Binary::BitOr => BinaryOperator::BitwiseOR,
+                Binary::BitXor => BinaryOperator::BitwiseXOR,
+                Binary::ShiftLeft => BinaryOperator::ShiftLeft,
+                Binary::ShiftRight => BinaryOperator::ShiftRight,
+                Binary::ShiftRightUnsigned => BinaryOperator::ShiftRightZeroFill,
                 Binary::Equal => BinaryOperator::StrictEquality,
                 Binary::NotEqual => BinaryOperator::StrictInequality,
                 Binary::Less => BinaryOperator::LessThan,
@@ -1617,9 +2042,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     statements.push(lower_statement(function, ast));
                 }
             }
-            StmtKind::CheckedIndex(index, source, upper_bound) => {
+            StmtKind::CheckedIndex(index, source, upper_bound, form) => {
                 statements.extend(lower_statements(
-                    &checked_index_statements(index, source.clone(), *upper_bound),
+                    &checked_index_statements(index, source.clone(), *upper_bound, *form),
                     ast,
                 ));
             }
@@ -1629,9 +2054,9 @@ fn lower_statements<'a>(body: &[Stmt], ast: &AstBuilder<'a>) -> ArenaVec<'a, Sta
                     ast,
                 ));
             }
-            StmtKind::CheckedWireArray(destination, array, index, operation) => {
+            StmtKind::CheckedWireArray(destination, array, index, operation, length) => {
                 statements.extend(lower_statements(
-                    &checked_wire_array_statements(destination, array, index, *operation),
+                    &checked_wire_array_statements(destination, array, index, *operation, length),
                     ast,
                 ));
             }
@@ -1651,7 +2076,13 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
         StmtKind::CheckUnsigned(value, admission) => lower_check_unsigned(value, *admission, ast),
         StmtKind::CheckUsizeBigInt(value) => lower_check_usize_bigint(value, ast),
         StmtKind::CheckBorrowedText(value) => lower_check_borrowed_text(value, ast),
-        StmtKind::CheckBool(value) => lower_check_bool(value, ast),
+        StmtKind::CheckI32(value) => lower_check_i32(value, ast),
+        StmtKind::CheckBool(value) => {
+            lower_check_primitive(value, "boolean", "Expected a Rust bool", ast)
+        }
+        StmtKind::CheckF64(value) => {
+            lower_check_primitive(value, "number", "Expected a Rust f64", ast)
+        }
         StmtKind::InvalidRustValue => boundary_error("TypeError", "Invalid Rust value", ast),
         StmtKind::CheckByteSlice(value) => lower_check_byte_slice(value, ast),
         StmtKind::ArrayCapacityPanic => Statement::new_expression_statement(
@@ -1762,7 +2193,7 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
             ast,
         ),
-        StmtKind::ForEachIndex(array, index, body) => {
+        StmtKind::ForEachIndex(length, index, body) => {
             let Statement::VariableDeclaration(initial) = lower_statement(
                 &Stmt::mutable(&index.0, Expr::number(0).expect("exact zero")),
                 ast,
@@ -1786,11 +2217,7 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
                 SPAN,
                 Some(ForStatementInit::VariableDeclaration(initial)),
                 Some(lower_expr(
-                    &Expr::binary(
-                        Binary::Less,
-                        Expr::local(&index.0),
-                        Expr::byte_slice_length(array),
-                    ),
+                    &Expr::binary(Binary::Less, Expr::local(&index.0), length.clone()),
                     ast,
                 )),
                 Some(update.unbox().expression),
@@ -1799,6 +2226,29 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             )
         }
         StmtKind::Continue => Statement::new_continue_statement(SPAN, None, ast),
+        StmtKind::LabeledLoop(label, body) => Statement::new_labeled_statement(
+            SPAN,
+            lower_label(label, ast),
+            Statement::new_while_statement(
+                SPAN,
+                lower_expr(&Expr::boolean(true), ast),
+                Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
+                ast,
+            ),
+            ast,
+        ),
+        StmtKind::LabeledBlock(label, body) => Statement::new_labeled_statement(
+            SPAN,
+            lower_label(label, ast),
+            Statement::new_block_statement(SPAN, lower_statements(body, ast), ast),
+            ast,
+        ),
+        StmtKind::Break(label) => {
+            Statement::new_break_statement(SPAN, Some(lower_label(label, ast)), ast)
+        }
+        StmtKind::ContinueLabel(label) => {
+            Statement::new_continue_statement(SPAN, Some(lower_label(label, ast)), ast)
+        }
         StmtKind::Const(symbol, expr) | StmtKind::Mutable(symbol, expr) => {
             Statement::new_variable_declaration(
                 SPAN,
@@ -1882,11 +2332,8 @@ fn lower_statement<'a>(stmt: &Stmt, ast: &AstBuilder<'a>) -> Statement<'a> {
             SPAN,
             lower_expr(test, ast),
             Statement::new_block_statement(SPAN, lower_statements(yes, ast), ast),
-            Some(Statement::new_block_statement(
-                SPAN,
-                lower_statements(no, ast),
-                ast,
-            )),
+            no.as_ref()
+                .map(|no| Statement::new_block_statement(SPAN, lower_statements(no, ast), ast)),
             ast,
         ),
         StmtKind::Return(expr) => {
@@ -2060,7 +2507,44 @@ fn lower_check_borrowed_text<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statem
         ast,
     )
 }
-fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+fn lower_check_i32<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
+    let local = || Expr::local(value);
+    // Short circuit before any coercing relational operation.
+    let invalid = Expr::logical_or(
+        Expr::logical_or(
+            Expr::logical_not(Expr::is_integer(local())),
+            Expr::binary(Binary::Less, local(), Expr::i32(i32::MIN)),
+        ),
+        Expr::binary(Binary::Greater, local(), Expr::i32(i32::MAX)),
+    );
+    let negative_zero = lower_expr(&Expr::is_negative_zero(local()), ast);
+    Statement::new_if_statement(
+        SPAN,
+        Expression::new_logical_expression(
+            SPAN,
+            lower_expr(&invalid, ast),
+            LogicalOperator::Or,
+            negative_zero,
+            ast,
+        ),
+        Statement::new_block_statement(
+            SPAN,
+            ArenaVec::from_array_in(
+                [boundary_error("RangeError", "Expected a Rust i32", ast)],
+                ast,
+            ),
+            ast,
+        ),
+        None,
+        ast,
+    )
+}
+fn lower_check_primitive<'a>(
+    value: &Symbol,
+    tag: &'static str,
+    message: &'static str,
+    ast: &AstBuilder<'a>,
+) -> Statement<'a> {
     let condition = Expression::new_binary_expression(
         SPAN,
         Expression::new_unary_expression(
@@ -2070,7 +2554,7 @@ fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
             ast,
         ),
         BinaryOperator::StrictInequality,
-        lower_expr(&Expr::string("boolean"), ast),
+        lower_expr(&Expr::string(tag), ast),
         ast,
     );
     Statement::new_if_statement(
@@ -2078,10 +2562,7 @@ fn lower_check_bool<'a>(value: &Symbol, ast: &AstBuilder<'a>) -> Statement<'a> {
         condition,
         Statement::new_block_statement(
             SPAN,
-            ArenaVec::from_array_in(
-                [boundary_error("TypeError", "Expected a Rust bool", ast)],
-                ast,
-            ),
+            ArenaVec::from_array_in([boundary_error("TypeError", message, ast)], ast),
             ast,
         ),
         None,

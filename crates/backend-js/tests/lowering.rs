@@ -779,3 +779,451 @@ fn cyclic_dispatch_is_stack_safe_and_preserves_carried_values_and_boundaries() {
     let private = backend_js::lower_scalar_private(&function).unwrap();
     assert!(private.module.source().contains("while (true)"));
 }
+
+#[test]
+fn dispatch_preserves_cycles_fanout_and_leading_payloads() {
+    let params = |ids: &[usize]| ids.iter().map(|&i| (id(i), ty())).collect();
+    let edge = |target, args: &[usize]| Edge {
+        target: BlockId(target),
+        arguments: args.iter().copied().map(id).collect(),
+    };
+    // [a,b,c] -> [b,c,a,a] -> [c,b,c,a,a]. The payload write to slot 0
+    // must not clobber b, and ValueIds do not coincide with slot numbers.
+    let project = |output: usize| Function {
+        parameters: vec![ty(); 3],
+        result: ty(),
+        blocks: vec![
+            Block {
+                parameters: params(&[8, 5, 3]),
+                instructions: vec![],
+                terminator: Terminator::Jump(edge(2, &[5, 3, 8, 8])),
+            },
+            Block {
+                parameters: params(&[10, 11, 12, 13, 14]),
+                instructions: vec![],
+                terminator: Terminator::Return(id(10 + output)),
+            },
+            Block {
+                parameters: params(&[20, 21, 22, 23]),
+                instructions: vec![instruction(24, Operation::OptionSome(id(21)))],
+                terminator: Terminator::MatchOptionalRecord {
+                    option: id(24),
+                    some: edge(1, &[20, 21, 22, 23]),
+                    none: edge(1, &[20, 21, 22, 23, 20]),
+                },
+            },
+        ],
+    };
+    let unit = call_unit(
+        (0..5).map(project).collect(),
+        &[("a", 0), ("b", 1), ("c", 2), ("d", 3), ("e", 4)],
+    );
+    let output = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(
+        output.source(),
+        backend_js::lower_unit(&unit).unwrap().source()
+    );
+    assert_eq!(
+        output.source().contains("_incoming"),
+        !cfg!(feature = "compact-dispatch")
+    );
+    let file = ModuleFile::new(output.source());
+    file.run(
+        &format!(
+            r#"{LOAD}
+        import assert from 'node:assert/strict';
+        const result = [m.a,m.b,m.c,m.d,m.e].map(f => f(-0, 7, 4294967295));
+        assert.deepEqual(result, [4294967295, 7, 4294967295, -0, -0]);
+    "#
+        ),
+        "",
+    );
+}
+
+#[test]
+fn dispatch_falls_back_for_wide_blocks() {
+    for width in [32, 33] {
+        let function = validated(Function {
+            parameters: vec![ty(); width],
+            result: ty(),
+            blocks: vec![Block {
+                parameters: (0..width).map(|n| (id(n), ty())).collect(),
+                instructions: vec![],
+                terminator: Terminator::Jump(Edge {
+                    target: BlockId(0),
+                    arguments: (0..width).map(id).collect(),
+                }),
+            }],
+        });
+        let output = backend_js::lower_scalar_private(&function).unwrap();
+        // Compact control structures the loop: one slot per carried value
+        // and no width cap. Compact dispatch caps its shared slots.
+        let slots = cfg!(feature = "compact-control")
+            || (cfg!(feature = "compact-dispatch") && width == 32);
+        assert_eq!(output.module.source().contains("_incoming"), !slots);
+        assert_eq!(output.module.source().contains("_slot"), slots);
+        if slots {
+            // All transfers are identities. Only the initial binding remains.
+            assert_eq!(output.module.source().matches("_slot =").count(), width);
+        }
+    }
+}
+
+#[test]
+fn forward_edges_alias_values_but_keep_shared_joins_and_unused_traps() {
+    let jump = |target, args: &[usize]| Edge {
+        target: BlockId(target),
+        arguments: args.iter().copied().map(id).collect(),
+    };
+    let f = Function {
+        parameters: vec![ty(), ty(), Type::Bool],
+        result: ty(),
+        blocks: vec![
+            Block {
+                parameters: vec![(id(0), ty()), (id(1), ty()), (id(2), Type::Bool)],
+                instructions: vec![],
+                terminator: Terminator::Branch {
+                    condition: id(2),
+                    yes: jump(1, &[1, 0, 1]),
+                    no: jump(2, &[0]),
+                },
+            },
+            Block {
+                parameters: vec![(id(3), ty()), (id(4), ty()), (id(5), ty())],
+                instructions: vec![instruction(6, add(3, 4))],
+                terminator: Terminator::Jump(jump(2, &[5])),
+            },
+            Block {
+                parameters: vec![(id(7), ty())],
+                instructions: vec![],
+                terminator: Terminator::Return(id(7)),
+            },
+        ],
+    };
+    let generated = backend_js::lower_scalar_private(&validated(f)).unwrap();
+    let source = format!(
+        "{}\nexport {{ {} as run }};",
+        generated.module.source(),
+        generated.entry_name
+    );
+    let count = source
+        .lines()
+        .filter(|line| line.starts_with("function ") && line.contains("_block("))
+        .count();
+    // Compact control writes the join as a labelled block in one function.
+    assert_eq!(
+        count,
+        if cfg!(feature = "compact-control") {
+            0
+        } else {
+            3
+        }
+    );
+    ModuleFile::new(&source).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        assert.equal(m.run(1, -0, true), -0);
+        assert.equal(m.run(4294967295, 1, false), 4294967295);
+        assert.throws(() => m.run(4294967295, 1, true), /Rust panic/);
+    "#
+        ),
+        "",
+    );
+}
+
+#[test]
+fn bounded_loop_snapshots_swaps_and_rejects_a_second_cycle() {
+    // Add a straight-line preheader to the existing rotate function.
+    let mut f = cycle_fixtures::functions().remove(0);
+    for block in &mut f.blocks {
+        match &mut block.terminator {
+            Terminator::Branch { yes, no, .. } => {
+                yes.target.0 += 1;
+                no.target.0 += 1;
+            }
+            Terminator::Jump(e) => e.target.0 += 1,
+            _ => {}
+        }
+    }
+    f.blocks.insert(
+        0,
+        Block {
+            parameters: vec![(id(90), ty()), (id(91), ty()), (id(92), ty())],
+            instructions: vec![],
+            terminator: Terminator::Jump(Edge {
+                target: BlockId(1),
+                arguments: vec![id(90), id(91), id(92)],
+            }),
+        },
+    );
+    let generated = backend_js::lower_scalar_private(&validated(f.clone())).unwrap();
+    let source = format!(
+        "{}\nexport {{ {} as run }};",
+        generated.module.source(),
+        generated.entry_name
+    );
+    assert_eq!(
+        source.contains("_state"),
+        !cfg!(feature = "compact-control")
+    );
+    assert_eq!(source.contains("_saved"), cfg!(feature = "compact-control"));
+    ModuleFile::new(&source).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        assert.equal(m.run(0, -0, 42), -0);
+        assert.equal(m.run(1, -0, 42), 42);
+        assert.equal(m.run(100000, -0, 42), -0);
+        assert.equal(m.run(100001, 42, -0), -0);
+    "#
+        ),
+        "",
+    );
+    let step = &mut f.blocks[3];
+    step.instructions
+        .push(instruction(80, Operation::Literal(Value::Bool(true))));
+    let Terminator::Jump(repeat) = &step.terminator else {
+        panic!("expected back edge")
+    };
+    step.terminator = Terminator::Branch {
+        condition: id(80),
+        yes: repeat.clone(),
+        no: Edge {
+            target: BlockId(3),
+            arguments: repeat.arguments.clone(),
+        },
+    };
+    // A second cycle leaves the single-header lowering. Compact control
+    // then nests both loops instead of falling back to state dispatch.
+    let fallback = backend_js::lower_scalar_private(&validated(f)).unwrap();
+    assert_eq!(
+        fallback.module.source().contains("_state"),
+        !cfg!(feature = "compact-control")
+    );
+}
+
+/// sum over i < n of (sum over j < i, j != skip, of j), with the outer pair
+/// (x, y) swapped on every outer iteration and returned as x * 0 + total.
+/// Two loops nest, two back edges leave one branch, and a join follows the
+/// inner loop's exit test.
+fn nested_loops() -> Function {
+    let cmp = |result, op, left, right| {
+        instruction(
+            result,
+            Operation::Compare {
+                ty: ty(),
+                op,
+                left: id(left),
+                right: id(right),
+            },
+        )
+    };
+    let jump = |target, args: &[usize]| Edge {
+        target: BlockId(target),
+        arguments: args.iter().copied().map(id).collect(),
+    };
+    let params = |ids: &[usize]| ids.iter().map(|&i| (id(i), ty())).collect::<Vec<_>>();
+    Function {
+        parameters: vec![ty(), ty(), ty(), ty()],
+        result: ty(),
+        blocks: vec![
+            // entry(n, skip, x, y)
+            Block {
+                parameters: params(&[0, 1, 2, 3]),
+                instructions: vec![instruction(4, Operation::Literal(int(0)))],
+                terminator: Terminator::Jump(jump(1, &[4, 4, 0, 1, 2, 3])),
+            },
+            // outer(i, total, n, skip, x, y)
+            Block {
+                parameters: params(&[10, 11, 12, 13, 14, 15]),
+                instructions: vec![
+                    cmp(16, Comparison::Less, 10, 12),
+                    instruction(17, Operation::Literal(int(0))),
+                ],
+                terminator: Terminator::Branch {
+                    condition: id(16),
+                    yes: jump(2, &[10, 11, 12, 13, 14, 15, 17]),
+                    no: jump(5, &[11, 14]),
+                },
+            },
+            // inner(i, total, n, skip, x, y, j)
+            Block {
+                parameters: params(&[20, 21, 22, 23, 24, 25, 26]),
+                instructions: vec![cmp(27, Comparison::Less, 26, 20)],
+                terminator: Terminator::Branch {
+                    condition: id(27),
+                    yes: jump(3, &[20, 21, 22, 23, 24, 25, 26]),
+                    no: jump(4, &[20, 21, 22, 23, 24, 25]),
+                },
+            },
+            // body: skip j or add it, then repeat the inner loop
+            Block {
+                parameters: params(&[30, 31, 32, 33, 34, 35, 36]),
+                instructions: vec![
+                    instruction(37, add(31, 36)),
+                    instruction(38, Operation::Literal(int(1))),
+                    instruction(39, add(36, 38)),
+                    cmp(40, Comparison::Equal, 36, 33),
+                ],
+                terminator: Terminator::Branch {
+                    condition: id(40),
+                    yes: jump(2, &[30, 31, 32, 33, 34, 35, 39]),
+                    no: jump(2, &[30, 37, 32, 33, 34, 35, 39]),
+                },
+            },
+            // latch: i + 1 and swap x, y
+            Block {
+                parameters: params(&[50, 51, 52, 53, 54, 55]),
+                instructions: vec![
+                    instruction(56, Operation::Literal(int(1))),
+                    instruction(57, add(50, 56)),
+                ],
+                terminator: Terminator::Jump(jump(1, &[57, 51, 52, 53, 55, 54])),
+            },
+            // exit(total, x): join of the outer exit
+            Block {
+                parameters: params(&[60, 61]),
+                instructions: vec![
+                    instruction(62, Operation::Literal(int(0))),
+                    cmp(63, Comparison::Equal, 61, 62),
+                ],
+                terminator: Terminator::Branch {
+                    condition: id(63),
+                    yes: jump(6, &[60]),
+                    no: jump(6, &[60]),
+                },
+            },
+            Block {
+                parameters: params(&[70]),
+                instructions: vec![],
+                terminator: Terminator::Return(id(70)),
+            },
+        ],
+    }
+}
+
+#[test]
+fn nested_loops_preserve_carried_values_and_traps() {
+    let generated = backend_js::lower_scalar_private(&validated(nested_loops())).unwrap();
+    let source = format!(
+        "{}\nexport {{ {} as run }};",
+        generated.module.source(),
+        generated.entry_name
+    );
+    let control = cfg!(feature = "compact-control");
+    assert_eq!(source.contains("_state"), !control);
+    assert!(!source.contains("_block("));
+    if control {
+        // Two labelled loops and one join; no state machine or block calls.
+        assert_eq!(source.matches(": while (true)").count(), 2);
+        assert!(source.contains("continue $"));
+        assert!(source.contains("break $"));
+    }
+    ModuleFile::new(&source).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        const expect = (n, skip) => {{
+            let total = 0;
+            for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) if (j !== skip) total += j;
+            return total;
+        }};
+        for (const n of [0, 1, 2, 5, 17]) for (const skip of [0, 3, 99])
+            assert.equal(m.run(n, skip, 1, 2), expect(n, skip));
+        assert.throws(() => m.run(4294967295, 99, 1, 2), /Rust panic|overflow/i);
+    "#
+        ),
+        "",
+    );
+}
+
+#[test]
+fn loop_guard_observes_each_length_and_coercion_once_even_if_result_is_forwarded() {
+    let make = |capture: bool| Function {
+        parameters: vec![Type::ByteSlice],
+        result: Type::Bool,
+        blocks: vec![
+            Block {
+                parameters: vec![(id(0), Type::ByteSlice)],
+                instructions: vec![],
+                terminator: Terminator::Jump(Edge {
+                    target: BlockId(1),
+                    arguments: vec![id(0)],
+                }),
+            },
+            Block {
+                parameters: vec![(id(1), Type::ByteSlice)],
+                instructions: vec![
+                    instruction(
+                        2,
+                        Operation::Literal(Value::UInt {
+                            ty: UInt::Usize,
+                            value: 0,
+                        }),
+                    ),
+                    instruction(3, Operation::Literal(Value::Bool(false))),
+                    instruction(4, Operation::ByteSliceLength(id(1))),
+                    instruction(
+                        5,
+                        Operation::Compare {
+                            ty: Type::UInt(UInt::Usize),
+                            op: Comparison::Less,
+                            left: id(2),
+                            right: id(4),
+                        },
+                    ),
+                ],
+                terminator: Terminator::Branch {
+                    condition: id(5),
+                    yes: Edge {
+                        target: BlockId(1),
+                        arguments: vec![id(1)],
+                    },
+                    no: Edge {
+                        target: BlockId(2),
+                        arguments: vec![id(if capture { 5 } else { 3 })],
+                    },
+                },
+            },
+            Block {
+                parameters: vec![(id(6), Type::Bool)],
+                instructions: vec![],
+                terminator: Terminator::Return(id(6)),
+            },
+        ],
+    };
+    let unit = call_unit(
+        vec![make(false), make(true)],
+        &[("direct", 0), ("captured", 1)],
+    );
+    let js = backend_js::lower_unit(&unit).unwrap();
+    assert_eq!(js.source().matches(".length").count(), 4);
+    ModuleFile::new(js.source()).run(
+        &format!(
+            r#"{LOAD}
+        import assert from "node:assert/strict";
+        for (const run of [m.direct, m.captured]) {{
+            for (const fail of [false, true]) {{
+                const error = Error("length");
+                const view = new Uint8Array(1);
+                let reads = 0, coerces = 0;
+                Object.defineProperty(view, "length", {{ get() {{
+                    const n = ++reads;
+                    if (n === 1) return 1;
+                    return {{ [Symbol.toPrimitive]() {{
+                        coerces++;
+                        if (n === 3 && fail) throw error;
+                        return n === 2 ? 1 : 0;
+                    }} }};
+                }} }});
+                if (fail) assert.throws(() => run(view), e => e === error);
+                else assert.equal(run(view), false);
+                assert.deepEqual([reads, coerces], [3, 2]);
+            }}
+        }}
+    "#
+        ),
+        "",
+    );
+}

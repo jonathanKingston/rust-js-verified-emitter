@@ -1,7 +1,23 @@
 //! Declaration text for an admitted shared unit. Runtime JS remains Oxc built.
-use core_ir::{Boundary, CompilationUnit, ExternalType, RecordAccess, Type, UInt};
+use core_ir::{Boundary, CompilationUnit, ExternalType, Type, UInt};
 use std::collections::BTreeSet;
 pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
+    declarations(unit, false, "$Record")
+}
+
+pub fn record_options(checked: &core_ir::record_options::Checked<'_>) -> Result<String, String> {
+    declarations(checked.unit(), true, "$Record")
+}
+
+pub(crate) fn external_section(unit: &CompilationUnit) -> Result<String, String> {
+    declarations(unit, false, "$External")
+}
+
+fn declarations(
+    unit: &CompilationUnit,
+    record_options: bool,
+    prefix: &str,
+) -> Result<String, String> {
     for export in unit.exports() {
         backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
     }
@@ -11,7 +27,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
         .iter()
         .enumerate()
         .map(|(id, _)| {
-            let mut name = format!("$Record{id}");
+            let mut name = format!("{prefix}{id}");
             while used.contains(&name) {
                 name.push('$');
             }
@@ -19,7 +35,13 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             name
         })
         .collect();
-    let ty = |ty| type_text(ty, &aliases, unit);
+    let ty = |ty| match ty {
+        Type::OptionalRecord(record) if record_options => Ok(format!(
+            "null | {{ value: {} }}",
+            type_text(Type::Record(record), &aliases, unit)?
+        )),
+        _ => type_text(ty, &aliases, unit),
+    };
     let mut output = String::new();
     for (index, layout) in unit.records().iter().enumerate() {
         let fields = layout
@@ -36,6 +58,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
             .join("; ");
         output.push_str(&format!("type {} = {{ {fields} }};\n", aliases[index]));
     }
+    let text_transfers = backend_js::text_vector_transfers(unit);
     for (index, export) in unit.exports().iter().enumerate() {
         let function = unit.functions()[export.function.0].ir();
         let external = unit
@@ -49,18 +72,45 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
                 if matches!(t, Type::Array { .. }) {
                     return Err("array declarations require separate backend admission".into());
                 }
-                if external
-                    && let Type::External(ExternalType::Record {
-                        record,
-                        access: RecordAccess::ReadWrite,
-                    }) = t
+                if record_options && matches!(t, Type::OptionalRecord(_)) {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
+                }
+                if unit.boundary() == Boundary::CheckedRustOptions
+                    && matches!(
+                        *t,
+                        Type::Option(
+                            core_ir::OptionPayload::String
+                                | core_ir::OptionPayload::Bool
+                                | core_ir::OptionPayload::I32
+                                | core_ir::OptionPayload::F64
+                                | core_ir::OptionPayload::UInt(UInt::U32)
+                        )
+                    )
                 {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
+                }
+                if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }
-                if *t == Type::Str && unit.boundary() == Boundary::CheckedRustText {
+                if matches!(t, Type::Vector(core_ir::VectorElement::String))
+                    && text_transfers.contains(&export.function.0)
+                {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
+                }
+                if matches!(t, Type::Str | Type::String)
+                    && unit.boundary() == Boundary::CheckedRustStrings
+                    && unit.external_abi().is_none()
+                    && unit.host_capabilities().is_empty()
+                {
                     return Ok(format!("p{index}: string"));
                 }
-                if !matches!(t, Type::UInt(_) | Type::Bool | Type::ByteSlice) {
+                if *t == Type::Str && (external || unit.boundary() == Boundary::CheckedRustText) {
+                    return Ok(format!("p{index}: string"));
+                }
+                if !matches!(
+                    t,
+                    Type::I32 | Type::F64 | Type::UInt(_) | Type::Bool | Type::ByteSlice
+                ) {
                     return Err("public declaration requires admitted scalar parameters".into());
                 }
                 Ok(format!(
@@ -104,7 +154,7 @@ pub fn emit(unit: &CompilationUnit) -> Result<String, String> {
 
 fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<String, String> {
     Ok(match ty {
-        Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
+        Type::I32 | Type::F64 | Type::UInt(UInt::U8 | UInt::U32) => "number".into(),
         Type::UInt(UInt::Usize) => match unit.profile() {
             core_ir::PointerWidth::Bits32 => "number",
             core_ir::PointerWidth::Bits64 => "number | bigint",
@@ -128,6 +178,7 @@ fn type_text(ty: Type, aliases: &[String], unit: &CompilationUnit) -> Result<Str
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(" | "),
+        Type::Result(_) => return Err("public Result declarations are refused".into()),
         Type::OptionalRecord(_) => {
             return Err("public optional record declarations are refused".into());
         }

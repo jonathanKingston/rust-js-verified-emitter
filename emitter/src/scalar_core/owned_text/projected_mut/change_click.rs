@@ -123,15 +123,8 @@ pub(crate) fn check_change(
         return Err(CALLER.into());
     }
     let element = body.option_payload(&closest.result["ty"])?;
-    let closest_leaf = leaf(source, records, authority.closest)?;
-    if closest_leaf.receiver != authority.event
-        || !matches!(closest_leaf.result,Output::OptionalRecord{record,..}
-        if record==nominal(&element)?)
-        || !matches!(
-            closest_leaf.arguments.as_slice(),
-            [Input::ReceiverField(_), Input::Argument(1)]
-        )
-    {
+    let closest_leaf = lookup(source, records, authority.closest)?;
+    if closest_leaf.receiver != authority.event || closest_leaf.element != nominal(&element)? {
         return Err(CALLER.into());
     }
     let checked_leaf = leaf(source, records, checked)?;
@@ -433,15 +426,7 @@ impl<'a> Body<'a> {
         let first = declared(self.source, auth.matches)?;
         let second = declared(self.source, auth.target)?;
         let str_type = &first.signature["inputs"][1]["Untagged"]["Ref"][1];
-        let closest = leaf(self.source, records, auth.closest)?;
-        if closest.receiver != auth.event
-            || !matches!(closest.result, Output::OptionalRecord { .. })
-            || !matches!(
-                closest.arguments.as_slice(),
-                [Input::ReceiverField(_), Input::Argument(1)]
-            )
-            || records.readonly_host_leaves.get(&auth.closest) != Some(&closest)
-        {
+        if lookup(self.source, records, auth.closest)?.receiver != auth.event {
             return Err(CALLER.into());
         }
         if !promoted_str::is_str(parse_type(str_type)?.get()) {
@@ -938,6 +923,22 @@ fn str_reborrow(row: &Value, dest: &Value, bound: u64) -> Result<Value> {
     }
     Ok(base.clone())
 }
+fn lookup(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    id: l::Id,
+) -> Result<readonly_host_leaf::lookup::Producer> {
+    let call = declared(source, id)?;
+    if call.src == "Normal" {
+        return readonly_host_leaf::lookup::checked(source, call, records);
+    }
+    let leaf = leaf(source, records, id)?;
+    if records.readonly_host_leaves.get(&id) != Some(&leaf) {
+        return Err(CALLER.into());
+    }
+    readonly_host_leaf::lookup::producer(records, id).ok_or_else(|| CALLER.into())
+}
+
 fn leaf(
     source: &l::Source,
     records: &RecordContext<'_>,

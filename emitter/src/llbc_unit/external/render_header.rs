@@ -22,6 +22,7 @@ impl Targets {
     fn bind(
         source: &Header<'_>,
         element: c::RecordId,
+        effect: c::Type,
         calls: &BTreeMap<l::Id, CallSignature>,
         records: &RecordContext<'_>,
     ) -> Result<Self> {
@@ -66,17 +67,38 @@ impl Targets {
             attribute: checked(
                 source.filters.set_attribute_host,
                 &[U32, c::Type::Str, c::Type::Str],
-                c::Type::Unit,
+                effect,
             )?,
             first_child: checked(source.list.host, &[U32], U32)?,
         })
     }
 }
 
+#[cfg(test)]
 pub(super) fn lower(
     source: &Header<'_>,
     parameters: [c::Type; 5],
     rows_function: c::FunctionId,
+    calls: &BTreeMap<l::Id, CallSignature>,
+    records: &RecordContext<'_>,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    lower_with_results(
+        source,
+        parameters,
+        rows_function,
+        None,
+        calls,
+        records,
+        effects,
+    )
+}
+
+pub(super) fn lower_with_results(
+    source: &Header<'_>,
+    parameters: [c::Type; 5],
+    rows_function: c::FunctionId,
+    results: Option<super::revised_renderer::Abi>,
     calls: &BTreeMap<l::Id, CallSignature>,
     records: &RecordContext<'_>,
     effects: &mut Effects<'_>,
@@ -109,7 +131,13 @@ pub(super) fn lower(
     if !matches!(layout.fields.as_slice(), [field] if field.ty == U32) {
         return Err("render header requires a closed scalar Element handle".into());
     }
-    let targets = Targets::bind(source, element, calls, records)?;
+    let targets = Targets::bind(
+        source,
+        element,
+        results.map_or(c::Type::Unit, |c| c.effect),
+        calls,
+        records,
+    )?;
     let element = c::Type::Record(element);
     let state = [filter, rows, editing];
     let filter_match = effects.add(
@@ -289,9 +317,12 @@ pub(super) fn lower(
         ] = write.inputs;
         for (key, value) in [(first_key, first_value), (second_key, second_value)] {
             let raw = graph.raw(&mut write, link);
-            graph.emit(&mut write, |id| {
+            let result = graph.emit(&mut write, |id| {
                 host(id, targets.attribute, &[raw, key, value])
             });
+            if let Some(contract) = results {
+                graph.call(&mut write, contract.done, &[result]);
+            }
         }
         graph.define(
             write,

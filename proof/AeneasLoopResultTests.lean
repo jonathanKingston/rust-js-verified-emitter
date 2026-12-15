@@ -36,6 +36,7 @@ theorem codec_sound (value : Value) (source : U32)
   | enumResult _ _ => cases decoded
   | optNone => cases decoded
   | optSome _ => cases decoded
+  | signed _ => cases decoded
 
 def packState : U32 × U32 × U32 → List Value
   | (n, a, b) => [.uint n, .uint a, .uint b]

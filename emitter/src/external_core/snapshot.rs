@@ -21,6 +21,21 @@ pub(crate) fn lower(
     checked_host: c::HostCapabilityId,
     effects: &mut Effects<'_>,
 ) -> c::Function {
+    traverse(layout, version, Some((key, checked_host)), effects)
+}
+
+/// The Rust consumer needs an owned record. The live reads, their failure
+/// order and the checked cursor are shared with the detached host path.
+pub(crate) fn owned(layout: Layout, version: u32, effects: &mut Effects<'_>) -> c::Function {
+    traverse(layout, version, None, effects)
+}
+
+fn traverse(
+    layout: Layout,
+    version: u32,
+    write: Option<(&str, c::HostCapabilityId)>,
+    effects: &mut Effects<'_>,
+) -> c::Function {
     let Layout {
         model,
         row,
@@ -116,18 +131,36 @@ pub(crate) fn lower(
         &[saved, id_ty, done_ty, title_ty],
         c::Type::Unit,
     );
-    let publish = effects.add(
-        "snapshot_publish",
-        c::ExternalEffect::CallDetachedRecord {
-            record: snapshot,
-            checked_host,
-        },
-        &[c::Type::Str, U32, next_id_ty, saved],
-        c::Type::Unit,
-    );
+    let mut finish = vec![word(21, version), host(22, next_id, &[19])];
+    let result = if let Some((key, checked_host)) = write {
+        let publish = effects.add(
+            "snapshot_publish",
+            c::ExternalEffect::CallDetachedRecord {
+                record: snapshot,
+                checked_host,
+            },
+            &[c::Type::Str, U32, next_id_ty, saved],
+            c::Type::Unit,
+        );
+        finish.push(instruction(
+            23,
+            c::Operation::Literal(c::Value::Str(key.into())),
+        ));
+        finish.push(host(24, publish, &[23, 21, 22, 20]));
+        c::Type::Unit
+    } else {
+        let pack = effects.add(
+            "snapshot_own",
+            c::ExternalEffect::OwnDetachedRecord { record: snapshot },
+            &[U32, next_id_ty, saved],
+            c::Type::Record(snapshot),
+        );
+        finish.push(host(24, pack, &[21, 22, 20]));
+        c::Type::Record(snapshot)
+    };
     c::Function {
         parameters: vec![model_ref],
-        result: c::Type::Unit,
+        result,
         blocks: vec![
             c::Block {
                 parameters: vec![(c::ValueId(0), model_ref)],
@@ -176,12 +209,7 @@ pub(crate) fn lower(
             },
             c::Block {
                 parameters: vec![(c::ValueId(19), model_ref), (c::ValueId(20), saved)],
-                instructions: vec![
-                    word(21, version),
-                    host(22, next_id, &[19]),
-                    instruction(23, c::Operation::Literal(c::Value::Str(key.into()))),
-                    host(24, publish, &[23, 21, 22, 20]),
-                ],
+                instructions: finish,
                 terminator: c::Terminator::Return(c::ValueId(24)),
             },
         ],

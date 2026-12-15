@@ -341,7 +341,16 @@ fn option_parameters_and_borrowed_option_results_stay_private() {
             Terminator::Return(v(0)),
         )],
     };
-    for function in [parameter, borrowed] {
+    let private_signed = Function {
+        parameters: vec![],
+        result: Type::Option(OptionPayload::I32),
+        blocks: vec![block(
+            &[],
+            vec![ins(0, Operation::OptionNone(OptionPayload::I32))],
+            Terminator::Return(v(0)),
+        )],
+    };
+    for function in [parameter, borrowed, private_signed] {
         let unit = CompilationUnit::validate(
             vec![function],
             vec![Export {
@@ -429,4 +438,85 @@ assert.equal(m.read(0), 'missing');
 assert.equal(m.read(4), 'v4');
 "#;
     run_node(generated.source(), script);
+}
+
+#[test]
+fn only_exit_local_constructors_can_return_options_from_live_inputs() {
+    let option = Type::Option(OPT_U32);
+    let unit = |blocks| {
+        CompilationUnit::validate(
+            vec![Function {
+                parameters: vec![option],
+                result: option,
+                blocks,
+            }],
+            vec![Export {
+                name: "result".into(),
+                function: FunctionId(0),
+            }],
+            Boundary::CheckedRustOptions,
+            PointerWidth::Bits64,
+        )
+        .unwrap()
+    };
+    let entry = |some, none| {
+        block(
+            &[(0, option)],
+            vec![],
+            Terminator::MatchOptionalRecord {
+                option: v(0),
+                some,
+                none,
+            },
+        )
+    };
+    let some = block(
+        &[(1, COUNT)],
+        vec![ins(2, Operation::OptionSome(v(1)))],
+        Terminator::Return(v(2)),
+    );
+    let none = block(
+        &[],
+        vec![ins(3, Operation::OptionNone(OPT_U32))],
+        Terminator::Return(v(3)),
+    );
+    let owned = unit(vec![
+        entry(edge(1, &[]), edge(2, &[])),
+        some.clone(),
+        none.clone(),
+    ]);
+    backend_js::lower_unit(&owned).unwrap();
+    let ret = |id| block(&[(id, option)], vec![], Terminator::Return(v(id)));
+    for forged in [
+        vec![ret(0)],
+        vec![block(
+            &[(0, option)],
+            vec![ins(1, Operation::Copy(v(0)))],
+            Terminator::Return(v(1)),
+        )],
+        vec![entry(edge(1, &[]), edge(2, &[0])), some.clone(), ret(3)],
+        vec![
+            entry(edge(1, &[0]), edge(2, &[])),
+            block(
+                &[(1, COUNT), (2, option)],
+                vec![ins(4, Operation::OptionSome(v(1)))],
+                Terminator::Return(v(2)),
+            ),
+            none,
+        ],
+        // Validate every block, even an unreachable identity exit.
+        vec![
+            block(
+                &[(0, option)],
+                vec![ins(1, Operation::OptionNone(OPT_U32))],
+                Terminator::Return(v(1)),
+            ),
+            ret(2),
+        ],
+    ] {
+        assert_eq!(
+            backend_js::lower_unit(&unit(forged)).unwrap_err(),
+            backend_js::LoweringError::UnsupportedSignature
+        );
+    }
 }

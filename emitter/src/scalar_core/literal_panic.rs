@@ -3,13 +3,14 @@ use super::{RecordContext, Result, l, local_place_occurrences, promoted_str};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Targets {
+    text: l::Id,
     constructor: l::Id,
     panic: l::Id,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Plan(BTreeMap<l::Id, Targets>);
 
 fn target(call: &l::Call) -> &l::FunctionRef {
@@ -136,6 +137,7 @@ fn one_body_region(generics: &l::Generics, limit: u64) -> bool {
 
 struct Witness<'a, 's> {
     original: &'a Value,
+    body: &'a l::StructuredBody,
     locals: BTreeMap<l::Id, &'a l::Local>,
     limit: u64,
     parameters: usize,
@@ -159,6 +161,18 @@ impl Witness<'_, '_> {
                         .and_then(|id| l::Id::try_from(id).ok())
                         .is_some_and(|id| self.locals.contains_key(&id))
             })
+    }
+
+    fn checked_unwind(&self, cleanup: &Value) -> Result<bool> {
+        if self.harmless_unwind(cleanup) {
+            return Ok(true);
+        }
+        super::optional_drops::check_result_only_unwind(
+            self.body,
+            self.records,
+            self.limit,
+            cleanup,
+        )
     }
 
     fn check_pair(
@@ -283,14 +297,15 @@ impl Witness<'_, '_> {
         {
             return Err("literal panic requires unique standard formatting declarations".into());
         }
-        if !self.harmless_unwind(&originals[position]["kind"]["Call"]["on_unwind"])
-            || !self.harmless_unwind(&originals[position + 1]["kind"]["Panic"]["on_unwind"])
+        if !self.checked_unwind(&originals[position]["kind"]["Call"]["on_unwind"])?
+            || !self.checked_unwind(&originals[position + 1]["kind"]["Panic"]["on_unwind"])?
         {
             return Err("literal panic refuses observable or unclassified unwind effects".into());
         }
         Ok((
             *args_live,
             Targets {
+                text: *text_live,
                 constructor: constructor.def_id,
                 panic: panic_target.def_id,
             },
@@ -350,6 +365,7 @@ impl Plan {
         let root = &original["Structured"];
         let witness = Witness {
             original: &root["body"],
+            body,
             locals: body
                 .locals
                 .locals
@@ -364,12 +380,11 @@ impl Plan {
         };
         let mut plan = Self::default();
         witness.walk(&body.body, witness.original, &mut plan)?;
-        if !plan.0.is_empty() && super::cfg::contains_loop(&body.body) {
-            return Err(
-                "literal panic in loop-bearing LLBC functions is outside this subset".into(),
-            );
-        }
         Ok(plan)
+    }
+
+    pub(crate) fn text_local(&self, local: l::Id) -> bool {
+        self.0.values().any(|targets| targets.text == local)
     }
 
     pub(crate) fn erased_local(&self, local: l::Id) -> bool {

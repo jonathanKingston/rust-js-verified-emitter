@@ -23,6 +23,13 @@ impl RecordContext<'_> {
         let Some(payload) = self.optional_payload(adt)? else {
             return Ok(None);
         };
+        if self.checked_options
+            && let l::Type::Adt(inner) = payload.get()
+            && let Some(leaf) = self.optional_payload(inner)?
+            && self.owned_text.is_string(leaf.get())
+        {
+            return Ok(Some(c::OptionPayload::OptionalString));
+        }
         if let l::Type::Adt(inner) = payload.get()
             && !super::unit_adt(inner)
             && !self.owned_text.is_string(payload.get())
@@ -31,6 +38,9 @@ impl RecordContext<'_> {
             return Ok(None);
         }
         let ty = self.ty(payload.get())?;
+        if ty == c::Type::F64 && !self.checked_options {
+            return Err("unsupported Option payload type".into());
+        }
         c::OptionPayload::of(ty)
             .filter(|payload| *payload != c::OptionPayload::Str)
             .map(Some)
@@ -43,6 +53,8 @@ impl RecordContext<'_> {
             self.general_option(adt)?,
             Some(
                 c::OptionPayload::Unit
+                    | c::OptionPayload::I32
+                    | c::OptionPayload::F64
                     | c::OptionPayload::Bool
                     | c::OptionPayload::UInt(_)
                     | c::OptionPayload::Enum(_)
@@ -91,6 +103,59 @@ pub(super) struct Payload {
 }
 
 impl Lower<'_> {
+    // The inner Option<String> is owned. Only its exact move into the
+    // outer Some may vacate the source for the conditional cleanup.
+    pub(super) fn take_nested_text(
+        &mut self,
+        destination: &l::Place,
+        value: &l::Rvalue,
+        env: &mut super::Env,
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<bool> {
+        if !self.records.checked_options {
+            return Ok(false);
+        }
+        let l::Rvalue::Aggregate(l::Aggregate::Adt(outer, Some(SOME_TAG), None), args) = value
+        else {
+            return Ok(false);
+        };
+        if self.records.general_option(outer)? != Some(c::OptionPayload::OptionalString) {
+            return Ok(false);
+        }
+        let [l::Operand::Move(place)] = args.as_slice() else {
+            return Err("nested text requires an owned Option move".into());
+        };
+        let l::PlaceKind::Local(source) = place.kind else {
+            return Err("nested text requires a whole local".into());
+        };
+        let ty = self
+            .records
+            .optional_payload(outer)?
+            .ok_or("missing inner Option")?;
+        if !matches!((place.ty.get(), ty.get()), (l::Type::Adt(a), l::Type::Adt(b)) if a == b)
+            || !matches!(destination.ty.get(), l::Type::Adt(a) if a == outer)
+            || !matches!(destination.kind, l::PlaceKind::Local(0))
+            || (!self.type_only && env.contains_key(&0))
+        {
+            return Err("nested text requires a fresh matching result".into());
+        }
+        let (id, kind) = self.read_place(place, env, out)?;
+        if kind != c::Type::Option(c::OptionPayload::String) {
+            return Err("nested text payload type mismatch".into());
+        }
+        if !self.type_only {
+            env.remove(&source);
+        }
+        let value = self.push(c::Operation::OptionSome(id), out);
+        self.write_place(
+            destination,
+            value,
+            c::Type::Option(c::OptionPayload::OptionalString),
+            env,
+            out,
+        )?;
+        Ok(true)
+    }
     pub(super) fn optional_call_move(
         &self,
         call: &l::CallStatement,
@@ -158,7 +223,9 @@ impl Lower<'_> {
                 return Ok(None);
             }
             let ty = self.records.ty(ty)?;
-            Ok(matches!(ty, c::Type::OptionalRecord(_)).then_some(ty))
+            Ok((matches!(ty, c::Type::OptionalRecord(_))
+                || self.records.owned_reader && ty == c::Type::Option(c::OptionPayload::String))
+            .then_some(ty))
         };
         let target_type = optional_record(destination.ty.get())?;
         let source_type = match operand {
@@ -166,6 +233,9 @@ impl Lower<'_> {
                 optional_record(place.ty.get())?
             }
             l::Operand::Const(value) => optional_record(value.get().ty.get())?,
+            l::Operand::Read(_) => {
+                return Err("const item reads are outside optional records".into());
+            }
         };
         if target_type.is_none() && source_type.is_none() {
             return Ok(None);
@@ -199,6 +269,26 @@ impl Lower<'_> {
         }))
     }
 
+    // Some(_) may return a Result with a literal payload. There is
+    // no source projection to observe. The ordinary constructor validator
+    // still checks tag, nominal type, literal and destination.
+    fn literal_result(&self, statements: &[l::Statement], receiver: l::Id) -> bool {
+        use l::StatementKind as S;
+        let [assign, dead, end] = statements else {
+            return false;
+        };
+        let S::Assign(place, l::Rvalue::Aggregate(l::Aggregate::Adt(adt, Some(_), None), args)) =
+            &assign.kind
+        else {
+            return false;
+        };
+        matches!(place.kind, l::PlaceKind::Local(0))
+            && self.records.is_result(adt)
+            && matches!(args.as_slice(), [l::Operand::Const(_)])
+            && matches!(dead.kind,S::StorageDead(i) if i==receiver)
+            && matches!(end.kind, S::Return)
+    }
+
     pub(super) fn optional_match<'a>(&self, switch: &'a l::Switch) -> Result<Match<'a>> {
         let l::Scrutinee::Discriminant(option) = &switch.data.scrutinee else {
             return Err("optional record requires a discriminant switch".into());
@@ -224,8 +314,46 @@ impl Lower<'_> {
             _ => return Err("optional record match type mismatch".into()),
         };
         let (none, some) = optional_arms(switch, adt)?;
-        if self.option_drops.ignores_optional_payload(switch)
-            && matches!(option_type, c::Type::OptionalRecord(_))
+        if let Some(payload) = self.option_drops.patterns.payload(option_local) {
+            return Ok(Match {
+                option,
+                option_local,
+                none: &switch.branches[none],
+                some: &switch.branches[some].statements,
+                payload: Payload {
+                    local: Some(payload),
+                    ty: payload_type,
+                },
+            });
+        }
+        // Some(_) may return a literal bool without projecting a Copy scalar.
+        // Only the checked Option path also accepts a boolean payload.
+        // Still lower every statement and the entire None path. Never
+        // apply this rule to a live wire, record, or owned drop.
+        let wildcard = self.records.shared_profile.is_some()
+            && captured.is_none()
+            && (matches!(
+                option_type,
+                c::Type::Option(c::OptionPayload::I32 | c::OptionPayload::UInt(c::UInt::U32))
+            ) || self.records.checked_options
+                && matches!(
+                    option_type,
+                    c::Type::Option(c::OptionPayload::Bool | c::OptionPayload::F64)
+                ))
+            && ([false, true].into_iter().any(|truth| {
+                observer::boolean_return(&switch.branches[some].statements, truth)
+                    .is_some_and(|ends| ends == [option_local])
+            }) || self.records.checked_options
+                && matches!(
+                    option_type,
+                    c::Type::Option(c::OptionPayload::UInt(c::UInt::U32) | c::OptionPayload::Bool)
+                )
+                && self.literal_result(&switch.branches[some].statements, option_local));
+        if wildcard
+            || (self.option_drops.ignores_optional_payload(switch)
+                && (matches!(option_type, c::Type::OptionalRecord(_))
+                    || self.records.checked_options
+                        && option_type == c::Type::Option(c::OptionPayload::String)))
         {
             return Ok(Match {
                 option,

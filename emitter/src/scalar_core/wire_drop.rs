@@ -84,6 +84,57 @@ impl Releases {
         Shapes { source, records }.trivial_scalar_product_without_glue(element)
     }
 
+    /// A returned product may have no drop body when it is moved out
+    /// directly. Check the retained implementations independently of the
+    /// field layout. Never treat a String carrier as a trivial scalar.
+    pub(super) fn returned_text_field(
+        source: &l::Source,
+        records: &RecordContext<'_>,
+        adt: &l::Adt,
+    ) -> Result<()> {
+        let check = Shapes { source, records };
+        let bad = "returned text needs a closed single String field";
+        if adt.builtin.is_some()
+            || serde_json::to_value(&adt.generics).ok() != Some(arguments(json!([]), json!([])))
+        {
+            return Err(bad.into());
+        }
+        let [field] = check.product_fields(adt.id)? else {
+            return Err(bad.into());
+        };
+        let ty: l::Untagged<l::Type> =
+            serde_json::from_value(field["ty"].clone()).map_err(|_| bad)?;
+        if !records.owned_text.is_string(ty.get()) {
+            return Err(bad.into());
+        }
+        if records.option_drops.has_product_metadata(adt.id) {
+            Self::check_closed_product(source, records, adt)
+        } else {
+            check.no_custom_drop(adt)
+        }
+    }
+
+    pub(super) fn check_closed_product(
+        source: &l::Source,
+        records: &RecordContext<'_>,
+        adt: &l::Adt,
+    ) -> Result<()> {
+        let check = Shapes { source, records };
+        if records.option_drops.has_product_metadata(adt.id) {
+            if adt.builtin.is_some()
+                || serde_json::to_value(&adt.generics).ok() != Some(arguments(json!([]), json!([])))
+            {
+                return Err("record release requires the exact nominal product type".into());
+            }
+            let ty =
+                json!({"Untagged":{"Adt":{"id":adt.id,"builtin":null,"generics":adt.generics}}});
+            check.product(adt.id, &ty, &mut BTreeSet::new())?;
+            Ok(())
+        } else {
+            check.trivial_scalar_product_without_glue(adt)
+        }
+    }
+
     pub(super) fn candidate(&self, id: l::Id) -> bool {
         self.0.contains_key(&id)
     }
@@ -448,6 +499,12 @@ impl<'source> Shapes<'_, 'source> {
                 return Err(refuse());
             }
         }
+        self.no_custom_drop(adt)
+    }
+
+    fn no_custom_drop(&self, adt: &l::Adt) -> Result<()> {
+        let refuse =
+            || "wire release lacks a closed scalar element and no-custom-drop witness".to_owned();
         // Pinned Charon records all retained trait implementations and the
         // standard Drop declaration whenever a custom destructor is reachable.
         // This intentionally narrow no-glue case requires that declaration to

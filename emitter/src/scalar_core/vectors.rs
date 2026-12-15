@@ -3,14 +3,18 @@
 use super::{Result, l};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+pub(super) mod accumulator;
 pub(crate) mod bounded_map;
 mod drop_glue;
 pub(crate) mod external_remove;
+pub(super) mod fresh_rows;
 pub(crate) mod index;
 pub(crate) mod length;
 pub(crate) mod private_observation;
 pub(crate) mod projected_push;
 mod push_intrinsic;
+pub(super) mod returned;
+mod word_arguments;
 
 #[derive(Default)]
 pub(crate) struct Intrinsics {

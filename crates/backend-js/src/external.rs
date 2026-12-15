@@ -46,6 +46,7 @@ pub(crate) fn schemas(
     unit: &CompilationUnit,
     abi: Option<&ExternalAbi>,
     helpers: &mut Vec<Stmt>,
+    lengths: &js_tooling::ArrayLength,
 ) -> Result<BTreeMap<usize, RecordSchema>, LoweringError> {
     let Some(abi) = abi else {
         return Ok(BTreeMap::new());
@@ -54,18 +55,97 @@ pub(crate) fn schemas(
         module,
         unit,
         helpers,
+        lengths,
         text: None,
+        bounds: None,
+        live: false,
         vectors: BTreeMap::new(),
     };
+    // The host supplies the state afresh on each dispatch. A registration
+    // target is private in Core, but it is a JS entry just like a public
+    // external root. Share the guard builder, never the result of a check.
+    let handlers = abi
+        .capabilities
+        .iter()
+        .filter_map(|site| match site.effect {
+            core_ir::ExternalEffect::RegisterEvent { target, .. } => Some(target),
+            _ => None,
+        });
+    let mut seen = BTreeSet::new();
     abi.roots
         .iter()
-        .map(|&id| {
-            let Some(([Type::External(ExternalType::Record { record, .. }), ..], Type::Unit)) =
-                unit.signature(id)
+        .copied()
+        // Text-only decoders have a direct borrowed-text guard.
+        .filter(|id| {
+            !matches!(
+                unit.signature(*id),
+                Some(([Type::Str], Type::Option(core_ir::OptionPayload::Record(_))))
+            )
+        })
+        .chain(handlers)
+        .filter(|id| seen.insert(id.0))
+        .map(|id| {
+            let Some((
+                [
+                    Type::External(ExternalType::Record { record, access }),
+                    rest @ ..,
+                ],
+                result @ (Type::Unit
+                | Type::UInt(UInt::U32)
+                | Type::Bool
+                | Type::I32
+                | Type::F64
+                | Type::Record(_)
+                | Type::String),
+            )) = unit.signature(id)
             else {
                 return Err(LoweringError::InvalidExternalTargets);
             };
+            // Preserve the text and shared guard rules. Standalone bulk
+            // updates need the same per-observation integer checks.
+            builder.live = *access == core_ir::RecordAccess::ReadOnly
+                || rest.last() == Some(&Type::Str)
+                || matches!(result, Type::Record(_) | Type::String)
+                || (result == Type::Bool && lengths.is_checked());
             Ok((id.0, builder.record(*record)?))
+        })
+        .collect()
+}
+
+/// A standalone counter is used for a limit test, publishing a new field
+/// and checked arithmetic. A prior check cannot certify its next read.
+/// Raw row identifiers used only for comparison remain opaque.
+pub(crate) fn standalone_counters(
+    unit: &CompilationUnit,
+    abi: &ExternalAbi,
+    used: &BTreeSet<usize>,
+) -> BTreeSet<(RecordId, usize)> {
+    use core_ir::{ExternalEffect, RecordAccess};
+    let receivers: BTreeSet<_> = abi
+        .roots
+        .iter()
+        .filter_map(|&root| match unit.signature(root) {
+            Some((
+                [
+                    Type::External(ExternalType::Record {
+                        record,
+                        access: RecordAccess::ReadWrite,
+                    }),
+                    ..,
+                ],
+                Type::Bool,
+            )) => Some(*record),
+            _ => None,
+        })
+        .collect();
+    abi.capabilities
+        .iter()
+        .filter(|entry| used.contains(&entry.id.0))
+        .filter_map(|entry| match entry.effect {
+            ExternalEffect::CheckedAddU32 { record, field } if receivers.contains(&record) => {
+                Some((record, field))
+            }
+            _ => None,
         })
         .collect()
 }
@@ -74,8 +154,11 @@ struct GuardBuilder<'a> {
     module: &'a mut ModuleBuilder,
     unit: &'a CompilationUnit,
     helpers: &'a mut Vec<Stmt>,
+    lengths: &'a js_tooling::ArrayLength,
     text: Option<SchemaType>,
-    vectors: BTreeMap<RecordId, SchemaType>,
+    live: bool,
+    bounds: Option<SchemaType>,
+    vectors: BTreeMap<(RecordId, bool), SchemaType>,
 }
 
 impl GuardBuilder<'_> {
@@ -97,6 +180,17 @@ impl GuardBuilder<'_> {
     fn field(&mut self, ty: Type) -> Result<SchemaType, LoweringError> {
         Ok(match ty {
             Type::Bool => SchemaType::Bool,
+            Type::I32 => SchemaType::I32,
+            Type::F64 => SchemaType::F64,
+            Type::UInt(UInt::U32) if self.live => {
+                if let Some(guard) = &self.bounds {
+                    return Ok(guard.clone());
+                }
+                let (bound, helper) = SchemaType::live_u32(self.module)?;
+                self.helpers.push(helper);
+                self.bounds = Some(bound.clone());
+                bound
+            }
             Type::UInt(UInt::U32) => SchemaType::U32,
             Type::Option(core_ir::OptionPayload::UInt(core_ir::UInt::U32)) => {
                 SchemaType::optional(self.module, SchemaType::U32)
@@ -115,13 +209,14 @@ impl GuardBuilder<'_> {
                 text
             }
             Type::Vector(VectorElement::Record(record)) => {
-                if let Some(vector) = self.vectors.get(&record) {
+                if let Some(vector) = self.vectors.get(&(record, self.live)) {
                     return Ok(vector.clone());
                 }
                 let item = SchemaType::Record(self.record(record)?);
-                let (vector, helper) = SchemaType::vector(self.module, &item)?;
+                let (vector, helper) =
+                    SchemaType::vector_with_length(self.module, &item, self.lengths)?;
                 self.helpers.push(helper);
-                self.vectors.insert(record, vector.clone());
+                self.vectors.insert((record, self.live), vector.clone());
                 vector
             }
             _ => return Err(LoweringError::UnsupportedSignature),

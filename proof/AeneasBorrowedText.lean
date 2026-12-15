@@ -83,6 +83,21 @@ def trim (view : Str) : Result Str := do
   else
     .fail .undef
 
+-- Contents can cross the value boundary after either arm. These claims
+-- assume the two checked inputs decoded successfully, independent of which
+-- arm the caller selects. No heap identity or escaping reference is needed.
+theorem choice_content (flag : Bool) {a b : Str} {x y : String}
+    (ha : decode a = some x) (hb : decode b = some y) :
+    toOwned (if flag then a else b) = .ok (if flag then x else y) := by
+  cases flag <;> simp [toOwned, ha, hb]
+
+theorem choice_bytes (flag : Bool) {a b : Str} {x y : String}
+    (ha : decode a = some x) (hb : decode b = some y) :
+    (if flag then x else y).toByteArray = bytes (if flag then a else b) := by
+  cases flag
+  · exact decode_exact hb
+  · exact decode_exact ha
+
 end AeneasBorrowedText
 
 #print axioms AeneasBorrowedText.decode_exact
@@ -91,3 +106,6 @@ end AeneasBorrowedText
 
 #print axioms AeneasBorrowedText.borrowOwned_bytes
 #print axioms AeneasBorrowedText.borrowOwned_accepts
+
+#print axioms AeneasBorrowedText.choice_content
+#print axioms AeneasBorrowedText.choice_bytes

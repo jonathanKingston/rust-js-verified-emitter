@@ -13,7 +13,7 @@ pub(super) fn arguments(types: &[&Value]) -> Value {
     json!({"regions":[],"types":types,"const_generics":[],"trait_refs":[]})
 }
 
-pub(super) fn binders(receiver: bool) -> Value {
+pub(crate) fn binders(receiver: bool) -> Value {
     let regions = if receiver {
         json!([{"index":0,"name":null,"variance":"Covariant","mutability":"Unknown","late_bound":true}])
     } else {
@@ -23,11 +23,11 @@ pub(super) fn binders(receiver: bool) -> Value {
         "outlives":[],"trait_type_constraints":[]})
 }
 
-pub(super) fn signature(inputs: &[&Value], output: &Value) -> Value {
+pub(crate) fn signature(inputs: &[&Value], output: &Value) -> Value {
     json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,"inputs":inputs,"output":output})
 }
 
-pub(super) fn closed_local(declaration: &l::Declaration) -> bool {
+pub(crate) fn closed_local(declaration: &l::Declaration) -> bool {
     declaration.item_meta.is_local
         && !declaration.item_meta.is_extern
         && declaration.item_meta.opacity == "Transparent"
@@ -51,7 +51,7 @@ fn unique<T>(mut items: impl Iterator<Item = T>, reason: &str) -> Result<T> {
     Ok(selected)
 }
 
-pub(super) fn function(source: &l::Source, id: l::Id) -> Result<&l::Declaration> {
+pub(crate) fn function(source: &l::Source, id: l::Id) -> Result<&l::Declaration> {
     unique(
         source
             .translated
@@ -83,7 +83,7 @@ fn path(path: &[l::PathPart], expected: &[&str]) -> bool {
             .all(|(part, &name)| part.ident() == Some(name))
 }
 
-pub(super) fn product<'a>(
+pub(crate) fn product<'a>(
     source: &'a l::Source,
     ty: &Value,
 ) -> Result<(&'a l::TypeDeclaration, &'a [Value])> {
@@ -108,7 +108,7 @@ pub(super) fn product<'a>(
     ))
 }
 
-pub(super) fn unit(source: &l::Source, ty: &Value) -> Result<()> {
+pub(crate) fn unit(source: &l::Source, ty: &Value) -> Result<()> {
     let adt = decode_adt(ty, FLOW)?;
     let decl = type_declaration(source, adt.id)?;
     if *ty != nominal(adt.id, &[], Some("Tuple"))

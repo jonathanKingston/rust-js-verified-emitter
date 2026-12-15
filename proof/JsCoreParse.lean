@@ -1,0 +1,608 @@
+import JsCore
+
+/-!
+# A fail-closed parser for JsCore
+
+`parseProgram` reads module texts into `JsCore.Program`. It accepts only the
+syntax `JsCore` models and rejects anything whose JavaScript meaning could
+differ from the parse:
+
+* Every statement ends in an explicit `;`. A line break directly after
+  `return`, `throw`, `break` or `continue` is rejected, so automatic semicolon
+  insertion never applies.
+* Numerals are canonical decimal or `0x` hexadecimal integers of at most
+  `2^53`. Fractions, exponents, separators, legacy octal and BigInt are rejected.
+* Strings are double-quoted without escapes or line breaks.
+* Only ASCII identifiers. Reserved words, contextual keywords and the modeled
+  globals cannot be bound. Computed keys must be a literal string naming a
+  permitted identifier. Object keys cannot be `__proto__` or repeat.
+* Arrays are dense literals. Only a literal numeric subscript can be an
+  assignment target. `void` is restricted to the effect-free `void 0`.
+* Loose equality (`==`, `!=`) and every other operator fail to parse.
+* Whitespace is space, tab and line feed; comments are `//` to end of line.
+
+The parser also enforces JavaScript's early errors through
+`Program.wellFormed`.
+-/
+namespace JsCore.Parse
+open JsCore
+
+inductive Tok where
+  | ident (s : String)
+  | num (n : Nat)
+  | str (s : String)
+  | punct (s : String)
+  deriving DecidableEq, Repr
+
+structure Token where
+  tok : Tok
+  /-- A line break separates this token from the previous one. -/
+  newline : Bool
+  deriving Repr
+
+/-! ## Lexing -/
+
+def isAsciiAlpha (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z')
+def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
+def identStart (c : Char) : Bool := isAsciiAlpha c || c == '_' || c == '$'
+def identRest (c : Char) : Bool := identStart c || isDigit c
+
+def hexValue (c : Char) : Option Nat :=
+  if isDigit c then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+def maxLiteral : Nat := 9007199254740992
+
+def puncts3 : List String := ["===", "!=="]
+def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-="]
+def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!']
+
+def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
+  | [] => ([], [])
+  | c :: rest => if p c then let (a, b) := takeWhile' p rest; (c :: a, b) else ([], c :: rest)
+
+def skipLine : List Char → List Char
+  | [] => []
+  | '\n' :: rest => '\n' :: rest
+  | _ :: rest => skipLine rest
+
+def hexDigitsValue : List Char → Option Nat
+  | [] => some 0
+  | ds => ds.foldlM (fun n c => (n * 16 + ·) <$> hexValue c) 0
+
+/-- A number token and the rest of the input. -/
+def lexNumber (cs : List Char) : Option (Nat × List Char) := do
+  let (value, rest) ← match cs with
+    | '0' :: x :: rest =>
+        if x == 'x' || x == 'X' then
+          let (ds, rest) := takeWhile' (fun c => (hexValue c).isSome) rest
+          if ds.isEmpty then none else pure (← hexDigitsValue ds, rest)
+        else
+          let (ds, rest) := takeWhile' isDigit cs
+          if ds.length > 1 then none else pure (decimalValue ds, rest)
+    | _ =>
+        let (ds, rest) := takeWhile' isDigit cs
+        if ds.length > 1 && ds.head? == some '0' then none else pure (decimalValue ds, rest)
+  match rest with
+  | c :: _ => if identRest c || c == '.' then none else pure ()
+  | [] => pure ()
+  if value > maxLiteral then none else pure (value, rest)
+
+def lex : Nat → List Char → Bool → Array Token → Option (Array Token)
+  | 0, _, _, _ => none
+  | _ + 1, [], _, out => some out
+  | fuel + 1, c :: rest, nl, out =>
+    if c == ' ' || c == '\t' then lex fuel rest nl out
+    else if c == '\n' then lex fuel rest true out
+    else if c == '/' then
+      match rest with
+      | '/' :: rest => lex fuel (skipLine rest) nl out
+      | _ => none
+    else if identStart c then
+      let (word, rest') := takeWhile' identRest (c :: rest)
+      lex fuel rest' false (out.push ⟨.ident (String.ofList word), nl⟩)
+    else if isDigit c then do
+      let (n, rest') ← lexNumber (c :: rest)
+      lex fuel rest' false (out.push ⟨.num n, nl⟩)
+    else if c == '"' then
+      let (body, rest') := takeWhile' (fun c => c != '"' && c != '\\' && c != '\n' && c != '\r') rest
+      match rest' with
+      | '"' :: rest' => lex fuel rest' false (out.push ⟨.str (String.ofList body), nl⟩)
+      | _ => none
+    else
+      let three := String.ofList (c :: rest.take 2)
+      let two := String.ofList (c :: rest.take 1)
+      if puncts3.contains three then lex fuel (rest.drop 2) false (out.push ⟨.punct three, nl⟩)
+      else if puncts2.contains two then lex fuel (rest.drop 1) false (out.push ⟨.punct two, nl⟩)
+      else if puncts1.contains c then lex fuel rest false (out.push ⟨.punct (String.singleton c), nl⟩)
+      else none
+
+def tokenizeChars (cs : List Char) : Option (List Token) :=
+  (·.toList) <$> lex (cs.length + 1) cs true #[]
+
+def tokenize (text : String) : Option (List Token) := tokenizeChars text.toList
+
+/-! ## Parsing -/
+
+def reserved : List String :=
+  ["break", "case", "catch", "class", "const", "continue", "debugger", "default",
+    "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for",
+    "function", "if", "import", "in", "instanceof", "new", "null", "return", "super",
+    "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",
+    "with", "yield", "let", "static", "implements", "interface", "package",
+    "private", "protected", "public", "await", "async", "of", "as", "from", "get",
+    "set", "eval", "arguments", "undefined", "NaN", "Infinity", "Number",
+    "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis",
+    "__proto__", "constructor", "prototype"]
+
+abbrev Tokens := List Token
+
+def isPunct (s : String) : Tokens → Bool
+  | ⟨.punct p, _⟩ :: _ => p == s
+  | _ => false
+
+def isWord (s : String) : Tokens → Bool
+  | ⟨.ident w, _⟩ :: _ => w == s
+  | _ => false
+
+def punct (s : String) : Tokens → Option Tokens
+  | ⟨.punct p, _⟩ :: rest => if p == s then some rest else none
+  | _ => none
+
+def word (s : String) : Tokens → Option Tokens
+  | ⟨.ident w, _⟩ :: rest => if w == s then some rest else none
+  | _ => none
+
+/-- A bindable, non-reserved identifier. -/
+def name : Tokens → Option (Name × Tokens)
+  | ⟨.ident w, _⟩ :: rest => if reserved.contains w then none else some (w, rest)
+  | _ => none
+
+/-- The next token is on the same line. -/
+def sameLine : Tokens → Bool
+  | t :: _ => !t.newline
+  | [] => false
+
+def ctor : String → Option Ctor
+  | "Error" => some .error
+  | "TypeError" => some .typeError
+  | "RangeError" => some .rangeError
+  | _ => none
+
+def literal : Tokens → Option (Lit × Tokens)
+  | ⟨.num n, _⟩ :: rest => some (.num n, rest)
+  | ⟨.str s, _⟩ :: rest => some (.str s, rest)
+  | _ => none
+
+/-- A computed property may only spell a name we already accept as a plain key. -/
+def fieldName : Tokens → Option (Name × Tokens)
+  | ⟨.punct "[", _⟩ :: ⟨.str s, _⟩ :: ⟨.punct "]", _⟩ :: rest => do
+      let c :: cs := s.toList | none
+      if identStart c && cs.all identRest && !reserved.contains s then some (s, rest) else none
+  | ts => name ts
+
+/-- A nonnegative integer literal has a fixed, canonical property key.
+Dynamic subscripts still use the typed-array read semantics. -/
+def subscript (o : Expr) : Expr → Expr
+  | .lit (.num n) => .field o (toString n)
+  | i => .index o i
+
+def distinctKeys (fields : List (Name × Expr)) : Bool := distinct (fields.map (·.1))
+
+mutual
+def expr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← andExpr f ts
+      orTail f l ts
+
+def orTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "||" ts with
+      | some ts => do let (r, ts) ← andExpr f ts; orTail f (.or l r) ts
+      | none => some (l, ts)
+
+def andExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← eqExpr f ts
+      andTail f l ts
+
+def andTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "&&" ts with
+      | some ts => do let (r, ts) ← eqExpr f ts; andTail f (.and l r) ts
+      | none => some (l, ts)
+
+def eqExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← relExpr f ts
+      eqTail f l ts
+
+def eqTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "===" ts, punct "!==" ts with
+      | some ts, _ => do let (r, ts) ← relExpr f ts; eqTail f (.bin .strictEq l r) ts
+      | _, some ts => do let (r, ts) ← relExpr f ts; eqTail f (.bin .strictNe l r) ts
+      | none, none => some (l, ts)
+
+def relExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← addExpr f ts
+      relTail f l ts
+
+def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      let op : Option (BinOp × Tokens) :=
+        match punct "<" ts, punct ">" ts, punct "<=" ts, punct ">=" ts with
+        | some ts, _, _, _ => some (.lt, ts)
+        | _, some ts, _, _ => some (.gt, ts)
+        | _, _, some ts, _ => some (.le, ts)
+        | _, _, _, some ts => some (.ge, ts)
+        | _, _, _, _ => none
+      match op with
+      | some (op, ts) => do let (r, ts) ← addExpr f ts; relTail f (.bin op l r) ts
+      | none =>
+        match word "instanceof" ts with
+        | some ts => do
+            let ts ← word "Uint8Array" ts
+            relTail f (.isBytes l) ts
+        | none => some (l, ts)
+
+def addExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← unary f ts
+      addTail f l ts
+
+def addTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "+" ts, punct "-" ts with
+      | some ts, _ => do let (r, ts) ← unary f ts; addTail f (.bin .add l r) ts
+      | _, some ts => do let (r, ts) ← unary f ts; addTail f (.bin .sub l r) ts
+      | none, none => some (l, ts)
+
+def unary : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  -- Do not run suffixes on this result: `void 0[i]` is not `(void 0)[i]`.
+  | _ + 1, ⟨.ident "void", _⟩ :: ⟨.num 0, _⟩ :: rest => some (.undef, rest)
+  | f + 1, ts =>
+      match punct "!" ts, word "typeof" ts with
+      | some ts, _ => do let (e, ts) ← unary f ts; return (.not e, ts)
+      | _, some ts => do let (e, ts) ← unary f ts; return (.typeOf e, ts)
+      | none, none => do
+          let (e, ts) ← primary f ts
+          suffixes f e ts
+
+def suffixes : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, e, ts =>
+      match punct "." ts, punct "[" ts with
+      | some ts, _ => do let (k, ts) ← name ts; suffixes f (.field e k) ts
+      | _, some ts => do
+          let (i, ts) ← expr f ts
+          let ts ← punct "]" ts
+          suffixes f (subscript e i) ts
+      | none, none => some (e, ts)
+
+def primary : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts =>
+    match ts with
+    | ⟨.num n, _⟩ :: rest => some (.lit (.num n), rest)
+    | ⟨.str s, _⟩ :: rest => some (.lit (.str s), rest)
+    | ⟨.punct "(", _⟩ :: rest => do
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (e, rest)
+    | ⟨.punct "{", _⟩ :: rest => do
+        let (fields, rest) ← fieldList f rest
+        if distinctKeys fields then return (.object .record fields, rest) else none
+    | ⟨.punct "[", _⟩ :: rest => do
+        let (es, rest) ← exprList f "]" rest
+        if es.length > 4294967295 then none else
+        return (.object .dense (es.zipIdx.map fun (e, i) => (toString i, e)), rest)
+    | ⟨.ident "true", _⟩ :: rest => some (.bool true, rest)
+    | ⟨.ident "false", _⟩ :: rest => some (.bool false, rest)
+    | ⟨.ident "null", _⟩ :: rest => some (.null, rest)
+    | ⟨.ident "undefined", _⟩ :: rest => some (.undef, rest)
+    | ⟨.ident "Number", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.toNumber e, rest)
+    | ⟨.ident "Number", _⟩ :: rest => do
+        let rest ← punct "." rest
+        let rest ← word "isInteger" rest
+        let rest ← punct "(" rest
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.isInteger e, rest)
+    | ⟨.ident "new", _⟩ :: ⟨.ident c, _⟩ :: rest => do
+        let c ← ctor c
+        let rest ← punct "(" rest
+        let (args, rest) ← exprList f ")" rest
+        return (.newError c args, rest)
+    | _ => do
+        let (n, rest) ← name ts
+        match punct "(" rest with
+        | some rest => do
+            let (args, rest) ← exprList f ")" rest
+            return (.call n args, rest)
+        | none => return (.var n, rest)
+
+/-- Call arguments or dense literal elements. No holes or trailing commas. -/
+def exprList : Nat → String → Tokens → Option (List Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, close, ts =>
+    match punct close ts with
+    | some ts => some ([], ts)
+    | none => do
+        let (e, ts) ← expr f ts
+        match punct "," ts with
+        | some ts => do
+            if isPunct close ts then none else
+            let (rest, ts) ← exprList f close ts
+            return (e :: rest, ts)
+        | none => do
+            let ts ← punct close ts
+            return ([e], ts)
+
+/-- Object fields after `{`, through the closing `}`. -/
+def fieldList : Nat → Tokens → Option (List (Name × Expr) × Tokens)
+  | 0, _ => none
+  | f + 1, ts =>
+    match punct "}" ts with
+    | some ts => some ([], ts)
+    | none => do
+        let (k, ts) ← fieldName ts
+        let ts ← punct ":" ts
+        let (e, ts) ← expr f ts
+        match punct "," ts with
+        | some ts => do
+            if isPunct "}" ts then none else
+            let (rest, ts) ← fieldList f ts
+            return ((k, e) :: rest, ts)
+        | none => do
+            let ts ← punct "}" ts
+            return ([(k, e)], ts)
+end
+
+def target : Expr → Option Target
+  | .var n => some (.var n)
+  | .field o k => some (.field o k)
+  | _ => none
+
+def isCall : Expr → Bool
+  | .call _ _ => true
+  | _ => false
+
+/-- `let`/`const` bindings through the `;`. -/
+def bindings (f : Nat) (constant : Bool) : Nat → Tokens → Option (List (Name × Option Expr) × Tokens)
+  | 0, _ => none
+  | g + 1, ts => do
+      let (n, ts) ← name ts
+      let (init, ts) ← match punct "=" ts with
+        | some ts => do let (e, ts) ← expr f ts; pure (some e, ts)
+        | none => if constant then none else pure (none, ts)
+      match punct "," ts with
+      | some ts => do let (rest, ts) ← bindings f constant g ts; return ((n, init) :: rest, ts)
+      | none => do let ts ← punct ";" ts; return ([(n, init)], ts)
+
+def endsClause (ts : Tokens) : Bool := isPunct "}" ts || isWord "case" ts || isWord "default" ts
+
+mutual
+/-- One statement. `declaration` allows `let`/`const`, which JavaScript only
+permits directly in a statement list. -/
+def stmt : Nat → Bool → Tokens → Option (Stmt × Tokens)
+  | 0, _, _ => none
+  | f + 1, declaration, ts =>
+    match ts with
+    | ⟨.punct "{", _⟩ :: rest => do
+        let (body, rest) ← stmtsUntil f (isPunct "}") rest
+        let rest ← punct "}" rest
+        return (.block body, rest)
+    | ⟨.ident "let", _⟩ :: rest =>
+        if declaration then do
+          let (bs, rest) ← bindings f false (rest.length + 1) rest
+          return (.decl false bs, rest)
+        else none
+    | ⟨.ident "const", _⟩ :: rest =>
+        if declaration then do
+          let (bs, rest) ← bindings f true (rest.length + 1) rest
+          return (.decl true bs, rest)
+        else none
+    | ⟨.ident "if", _⟩ :: rest => do
+        let rest ← punct "(" rest
+        let (c, rest) ← expr f rest
+        let rest ← punct ")" rest
+        let (yes, rest) ← stmt f false rest
+        match word "else" rest with
+        | some rest => do
+            let (no, rest) ← stmt f false rest
+            return (.branch c yes (some no), rest)
+        | none => return (.branch c yes none, rest)
+    | ⟨.ident "while", _⟩ :: rest => loop f none rest
+    | ⟨.ident "switch", _⟩ :: rest => do
+        let rest ← punct "(" rest
+        let (subject, rest) ← expr f rest
+        let rest ← punct ")" rest
+        let rest ← punct "{" rest
+        let (clauses, rest) ← clauseList f rest
+        return (.switch subject clauses, rest)
+    | ⟨.ident "break", _⟩ :: rest => jump f .brk rest
+    | ⟨.ident "continue", _⟩ :: rest => jump f .cont rest
+    | ⟨.ident "return", _⟩ :: rest =>
+        if !sameLine rest then none else
+        match punct ";" rest with
+        | some rest => some (.ret none, rest)
+        | none => do
+            let (e, rest) ← expr f rest
+            let rest ← punct ";" rest
+            return (.ret (some e), rest)
+    | ⟨.ident "throw", _⟩ :: rest =>
+        if !sameLine rest then none else do
+        let (e, rest) ← expr f rest
+        let rest ← punct ";" rest
+        return (.throw e, rest)
+    | _ =>
+      -- A label applies only to a `while` loop.
+      match name ts with
+      | some (l, ⟨.punct ":", _⟩ :: ⟨.ident "while", _⟩ :: rest) => loop f (some l) rest
+      | _ => do
+          let (e, rest) ← expr f ts
+          let assignment : Option AssignOp :=
+            if isPunct "=" rest then some .set
+            else if isPunct "+=" rest then some .add
+            else if isPunct "-=" rest then some .sub
+            else none
+          match assignment with
+          | some op => do
+              let t ← target e
+              let (v, rest) ← expr f (rest.drop 1)
+              let rest ← punct ";" rest
+              return (.assign t op v, rest)
+          | none =>
+              if isCall e then do
+                let rest ← punct ";" rest
+                return (.eval e, rest)
+              else none
+
+/-- After `while`: the condition and body. -/
+def loop : Nat → Option Name → Tokens → Option (Stmt × Tokens)
+  | 0, _, _ => none
+  | f + 1, label, ts => do
+      let ts ← punct "(" ts
+      let (c, ts) ← expr f ts
+      let ts ← punct ")" ts
+      let (body, ts) ← stmt f false ts
+      return (.loop label c body, ts)
+
+/-- After `break` or `continue`: an optional label on the same line, then `;`. -/
+def jump : Nat → (Option Name → Stmt) → Tokens → Option (Stmt × Tokens)
+  | 0, _, _ => none
+  | _ + 1, make, ts =>
+    if !sameLine ts then none else
+    match punct ";" ts with
+    | some ts => some (make none, ts)
+    | none => do
+        let (l, ts) ← name ts
+        let ts ← punct ";" ts
+        return (make (some l), ts)
+
+def stmtsUntil : Nat → (Tokens → Bool) → Tokens → Option (List Stmt × Tokens)
+  | 0, _, _ => none
+  | f + 1, stop, ts =>
+    if stop ts then some ([], ts)
+    else if ts.isEmpty then none
+    else do
+      let (s, ts) ← stmt f true ts
+      let (rest, ts) ← stmtsUntil f stop ts
+      return (s :: rest, ts)
+
+/-- `case`/`default` clauses through the switch's closing `}`. -/
+def clauseList : Nat → Tokens → Option (List (Option Lit × List Stmt) × Tokens)
+  | 0, _ => none
+  | f + 1, ts =>
+    match punct "}" ts with
+    | some ts => some ([], ts)
+    | none => do
+        let (label, ts) ← match word "case" ts, word "default" ts with
+          | some ts, _ => do let (l, ts) ← literal ts; pure (some l, ts)
+          | _, some ts => pure (none, ts)
+          | none, none => none
+        let ts ← punct ":" ts
+        let (body, ts) ← stmtsUntil f endsClause ts
+        let (rest, ts) ← clauseList f ts
+        return ((label, body) :: rest, ts)
+end
+
+/-- `a`, `a as b` lists inside braces, through the closing `}`. -/
+def specifiers : Nat → Tokens → Option (List (Name × Name) × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (n, ts) ← name ts
+      let (alias, ts) ← match word "as" ts with
+        | some ts => name ts
+        | none => pure (n, ts)
+      match punct "," ts with
+      | some ts => do let (rest, ts) ← specifiers f ts; return ((n, alias) :: rest, ts)
+      | none => do let ts ← punct "}" ts; return ([(n, alias)], ts)
+
+def params : Nat → Tokens → Option (List Name × Tokens)
+  | 0, _ => none
+  | f + 1, ts =>
+    match punct ")" ts with
+    | some ts => some ([], ts)
+    | none => do
+        let (n, ts) ← name ts
+        match punct "," ts with
+        | some ts => do
+            if isPunct ")" ts then none else
+            let (rest, ts) ← params f ts
+            return (n :: rest, ts)
+        | none => do let ts ← punct ")" ts; return ([n], ts)
+
+def function (f : Nat) (ts : Tokens) : Option (Function × Tokens) := do
+  let ts ← word "function" ts
+  let (n, ts) ← name ts
+  let ts ← punct "(" ts
+  let (ps, ts) ← params (ts.length + 1) ts
+  let ts ← punct "{" ts
+  let (body, ts) ← stmtsUntil f (isPunct "}") ts
+  let ts ← punct "}" ts
+  return (⟨n, ps, body⟩, ts)
+
+def items : Nat → Nat → Module → Tokens → Option Module
+  | 0, _, _, _ => none
+  | _ + 1, _, m, [] => some { m with
+      imports := m.imports.reverse, functions := m.functions.reverse }
+  | g + 1, f, m, ts =>
+    match word "import" ts, word "export" ts with
+    | some ts, _ => do
+        let ts ← punct "{" ts
+        let (names, ts) ← specifiers (ts.length + 1) ts
+        let ts ← word "from" ts
+        let ⟨.str source, _⟩ :: ts := ts | none
+        let ts ← punct ";" ts
+        items g f { m with imports := ⟨source, names⟩ :: m.imports } ts
+    | _, some ts =>
+        match punct "{" ts with
+        | some ts => do
+            let (names, ts) ← specifiers (ts.length + 1) ts
+            let ts ← punct ";" ts
+            items g f { m with exports := m.exports ++ names } ts
+        | none => do
+            let (fn, ts) ← function f ts
+            items g f { m with
+              functions := fn :: m.functions, exports := m.exports ++ [(fn.name, fn.name)] } ts
+    | none, none => do
+        let (fn, ts) ← function f ts
+        items g f { m with functions := fn :: m.functions } ts
+
+/-- Parse a module given as its characters. The kernel can evaluate this
+directly, without decoding a `String`. -/
+def parseModuleChars (cs : List Char) : Option Module := do
+  let ts ← tokenizeChars cs
+  let fuel := 16 * ts.length + 64
+  items (ts.length + 1) fuel ⟨[], [], []⟩ ts
+
+def parseModule (text : String) : Option Module := parseModuleChars text.toList
+
+/-- Parse every module and check JavaScript's load-time errors. -/
+def parseProgramChars (modules : List (String × List Char)) : Option Program := do
+  let p ← modules.mapM fun (path, cs) => do return (path, ← parseModuleChars cs)
+  if Program.wellFormed p then some p else none
+
+def parseProgram (modules : List (String × String)) : Option Program :=
+  parseProgramChars (modules.map fun (path, text) => (path, text.toList))
+
+end JsCore.Parse

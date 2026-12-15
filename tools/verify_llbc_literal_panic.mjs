@@ -19,7 +19,8 @@ function manifest(label, roots) {
 function run(binary, args, input = undefined) {
     return spawnSync(binary, args, {encoding: 'utf8', input, timeout: 30000});
 }
-const bindings = manifest('unit', ['check', 'ordered']);
+const roots = ['check', 'ordered', 'delayed'];
+const bindings = manifest('unit', roots);
 const output = join(out, 'unit.mjs');
 const compiler = run(emit, ['llbc', llbc, bindings, output]);
 requireProcessSuccess(compiler, 'literal panic compiler');
@@ -35,9 +36,15 @@ const cases = [
     ['ordered', false, 0, 'explicit'],
     ['ordered', false, maximum, 'overflow'],
     ['ordered', true, maximum, 'overflow'],
+    ['delayed', true, maximum - 3, String(maximum)],
+    ['delayed', false, 0, 'explicit'],
+    ['delayed', false, maximum - 2, 'explicit'],
+    ['delayed', false, maximum - 1, 'overflow'],
+    ['delayed', false, maximum, 'overflow'],
+    ['delayed', true, maximum - 2, 'overflow'],
 ];
 const nativeInput = cases.map(row => row.slice(0, 3).join(' ')).join('\n') + '\n';
-const coreInput = cases.map(([name, flag, value]) => `${name === 'check' ? 0 : 1} ${flag} ${value}`).join('\n') + '\n';
+const coreInput = cases.map(([name, flag, value]) => `${roots.indexOf(name)} ${flag} ${value}`).join('\n') + '\n';
 const nativeResult = run(native, [], nativeInput);
 const coreResult = run(check, ['llbc', llbc, bindings], coreInput);
 requireProcessSuccess(nativeResult, 'literal panic native');
@@ -45,6 +52,12 @@ requireProcessSuccess(coreResult, 'literal panic Core');
 assert.equal(nativeResult.stderr, '');
 assert.equal(coreResult.stderr, '');
 assert.deepEqual(nativeResult.stdout.trim().split('\n'), cases.map(row => row[3]));
+// The public error token alone cannot expose a reordered addition and panic.
+const detail = run(check, ['--trap-kind', 'llbc', llbc, bindings], coreInput);
+requireProcessSuccess(detail, 'literal panic Core failure order');
+assert.equal(detail.stderr, '');
+assert.deepEqual(detail.stdout.trim().split('\n'), cases.map(([, , , kind]) =>
+    ({explicit: 'trap:Explicit', overflow: 'trap:Overflow'})[kind] ?? kind));
 const boundaryResult = value => value === 'explicit' || value === 'overflow' ? 'panic' : value;
 assert.deepEqual(coreResult.stdout.trim().split('\n'), cases.map(row => boundaryResult(row[3])));
 for (const [name, flag, value, expect] of cases) {
@@ -58,6 +71,7 @@ assert.match(readFileSync(output, 'utf8'), /throw new Error\("Rust panic"\);/);
 assert.equal(readFileSync(join(out, 'unit.d.mts'), 'utf8'), [
     'export function check(p0: boolean, p1: number): number;',
     'export function ordered(p0: boolean, p1: number): number;',
+    'export function delayed(p0: boolean, p1: number): number;',
     '',
 ].join('\n'));
 const consumer = join(out, 'consumer.mts');

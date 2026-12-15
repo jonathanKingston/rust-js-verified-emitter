@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Named Core callbacks in the checked browser host</title>
+<p id="result">RUNNING</p>
+<script type="module">
+import { create } from "../target/browser-fixtures/core-events.mjs";
+import { start, dom_add_event_listener as listen } from "../dist/dom-checked.mjs";
+const result = document.querySelector("#result");
+function check(condition, name) {
+  if (!condition) throw new Error(name);
+}
+function send() { window.dispatchEvent(new Event("core-event")); }
+const attached = new Set();
+const add = window.addEventListener;
+const remove = window.removeEventListener;
+window.addEventListener = function(type, fn, options) {
+  add.call(this, type, fn, options);
+  if (type === "core-event") attached.add(fn);
+};
+window.removeEventListener = function(type, fn, options) {
+  remove.call(this, type, fn, options);
+  if (type === "core-event") check(attached.delete(fn), "detached wrong listener");
+};
+try {
+  const history = [];
+  let state, depth = 0, observations = 0;
+  const stop = start(() => {
+    state = create();
+    // Three host registrations, where the first two name one private item.
+    check(state.last === 2, "stable handler identity");
+    const handle = state.last;
+    Object.defineProperty(state, "last", { get() {
+      observations++;
+      return handle;
+    }, set(id) {
+      check(this === state && depth === 0, "live state and serialized dispatch");
+      check(observations === 3 * (history.length + 1), "guard current state before dispatch");
+      history.push(id);
+      if (history.length === 1) {
+        depth++;
+        send();
+        depth--;
+      }
+    }});
+    check(Object.hasOwn(listen(0, "core-event", handle), "ok"), "registration");
+    send();
+    check(history.length === 0, "dispatch before mount returned");
+    return state;
+  }, app => check(app === state, "teardown state"));
+  check(history.length === 2 && history[0] > 0 && history[1] > history[0], "queued events");
+  send();
+  check(history.length === 3, "ordinary event");
+  check(attached.size === 1, "one native listener");
+  stop();
+  stop();
+  check(attached.size === 0, "normal detach");
+  send();
+  check(history.length === 3 && observations === 9, "stopped listener");
+  const exception = new Error("mount failed");
+  let caught, abandonedWrites = 0;
+  try {
+    start(() => {
+      const app = create();
+      check(app.last === 2, "fresh scope");
+      check(Object.hasOwn(listen(0, "core-event", app.last), "ok"), "register before throw");
+      Object.defineProperty(app, "last", {set() { abandonedWrites++; }});
+      check(attached.size === 1, "attached before throw");
+      send();
+      throw exception;
+    }, () => { throw new Error("failed state escaped"); });
+  } catch (error) { caught = error; }
+  check(caught === exception, "host error identity");
+  send();
+  check(attached.size === 0 && abandonedWrites === 0, "failed mount cleanup");
+  result.textContent = "CORE EVENTS PASS";
+} catch (error) { result.textContent = String(error.stack || error); }
+finally {
+  window.addEventListener = add;
+  window.removeEventListener = remove;
+}
+</script>

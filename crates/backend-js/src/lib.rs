@@ -2,16 +2,34 @@
 //! Complete units include checked primitive public boundaries; standalone
 //! private kernels require their caller to supply admission.
 mod arrays;
+mod assembly;
+pub use assembly::ClosedModule;
+use assembly::Section;
 mod byte_bounds;
+mod dispatch;
 mod external;
+mod forward;
 pub use external::CheckedExternalTargets;
+mod callbacks;
+mod detached;
 mod host_imports;
+mod host_result;
+pub mod named_callbacks;
+pub mod payloads;
 pub use host_imports::{
     CheckedOwnedRecordImport, CheckedWireImport, CheckedWireTargets, HostImport, WireFieldTarget,
 };
+mod numeric;
+mod option_boundary;
+pub mod record_options;
 mod record_storage;
+mod reloop;
+mod structured;
 mod text;
+pub use text::text_vector_transfers;
 mod unsigned;
+pub mod word_vectors;
+mod words;
 
 use core_ir::{
     Arithmetic, BlockId, Comparison, EnumLayout, ExternalType, HostCapabilityId, Operation,
@@ -224,9 +242,13 @@ pub fn lower_scalar_private(
                 entries: BTreeMap::new(),
                 wire: false,
                 external: false,
+                lengths: Default::default(),
             },
             record_objects: &[],
             copies: None,
+            complete_unit: false,
+            byte_reads: ByteReads::ReuseGuard,
+            live_checks: &[],
         },
     )?;
     let entry_name = entry.generated_name().to_owned();
@@ -240,6 +262,9 @@ struct FunctionLinks<'a> {
 }
 #[derive(Clone, Copy)]
 struct ScalarTables<'a> {
+    live_checks: &'a [(OptionPayload, Symbol)],
+    byte_reads: ByteReads,
+    complete_unit: bool,
     records: &'a [RecordLayout],
     enums: &'a [EnumLayout],
     host_symbols: &'a host_imports::Targets,
@@ -258,6 +283,30 @@ fn comparison(op: Comparison) -> Binary {
     }
 }
 
+fn scoped_kernel(
+    m: &mut ModuleBuilder,
+    function: &ValidatedFunction,
+    body: &mut Vec<Stmt>,
+    targets: &host_imports::Targets,
+) -> Result<Symbol, LoweringError> {
+    scalar_into(
+        m,
+        function,
+        body,
+        None,
+        ScalarTables {
+            records: &[],
+            enums: &[],
+            record_objects: &[],
+            copies: None,
+            complete_unit: true,
+            byte_reads: ByteReads::ReuseGuard,
+            live_checks: &[],
+            host_symbols: targets,
+        },
+    )
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
@@ -266,11 +315,14 @@ fn scalar_into(
     tables: ScalarTables<'_>,
 ) -> Result<js_tooling::Symbol, LoweringError> {
     let ScalarTables {
+        live_checks,
+        byte_reads,
         records,
         enums,
         host_symbols,
         record_objects,
         copies,
+        complete_unit,
     } = tables;
     let ir = function.ir();
     let accepted = |t: Type| {
@@ -285,10 +337,23 @@ fn scalar_into(
                 | Type::Vector(
                     VectorElement::Bool | VectorElement::UInt(_) | VectorElement::String
                 )
-        ) || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
+        ) || (complete_unit
+            && matches!(
+                t,
+                Type::I32 | Type::F64 | Type::Vector(VectorElement::I32 | VectorElement::F64)
+            ))
+            || matches!(t, Type::Record(id) | Type::OptionalRecord(id) | Type::Vector(VectorElement::Record(id)) if id.0 < records.len())
             || matches!(t, Type::RecordRef {record,..} if copies.is_some() && record.0 < records.len())
             || matches!(t, Type::Enum(id) if id.0 < enums.len())
             || matches!(t, Type::Option(payload) if option_payload(payload, records.len(), enums.len()))
+            || matches!(t, Type::Result(layout) if [core_ir::ResultArm::Ok, core_ir::ResultArm::Err].into_iter().all(|arm| {
+                let payload = match layout.payload(arm) {
+                    Type::Option(payload) => payload,
+                    Type::OptionalRecord(id) => OptionPayload::Record(id),
+                    ty => OptionPayload::of(ty).expect("private Result payload type"),
+                };
+                option_payload(payload, records.len(), enums.len())
+            }))
             || (host_symbols.external && matches!(t, Type::External(_)))
             || (host_symbols.wire
                 && matches!(t, Type::WireRecord(id) | Type::OptionalWireRecord(id) | Type::WireVector(id) if id.0 < records.len()))
@@ -303,6 +368,7 @@ fn scalar_into(
     let mut vector_append_capacity = false;
 
     let mut trim = false;
+    let mut replace = false;
     let mut casts = std::collections::BTreeSet::new();
     let mut array_copies = std::collections::BTreeSet::new();
     for (index, b) in ir.blocks.iter().enumerate() {
@@ -361,7 +427,9 @@ fn scalar_into(
                 }
                 Operation::OptionalRecordSome(_) => {}
                 Operation::OptionNone(payload) if accepted(Type::Option(payload)) => {}
-                Operation::OptionSome(_) => {}
+                Operation::ScalarOptionIsSome(_)
+                | Operation::OptionSome(_)
+                | Operation::Result { .. } => {}
                 Operation::WireVectorLength(_) | Operation::WireVectorIndex { .. }
                     if host_symbols.wire => {}
                 Operation::VectorAppend { .. } => vector_append = true,
@@ -372,8 +440,13 @@ fn scalar_into(
                 | Operation::ByteSliceGet { .. }
                 | Operation::StringFromStr(_)
                 | Operation::StringAsStr(_)
+                | Operation::StrStripSuffix { .. }
+                | Operation::StrSplitOnce { .. }
+                | Operation::StringAppendStr { .. }
+                | Operation::StrStripPrefix { .. }
                 | Operation::StrIsEmpty(_) => {}
                 Operation::StrTrim(_) => trim = true,
+                Operation::StrReplace { .. } => replace = true,
                 // Validated text equality is content equality; JS `===` on
                 // well-formed strings agrees with Rust's UTF-8 `==`.
                 Operation::Compare { ty, .. }
@@ -384,6 +457,7 @@ fn scalar_into(
                                 | Type::Vector(_)
                                 | Type::OptionalRecord(_)
                                 | Type::Option(_)
+                                | Type::Result(_)
                                 | Type::Enum(_)
                                 | Type::RecordRef { .. }
                                 | Type::External(_)
@@ -409,10 +483,43 @@ fn scalar_into(
                     overflow: Overflow::Checked,
                     ..
                 } => sub = true,
+                // Keep the standalone private-kernel interface on its original subset.
+                Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Mul | Arithmetic::Div | Arithmetic::Rem,
+                    overflow: Overflow::Checked,
+                    ..
+                }
+                | Operation::Binary {
+                    ty: UInt::U32,
+                    op: Arithmetic::Add | Arithmetic::Sub | Arithmetic::Mul,
+                    overflow: Overflow::Wrapping,
+                    ..
+                }
+                | Operation::CheckedU32 { .. }
+                | Operation::Literal(Value::F64(_))
+                | Operation::Literal(Value::I32(_))
+                | Operation::Numeric(_)
+                | Operation::Word32 { .. }
+                    if complete_unit => {}
                 _ => return Err(LoweringError::UnsupportedOperation(i.result)),
             }
         }
-        if matches!(b.terminator, Terminator::Trap(trap) if trap != core_ir::Trap::Explicit) {
+        if let Terminator::Trap(trap) = b.terminator
+            && trap != core_ir::Trap::Explicit
+            && !(trap == core_ir::Trap::IndexOutOfBounds
+                && host_symbols.entries.values().any(|target| {
+                    matches!(
+                        target,
+                        host_imports::Target::WordVector(
+                            _,
+                            core_ir::word_vectors::Effect::Read
+                                | core_ir::word_vectors::Effect::Remove
+                                | core_ir::word_vectors::Effect::RemoveRow
+                        )
+                    )
+                }))
+        {
             return Err(LoweringError::UnsupportedControlFlow);
         }
     }
@@ -459,6 +566,11 @@ fn scalar_into(
             helpers.insert(subtract, f);
         }
     }
+    let replace_helper = if replace {
+        Some(text::replace_helper(m, decls)?)
+    } else {
+        None
+    };
     let trim_helper = if trim {
         Some(text::trim_helper(m, decls)?)
     } else {
@@ -499,49 +611,139 @@ fn scalar_into(
             Terminator::Jump(edge) => backward(edge),
             Terminator::Branch { yes, no, .. } => backward(yes) || backward(no),
             Terminator::MatchOptionalRecord { some, none, .. } => backward(some) || backward(none),
+            Terminator::MatchResult { ok, err, .. } => backward(ok) || backward(err),
             _ => false,
         }
     });
+    // Reusing an index proof changes the observable getter schedule.
+    // Both loop emitters must follow the same requested public contract.
+    let byte_bounds = match byte_reads {
+        ByteReads::ReuseGuard => Some(byte_bounds::BoundsReuse::new(function)),
+        ByteReads::CompactLoop => Some(byte_bounds::BoundsReuse::loop_prefix(function)),
+        ByteReads::CheckEveryRead => None,
+    };
+    let mut reloop = None;
     let dispatch = if cyclic {
         let entry = match links {
             Some(links) => links.entry.clone(),
             None => m.symbol("kernel")?,
         };
+        if let Some(header) = structured::header(function) {
+            decls.push(structured::lower(
+                m,
+                function,
+                header,
+                &helpers,
+                &entry,
+                byte_bounds,
+            )?);
+            return Ok(entry);
+        }
         let parameters = ir
             .parameters
             .iter()
             .map(|_| m.symbol("argument"))
             .collect::<Result<Vec<_>, _>>()?;
-        Some((entry, parameters, m.symbol("state")?, m.symbol("incoming")?))
+        if let Some(shape) = reloop::Shape::new(ir) {
+            reloop = Some((entry, parameters, shape));
+            None
+        } else {
+            Some((
+                entry,
+                parameters,
+                m.symbol("state")?,
+                dispatch::Incoming::new(m, ir)?,
+            ))
+        }
     } else {
+        // Compact control also structures forward-only graphs with joins or
+        // payload matches, which would otherwise call block functions.
+        if reloop::needs_structure(ir)
+            && let Some(shape) = reloop::Shape::new(ir)
+        {
+            let entry = match links {
+                Some(links) => links.entry.clone(),
+                None => m.symbol("kernel")?,
+            };
+            let parameters = ir
+                .parameters
+                .iter()
+                .map(|_| m.symbol("argument"))
+                .collect::<Result<Vec<_>, _>>()?;
+            reloop = Some((entry, parameters, shape));
+        }
         None
     };
+    let mut emitter = match &reloop {
+        Some((_, _, shape)) => Some(reloop::Emitter::new(m, shape, ir)?),
+        None => None,
+    };
+    let mut plan = forward::Plan::new(m, ir, cyclic)?;
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
-    let byte_bounds = byte_bounds::BoundsReuse::new(function);
+    let order: Vec<usize> = match &reloop {
+        Some((_, _, shape)) => shape.order.clone(),
+        None => (0..ir.blocks.len()).rev().collect(),
+    };
 
-    for index in (0..ir.blocks.len()).rev() {
+    for index in order {
         let block = &ir.blocks[index];
         let name = match (index, links) {
-            (0, Some(links)) => links.entry.clone(),
-            _ => m.symbol("block")?,
+            _ if emitter.is_some() => None,
+            (0, Some(links)) => Some(links.entry.clone()),
+            _ => Some(m.symbol("block")?),
         };
         let mut vars = BTreeMap::new();
         let mut params = vec![];
         let mut body = vec![];
-        for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
-            let p = m.symbol("argument")?;
-            vars.insert(v, p.clone());
-            if let Some((_, _, _, incoming)) = &dispatch {
-                body.push(Stmt::constant(
-                    &p,
-                    Expr::record_field(Expr::local(incoming), ordinal)?,
-                ));
+        if let (Some(e), Some((_, parameters, _))) = (&mut emitter, &reloop) {
+            let symbols: Vec<Symbol> = if e.shape.slotted(index) {
+                e.slots[index].clone()
+            } else if index == 0 {
+                parameters.clone()
             } else {
-                params.push(p);
+                let mut symbols = vec![];
+                for arg in e.take_arguments(index) {
+                    symbols.push(match arg {
+                        reloop::Arg::Local(s) => s,
+                        reloop::Arg::Eval(x) => {
+                            let s = m.symbol("argument")?;
+                            body.push(Stmt::constant(&s, x));
+                            s
+                        }
+                    });
+                }
+                symbols
+            };
+            for (ordinal, (&(v, _), s)) in block.parameters.iter().zip(symbols).enumerate() {
+                // Checked wire operands must be immutable bindings.
+                let s = if e.is_mutable(&s)
+                    && dispatch::checked_operand(block, ordinal, host_symbols)
+                {
+                    let copy = m.symbol("argument")?;
+                    body.push(Stmt::constant(&copy, Expr::local(&s)));
+                    copy
+                } else {
+                    s
+                };
+                vars.insert(v, s);
             }
         }
+        for (ordinal, &(v, _)) in block.parameters.iter().enumerate() {
+            if emitter.is_some() {
+                break;
+            }
+            let p = if let Some((_, _, _, incoming)) = &dispatch {
+                incoming.parameter(m, block, ordinal, host_symbols, &mut body)?
+            } else {
+                let p = plan.symbol(m, index, v, "argument")?;
+                params.push(p.clone());
+                p
+            };
+            vars.insert(v, p);
+        }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
+            let result_name = |m: &mut ModuleBuilder| plan.symbol(m, index, i.result, "value");
             let checked_index = match &i.operation {
                 Operation::VectorIndex { vector, index }
                 | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
@@ -558,12 +760,14 @@ fn scalar_into(
                 _ => None,
             };
             if let Some((vector, index)) = checked_index {
-                let result = m.symbol("value")?;
-                body.push(Stmt::checked_array_read(
-                    &result,
-                    &vars[&vector],
-                    &vars[&index],
-                ));
+                let result = result_name(m)?;
+                body.push(if matches!(i.operation, Operation::VectorIndex { .. }) {
+                    Stmt::checked_array_read(&result, &vars[&vector], &vars[&index])
+                } else {
+                    host_symbols
+                        .lengths
+                        .index(&result, &vars[&vector], &vars[&index])
+                });
                 vars.insert(i.result, result);
                 continue;
             }
@@ -581,12 +785,12 @@ fn scalar_into(
                 } else {
                     vars[&arguments[1]].clone()
                 };
-                let result = m.symbol("value")?;
-                body.push(Stmt::checked_wire_array_remove(
-                    &result,
-                    &vars[&arguments[0]],
-                    &index,
-                ));
+                let result = result_name(m)?;
+                body.push(
+                    host_symbols
+                        .lengths
+                        .remove(&result, &vars[&arguments[0]], &index),
+                );
                 vars.insert(i.result, result);
                 continue;
             }
@@ -692,12 +896,33 @@ fn scalar_into(
                     capability,
                     ref arguments,
                 } => match &host_symbols.entries[&capability.0] {
-                    host_imports::Target::Import(symbol) => Expr::call(
+                    host_imports::Target::RegisterEvent {
+                        host,
+                        handler,
+                        decode,
+                        ..
+                    } => Expr::call(
+                        Expr::local(decode),
+                        vec![Expr::call(Expr::local(host), vec![Expr::local(handler)])],
+                    ),
+                    host_imports::Target::Import(symbol)
+                    | host_imports::Target::LivePayload(symbol)
+                    | host_imports::Target::WordVector(symbol, _) => Expr::call(
                         Expr::local(symbol),
                         arguments
                             .iter()
                             .map(|value| Expr::local(&vars[value]))
                             .collect(),
+                    ),
+                    host_imports::Target::CheckedResultImport { host, decode } => Expr::call(
+                        Expr::local(decode),
+                        vec![Expr::call(
+                            Expr::local(host),
+                            arguments
+                                .iter()
+                                .map(|value| Expr::local(&vars[value]))
+                                .collect(),
+                        )],
                     ),
                     host_imports::Target::OwnedRecordImport(symbol) => Expr::call(
                         Expr::local(symbol),
@@ -718,16 +943,50 @@ fn scalar_into(
                     host_imports::Target::Field(field) => {
                         Expr::schema_field_read(&vars[&arguments[0]], field)
                     }
+                    host_imports::Target::GuardedField(field, ty) => {
+                        // Read once, then validate that local before using it as
+                        // typed data. Never reread a getter during this check.
+                        let input = m.symbol("observed")?;
+                        body.push(Stmt::constant(
+                            &input,
+                            Expr::schema_field_read(&vars[&arguments[0]], field),
+                        ));
+                        if matches!(
+                            ty,
+                            Type::WireVector(_) | Type::External(ExternalType::Vector { .. })
+                        ) {
+                            body.push(Stmt::check_rust_value(Expr::is_array(Expr::local(&input))));
+                            Expr::local(&input)
+                        } else if matches!(ty, Type::I32 | Type::F64) {
+                            let guard = if *ty == Type::I32 {
+                                js_tooling::SchemaType::I32
+                            } else {
+                                js_tooling::SchemaType::F64
+                            };
+                            body.push(Stmt::check_rust_value(guard.predicate(&input)));
+                            Expr::local(&input)
+                        } else {
+                            detached::scalar(&mut body, &input, *ty)?
+                        }
+                    }
+                    host_imports::Target::ObserveOwnedState(record) => Expr::call(
+                        Expr::local(&record_objects[record.0]),
+                        vec![Expr::local(&vars[&arguments[0]])],
+                    ),
                     host_imports::Target::ExternalShareRecord => Expr::local(&vars[&arguments[0]]),
                     host_imports::Target::ExternalLengthPositive(length) => Expr::binary(
                         Binary::Less,
                         Expr::number(0)?,
-                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                        host_symbols
+                            .lengths
+                            .check(Expr::schema_field_read(&vars[&arguments[0]], length)),
                     ),
                     host_imports::Target::ExternalIndexBelowLength(length) => Expr::binary(
                         Binary::Less,
                         Expr::local(&vars[&arguments[1]]),
-                        Expr::schema_field_read(&vars[&arguments[0]], length),
+                        host_symbols
+                            .lengths
+                            .check(Expr::schema_field_read(&vars[&arguments[0]], length)),
                     ),
                     host_imports::Target::ExternalCheckedField { field, host } => Expr::call(
                         Expr::local(host),
@@ -821,6 +1080,14 @@ fn scalar_into(
                         Expr::unit()
                     }
                     host_imports::Target::ExternalEmptyDetachedVector => Expr::record(vec![]),
+                    host_imports::Target::OwnDetachedRecord(record) => detached::own(
+                        m,
+                        &mut body,
+                        records,
+                        enums,
+                        *record,
+                        arguments.iter().map(|id| &vars[id]),
+                    )?,
                     host_imports::Target::ExternalCheckedRecord { fields, host } => {
                         let properties = fields
                             .iter()
@@ -848,14 +1115,32 @@ fn scalar_into(
                 // disjoint from that representation and requires no global.
                 Operation::OptionalRecordNone(_) => Expr::unit(),
                 Operation::OptionalRecordSome(value) => Expr::local(&vars[&value]),
+                // A private Result is [isOk, payload]. Only its selected edge
+                // receives the payload, with the Core type for that branch.
+                Operation::Result { arm, payload, .. } => Expr::record(vec![
+                    Expr::boolean(arm == core_ir::ResultArm::Ok),
+                    Expr::local(&vars[&payload]),
+                ]),
                 // The default emitter's Option layout: exact null, or a fresh
                 // wrapper whose own `value` is the payload.
+                Operation::ScalarOptionIsSome(id) => Expr::logical_not(Expr::is_null(&vars[&id])),
                 Operation::OptionNone(_) => Expr::null(),
                 Operation::OptionSome(value) => {
                     Expr::object(vec![("value".into(), Expr::local(&vars[&value]))])?
                 }
                 Operation::Literal(Value::Unit) => Expr::unit(),
                 Operation::Literal(Value::UInt { value, .. }) => unsigned::literal(value)?,
+                Operation::Literal(Value::F64(bits)) => Expr::f64_bits(bits),
+                Operation::Literal(Value::I32(n)) => Expr::i32(n),
+                Operation::Numeric(op) => numeric::lower(
+                    m,
+                    op,
+                    function
+                        .value_type(BlockId(index), i.result)
+                        .expect("validated numeric result"),
+                    &vars,
+                    &mut body,
+                )?,
                 Operation::Literal(Value::Bool(b)) => Expr::boolean(b),
                 Operation::Literal(Value::Str(ref value)) => Expr::string(value.as_ref()),
                 Operation::Copy(v) | Operation::StringFromStr(v) | Operation::StringAsStr(v) => {
@@ -865,12 +1150,75 @@ fn scalar_into(
                     Expr::local(trim_helper.as_ref().expect("trim helper required")),
                     vec![Expr::local(&vars[&value])],
                 ),
+                Operation::StrReplace {
+                    text,
+                    pattern,
+                    replacement,
+                } => Expr::call(
+                    Expr::local(
+                        replace_helper
+                            .as_ref()
+                            .expect("admitted literal replacement"),
+                    ),
+                    vec![
+                        Expr::local(&vars[&text]),
+                        Expr::local(&vars[&pattern]),
+                        Expr::local(&vars[&replacement]),
+                    ],
+                ),
+                Operation::StringAppendStr { owned, view } => Expr::binary(
+                    Binary::Add,
+                    Expr::local(&vars[&owned]),
+                    Expr::local(&vars[&view]),
+                ),
+                Operation::StrSplitOnce {
+                    text, delimiter, ..
+                } => {
+                    let text = &vars[&text];
+                    let delimiter = &vars[&delimiter];
+                    let found = m.symbol("firstMatch")?;
+                    body.push(Stmt::constant(&found, Expr::text_index_of(text, delimiter)));
+                    Expr::conditional(
+                        Expr::binary(Binary::Less, Expr::local(&found), Expr::number(0)?),
+                        Expr::unit(),
+                        Expr::record(vec![
+                            Expr::text_before_match(text, &found),
+                            Expr::text_after_match(text, &found, delimiter),
+                        ]),
+                    )
+                }
+                Operation::StrStripSuffix { text, suffix } => {
+                    let text = &vars[&text];
+                    let suffix = &vars[&suffix];
+                    Expr::conditional(
+                        Expr::text_ends_with(text, suffix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_before_suffix(text, suffix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
+                Operation::StrStripPrefix { text, prefix } => {
+                    // Both strings are admitted scalar sequences. A literal
+                    // match therefore ends on a code point boundary. Measure
+                    // and slice the matching prefix in UTF-16 units.
+                    let text = &vars[&text];
+                    let prefix = &vars[&prefix];
+                    Expr::conditional(
+                        Expr::text_starts_with(text, prefix),
+                        Expr::object(vec![(
+                            "value".into(),
+                            Expr::text_after_prefix(text, prefix),
+                        )])?,
+                        Expr::null(),
+                    )
+                }
                 Operation::StrIsEmpty(value) => {
                     Expr::binary(Binary::Equal, Expr::local(&vars[&value]), Expr::string(""))
                 }
-                Operation::VectorLength(vector) | Operation::WireVectorLength(vector) => {
-                    Expr::byte_slice_length(&vars[&vector])
-                }
+                Operation::VectorLength(vector) => Expr::byte_slice_length(&vars[&vector]),
+                Operation::WireVectorLength(vector) => host_symbols.lengths.read(&vars[&vector]),
                 Operation::VectorAppend { vector, value } => Expr::call(
                     Expr::local(vector_append.as_ref().expect("admitted vector append")),
                     vec![Expr::local(&vars[&vector]), Expr::local(&vars[&value])],
@@ -891,7 +1239,10 @@ fn scalar_into(
                     let checked = m.numeric_index("byteIndex")?;
                     // SSA symbols are not rebound between this full-width check
                     // and its adjacent read. NumericIndex proves no view shape.
-                    if byte_bounds.for_get(index, instruction_index, slice, byte_index) {
+                    if byte_bounds
+                        .as_ref()
+                        .is_some_and(|b| b.for_get(index, instruction_index, slice, byte_index))
+                    {
                         // Proven true index<len, len<=u32::MAX. The existing
                         // opaque token still checks the full input before any
                         // BigInt conversion. No additional .length observation.
@@ -933,15 +1284,37 @@ fn scalar_into(
                     Expr::local(&vars[&left]),
                     Expr::local(&vars[&right]),
                 ),
+                Operation::CheckedU32 { op, left, right } => {
+                    words::checked(m, op, &vars[&left], &vars[&right], &mut body)?
+                }
                 Operation::Binary {
-                    op, left, right, ..
+                    overflow: Overflow::Wrapping,
+                    op,
+                    left,
+                    right,
+                    ..
+                } => words::wrapping(op, &vars[&left], &vars[&right])?,
+                Operation::Word32 { op, left, right } => {
+                    words::bitwise(op, &vars[&left], &vars[&right], &mut body)?
+                }
+                Operation::Binary {
+                    op: op @ (Arithmetic::Mul | Arithmetic::Div | Arithmetic::Rem),
+                    left,
+                    right,
+                    ..
+                } => words::arithmetic(m, op, &vars[&left], &vars[&right], &mut body)?,
+                Operation::Binary {
+                    op: op @ (Arithmetic::Add | Arithmetic::Sub),
+                    left,
+                    right,
+                    ..
                 } => Expr::call(
                     Expr::local(&helpers[&matches!(op, Arithmetic::Sub)]),
                     vec![Expr::local(&vars[&left]), Expr::local(&vars[&right])],
                 ),
                 _ => unreachable!("admitted scalar operation"),
             };
-            let v = m.symbol("value")?;
+            let v = result_name(m)?;
             body.push(Stmt::constant(&v, expr));
             vars.insert(i.result, v);
         }
@@ -949,25 +1322,23 @@ fn scalar_into(
             payload
                 .into_iter()
                 .map(|value| {
-                    if matches!(
-                        function.value_type(BlockId(index), value),
-                        Some(Type::OptionalWireRecord(_) | Type::Option(_))
-                    ) {
-                        // Only the selected Some edge projects the checked wrapper.
-                        let field = m.admit_schema_field("value");
-                        Expr::schema_field_read(&vars[&value], &field)
-                    } else {
-                        Expr::local(&vars[&value])
+                    let local = &vars[&value];
+                    match function.value_type(BlockId(index), value) {
+                        Some(ty @ (Type::OptionalWireRecord(_) | Type::Option(_))) => {
+                            let field = m.admit_schema_field("value");
+                            let read = Expr::schema_field_read(local, &field);
+                            match live_checks.iter().find(|(p, _)| ty == Type::Option(*p)) {
+                                Some((_, check)) => Expr::call(Expr::local(check), vec![read]),
+                                None => read,
+                            }
+                        }
+                        Some(Type::Result(_)) => Expr::record_field(Expr::local(local), 1)
+                            .expect("fixed Result payload index"),
+                        _ => Expr::local(local),
                     }
                 })
                 .chain(edge.arguments.iter().map(|value| Expr::local(&vars[value])))
                 .collect()
-        };
-        let edge = |edge: &core_ir::Edge, payload| {
-            Expr::call(
-                Expr::local(&blocks[&edge.target.0]),
-                arguments(edge, payload),
-            )
         };
         let has_payload = |option| {
             Expr::binary(
@@ -983,15 +1354,58 @@ fn scalar_into(
                 },
             )
         };
+        if let Some(e) = &mut emitter {
+            let out = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+                let lead = usize::from(payload.is_some());
+                let evaluated: Vec<Expr> = arguments(edge, payload);
+                let mut args: Vec<reloop::Arg> = evaluated
+                    .into_iter()
+                    .take(lead)
+                    .map(reloop::Arg::Eval)
+                    .collect();
+                args.extend(
+                    edge.arguments
+                        .iter()
+                        .map(|v| reloop::Arg::Local(vars[v].clone())),
+                );
+                reloop::Out {
+                    target: edge.target.0,
+                    args,
+                }
+            };
+            let exit = match &block.terminator {
+                Terminator::Return(v) => reloop::Exit::Done(Stmt::return_(Expr::local(&vars[v]))),
+                Terminator::Jump(edge) => reloop::Exit::Jump(out(edge, None)),
+                Terminator::Branch { condition, yes, no } => reloop::Exit::Branch(
+                    Expr::local(&vars[condition]),
+                    out(yes, None),
+                    out(no, None),
+                ),
+                Terminator::MatchOptionalRecord { option, some, none } => reloop::Exit::Branch(
+                    has_payload(*option),
+                    out(some, Some(*option)),
+                    out(none, None),
+                ),
+                Terminator::MatchResult { result, ok, err } => reloop::Exit::Branch(
+                    Expr::record_field(Expr::local(&vars[result]), 0)?,
+                    out(ok, Some(*result)),
+                    out(err, Some(*result)),
+                ),
+                Terminator::Trap(core_ir::Trap::Explicit | core_ir::Trap::IndexOutOfBounds) => {
+                    reloop::Exit::Done(Stmt::rust_panic())
+                }
+                _ => unreachable!("unsupported trap refused"),
+            };
+            e.bodies[index] = Some(body);
+            e.exits[index] = Some(exit);
+            continue;
+        }
         if let Some((_, _, state, incoming)) = &dispatch {
-            // Snapshot all operands before replacing the incoming environment.
-            // Local block constants remain immutable throughout this transfer.
             let transfer = |edge: &core_ir::Edge, payload| -> Result<Vec<Stmt>, BuildError> {
-                Ok(vec![
-                    Stmt::assign(incoming, Expr::record(arguments(edge, payload))),
-                    Stmt::assign(state, Expr::number(edge.target.0 as u64)?),
-                    Stmt::continue_(),
-                ])
+                let mut moves = incoming.transfer(block, edge, arguments(edge, payload));
+                moves.push(Stmt::assign(state, Expr::number(edge.target.0 as u64)?));
+                moves.push(Stmt::continue_());
+                Ok(moves)
             };
             match &block.terminator {
                 Terminator::Return(value) => body.push(Stmt::return_(Expr::local(&vars[value]))),
@@ -1006,7 +1420,14 @@ fn scalar_into(
                     transfer(some, Some(*option))?,
                     transfer(none, None)?,
                 )),
-                Terminator::Trap(core_ir::Trap::Explicit) => body.push(Stmt::rust_panic()),
+                Terminator::MatchResult { result, ok, err } => body.push(Stmt::if_else(
+                    Expr::record_field(Expr::local(&vars[result]), 0)?,
+                    transfer(ok, Some(*result))?,
+                    transfer(err, Some(*result))?,
+                )),
+                Terminator::Trap(core_ir::Trap::Explicit | core_ir::Trap::IndexOutOfBounds) => {
+                    body.push(Stmt::rust_panic())
+                }
                 _ => unreachable!("unsupported trap refused"),
             }
             dispatch_body.push(Stmt::if_else(
@@ -1020,37 +1441,58 @@ fn scalar_into(
             ));
             continue;
         }
-        body.push(match &block.terminator {
-            Terminator::Return(v) => Stmt::return_(Expr::local(&vars[v])),
-            Terminator::Jump(e) => Stmt::return_(edge(e, None)),
-            Terminator::Branch { condition, yes, no } => Stmt::if_else(
+        let mut edge = |edge: &core_ir::Edge, payload: Option<ValueId>| {
+            if let Some(body) = plan.bodies.remove(&edge.target.0) {
+                debug_assert!(payload.is_none());
+                return body;
+            }
+            vec![Stmt::return_(Expr::call(
+                Expr::local(&blocks[&edge.target.0]),
+                arguments(edge, payload),
+            ))]
+        };
+        match &block.terminator {
+            Terminator::Return(v) => body.push(Stmt::return_(Expr::local(&vars[v]))),
+            Terminator::Jump(e) => body.extend(edge(e, None)),
+            Terminator::Branch { condition, yes, no } => body.push(Stmt::if_else(
                 Expr::local(&vars[condition]),
-                vec![Stmt::return_(edge(yes, None))],
-                vec![Stmt::return_(edge(no, None))],
-            ),
-            Terminator::MatchOptionalRecord { option, some, none } => Stmt::if_else(
+                edge(yes, None),
+                edge(no, None),
+            )),
+            Terminator::MatchOptionalRecord { option, some, none } => body.push(Stmt::if_else(
                 has_payload(*option),
-                vec![Stmt::return_(edge(some, Some(*option)))],
-                vec![Stmt::return_(edge(none, None))],
-            ),
-            Terminator::Trap(core_ir::Trap::Explicit) => Stmt::rust_panic(),
+                edge(some, Some(*option)),
+                edge(none, None),
+            )),
+            Terminator::MatchResult { result, ok, err } => body.push(Stmt::if_else(
+                Expr::record_field(Expr::local(&vars[result]), 0)?,
+                edge(ok, Some(*result)),
+                edge(err, Some(*result)),
+            )),
+            Terminator::Trap(core_ir::Trap::Explicit | core_ir::Trap::IndexOutOfBounds) => {
+                body.push(Stmt::rust_panic())
+            }
             _ => unreachable!("unsupported trap refused"),
-        });
+        }
+        if plan.inline(index) {
+            plan.bodies.insert(index, body);
+            continue;
+        }
+        let name = name.expect("named block function");
         decls.push(Stmt::function(&name, params, body));
         blocks.insert(index, name);
     }
+    if let (Some(mut e), Some((entry, parameters, _))) = (emitter, &reloop) {
+        let body = e.function_body(m, parameters)?;
+        decls.push(Stmt::function(entry, parameters.clone(), body));
+        return Ok(entry.clone());
+    }
     if let Some((entry, parameters, state, incoming)) = dispatch {
         dispatch_body.push(Stmt::rust_panic());
-        let initial = Expr::record(parameters.iter().map(Expr::local).collect());
-        decls.push(Stmt::function(
-            &entry,
-            parameters,
-            vec![
-                Stmt::mutable(&state, Expr::number(0)?),
-                Stmt::mutable(&incoming, initial),
-                Stmt::while_(Expr::boolean(true), dispatch_body),
-            ],
-        ));
+        let mut body = vec![Stmt::mutable(&state, Expr::number(0)?)];
+        incoming.initialize(&parameters, &mut body);
+        body.push(Stmt::while_(Expr::boolean(true), dispatch_body));
+        decls.push(Stmt::function(&entry, parameters, body));
         Ok(entry)
     } else {
         Ok(blocks.remove(&0).expect("validated entry block"))
@@ -1063,10 +1505,13 @@ fn option_payload(payload: OptionPayload, records: usize, enums: usize) -> bool 
         OptionPayload::Record(id) => id.0 < records,
         OptionPayload::Enum(id) => id.0 < enums,
         OptionPayload::Unit
+        | OptionPayload::I32
+        | OptionPayload::F64
         | OptionPayload::Bool
         | OptionPayload::UInt(_)
         | OptionPayload::Str
-        | OptionPayload::String => true,
+        | OptionPayload::String
+        | OptionPayload::OptionalString => true,
     }
 }
 
@@ -1119,6 +1564,53 @@ pub fn lower_unit_with_host_imports(
     lower_unit_with_checked_host_targets(unit, imports, &[], None)
 }
 
+#[derive(Clone, Copy)]
+pub enum ByteReads {
+    /// The existing Core interface discharges provable index bounds.
+    ReuseGuard,
+    /// The compact bindings mode only omits a separate check in a simple loop prefix.
+    CompactLoop,
+    /// Public indexing observes length regardless of a previous comparison.
+    CheckEveryRead,
+}
+
+/// Set the byte observation policy of a checked unhosted scalar unit.
+/// The guard may have proved the bound, but its getter can change or throw.
+pub fn lower_unit_with_byte_reads(
+    unit: &core_ir::CompilationUnit,
+    reads: ByteReads,
+) -> Result<GeneratedModule, LoweringError> {
+    if unit.boundary() != core_ir::Boundary::CheckedRustScalars
+        || !unit.host_capabilities().is_empty()
+    {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::CheckText(&[]),
+        &[],
+        None,
+        None,
+        reads,
+    )
+}
+
+/// As for lower_unit_with_host_imports, but validate each returned Str
+/// before its first use. Other primitive results retain the trusted host ABI.
+pub fn lower_unit_with_checked_text_imports(
+    unit: &core_ir::CompilationUnit,
+    imports: &[HostImport<'_>],
+) -> Result<GeneratedModule, LoweringError> {
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::CheckText(imports),
+        &[],
+        None,
+        None,
+        ByteReads::ReuseGuard,
+    )
+}
+
 /// Explicit private lazy-wire target mode. Producer modules are authorized by
 /// the caller. The ABI is `null | { value: payload }`; field observations are
 /// ordinary property reads in Core HostCall order, without copying or validation.
@@ -1149,7 +1641,14 @@ pub fn lower_unit_with_checked_host_targets(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_unit_with_targets(unit, imports, owned_imports, wire, None)
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::Trusted(imports),
+        owned_imports,
+        wire,
+        None,
+        ByteReads::ReuseGuard,
+    )
 }
 
 /// Lower explicitly authorized live public external references without copying
@@ -1162,18 +1661,48 @@ pub fn lower_unit_with_external_targets(
     wire: Option<CheckedWireTargets<'_>>,
     external: CheckedExternalTargets<'_>,
 ) -> Result<GeneratedModule, LoweringError> {
-    lower_unit_with_targets(unit, imports, owned_imports, wire, Some(external))
+    lower_unit_with_targets(
+        unit,
+        host_imports::PrimitiveImports::Trusted(imports),
+        owned_imports,
+        wire,
+        Some(external),
+        ByteReads::ReuseGuard,
+    )
 }
 
 fn lower_unit_with_targets(
     unit: &core_ir::CompilationUnit,
-    imports: &[HostImport<'_>],
+    imports: host_imports::PrimitiveImports<'_>,
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<CheckedExternalTargets<'_>>,
+    byte_reads: ByteReads,
 ) -> Result<GeneratedModule, LoweringError> {
+    unit_section(
+        None,
+        unit,
+        imports,
+        owned_imports,
+        wire,
+        external,
+        byte_reads,
+    )?
+    .finish()
+}
+
+fn unit_section(
+    builder: Option<ModuleBuilder>,
+    unit: &core_ir::CompilationUnit,
+    imports: host_imports::PrimitiveImports<'_>,
+    owned_imports: &[CheckedOwnedRecordImport<'_>],
+    wire: Option<CheckedWireTargets<'_>>,
+    external: Option<CheckedExternalTargets<'_>>,
+    byte_reads: ByteReads,
+) -> Result<Section, LoweringError> {
     let external = external::authorize(unit, external)?;
     let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
+    let accepts_options = unit.boundary() == core_ir::Boundary::CheckedRustOptions;
     if unit.exports().iter().any(|export| {
         let ir = unit.functions()[export.function.0].ir();
         record_storage::is_reference(ir.result)
@@ -1212,9 +1741,27 @@ fn lower_unit_with_targets(
             return Err(LoweringError::UnsupportedSignature);
         }
     }
-    let mut m = ModuleBuilder::new();
-    let host_symbols = host_imports::bind(&mut m, unit, imports, owned_imports, wire, external)?;
+    let structured = unit
+        .functions()
+        .iter()
+        .any(|f| structured::header(f).is_some());
+    let mut m = builder.unwrap_or_else(|| {
+        if structured {
+            ModuleBuilder::with_short_names()
+        } else {
+            ModuleBuilder::new()
+        }
+    });
     let mut decls = vec![];
+    let host_symbols = host_imports::bind(
+        &mut m,
+        &mut decls,
+        unit,
+        imports,
+        owned_imports,
+        wire,
+        external,
+    )?;
     let check_u32 = m.symbol("checkU32")?;
     let u = m.symbol("value")?;
     decls.push(Stmt::function(
@@ -1223,12 +1770,23 @@ fn lower_unit_with_targets(
         vec![Stmt::check_u32(&u)],
     ));
     let check_bool = m.symbol("checkBool")?;
-    let b = m.symbol("value")?;
-    decls.push(Stmt::function(
-        &check_bool,
-        vec![b.clone()],
-        vec![Stmt::check_bool(&b)],
-    ));
+    if !structured
+        || unit.exports().iter().any(|e| {
+            unit.functions()[e.function.0]
+                .ir()
+                .parameters
+                .contains(&Type::Bool)
+        })
+    {
+        let b = m.symbol("value")?;
+        decls.push(Stmt::function(
+            &check_bool,
+            vec![b.clone()],
+            vec![Stmt::check_bool(&b)],
+        ));
+    }
+    let mut check_f64 = None;
+    let mut check_i32 = None;
     let mut unsigned_guards = BTreeMap::new();
     for export in unit.exports() {
         let function = &unit.functions()[export.function.0];
@@ -1254,10 +1812,16 @@ fn lower_unit_with_targets(
     let accepted = |ty: Type| {
         matches!(
             ty,
-            Type::Unit | Type::Bool | Type::UInt(_) | Type::String | Type::Vector(_)
+            Type::Unit
+                | Type::Bool
+                | Type::UInt(_)
+                | Type::I32
+                | Type::F64
+                | Type::String
+                | Type::Vector(_)
         ) || matches!(ty,Type::Record(id) if id.0<unit.records().len())
             || matches!(ty,Type::Enum(id) if id.0<unit.enums().len())
-            || matches!(ty, Type::Option(payload) if payload != OptionPayload::Str
+            || matches!(ty, Type::Option(payload) if !matches!(payload,OptionPayload::Str|OptionPayload::I32|OptionPayload::F64|OptionPayload::OptionalString)
                 && option_payload(payload, unit.records().len(), unit.enums().len()))
     };
     if unit
@@ -1272,6 +1836,8 @@ fn lower_unit_with_targets(
         .iter()
         .map(|_| m.symbol("recordObject"))
         .collect::<Result<Vec<_>, _>>()?;
+    let vectors = text::vector_exports(unit);
+    let mut transfer_guard: Option<js_tooling::SchemaType> = None;
     let mut vector_types = vec![];
     for ty in unit
         .records()
@@ -1280,6 +1846,7 @@ fn lower_unit_with_targets(
         .chain(
             unit.exports()
                 .iter()
+                .filter(|e| !vectors.contains_key(&e.function.0))
                 .map(|export| unit.functions()[export.function.0].ir().result),
         )
     {
@@ -1363,13 +1930,20 @@ fn lower_unit_with_targets(
     for (payload, converter) in &option_codecs {
         let input = m.symbol("option")?;
         let field = m.admit_schema_field("value");
-        let value = return_expression(
-            payload.ty(),
-            Expr::schema_field_read(&input, &field),
-            &conversions,
-            &vector_codecs,
-            &option_codecs,
-        );
+        let inner = Expr::schema_field_read(&input, &field);
+        // The outer wrapper is fresh. The checked host's inner Option is
+        // already public and must retain its identity and getter schedule.
+        let value = if *payload == OptionPayload::OptionalString {
+            inner
+        } else {
+            return_expression(
+                payload.ty(),
+                inner,
+                &conversions,
+                &vector_codecs,
+                &option_codecs,
+            )
+        };
         decls.push(Stmt::function(
             converter,
             vec![input.clone()],
@@ -1392,12 +1966,20 @@ fn lower_unit_with_targets(
     } else {
         None
     };
+    let live_checks = if accepts_options {
+        option_boundary::live_checks(&mut m, &mut decls, unit)?
+    } else {
+        vec![]
+    };
     let tables = ScalarTables {
+        live_checks: &live_checks,
         records: unit.records(),
         enums: unit.enums(),
         host_symbols: &host_symbols,
         record_objects: &conversions,
         copies: copies.as_deref(),
+        complete_unit: true,
+        byte_reads,
     };
     let entries = if has_calls {
         let entries = unit
@@ -1406,6 +1988,10 @@ fn lower_unit_with_targets(
             .map(|_| m.symbol("kernel"))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, function) in unit.functions().iter().enumerate() {
+            if let Some(producer) = vectors.get(&index) {
+                decls.push(text::vector_return(&mut m, &entries[index], producer)?);
+                continue;
+            }
             scalar_into(
                 &mut m,
                 function,
@@ -1420,12 +2006,27 @@ fn lower_unit_with_targets(
         entries
     } else {
         let mut entries = vec![];
-        for function in unit.functions() {
-            entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+        for (index, function) in unit.functions().iter().enumerate() {
+            if let Some(producer) = vectors.get(&index) {
+                let kernel = m.symbol("kernel")?;
+                decls.push(text::vector_return(&mut m, &kernel, producer)?);
+                entries.push(kernel);
+            } else {
+                entries.push(scalar_into(&mut m, function, &mut decls, None, tables)?);
+            }
         }
         entries
     };
-    let external_schemas = external::schemas(&mut m, unit, external, &mut decls)?;
+    let external_schemas =
+        external::schemas(&mut m, unit, external, &mut decls, &host_symbols.lengths)?;
+    callbacks::link(
+        &mut m,
+        &mut decls,
+        unit,
+        &host_symbols,
+        &entries,
+        &external_schemas,
+    )?;
     let mut exports = vec![];
     for export in unit.exports() {
         let ir = unit.functions()[export.function.0].ir();
@@ -1435,7 +2036,15 @@ fn lower_unit_with_targets(
                 | Type::Str
                 | Type::OptionalRecord(_)
                 | Type::Option(OptionPayload::Str)
-        ) {
+                | Type::Result(_)
+        ) || (!accepts_options
+            && matches!(
+                ir.result,
+                Type::Option(
+                    OptionPayload::I32 | OptionPayload::F64 | OptionPayload::OptionalString
+                )
+            ))
+        {
             return Err(LoweringError::UnsupportedSignature);
         }
         let entry = m.symbol("entry")?;
@@ -1447,8 +2056,78 @@ fn lower_unit_with_targets(
             let guard = match ty {
                 core_ir::Type::UInt(UInt::U32) => &check_u32,
                 core_ir::Type::Bool => &check_bool,
+                Type::F64 => numeric::guard(
+                    &mut m,
+                    &mut decls,
+                    &mut check_f64,
+                    "checkF64",
+                    Stmt::check_f64,
+                )?,
+                Type::I32 => numeric::guard(
+                    &mut m,
+                    &mut decls,
+                    &mut check_i32,
+                    "checkI32",
+                    Stmt::check_i32,
+                )?,
+                Type::Vector(VectorElement::String)
+                    if matches!(
+                        vectors.get(&export.function.0),
+                        Some(text::VectorReturn::Transfer)
+                    ) =>
+                {
+                    let schema = match &transfer_guard {
+                        Some(check) => check,
+                        None => transfer_guard.insert(text::vector_guard(
+                            &mut m,
+                            &mut decls,
+                            unit.profile(),
+                        )?),
+                    };
+                    body.push(Stmt::check_rust_value(schema.predicate(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                Type::Str if external.is_some_and(|abi| abi.roots.contains(&export.function)) => {
+                    // An external text argument uses the same guard and diagnostic
+                    // as borrowed text in the receiver's structural schema.
+                    body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
+                Type::Option(payload) if accepts_options && option_boundary::scalar(*payload) => {
+                    body.push(option_boundary::validate_live(
+                        &mut m,
+                        &p,
+                        *payload,
+                        &live_checks,
+                    )?);
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
+                }
+                Type::Option(OptionPayload::String) if accepts_options => {
+                    let value = m.symbol("checked")?;
+                    let checked = option_boundary::text_input(&mut m, &mut decls, &p)?;
+                    body.push(Stmt::constant(&value, checked));
+                    arguments.push(Expr::local(&value));
+                    params.push(p);
+                    continue;
+                }
+                Type::Str | Type::String
+                    if unit.boundary() == core_ir::Boundary::CheckedRustStrings
+                        && external.is_none()
+                        && unit.host_capabilities().is_empty() =>
+                {
+                    body.push(Stmt::check_rust_value(Expr::well_formed_text(&p)));
+                    arguments.push(Expr::local(&p));
+                    params.push(p);
+                    continue;
                 }
                 Type::Str if accepts_text => {
                     body.push(Stmt::check_borrowed_text(&p));
@@ -1492,13 +2171,17 @@ fn lower_unit_with_targets(
             params.push(p);
         }
         let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = return_expression(
-            ir.result,
-            result,
-            &conversions,
-            &vector_codecs,
-            &option_codecs,
-        );
+        let result = if vectors.contains_key(&export.function.0) {
+            result
+        } else {
+            return_expression(
+                ir.result,
+                result,
+                &conversions,
+                &vector_codecs,
+                &option_codecs,
+            )
+        };
         body.push(Stmt::return_(result));
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
@@ -1508,5 +2191,9 @@ fn lower_unit_with_targets(
     } else {
         decls
     };
-    Ok(m.finish(body, exports)?)
+    Ok(Section {
+        builder: m,
+        body,
+        exports,
+    })
 }

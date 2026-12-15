@@ -3,7 +3,12 @@
 use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
+mod text_values;
+pub(crate) use text_values::lower as lower_text_values;
+mod fresh_vectors;
+pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
+pub(crate) mod products;
 pub(crate) mod render_replay;
 mod source_provenance;
 mod wire_shapes;
@@ -15,6 +20,8 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Primitive {
+    #[serde(skip)]
+    I32,
     Unit,
     U32,
     U8,
@@ -31,6 +38,7 @@ impl Primitive {
     fn core(self) -> c::Type {
         match self {
             Self::Unit => c::Type::Unit,
+            Self::I32 => c::Type::I32,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::U8 => c::Type::UInt(c::UInt::U8),
             Self::Usize => c::Type::UInt(c::UInt::Usize),
@@ -114,15 +122,15 @@ impl Scalar {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Field {
+struct Field<T = Scalar> {
     name: String,
-    ty: Scalar,
+    ty: T,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record {
+struct Record<T = Scalar> {
     name: String,
-    fields: Vec<Field>,
+    fields: Vec<Field<T>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,10 +140,10 @@ struct Enumeration {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Declaration {
+struct Declaration<T = Scalar> {
     name: String,
     parameters: Vec<Scalar>,
-    result: Scalar,
+    result: T,
     body: Value,
 }
 #[derive(Deserialize)]
@@ -203,6 +211,7 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 #[derive(Clone, Copy)]
 enum Features<'a> {
     Scalar,
+    FreshVectors,
     Hosted,
     ScopedOptionalResult(&'a str),
     #[cfg(test)]
@@ -212,7 +221,7 @@ enum Features<'a> {
 
 impl Features<'_> {
     fn hosted(self) -> bool {
-        !matches!(self, Self::Scalar)
+        !matches!(self, Self::Scalar | Self::FreshVectors)
     }
 }
 
@@ -746,19 +755,29 @@ impl Lower<'_> {
                 self.finish_value(index, value, &frame, exit)
             }
             ("vector_append", [element, vector, item])
-                if matches!(self.features, Features::RenderReplay) =>
+                if matches!(
+                    self.features,
+                    Features::RenderReplay | Features::FreshVectors
+                ) =>
             {
                 let exit = mode.value()?;
                 let element = render_replay::parse_element(element)?;
                 let first_operand = out.len();
                 let (vector, vector_type) = self.expression(vector, &frame, &mut out)?;
                 let (value, value_type) = self.expression(item, &frame, &mut out)?;
-                if out[first_operand..].iter().any(|instruction| {
-                    !matches!(
-                        instruction.operation,
-                        c::Operation::Record { .. } | c::Operation::RecordField { .. }
-                    )
-                }) {
+                if out[first_operand..]
+                    .iter()
+                    .any(|instruction| !match self.features {
+                        Features::FreshVectors => matches!(
+                            instruction.operation,
+                            c::Operation::VectorEmpty(_) | c::Operation::Record { .. }
+                        ),
+                        _ => matches!(
+                            instruction.operation,
+                            c::Operation::Record { .. } | c::Operation::RecordField { .. }
+                        ),
+                    })
+                {
                     return Err("functional render append operands require owned evaluation".into());
                 }
                 if vector_type != c::Type::Vector(element) || value_type != element.ty() {
@@ -1577,7 +1596,11 @@ fn lower_document(
             .get(&order[index])
             .ok_or("missing functional root/callee")?;
         let mut found = vec![];
-        dependencies(&declaration.body, 128, &mut found, features)?;
+        if matches!(features, Features::FreshVectors) {
+            fresh_vectors::check(declaration)?;
+        } else {
+            dependencies(&declaration.body, 128, &mut found, features)?;
+        }
         for name in found {
             if hosts.contains_key(&name) {
                 continue;

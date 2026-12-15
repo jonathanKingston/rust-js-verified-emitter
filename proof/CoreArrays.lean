@@ -62,6 +62,32 @@ theorem empty_get (index : Nat) : get ([] : List α) index = .error .indexOutOfB
 theorem failure_skips_continuation (next : α → Except Error β) :
     ((.error .indexOutOfBounds : Except Error α) >>= next) = .error .indexOutOfBounds := rfl
 
+/- A failed primitive test has no mathematical integer. Otherwise the
+Number or BigInt is represented by its exact integer, before conversion.
+The accepted continuation may retain the original value (including -0).
+Short-circuit evaluation and mixed JS relational semantics are separate
+implementation obligations. -/
+theorem combined_index_guard {β : Type} (primitive : Option Int) (bound : Nat)
+    (accept : Int → β) (reject : β) :
+    (match primitive with
+      | none => reject
+      | some i => if i < 0 then reject else if (bound : Int) ≤ i then reject else accept i) =
+    (if primitive.isNone || primitive.getD 0 < 0 || (bound : Int) ≤ primitive.getD 0 then reject
+     else accept (primitive.getD 0)) := by
+  cases primitive with
+  | none => rfl
+  | some i =>
+    by_cases neg : i < 0
+    · simp [neg]
+    · simp [neg]
+
+theorem accepted_index_exact_range (i : Int) (bound : Nat)
+    (u32 : bound ≤ 4294967295) (lo : ¬ i < 0) (hi : ¬ (bound : Int) ≤ i) :
+    0 ≤ i ∧ i < 9007199254740992 := by omega
+
+#print axioms combined_index_guard
+#print axioms accepted_index_exact_range
+
 #print axioms get_in_bounds
 #print axioms get_out_of_bounds
 #print axioms set_out_of_bounds

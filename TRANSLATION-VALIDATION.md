@@ -1,89 +1,34 @@
-# Counter JavaScript translation validation
+# JavaScript translation validation
 
-The build now checks a certificate connecting the exact generated `counter.mjs`
-text to the Aeneas model from the same build. The Rust emitter is not trusted by
-this check. This is a first, deliberately narrow translation-validation milestone,
-not a proof of the general LLBC emitter or of an ECMAScript engine.
+The build checks certificates connecting the exact generated JavaScript to the
+Aeneas model of the Rust source from the same build. The Rust emitter is not
+trusted by these checks. They validate each shipped artifact; they are not a
+proof of the emitter in general or of an ECMAScript engine.
 
-## What Lean checks
+All four certified counter builds and the scanner are checked by one general
+symbolic executor whose soundness is proved once (see [A symbolic executor for
+emitted exports](#a-symbolic-executor-for-emitted-exports) below).
 
-`proof/CounterValidation.lean` defines a parser, an executable interpreter, and
-the semantic proofs. The parser consumes the entire module, including its import,
-input guards, function bodies, and export mapping. It accepts a line-oriented
-subset with explicit semicolons. It preserves line boundaries to reject automatic
-semicolon insertion changes such as `return` followed by a newline. Decimal
-literals and generated identifiers must have canonical spellings.
+## Assumptions shared by every certificate
 
-Acceptance currently requires equality with one explicit reference AST, including
-the current function IDs and temporary names. This intentionally rejects many
-equivalent programs. The reference AST is **not assumed correct**: Lean proves by
-symbolically executing it that both public exports implement the freshly generated
-Aeneas functions, for every `U32` input and Boolean direction. Changing this AST
-requires rechecking that semantic proof. This is more restrictive than a general
-semantic equivalence checker, but unlike a golden-text comparison it has a proved
-connection to the source model.
+The target semantics is `proof/JsCore.lean`, an abstract semantics for the
+accepted JavaScript subset that is fuzzed against Node (below). It does not
+formalize IEEE-754 or prove that a browser implements ECMAScript. Reading a
+result as a claim about browser execution assumes:
 
-The interpreter represents locals separately from a heap. Record allocation
-creates a fresh heap entry; assignment of a reference preserves its address;
-field writes update that heap entry. Thus the wrapper/method proof checks the
-actual aliasing path through the allocated counter rather than replacing mutable
-records with value copies. Calls receive fresh locals and share the heap. Returns
-propagate out of branches. Execution has a fixed fuel bound of 64; the equivalence
-proof checks that this is sufficient for the accepted counter program.
-
-`proof/ValidateCounterMain.lean` reads the generated file and writes a certificate
-containing its exact text as a Lean string. A separate Lean invocation checks:
-
-- `CounterArtifact.bytes_match`: the embedded text equals the independently read
-  browser artifact (`include_str "../../dist/counter.mjs"`). Staging mirrors the
-  repository layout so the same certificate can be rechecked against `dist/`.
-- `CounterArtifact.characters_match`: an explicit character list reconstructs
-  that exact text. Kernel evaluation checks this bridge so that parsing need not
-  repeatedly expand UTF-8 conversions.
-- `CounterArtifact.parses`: the embedded text parses to the proved reference AST,
-  established by rewriting through the character-list bridge and kernel reduction
-  of the parser. The explicit list is checked input data, not a trusted tokenizer.
-- `CounterArtifact.update_implements_model`: execution of the exported `update`
-  agrees with `CounterModel.update_count`, with the result represented as a JS
-  numeric value.
-- `CounterArtifact.update_mut_implements_model`: the corresponding result for
-  `update_mut`, including allocation, shared object references, and mutation.
-- `CounterArtifact.update_mut_bounded`: composing the equivalence theorem with
-  the existing Aeneas bounds proof establishes normal termination and a numeric
-  result at most 10 when the initial count is at most 10. Non-negativity follows
-  from the `U32` representation.
-
-The IO driver's Boolean preflight check is not a trusted proof. A forged output
-certificate must still pass the kernel's independent parse-equality check. There
-is no `sorry`, new axiom, or `native_decide` in this validation path. The build
-prints theorem axioms and keeps the checked certificate at
-`proof/generated/CounterArtifact.lean`. It publishes generated browser files only
-after validation succeeds.
-
-## Remaining assumptions
-
-The target interpreter is an abstract semantics for the accepted JavaScript
-subset. Its numeric values are mathematical `U32` values, and its scalar calls
-use Aeneas's checked arithmetic contracts. It does not formalize IEEE-754 or prove
-that a browser implements ECMAScript. Interpreting this result as a claim about
-browser execution assumes:
-
-- JavaScript numbers faithfully represent the relevant `u32` integers, and the
-  imported `scalar.mjs` functions implement the modeled comparisons and checked
-  arithmetic. The existing scalar expression proof and BigInt tests support
-  this boundary; the new certificate embeds the counter module, not `scalar.mjs`.
-- Standard JavaScript behavior for function calls, lexical locals, branches,
-  returns, fresh objects, ordinary data properties, and unmodified built-ins used
-  by the input guards. The public inputs are valid `u32` numbers and Booleans.
-- Rust, Charon, and Aeneas faithfully produce the checked source model. The
-  validator compares against the model generated in the current build, not a
+- Standard JavaScript behaviour for function calls, lexical locals, branches,
+  returns, fresh objects, ordinary data properties, and the unmodified built-ins
+  the input guards use (`Number.isInteger`, `typeof`, `instanceof Uint8Array`,
+  the error constructors).
+- Rust, Charon and Aeneas faithfully produce the checked source model. The
+  validators compare against the model generated in the current build, not a
   handwritten replacement for it.
 - Lean's kernel and the standard axioms reported by `#print axioms` are sound.
 
-The certificate does not cover `host.mjs`, TypeScript declarations, the event
-handler, DOM rendering, npm formatting, arbitrary external object inputs, resource
-exhaustion in a real browser, or hostile modification of the page environment.
-In particular, the page-level induction over click events remains future work.
+The certificates do not cover `host.mjs`, TypeScript declarations, the event
+handler, DOM rendering, npm formatting, resource exhaustion in a real browser,
+or hostile modification of the page environment. The page-level induction over
+click events remains future work.
 
 ## Running and testing
 
@@ -93,85 +38,34 @@ Use the pinned toolchain setup in `README.md`, then run:
 bash tools/build.sh /path/to/aeneas-bundle
 ```
 
-The build compiles the model and validator, generates and kernel-checks the
-artifact certificate, and runs `tools/test_validation.py`. The mutation checks
-reject altered arithmetic, comparisons, bounds, branches, object writes and
-aliases, callees, exports, guards, imports, newline-sensitive returns, ambiguous
-numeric spellings, missing semicolons, extra statements, trailing effects,
-duplicate modules, and truncation. A separate test bypasses the IO preflight and
-asks the kernel to accept a forged parse certificate; it must fail.
-
+The build compiles the models and validators, generates and kernel-checks every
+artifact certificate, and runs the mutation tests below.
 `python3 tools/verify.py --aeneas-dir ... --chrome ...` runs this build plus the
-existing scalar, native differential, TypeScript, rejection, and browser checks.
-
-## Opt-in Core/Oxc counter artifact
-
-PR 5 adds a separate `CoreCounterValidation.lean` parser/reference AST and
-`CoreCounterArtifact.lean` exact-byte certificate for `dist/counter-core.mjs`.
-It reuses the interpreter and the Aeneas model above, proving both exports and
-the mutable wrapper's bounds corollary. The complete arithmetic-helper preamble
-is byte-checked and interpreted through existing mathematical primitive contracts;
-this does not establish native ECMAScript arithmetic/Error semantics. Seventeen
-mutations and a forged certificate exercise the new validator. The original
-validator and artifact remain unchanged. See [scalar admission and remaining
-proof obligations](emitter/SCALAR-CORE.md) for the precise scope.
+existing scalar, native differential, TypeScript, rejection and browser checks.
 
 ## Complete scalar units from Aeneas
 
 PR 6 adds a frontend-independent compilation unit and complete Oxc module
 construction. The Aeneas extractor emits a typed, indexed functional tree with a
 kernel-checked source-equivalence and exact-JSON certificate. The counter unit
-then receives its own exact-JavaScript certificate for both configured exports
-and bounds, using the shared fail-closed syntax parser. Profiles and reference
-ASTs remain artifact-specific; the compiler interfaces do not assume counter
-names or parameter positions. The existing Core certificate explicitly unfolds
-the shared parser in its character-list bridge. See [shared units and remaining
-proof obligations](emitter/SHARED-UNITS.md) for the precise scope.
+is checked, like the other counter builds, by the symbolic executor below. The
+compiler interfaces do not assume counter names or parameter positions. See
+[shared units and remaining proof obligations](emitter/SHARED-UNITS.md) for the
+precise scope.
 
 ## Scanner JavaScript translation validation
 
-`proof/JsLoops.lean` extends the same approach to the structured-loop subset the
-default emitter prints for the Markdown scanner. Its fail-closed, line-oriented
-parser accepts labelled `while` loops, labelled and plain `continue`, `break`,
-`switch` with literal cases and a default, `if`/`else`, `let` declarations,
-typed-array `length` and integer indexing, `<` and `===` on numbers, `+=` with a
-literal and the checked-add import. Its interpreter gives `switch` JavaScript's
-fall-through semantics, matches `continue` labels against the enclosing loop and
-evaluates the loop test before every iteration. Reading an undeclared local or
-any value outside the modeled shapes is stuck rather than coerced. Numbers are
-exact naturals, and `+=` at or above `2^53` is stuck.
+The shipped scanner (`dist/scanner.mjs` and the `scalar-add.mjs` it imports) is
+checked by the same symbolic executor as the counters; see [The scanner
+build](#the-scanner-build) below. The executor reads the labelled `while`
+loop, the `switch` with fall-through, `continue` and `break`, the `Uint8Array`
+length and indexing and the returned record straight from the parsed bytes.
 
-`proof/ScannerJs.lean` fixes the accepted preamble (the import and the
-`$bytes`/`$u32` guards) and one reference AST for `dist/scanner.mjs`. As for the
-counter, the reference AST is **not assumed correct**. `expected_scan` executes it
-symbolically for every byte list of length at most `u32::MAX` and every `u32`
-phase and heading count. The result equals `scanBytes`, a byte-at-a-time state
-machine, and heading-count overflow is a thrown exception. Execution uses fuel,
-and any fuel of at least `10 * length + 20` gives that result. The loop proof is
-an induction on the remaining bytes, with one lemma for a single iteration.
-
-`proof/ValidateScannerMain.lean` writes `proof/generated/ScannerArtifact.lean`,
-which the build checks with the kernel:
-
-- `ScannerArtifact.bytes_match` and `characters_match` tie the embedded text to
-  the independently read `dist/scanner.mjs`.
-- `ScannerArtifact.parses`: the exact text parses to the reference AST.
-- `ScannerArtifact.scan_implements_spec`: calling the parsed `scan` export
-  computes `scanBytes`, or throws on overflow.
-
-`tools/test_scanner_validation.py` checks that 22 mutations are rejected. They
-change the loop bound and label, the indexed local, the offset increment, a case
-label, a `continue` or a `break` (changing fall-through), strict equality, the
-checked add, the phase reset, the byte guard, the import, the export and the
-returned fields. Malformed numerals, a missing semicolon, an undeclared local, an
-extra statement, `return` followed by a newline, trailing code, a duplicated module
-and truncation are also rejected. The kernel also rejects a forged parse certificate.
-
-This certificate covers the shipped scanner text, not the emitter's general loop
-lowering or its readability rewrites. The same JavaScript assumptions as the
-counter apply. In addition, the chunk is a genuine `Uint8Array` whose length and
-contents are stable during the call, and `addU32` implements checked addition
-(see [EMISSION-PROOF.md](EMISSION-PROOF.md)).
+`proof/JsLoops.lean` and `proof/ScannerJs.lean` (an earlier line-oriented parser
+and interpreter with a reference AST for the scanner) no longer check the
+shipped scanner. They remain for the opt-in shared scanner check
+([SHARED-SCANNER-PROOF.md](SHARED-SCANNER-PROOF.md)), and `ScannerJs.scanBytes`,
+the byte-at-a-time state machine, is still the specification both use.
 
 ### Connection to the Aeneas scanner model
 
@@ -186,16 +80,8 @@ unfolds Aeneas's `loop` once per byte, by induction on the bytes still to read.
 resultValue (scanBytes ...)`. Here `toJs` maps a model result to the returned
 record, a panic to a thrown exception, and divergence to a stuck evaluation.
 
-The certificate therefore also states:
-
-- `ScannerArtifact.scan_implements_model`: calling the shipped module on the chunk's
-  bytes and the two `u32` values gives `toJs` of the Aeneas model.
-- `ScannerArtifact.scan_bounded`: composed with `ScannerBounds.scan_bounded`, a
-  valid phase and room for one heading per byte give a normal return with a
-  phase in `0..=2`.
-
-These rely on Rust, Charon and Aeneas producing a faithful model, as the counter
-results do.
+`ScannerCheck.implements_model` uses `loop_rel` directly, so the scanner
+certificate states its model theorems for the JsCore semantics (below).
 
 ### Streams and the heading count
 
@@ -208,12 +94,382 @@ panics exactly when the total exceeds `u32::MAX`. `scanChunks_flatten` shows tha
 scanning chunk by chunk equals scanning the concatenation. This includes a split
 between `#` and the space.
 
-`runChunks` drives a parsed module the way a caller does: it calls `scan` once per
-chunk and passes the returned `{ phase, headings }` to the next call. The
-certificate adds:
+`ScannerCheck.Stream` describes a caller driving the module: it calls `scan`
+once per chunk and passes the returned `{ phase, headings }` to the next call.
+The scanner certificate states `stream_implements_spec` and
+`stream_counts_markers` for it (below).
 
-- `ScannerArtifact.stream_implements_spec`: for any chunking with each chunk at
-  most `u32::MAX` bytes, driving the shipped module gives `scanBytes` of the
-  whole stream.
-- `ScannerArtifact.stream_counts_markers`: from phase 0 and count 0 it returns
-  `markers` of the whole stream, or throws exactly when that exceeds `u32::MAX`.
+## One JavaScript specification: JsCore
+
+The four counter certificates and the scanner certificate use the same
+JavaScript semantics, checked against Node.
+
+It covers the syntax the emitter, the Lean scalar runtime and the input guards
+print: imports and exports, function declarations, block-scoped `let` and
+`const`, assignment and `+=`/`-=` to locals and object fields, `if`, labelled
+`while`, `switch` with fall-through, `break`, `continue`, `return`, `throw`,
+calls, object literals, fixed dense literals, `void 0`,
+`Uint8Array` length and indexing, `+`, `-`,
+comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
+`instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
+the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
+not a byte-checked preamble and modeled helper contracts.
+
+The model is exact where it answers and **stuck** where it does not model
+JavaScript. Numbers are integers and `+`/`-` are exact up to `2^53` in
+magnitude. Operators never coerce. A missing own property is stuck, except that
+reading from `undefined` or `null` and writing to a primitive throw a
+`TypeError`, as strict-mode JavaScript does. Locals cannot shadow each other.
+`undefined`, `Number`, `Uint8Array` and the error constructors are assumed to be
+the unmodified built-ins. `proof/JsCoreParse.lean` is fail-closed: it needs
+explicit semicolons, rejects a line break after `return`, `throw`, `break` and
+`continue`, accepts only canonical integer numerals of at most `2^53` and
+escape-free strings, and enforces JavaScript's load-time errors (duplicate
+declarations and parameters, jump targets, exports and imports).
+
+`tools/js_core_fuzz.mjs` checks the specification against Node in the build:
+
+- 51 programs outside the subset must be rejected, including automatic
+  semicolon insertion, loose equality, fractions, legacy octal, duplicate
+  declarations, invalid `break`/`continue` and `__proto__` keys.
+- Seven dense-object cases must agree with Node, including aliasing and updates.
+- 200 calls each of the production counter, shared LLBC counter and scanner on valid and
+  invalid inputs must agree, value for value and throw for throw.
+- 3,000 random, type-directed programs (three functions with loops, labelled
+  jumps, switches, records, byte slices, guards and the real `scalar.mjs`) must
+  agree whenever the specification gives an answer. The generator stays inside
+  the model, so at most 2% may be stuck. Each exported function returns a trace
+  of the statements it ran.
+
+`tools/js_core_mutants.mjs` first checks the unchanged specification, then
+plants 22 semantic bugs one at a time. Run the complete set after changing
+the specification or generator.
+
+```sh
+node tools/js_core_mutants.mjs --cases 3000 --scalar dist/scalar.mjs \
+  --counter dist/counter.mjs --scanner dist/scanner.mjs --scalar-add dist/scalar-add.mjs
+```
+
+Each differential detection needs a completed batch and a concrete pair
+of different answers. A signal, runner failure or incomplete report fails
+the check. A run that only exceeds the stuck or fuel budget is inconclusive.
+The separate [scope check](tools/fixtures/JsCoreScopeProbe.lean) compares
+the locals visible after a block with Node. It also requires the outer write
+to survive. The report distinguishes a detection by this check from a
+difference in the ordinary function results. The normal build tests
+the accounting rules and elaborates the scope probe. The full mutation
+run is a separate serial check.
+
+## A symbolic executor for emitted exports
+
+`proof/JsCoreSym.lean` is the validator built on JsCore. `symExport` takes a
+program parsed by `JsCore.Parse` and an export, runs the export symbolically and
+returns the tree it computes: checked `u32` addition and subtraction,
+comparisons, strict equality, `!`, Boolean branches, `u32` let-bindings, loops
+over a state of `u32` and Boolean values, byte reads and returned records of
+scalars (`proof/JsCoreScalar.lean`). It follows what the emitters print:
+
+- `let` and `const` locals, including locals declared without a value and
+  assigned later, with JavaScript's block scoping;
+- `if` with or without `else`, where a branch may fall through to the
+  statements after it;
+- calls to any function of the program, local or imported (such as
+  `./scalar.mjs`), which are inlined; the checked `u32` helpers and the `u32`
+  and `bool` entry guards are recognised by shape instead, in each of the
+  spellings the emitters print;
+- object literals, field reads and field writes, tracked in a symbolic heap, so
+  a record passed to a function and mutated there is followed exactly.
+- dense literal arrays with existing literal-index slots. Each allocation
+  retains its kind and address, so a write through one alias is visible through
+  another. Holes, length writes, growth and dynamic dense indexing remain
+  outside the supported fragment. Literal computed property names are checked
+  for duplicates and reserved prototype keys.
+- labelled and unlabelled `while` loops. At the loop head every mutable scalar
+  local becomes a fresh loop variable, and the body must end each iteration
+  (by falling through, `continue` or `break`) with the same heap and every
+  other local unchanged, so the loop tree only carries the scalar state;
+- `switch` on a `u32` with literal cases, a default and fall-through, and
+  `break`/`continue` out of blocks, switches and loops;
+- `Uint8Array` arguments (with the `$bytes` entry guard): `length`, and reads at
+  a `u32` index, which yield a byte or leave the tree stuck when out of range.
+- `while (true)` loops whose body returns: the return becomes the loop's exit,
+  provided every return in the body gives the same value built only from
+  values that existed before the loop. Only the locals the body assigns become
+  loop variables; the others keep their value.
+- the index guard the compact-control emitter prints before a byte read,
+  `if (!(typeof i === "bigint" || Number.isInteger(i)) || i < 0 || i >= B) throw`
+  on a `u32` index, read as a panic when `i >= B`, and the conversion
+  `if (typeof i === "bigint") { i = Number(i); }` after it, which does nothing
+  to a number. Entry guards may also be written inline before the first call.
+- call arguments that are themselves calls, such as `$d($h(x))`, run in order.
+
+Anything else makes it return `none`. Nothing in it is specific to one program.
+
+`symExport_sound` (`proof/JsCoreSymSound.lean`) is proved once, for every
+program. If `symExport` computes a tree, then for every argument list a caller
+can pass, calling the export under the JsCore semantics either:
+
+- throws, when some argument is missing or not of its parameter type
+  (including out-of-range numbers, strings, `null` and objects), or
+- returns exactly the tree's value (a number, a Boolean, or a fresh record
+  holding the tree's fields), or throws exactly where the tree panics.
+
+A loop tree runs for at most a fuel bound taken from the caller's context; the
+theorem holds for every bound, and a bound that runs out claims nothing.
+
+JsCore's interpreter takes a fuel bound. `proof/JsCoreMono.lean` proves that any
+answer other than running out of fuel is final, so the theorem says *some* fuel
+gives the answer and every larger fuel gives the same one. The proofs use no
+`sorry`, no `native_decide` and no axioms beyond Lean's standard three.
+
+`Tree.canon` puts trees in a normal form (comparisons face one way, a checked
+operation returned at once is a leaf) and preserves their meaning, so a
+certificate can compare the computed tree with the one Aeneas exported by
+`decide`. `proof/AeneasJsCoreScalar.lean` reads an `AeneasScalar.Tree` as a
+scalar tree.
+
+`proof/AeneasJsCoreSound.lean` proves, once and for every tree, that this
+reading keeps the tree's meaning (`tree_sound`). For every list of `u32` and
+Boolean arguments, a tree that returns a value gives the same JavaScript value.
+A tree that panics, whether at an explicit panic or a checked `u32` overflow,
+gives a panic. Composed with the executor's soundness theorem this is
+`export_sound`. If the executor computes the reading of a tree from an export,
+calling the export returns what the tree returns and throws where the tree
+panics. `export_agrees_u32` and `export_spec_u32` add a build's `source_eq`
+(the tree computes the Aeneas model of the Rust function). The result is a
+statement about the Rust model that needs no proof specific to the program:
+the export returns the model's result, throws where the model panics, and
+satisfies any property proved of the model.
+
+`toTree` checks syntax. It can accept a tree that reads a missing parameter
+or adds two Booleans. Both examples evaluate to `.fail .undef`.
+`tree_sound` relates returned values and failures other than `.undef` for
+`u32` and Boolean arguments and locals. `export_sound` also requires the
+argument types to match the export signature. For the counter, `source_eq`
+and `update_count_total` establish that evaluation succeeds on every valid input.
+
+The reading covers trees built from returns, checked `u32` addition and
+subtraction (alone or bound to a local), branches on Boolean or `u32`
+comparisons, and explicit panics. Trees with records, vectors, enums, options,
+loops or calls are not read yet, so the other Aeneas units are not yet checked
+this way.
+
+### The counter builds
+
+`proof/CounterSpec.lean` derives what each build needs from a single fact
+`Computes program path name`: the executor computes the reading of the tree
+Aeneas exported for `CounterModel.update_count`. It uses `export_spec_u32`
+with the build's `source_eq`. It contains no proof about the tree or the
+JavaScript. Its one counter-specific lemma, `update_count_total`, is a fact
+about the Rust function: it never panics. `proof/ValidateCounterJsMain.lean` writes one
+certificate per build, checked entirely by Lean's kernel:
+
+| Build | Certificate | Modules |
+| --- | --- | --- |
+| LLBC emitter | `CounterArtifact.lean` | `counter.mjs` and the `scalar.mjs` it imports |
+| Core/Oxc backend | `CoreCounterArtifact.lean` | `counter-core.mjs` |
+| Aeneas scalar unit | `AeneasCounterArtifact.lean` | `counter-aeneas.mjs` |
+| Shared LLBC unit | `SharedLlbcCounterArtifact.lean` | `counter-shared-llbc.mjs` |
+
+The [two-root manifest](shared-llbc-counter.json) selects `update_count` and
+`update_mut` independently. The build emits the module twice. The full gate
+compares both JavaScript and declarations with the native differential replay.
+The earlier one-root alias fixture stays separate.
+
+Each proves:
+
+- `bytes_match` and `parses`: the shared parser reads the exact shipped bytes
+  of every module. The parser runs in the kernel on the modules' characters, so
+  compiled code is not trusted.
+- `update_computes` and `update_mut_computes`: the executor computes the
+  Aeneas tree from both exports.
+- `update_implements_model` and `update_mut_implements_model`: for every `u32`
+  and Boolean, calling the export returns the Aeneas model's result.
+- `update_rejects` and `update_mut_rejects`: any other arguments throw.
+- `update_mut_bounded`: composed with the Aeneas bounds proof, a count of at
+  most 10 gives a result of at most 10.
+
+These replace the reference ASTs and artifact-specific interpreters of
+`CounterValidation.lean`, `CoreCounterValidation.lean` and
+`ScalarCounterSyntax.lean`. `scalar.mjs` is now checked code rather than an
+assumed contract, and the guards are run, not byte-matched.
+
+`tools/test_counter_validation.py` mutates each build (14, 11, 12 and 10 edits plus
+trailing code and a duplicated module per build). The shared LLBC suite also
+changes the file after generation and requires the exact-byte theorem to fail.
+The other mutations exercise arithmetic, comparisons, bounds,
+branches, argument order, record writes and aliases, callees, guards, imports,
+the helpers in `scalar.mjs`, newline-sensitive returns and extra statements.
+Each must be refused, either by the parser or by the kernel refuting the
+certificate's claim about the mutated bytes. Exporting `update` under the name
+`update_mut` is accepted, correctly: both compute the same function.
+
+### The wider reading
+
+`proof/AeneasJsCoreRead.lean` reads more of an Aeneas tree. `readT` keeps an
+environment from each Aeneas local to a JsCore expression. A pure `let` (a
+cast, a slice length, a copied value) is substituted where it is used, so the
+reading matches emitted code that inlines such steps. Effectful steps (checked
+`u32` arithmetic, a byte read) become JavaScript locals. The reading also
+covers the following:
+
+- `u8` and `usize` values;
+- casts that keep the value (to `u32` or `usize`);
+- byte literals;
+- `<=` and `>=`;
+- byte-slice lengths and byte reads of a byte-slice argument.
+
+`readT_sound` is proved once for every tree. `Enc` relates values: a number is
+the same JavaScript number, and a byte slice is a reference to a heap cell
+holding the same bytes. `export_sound` and `export_agrees_u32` take `u32`,
+Boolean and byte-slice arguments of at most `u32::MAX` bytes. A Rust panic is a
+JavaScript throw, except an out-of-bounds read. JsCore, like JavaScript, has no
+checked index, so there the certificate claims nothing, and emitted code must
+guard the read itself. `AeneasJsCoreCalls.evalCalls_eq_read` carries the
+theorem to multi-function units.
+
+The generic driver now uses the checker below instead of this reading.
+
+### Loops, records and calls: the checker
+
+`proof/AeneasJsCoreCheck.lean` relates an Aeneas tree to the tree the executor
+reads from an export, instead of computing one from the other. `chkT` walks
+both trees together, keeping an environment from each Aeneas local to a JsCore
+expression or record. It compares expressions up to `SExpr.canon`, which keeps
+their value (`canon_eval`), so `a > b` matches `b < a`. It covers the reading
+above plus the following:
+
+- records, record fields and record results (returned as a fresh object with
+  the record's field names, given by the unit);
+- Aeneas loops (`continue` and `done`) against JsCore loops (`next` and
+  `exit`), including a loop in a called function, which the emitter inlines;
+- JavaScript `+` for a checked Rust addition `a + 1`, where the code has just
+  compared `a` below another number (as in a loop guard `offset < len`). That
+  bounds `a` below `u32::MAX`, so the addition cannot overflow. `chkT` carries
+  these facts (`newFacts`, `plusOk`) and `facts_branch` proves them.
+- Any other JavaScript `+` for a checked addition only when the table says
+  `lax`. Then overflow is not claimed to throw, because `+` does not check.
+- a JavaScript branch with the opposite condition and the arms swapped
+  (`if (!(c)) { no } else { yes }`), and a JavaScript bounds check
+  `i >= 0xffffffff` that a fact already rules out (because `i` was compared
+  below the length of a byte array, which is at most `u32::MAX`). `skipJ_eval`
+  proves that skipping such a check does not change the tree's value.
+
+`chkT_sound` is proved once, by fixpoint induction on the Aeneas loop
+(`AeneasLoop.loop_pc`, partial correctness, so no termination measure is
+needed) and with the fact that more fuel never changes a JsCore outcome that
+is not stuck (`JsCoreScalarFuel.evalT_fuel`). `export_agrees` gives, for any
+export the checker accepts: when the Rust function returns `r`, the export
+returns the encoding of `r` (`Returns`). When it panics with an error that
+`Claim` covers, the export throws. `Claim` excludes undefined behaviour,
+out-of-bounds reads, and overflow when `lax` is set.
+
+### Any Aeneas unit: the generic driver
+
+`proof/ValidateAeneasJsMain.lean` takes a unit compiled from Aeneas trees: its
+source artifact (with `source_eq`), its unit JSON and manifest, and the emitted
+modules. It selects every export whose Rust function takes `u32`, Boolean or
+byte-slice arguments, returns a `u32`, a Boolean or a record, and has a tree
+the checker covers. The certificate states a table `tab`: the record field
+names, the functions a call may inline, and `lax`. For a multi-function unit,
+`fns_ok` proves from each function's `source_eq` that the table's functions
+compute as the artifact's trees. For each export the certificate has these
+theorems, checked by Lean's kernel:
+
+- `_computes`: the executor reads a tree from the export's exact bytes.
+- `_checks`: `chkT` relates that tree to the artifact's tree.
+- `_agrees`: the export returns what the Rust function returns, and throws
+  where it panics, as `Claim tab.lax` allows.
+- `_rejects`: other arguments throw.
+
+`_agrees` is `export_agrees` applied to the artifact's `source_eq`, so the
+certificate has no proof specific to the program. Exports outside the subset
+are listed in the certificate and are not certified.
+
+The build runs the driver on `counter-aeneas.mjs`, giving
+`GenericAeneasCounter.lean`, and on the shipped `scanner.mjs` (with
+`scalar-add.mjs`) against the unit Aeneas exports for `src/scanner.rs`, giving
+`GenericAeneasScanner.lean` in the staging folder (its artifact is too large to
+commit). The emitted offset step `offset += 1` is plain `+`, accepted because
+the loop guard `offset < chunk.length` bounds it. So the scanner certificate
+has `lax` off and claims that heading-count overflow throws.
+`tools/test_scanner_overflow_claim.py` replaces the checked heading add with
+`headings += 1` and requires the kernel to refute `_checks`; the driver's
+`--lax` flag accepts it, with no overflow claim.
+`tools/test_aeneas_generic.py` applies the counter suite's 12 edits, plus
+trailing and duplicated code. Every one is refused, by the parser or by the
+kernel refuting `_computes` or `_checks`.
+
+The build also certifies the compact-control Aeneas route: it builds the
+opt-in `backend-js/compact-control` emitter, emits the same scanner unit with
+it (the module `tools/verify_compact_scanner.py` pins and runs in Chromium)
+and runs the driver on that module, giving `GenericCompactScanner.lean`. The
+module is a `while (true)` loop that returns its result, with an index guard
+before each byte read, a checked-add helper `$s` and records passed as arrays,
+and it needs no proof specific to that emitter. Its `lax` is off, so heading
+and offset overflow are claimed to throw.
+`tools/test_compact_scanner_certificate.py` applies 11 edits to it (each
+checked add made plain, changed byte literals and phase updates, the index
+guard one short, a wrong loop bound, swapped results or record fields, and a
+dropped entry guard) and requires the kernel to refute each certificate.
+
+`tools/certify_aeneas_units.py` does the same for Aeneas fixture units:
+it compiles `tools/aeneas_loop_fixture.rs` with Charon and Aeneas, emits
+`rotate`, `flip`, `classify`, `record` and `calls` with the compact-control
+emitter, and requires each certificate to pass the kernel. Then it applies
+edits to each module and requires the kernel to refute each certificate. The
+edits are a negation flipped, a loop bound, constant or assigned state
+changed, two state updates swapped, and swapped record fields. These exports
+need four more checker rules, each proved:
+
+- a function whose body is a call checks as `let x = call; return x`;
+- a value chosen by a branch (`let x = if c { a } else { b }; rest`) checks
+  against JavaScript that runs the rest in each arm;
+- `x === false` reads as `!x`; both are stuck unless `x` is a Boolean.
+- a call to a helper whose tree is one return or one checked `+` or `-`,
+  which the emitter inlines, checks as that step with the call's arguments
+  in place of the helper's parameters (`chkLeafB`). The certificate's
+  `fns_ok` ties the helper's name to its tree.
+
+Every certificate sets `maxHeartbeats`: when the kernel refutes a
+`decide +kernel` claim, Lean's elaborator reduces the claim again only to word
+its error, which can use all memory. With the cap it stops early and reports
+the kernel's error.
+
+### The scanner build
+
+`proof/ScannerCheck.lean` fixes the loop tree the executor computes for the
+scanner's `scan` export and proves, once, that for a byte array of at most
+`u32::MAX` bytes and `u32` state it gives the record `scanBytes` gives, or
+panics exactly where `scanBytes` overflows. With `ScannerValidation.loop_rel`
+it derives model and stream theorems from one fact, `Computes program path`.
+`proof/ValidateScannerJsMain.lean` writes `proof/generated/ScannerArtifact.lean`,
+checked entirely by Lean's kernel:
+
+- `bytes_match` and `parses`: the shared parser reads the exact bytes of
+  `scanner.mjs` and `scalar-add.mjs`.
+- `scan_computes`: the executor computes the scanner tree from `scan`.
+- `scan_implements_spec`: for every byte list and `u32` state, calling `scan`
+  returns the `{ phase, headings }` record `scanBytes` gives, or throws on
+  heading-count overflow.
+- `scan_implements_model`: the same against `MarkdownModel.scan`, the Aeneas
+  model of `src/scanner.rs`.
+- `scan_rejects`: arguments that are not a byte array and two `u32`s throw.
+- `scan_bounded`: a valid phase and room for one heading per byte give a
+  normal return with a phase in `0..=2`.
+- `stream_implements_spec` and `stream_counts_markers`: a caller feeding each
+  returned state into the next call gets `scanBytes` of the whole stream, and
+  from the initial state the line-start `# ` markers of the whole stream, or a
+  throw exactly when that count exceeds `u32::MAX`.
+
+`tools/test_counter_validation.py scanner` checks that 21 edits plus trailing
+code and a duplicated module are refused: the loop bound, label, start and step,
+the indexed local, a case label, a `continue` or a `break` (changing
+fall-through), loose equality, an unchecked add, the phase reset, the byte and
+`u32` guards, the import, the export, the returned fields, `return` followed by
+a newline, a malformed numeral, an undeclared local, an extra statement and the
+overflow bound in `scalar-add.mjs`.
+
+The byte theorems assume, as JavaScript guarantees for a `Uint8Array`, that
+every element is at most 255; the chunk's length and contents are stable
+during the call.

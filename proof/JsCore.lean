@@ -1,0 +1,622 @@
+/-!
+# JsCore: one JavaScript semantics for every emitted module
+
+This is the single executable JavaScript specification that the emitter's
+outputs are checked against. The symbolic executor in `JsCoreSym.lean` is
+proved sound against it, and every counter certificate and the scanner
+certificate go through that executor; `JsLoops.lean` remains only for the
+opt-in shared scanner check.
+
+It covers the subset the emitter, the Lean scalar runtime and the input guards
+print: module imports and exports, function declarations, block-scoped `let`
+and `const`, assignment (`=`, `+=`, `-=`) to locals and object fields, `if`,
+labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
+`return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
+`Uint8Array` length and indexing,
+`+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
+`Number.isInteger`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
+
+## Fidelity rules
+
+The model is exact where it gives an answer and **stuck** where it does not
+model JavaScript. A stuck evaluation is never claimed to match an engine. In
+particular:
+
+* Numbers are integers. `+` and `-` are exact while the result's magnitude is
+  at most `2^53`, where every integer is a double; beyond that the result is
+  stuck rather than rounded. `-0`, `NaN`, fractions and infinities cannot arise.
+* Operators never coerce: `<` needs two numbers, `!` and conditions need a
+  Boolean, a property read needs an own property. Anything else is stuck.
+* Locals may not shadow one another, so block scoping is the prefix of the
+  local list that existed when the block started.
+* The globals `undefined`, `Number`, `Uint8Array`, `Error`, `TypeError` and
+  `RangeError` are assumed to be the unmodified built-ins.
+
+Early (load-time) errors that JavaScript reports for this syntax are checked
+statically by `Program.wellFormed`, so the model never runs a module an engine
+would refuse to load.
+
+`tools/js_core_fuzz.mjs` runs random programs through Node and through this
+file (via `JsCoreRun.lean`) and fails on any disagreement. This file uses only
+Lean's core library.
+-/
+namespace JsCore
+
+abbrev Name := String
+
+/-! ## Syntax -/
+
+inductive Ctor where
+  | error | typeError | rangeError
+  deriving DecidableEq, Repr
+
+inductive Lit where
+  | num (n : Int)
+  | str (s : String)
+  deriving DecidableEq, Repr
+
+inductive BinOp where
+  | add | sub | lt | gt | le | ge | strictEq | strictNe
+  deriving DecidableEq, Repr
+
+/-- A dense literal has own data properties "0", "1", ... . We only model
+access to existing slots, never holes, growth, length writes or array methods. -/
+inductive ObjectKind where
+  | record | dense
+  deriving DecidableEq, Repr
+
+inductive Expr where
+  | lit (value : Lit)
+  | bool (b : Bool)
+  | undef
+  | null
+  | var (name : Name)
+  | field (object : Expr) (key : Name)
+  | index (object : Expr) (offset : Expr)
+  | object (kind : ObjectKind) (fields : List (Name × Expr))
+  | call (callee : Name) (args : List Expr)
+  /-- `Number.isInteger(arg)` -/
+  | isInteger (arg : Expr)
+  /-- `arg instanceof Uint8Array` -/
+  | isBytes (arg : Expr)
+  | newError (ctor : Ctor) (args : List Expr)
+  | typeOf (arg : Expr)
+  | not (arg : Expr)
+  | bin (op : BinOp) (left right : Expr)
+  | and (left right : Expr)
+  | or (left right : Expr)
+  /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
+  | toNumber (arg : Expr)
+  deriving Repr
+
+inductive AssignOp where
+  | set | add | sub
+  deriving DecidableEq, Repr
+
+inductive Target where
+  | var (name : Name)
+  | field (object : Expr) (key : Name)
+  deriving Repr
+
+inductive Stmt where
+  | decl (constant : Bool) (bindings : List (Name × Option Expr))
+  | assign (target : Target) (op : AssignOp) (value : Expr)
+  | eval (e : Expr)
+  | block (body : List Stmt)
+  | branch (cond : Expr) (yes : Stmt) (no : Option Stmt)
+  | loop (label : Option Name) (cond : Expr) (body : Stmt)
+  | switch (subject : Expr) (clauses : List (Option Lit × List Stmt))
+  | brk (label : Option Name)
+  | cont (label : Option Name)
+  | ret (value : Option Expr)
+  | throw (value : Expr)
+  deriving Repr
+
+structure Function where
+  name : Name
+  params : List Name
+  body : List Stmt
+  deriving Repr
+
+structure Import where
+  source : String
+  /-- Pairs of the name exported by `source` and the local binding. -/
+  names : List (Name × Name)
+  deriving Repr
+
+structure Module where
+  imports : List Import
+  functions : List Function
+  /-- Pairs of local name and exported name. -/
+  exports : List (Name × Name)
+  deriving Repr
+
+/-- Modules keyed by the exact import specifier that names them. -/
+abbrev Program := List (String × Module)
+
+/-! ## Values and state -/
+
+inductive Value where
+  | num (n : Int)
+  | bool (b : Bool)
+  | str (s : String)
+  | undef
+  | null
+  | ref (address : Nat)
+  deriving DecidableEq, Repr
+
+inductive Obj where
+  | record (fields : List (Name × Value))
+  | dense (fields : List (Name × Value))
+  | bytes (contents : List Nat)
+  | error (ctor : Ctor)
+  deriving Repr
+
+def ObjectKind.make : ObjectKind → List (Name × Value) → Obj
+  | .record => Obj.record
+  | .dense => Obj.dense
+
+abbrev Heap := List Obj
+
+/-- `thrown` is a JavaScript exception. `stuck` means evaluation left the
+modeled subset; `fuel` means the evaluation bound ran out. Neither of the last
+two is a claim about JavaScript. -/
+inductive Fault where
+  | thrown
+  | stuck
+  | fuel
+  deriving DecidableEq, Repr
+
+structure Binding where
+  name : Name
+  constant : Bool
+  value : Value
+  deriving Repr
+
+abbrev Locals := List Binding
+
+inductive Flow where
+  | next
+  | brk (label : Option Name)
+  | cont (label : Option Name)
+  | ret (value : Value)
+  deriving Repr
+
+/-- Every integer of at most this magnitude is exactly representable. -/
+def exactLimit : Int := 9007199254740992
+
+def exact (n : Int) : Except Fault Value :=
+  if -exactLimit ≤ n ∧ n ≤ exactLimit then .ok (.num n) else .error .stuck
+
+def Lit.value : Lit → Value
+  | .num n => .num n
+  | .str s => .str s
+
+def lookup (ls : Locals) (n : Name) : Except Fault Value :=
+  match ls.find? (·.name == n) with
+  | some b => .ok b.value
+  | none => .error .stuck
+
+/-- Assigning a `const` binding throws a `TypeError`. -/
+def store : Locals → Name → Value → Except Fault Locals
+  | [], _, _ => .error .stuck
+  | b :: rest, n, v =>
+      if b.name == n then
+        if b.constant then .error .thrown else .ok ({ b with value := v } :: rest)
+      else do return b :: (← store rest n v)
+
+/-- The lexer supplies digits only. For an arbitrary key, also check the
+canonical round trip. This fold, unlike String.toNat?, reduces in the kernel. -/
+def decimalValue (ds : List Char) : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
+
+def getField (h : Heap) (v : Value) (key : Name) : Except Fault Value :=
+  match v with
+  | .ref a => match h[a]? with
+    | some (.record fields) | some (.dense fields) => match fields.lookup key with
+      | some v => .ok v
+      | none => .error .stuck
+    | some (.bytes contents) =>
+        if key == "length" then .ok (.num contents.length) else
+        -- The parser represents a literal numeric subscript as its property
+        -- name. Keep the same Uint8Array behaviour as a dynamic index.
+        let i := decimalValue key.toList
+        if toString i == key then .ok ((contents[i]?.map (fun n => Value.num n)).getD .undef)
+        else .error .stuck
+    | _ => .error .stuck
+  -- Reading a property of `undefined` or `null` throws a `TypeError`.
+  | .undef | .null => .error .thrown
+  | _ => .error .stuck
+
+def setFieldIn : List (Name × Value) → Name → Value → List (Name × Value)
+  | [], k, v => [(k, v)]
+  | (k', v') :: rest, k, v => if k' == k then (k, v) :: rest else (k', v') :: setFieldIn rest k v
+
+def setField (h : Heap) (v : Value) (key : Name) (value : Value) : Except Fault Heap :=
+  match v with
+  | .ref a => match h[a]? with
+    | some (.record fields) => .ok (h.set a (.record (setFieldIn fields key value)))
+    | some (.dense fields) =>
+        if (fields.lookup key).isSome then .ok (h.set a (.dense (setFieldIn fields key value)))
+        else .error .stuck
+    | _ => .error .stuck
+  -- Strict-mode code throws a `TypeError` when it writes a property of a
+  -- primitive, `undefined` or `null`.
+  | _ => .error .thrown
+
+def getIndex (h : Heap) (v i : Value) : Except Fault Value :=
+  match v, i with
+  | .ref a, .num i => match h[a]? with
+    | some (.bytes contents) =>
+        if 0 ≤ i then
+          match contents[i.toNat]? with
+          | some x => .ok (.num x)
+          | none => .ok .undef
+        else .ok .undef
+    | _ => .error .stuck
+  | .undef, _ | .null, _ => .error .thrown
+  | _, _ => .error .stuck
+
+def typeName : Value → String
+  | .num _ => "number"
+  | .bool _ => "boolean"
+  | .str _ => "string"
+  | .undef => "undefined"
+  | .null => "object"
+  | .ref _ => "object"
+
+def isBytesValue (h : Heap) : Value → Bool
+  | .ref a => match h[a]? with
+    | some (.bytes _) => true
+    | _ => false
+  | _ => false
+
+def binary : BinOp → Value → Value → Except Fault Value
+  | .add, .num x, .num y => exact (x + y)
+  | .sub, .num x, .num y => exact (x - y)
+  | .lt, .num x, .num y => .ok (.bool (decide (x < y)))
+  | .gt, .num x, .num y => .ok (.bool (decide (x > y)))
+  | .le, .num x, .num y => .ok (.bool (decide (x ≤ y)))
+  | .ge, .num x, .num y => .ok (.bool (decide (x ≥ y)))
+  | .strictEq, x, y => .ok (.bool (decide (x = y)))
+  | .strictNe, x, y => .ok (.bool (decide (x ≠ y)))
+  | _, _, _ => .error .stuck
+
+def combine : AssignOp → Value → Value → Except Fault Value
+  | .set, _, v => .ok v
+  | .add, old, v => binary .add old v
+  | .sub, old, v => binary .sub old v
+
+/-- JavaScript binds missing arguments to `undefined` and ignores extras. -/
+def bindParams : List Name → List Value → Locals
+  | [], _ => []
+  | p :: ps, [] => ⟨p, false, .undef⟩ :: bindParams ps []
+  | p :: ps, v :: vs => ⟨p, false, v⟩ :: bindParams ps vs
+
+/-- The statements a `switch` runs: from the first clause whose label strictly
+equals the subject, otherwise from `default`, falling through to the end. -/
+def switchFrom (clauses : List (Option Lit × List Stmt)) (subject : Value) : List Stmt :=
+  match clauses.findIdx? (fun c => c.1.map Lit.value == some subject) with
+  | some i => (clauses.drop i).flatMap (·.2)
+  | none => match clauses.findIdx? (·.1.isNone) with
+    | some i => (clauses.drop i).flatMap (·.2)
+    | none => []
+
+/-! ## Linking -/
+
+def Module.function? (m : Module) (n : Name) : Option Function :=
+  m.functions.find? (·.name == n)
+
+/-- The function a name denotes in a module: a local declaration, or an
+imported binding followed through the source module's exports. -/
+def resolve (p : Program) : Nat → String → Name → Option (String × Function)
+  | 0, _, _ => none
+  | fuel + 1, path, n => do
+      let m ← p.lookup path
+      match m.function? n with
+      | some f => some (path, f)
+      | none =>
+        let (source, exported) ← m.imports.findSome? fun i =>
+          (i.names.find? (·.2 == n)).map fun (e, _) => (i.source, e)
+        let target ← p.lookup source
+        let (localName, _) ← target.exports.find? (·.2 == exported)
+        resolve p fuel source localName
+
+/-! ## Evaluation -/
+
+mutual
+def evalExpr : Nat → Program → String → Locals → Heap → Expr → Except Fault (Value × Heap)
+  | 0, _, _, _, _, _ => .error .fuel
+  | f + 1, p, path, ls, h, e =>
+    match e with
+    | .lit l => .ok (l.value, h)
+    | .bool b => .ok (.bool b, h)
+    | .undef => .ok (.undef, h)
+    | .null => .ok (.null, h)
+    | .var n => do return (← lookup ls n, h)
+    | .field o k => do
+        let (v, h) ← evalExpr f p path ls h o
+        return (← getField h v k, h)
+    | .index o i => do
+        let (v, h) ← evalExpr f p path ls h o
+        let (iv, h) ← evalExpr f p path ls h i
+        return (← getIndex h v iv, h)
+    | .object kind fields => do
+        let (vs, h) ← evalFields f p path ls h fields
+        return (.ref h.length, h ++ [kind.make vs])
+    | .call c args => do
+        let (vs, h) ← evalList f p path ls h args
+        callFunction f p path c vs h
+    | .isInteger a => do
+        let (v, h) ← evalExpr f p path ls h a
+        return (.bool (match v with | .num _ => true | _ => false), h)
+    | .isBytes a => do
+        let (v, h) ← evalExpr f p path ls h a
+        return (.bool (isBytesValue h v), h)
+    | .newError c args => do
+        let (vs, h) ← evalList f p path ls h args
+        -- Only a string message is modeled; any other argument is converted.
+        if vs.all (fun v => match v with | .str _ => true | _ => false) then
+          return (.ref h.length, h ++ [.error c])
+        else .error .stuck
+    | .typeOf a => do
+        let (v, h) ← evalExpr f p path ls h a
+        return (.str (typeName v), h)
+    | .not a => do
+        let (v, h) ← evalExpr f p path ls h a
+        match v with
+        | .bool b => return (.bool !b, h)
+        | _ => .error .stuck
+    | .bin op l r => do
+        let (x, h) ← evalExpr f p path ls h l
+        let (y, h) ← evalExpr f p path ls h r
+        return (← binary op x y, h)
+    | .and l r => do
+        let (x, h) ← evalExpr f p path ls h l
+        match x with
+        | .bool false => return (x, h)
+        | .bool true => evalExpr f p path ls h r
+        | _ => .error .stuck
+    | .or l r => do
+        let (x, h) ← evalExpr f p path ls h l
+        match x with
+        | .bool true => return (x, h)
+        | .bool false => evalExpr f p path ls h r
+        | _ => .error .stuck
+    | .toNumber a => do
+        let (v, h) ← evalExpr f p path ls h a
+        match v with
+        | .num n => return (.num n, h)
+        | _ => .error .stuck
+
+def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
+  | 0, _, _, _, _, _ => .error .fuel
+  | _ + 1, _, _, _, h, [] => .ok ([], h)
+  | f + 1, p, path, ls, h, e :: rest => do
+      let (v, h) ← evalExpr f p path ls h e
+      let (vs, h) ← evalList f p path ls h rest
+      return (v :: vs, h)
+
+def evalFields : Nat → Program → String → Locals → Heap → List (Name × Expr) →
+    Except Fault (List (Name × Value) × Heap)
+  | 0, _, _, _, _, _ => .error .fuel
+  | _ + 1, _, _, _, h, [] => .ok ([], h)
+  | f + 1, p, path, ls, h, (k, e) :: rest => do
+      let (v, h) ← evalExpr f p path ls h e
+      let (vs, h) ← evalFields f p path ls h rest
+      return ((k, v) :: vs, h)
+
+def callFunction : Nat → Program → String → Name → List Value → Heap → Except Fault (Value × Heap)
+  | 0, _, _, _, _, _ => .error .fuel
+  | f + 1, p, path, name, args, h =>
+    match resolve p (p.length + 1) path name with
+    | none => .error .stuck
+    | some (path', fn) => do
+        let (flow, _, h) ← execList f p path' (bindParams fn.params args) h fn.body
+        match flow with
+        | .next => return (.undef, h)
+        | .ret v => return (v, h)
+        | _ => .error .stuck
+
+def execDecl : Nat → Program → String → Bool → Locals → Heap → List (Name × Option Expr) →
+    Except Fault (Locals × Heap)
+  | 0, _, _, _, _, _, _ => .error .fuel
+  | _ + 1, _, _, _, ls, h, [] => .ok (ls, h)
+  | f + 1, p, path, c, ls, h, (n, init) :: rest => do
+      if ls.any (·.name == n) then .error .stuck else
+      let (v, h) ← match init with
+        | some e => evalExpr f p path ls h e
+        | none => .ok (.undef, h)
+      execDecl f p path c (ls ++ [⟨n, c, v⟩]) h rest
+
+def execStmt : Nat → Program → String → Locals → Heap → Stmt → Except Fault (Flow × Locals × Heap)
+  | 0, _, _, _, _, _ => .error .fuel
+  | f + 1, p, path, ls, h, s =>
+    match s with
+    | .decl c bindings => do
+        let (ls, h) ← execDecl f p path c ls h bindings
+        return (.next, ls, h)
+    | .assign (.var n) op e => do
+        let old ← lookup ls n
+        let (v, h) ← evalExpr f p path ls h e
+        return (.next, ← store ls n (← combine op old v), h)
+    | .assign (.field o k) op e => do
+        let (ov, h) ← evalExpr f p path ls h o
+        let old ← match op with
+          | .set => .ok .undef
+          | _ => getField h ov k
+        let (v, h) ← evalExpr f p path ls h e
+        return (.next, ls, ← setField h ov k (← combine op old v))
+    | .eval e => do
+        let (_, h) ← evalExpr f p path ls h e
+        return (.next, ls, h)
+    | .block body => do
+        let (flow, inner, h) ← execList f p path ls h body
+        return (flow, inner.take ls.length, h)
+    | .branch c yes no => do
+        let (v, h) ← evalExpr f p path ls h c
+        match v, no with
+        | .bool true, _ => execStmt f p path ls h yes
+        | .bool false, some no => execStmt f p path ls h no
+        | .bool false, none => return (.next, ls, h)
+        | _, _ => .error .stuck
+    | .loop label c body => do
+        let (v, h) ← evalExpr f p path ls h c
+        match v with
+        | .bool false => return (.next, ls, h)
+        | .bool true => do
+            let (flow, ls, h) ← execStmt f p path ls h body
+            match flow with
+            | .next => execStmt f p path ls h s
+            | .cont none => execStmt f p path ls h s
+            | .cont (some l) =>
+                if label == some l then execStmt f p path ls h s else return (flow, ls, h)
+            | .brk none => return (.next, ls, h)
+            | .brk (some l) =>
+                if label == some l then return (.next, ls, h) else return (flow, ls, h)
+            | .ret _ => return (flow, ls, h)
+        | _ => .error .stuck
+    | .switch subject clauses => do
+        let (v, h) ← evalExpr f p path ls h subject
+        let (flow, inner, h) ← execList f p path ls h (switchFrom clauses v)
+        match flow with
+        | .brk none => return (.next, inner.take ls.length, h)
+        | _ => return (flow, inner.take ls.length, h)
+    | .brk l => return (.brk l, ls, h)
+    | .cont l => return (.cont l, ls, h)
+    | .ret none => return (.ret .undef, ls, h)
+    | .ret (some e) => do
+        let (v, h) ← evalExpr f p path ls h e
+        return (.ret v, ls, h)
+    | .throw e => do
+        let _ ← evalExpr f p path ls h e
+        .error .thrown
+
+def execList : Nat → Program → String → Locals → Heap → List Stmt → Except Fault (Flow × Locals × Heap)
+  | 0, _, _, _, _, _ => .error .fuel
+  | _ + 1, _, _, ls, h, [] => .ok (.next, ls, h)
+  | f + 1, p, path, ls, h, s :: rest => do
+      let (flow, ls, h) ← execStmt f p path ls h s
+      match flow with
+      | .next => execList f p path ls h rest
+      | _ => return (flow, ls, h)
+end
+
+/-! ## Calling an export -/
+
+/-- Arguments as the caller builds them: fresh objects are allocated in order. -/
+inductive Input where
+  | num (n : Int)
+  | bool (b : Bool)
+  | str (s : String)
+  | undef
+  | null
+  | bytes (contents : List Nat)
+  | record (fields : List (Name × Input))
+  deriving Repr
+
+mutual
+def allocate : Heap → Input → Value × Heap
+  | h, .num n => (.num n, h)
+  | h, .bool b => (.bool b, h)
+  | h, .str s => (.str s, h)
+  | h, .undef => (.undef, h)
+  | h, .null => (.null, h)
+  | h, .bytes cs => (.ref h.length, h ++ [.bytes cs])
+  | h, .record fields =>
+      let (vs, h) := allocateFields h fields
+      (.ref h.length, h ++ [.record vs])
+def allocateFields : Heap → List (Name × Input) → List (Name × Value) × Heap
+  | h, [] => ([], h)
+  | h, (k, i) :: rest =>
+      let (v, h) := allocate h i
+      let (vs, h) := allocateFields h rest
+      ((k, v) :: vs, h)
+end
+
+def allocateAll : Heap → List Input → List Value × Heap
+  | h, [] => ([], h)
+  | h, i :: rest =>
+      let (v, h) := allocate h i
+      let (vs, h) := allocateAll h rest
+      (v :: vs, h)
+
+/-- Call the function a module exports under `exported`. -/
+def callExport (fuel : Nat) (p : Program) (path : String) (exported : Name)
+    (args : List Input) : Except Fault (Value × Heap) := do
+  let some m := p.lookup path | .error .stuck
+  let some (localName, _) := m.exports.find? (·.2 == exported) | .error .stuck
+  let (vs, h) := allocateAll [] args
+  callFunction fuel p path localName vs h
+
+/-! ## Load-time (early) errors -/
+
+def distinct : List Name → Bool
+  | [] => true
+  | n :: rest => !rest.contains n && distinct rest
+
+/-- Names a statement list declares in its own scope. -/
+def declaredIn : List Stmt → List Name
+  | [] => []
+  | .decl _ bindings :: rest => bindings.map (·.1) ++ declaredIn rest
+  | _ :: rest => declaredIn rest
+
+structure Context where
+  labels : List Name := []
+  inLoop : Bool := false
+  inBreakable : Bool := false
+
+mutual
+def stmtOk : Nat → Context → Stmt → Bool
+  | 0, _, _ => false
+  | f + 1, cx, s =>
+    match s with
+    | .decl _ _ | .assign _ _ _ | .eval _ | .ret _ | .throw _ => true
+    | .block body => listOk f cx body
+    | .branch _ yes no => stmtOk f cx yes && (match no with | some n => stmtOk f cx n | none => true)
+    | .loop label _ body =>
+        let labels := match label with | some l => l :: cx.labels | none => cx.labels
+        let fresh := match label with | some l => !cx.labels.contains l | none => true
+        fresh && stmtOk f { labels, inLoop := true, inBreakable := true } body
+    | .switch _ clauses =>
+        (clauses.filter (·.1.isNone)).length ≤ 1 &&
+        listOk f { cx with inBreakable := true } (clauses.flatMap (·.2))
+    | .brk none => cx.inBreakable
+    | .brk (some l) => cx.labels.contains l
+    | .cont none => cx.inLoop
+    | .cont (some l) => cx.labels.contains l
+
+/-- A statement list forming one scope: its declarations are distinct. -/
+def listOk : Nat → Context → List Stmt → Bool
+  | 0, _, _ => false
+  | f + 1, cx, body => distinct (declaredIn body) && stmtsOk f cx body
+
+def stmtsOk : Nat → Context → List Stmt → Bool
+  | 0, _, _ => false
+  | _ + 1, _, [] => true
+  | f + 1, cx, s :: rest => stmtOk f cx s && stmtsOk f cx rest
+end
+
+def Function.wellFormed (fn : Function) : Bool :=
+  distinct fn.params &&
+  fn.params.all (fun n => !(declaredIn fn.body).contains n) &&
+  listOk 100000 {} fn.body
+
+def Module.localNames (m : Module) : List Name :=
+  m.functions.map (·.name) ++ m.imports.flatMap (·.names.map (·.2))
+
+def Module.wellFormed (m : Module) : Bool :=
+  distinct m.localNames &&
+  m.exports.all (fun (l, _) => m.localNames.contains l) &&
+  distinct (m.exports.map (·.2)) &&
+  m.functions.all Function.wellFormed
+
+/-- Every module is well formed and every import names an export of a module
+in the program. -/
+def Program.wellFormed (p : Program) : Bool :=
+  distinct (p.map (·.1)) &&
+  p.all fun (_, m) => m.wellFormed && m.imports.all fun i =>
+    match p.lookup i.source with
+    | some target => i.names.all fun (e, _) => target.exports.any (·.2 == e)
+    | none => false
+
+end JsCore

@@ -1,7 +1,44 @@
 //! Selected immutable-record trait admission only. Adapted from the later
 //! LLBC storage-source metadata validator; admits no references or storage.
 use crate::{llbc as l, scalar_core::RecordContext};
+use serde_json::json;
+
 type Result<T> = std::result::Result<T, String>;
+
+fn is_opaque_str_searcher(decl: &l::TypeDeclaration, adt: &l::Adt) -> bool {
+    let path = &decl.item_meta.name;
+    if path.len() != 4
+        || !path.iter().zip(["core", "str", "pattern", "StrSearcher"]).all(|(part, expected)| {
+            matches!(part, l::PathPart::Ident { ident: (name, disambiguator) } if name == expected && *disambiguator == 0)
+        })
+    {
+        return false;
+    }
+    let params = |index, name: &str| {
+        json!({
+            "index":index,"name":name,"variance":"Covariant","mutability":"Shared","late_bound":false
+        })
+    };
+    !decl.item_meta.is_local
+        && !decl.item_meta.is_extern
+        && decl.item_meta.opacity == "Foreign"
+        && decl.item_meta.lang_item.is_none()
+        && decl.item_meta.diagnostic_item.is_null()
+        && decl.src == "Normal"
+        && decl.kind == "Opaque"
+        && decl.ptr_metadata == "None"
+        && serde_json::to_value(&decl.generics).ok()
+            == Some(json!({
+                "regions":[params(0, "'a"), params(1, "'b")], "types":[], "const_generics":[],
+                "trait_clauses":[], "outlives":[], "trait_type_constraints":[]
+            }))
+        && adt.builtin.is_none()
+        && serde_json::to_value(&adt.generics).ok()
+            == Some(json!({
+                "regions":[{"Var":{"Free":0}}, {"Var":{"Free":1}}],
+                "types":[], "const_generics":[], "trait_refs":[]
+            }))
+}
 pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) -> Result<()> {
     let entries = source
         .translated
@@ -50,6 +87,15 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
                 Applicability::Variable
             }
             l::Type::Scalar(l::Scalar::Bool) => Applicability::Distinct,
+            // Checked host geometry and scrolling signatures can contribute
+            // these closed primitive implementations to an otherwise unrelated
+            // unit. Classifying their Self type does not lower the operations.
+            l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Signed(width)))
+                if width == "I32" =>
+            {
+                Applicability::Distinct
+            }
+            l::Type::Scalar(l::Scalar::Float(width)) if width == "F64" => Applicability::Distinct,
             l::Type::Scalar(l::Scalar::Integer(l::IntegerType::Unsigned(width)))
                 if ["U8", "U16", "U32", "U64", "U128", "Usize"].contains(&width.as_str()) =>
             {
@@ -77,14 +123,17 @@ pub(crate) fn validate_trait_table(source: &l::Source, records: &RecordContext) 
                         .get(&adt.id)
                         .ok_or("unknown nominal trait type argument")?;
                     // A known alias is not a distinct nominal Self: it may erase
-                    // to a selected record. This small stage refuses aliases and
-                    // opaque kinds rather than inventing generic substitution.
+                    // to a selected record. The one checked foreign nominal
+                    // has only lifetime binders and cannot hide type arguments.
+                    // Its body and search operations stay outside this check.
                     let kind = &declaration.kind;
-                    if !kind.as_object().is_some_and(|kind| {
-                        kind.len() == 1
-                            && (kind.get("Struct").is_some_and(serde_json::Value::is_array)
-                                || kind.get("Enum").is_some_and(serde_json::Value::is_array))
-                    }) {
+                    if !is_opaque_str_searcher(declaration, adt)
+                        && !kind.as_object().is_some_and(|kind| {
+                            kind.len() == 1
+                                && (kind.get("Struct").is_some_and(serde_json::Value::is_array)
+                                    || kind.get("Enum").is_some_and(serde_json::Value::is_array))
+                        })
+                    {
                         return Err(
                             "alias or opaque nominal trait argument requires separate admission"
                                 .into(),

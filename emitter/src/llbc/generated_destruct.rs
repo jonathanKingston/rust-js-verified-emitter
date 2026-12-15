@@ -90,13 +90,6 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
     if entry["generics"] != params(json!(types)) {
         return Err(refusal());
     }
-    for (index, ty) in types.iter().enumerate() {
-        if ty
-            != &json!({"index":index,"name":if index == 0 {"T"} else {"A"},"variance":"Covariant"})
-        {
-            return Err(refusal());
-        }
-    }
     // Standard containers require their exact source declaration and formal
     // parameter. Local generic trait implementations remain outside this join.
     let self_args = entry["impl_trait"]["generics"]["types"]
@@ -145,10 +138,38 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
         }
     }
     let is_option = super::option_schema::is_option_decl(self_decl);
+    let is_result = super::result_schema::is_result(self_decl);
+    let parameter_names: &[&str] = if is_result {
+        &["T", "E"]
+    } else if is_option {
+        &["T"]
+    } else if types.is_empty() {
+        &[]
+    } else {
+        &["T", "A"]
+    };
+    if types.len() != parameter_names.len()
+        || types
+            .iter()
+            .zip(parameter_names)
+            .enumerate()
+            .any(|(index, (ty, name))| {
+                ty != &json!({"index":index,"name":name,"variance":"Covariant"})
+            })
+    {
+        return Err(refusal());
+    }
     if is_option {
         if types.len() != 1
             || super::option_schema::payload(self_decl, adt)?
                 .is_none_or(|t| !matches!(t.get(), l::Type::TypeVar(v) if v == &json!({"Free":0})))
+        {
+            return Err(refusal());
+        }
+    } else if is_result {
+        let [ok, err] = super::result_schema::payloads(self_decl, adt)?.ok_or_else(refusal)?;
+        if !matches!(ok.get(), l::Type::TypeVar(v) if v == &json!({"Free":0}))
+            || !matches!(err.get(), l::Type::TypeVar(v) if v == &json!({"Free":1}))
         {
             return Err(refusal());
         }
@@ -205,7 +226,7 @@ pub(crate) fn check(source: &l::Source, entry: &Value) -> Result<l::Id> {
             .as_bool()
             .ok_or_else(refusal)?
         || function.item_meta.is_extern
-        || (is_option && function.body != "Opaque")
+        || ((is_option || is_result) && function.body != "Opaque")
         || function.item_meta.name.len() != name.len()
         || !function
             .item_meta

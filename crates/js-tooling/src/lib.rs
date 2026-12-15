@@ -14,8 +14,8 @@ use oxc::{ast, span, syntax};
 mod builders;
 mod record_guard;
 pub use builders::{
-    Binary, BuildError, Expr, GeneratedModule, MAX_SAFE_INTEGER, ModuleBuilder, NumericIndex,
-    SchemaField, Stmt, Symbol, Typeof, validate_export_name,
+    ArrayLength, Binary, BuildError, Expr, GeneratedModule, Label, MAX_SAFE_INTEGER, ModuleBuilder,
+    NumericIndex, SchemaField, Stmt, Symbol, Typeof, validate_export_name,
 };
 use oxc::{
     allocator::Allocator,

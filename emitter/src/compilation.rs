@@ -7,6 +7,18 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 
 pub mod aeneas_live;
+mod mixed;
+pub use mixed::emit_mixed;
+pub mod named_callbacks;
+pub mod payloads;
+mod record_input;
+pub use record_input::{RecordInput, record_root};
+pub mod record_options;
+mod returned_text;
+mod string_arguments;
+pub mod word_vectors;
+pub use returned_text::compile_returned_text;
+pub use string_arguments::{compile_string_arguments, results::compile_string_results};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExportSpec {
@@ -14,10 +26,13 @@ struct ExportSpec {
     function: usize,
 }
 #[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
 enum BoundarySpec {
-    CheckedRustScalars,
-    CheckedRustText,
+    #[serde(rename = "checked_rust_scalars")]
+    Scalars,
+    #[serde(rename = "checked_rust_text")]
+    Text,
+    #[serde(rename = "checked_rust_options")]
+    Options,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,8 +75,38 @@ pub struct Program {
     pub records: Vec<core_ir::RecordLayout>,
     pub enums: Vec<core_ir::EnumLayout>,
 }
+/// Select a boundary before lowering. This never authorizes a body. The
+/// ordinary LLBC decoder, nominal declaration and Core validators still
+/// check the complete selected program, including all argument identities.
+pub fn scalar_option_signature(source: &llbc::Source, decl: &llbc::Declaration) -> bool {
+    let Ok(sig) = serde_json::from_value::<llbc::Signature>(decl.signature.clone()) else {
+        return false;
+    };
+    sig.inputs.iter().chain([&sig.output]).any(|ty| {
+        use llbc::{IntegerType, Scalar, Type};
+        let Type::Adt(adt) = ty.get() else {
+            return false;
+        };
+        let Some(Some(def)) = source.translated.type_decls.get(adt.id) else {
+            return false;
+        };
+        let Ok(Some(payload)) = llbc::option_schema::payload(def, adt) else {
+            return false;
+        };
+        match payload.get() {
+            Type::Scalar(Scalar::Bool) => true,
+            Type::Scalar(Scalar::Float(w)) => w == "F64",
+            Type::Scalar(Scalar::Integer(IntegerType::Signed(w))) => w == "I32",
+            other => other.unsigned("U32"),
+        }
+    })
+}
+
 pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
+    if frontend != "llbc" && matches!(manifest.boundary, BoundarySpec::Options) {
+        return Err("checked Option inputs require LLBC".into());
+    }
     let (program, profile) = match frontend {
         "aeneas" => (
             aeneas_core::lower_program(input, &manifest.roots)?,
@@ -69,13 +114,72 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         ),
         "llbc" => {
             let (source, profile) = checked_llbc(input, &manifest)?;
+            let source = crate::llbc_specialization::prepare(source, input, &manifest.roots)?;
             (
-                llbc_unit::lower_unit(&source, &manifest.roots, profile)?,
+                if matches!(manifest.boundary, BoundarySpec::Options) {
+                    llbc_unit::lower_options(&source, &manifest.roots, profile, &[])?.0
+                } else {
+                    llbc_unit::lower_unit(&source, &manifest.roots, profile)?
+                },
                 profile,
             )
         }
         _ => return Err("unknown scalar frontend".into()),
     };
+    close_program(program, profile, manifest, vec![], None)
+}
+
+pub(crate) use string_arguments::project_choice;
+
+/// Functional text values with the original public string diagnostics.
+/// Source correspondence is checked separately by the Lean certificates.
+pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if manifest.source_artifacts.is_some() || !matches!(manifest.boundary, BoundarySpec::Text) {
+        return Err("text values require a plain checked text boundary".into());
+    }
+    let program = aeneas_core::lower_text_values(input, &manifest.roots)?;
+    let profile = aeneas_core::source_profile(input, None)?;
+    close_at_boundary(
+        program,
+        profile,
+        manifest,
+        vec![],
+        None,
+        Boundary::CheckedRustStrings,
+    )
+}
+
+/// Opt-in fresh vector results with fixed-width scalar or borrowed text inputs.
+/// The caller must check the source and exact document certificate separately.
+pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if manifest.source_artifacts.is_some() || matches!(manifest.boundary, BoundarySpec::Options) {
+        return Err("fresh vectors require a plain checked scalar or text boundary".into());
+    }
+    if matches!(manifest.boundary, BoundarySpec::Text) {
+        let functions = aeneas_core::text_copies(input, &manifest.roots)?
+            .into_iter()
+            .map(|(arity, copies)| {
+                string_arguments::produce_text_vector(vec![core_ir::Type::Str; arity], &copies)
+            })
+            .collect();
+        let profile = aeneas_core::source_profile(input, None)?;
+        return close_at_boundary(
+            Program {
+                functions,
+                records: vec![],
+                enums: vec![],
+            },
+            profile,
+            manifest,
+            vec![],
+            None,
+            Boundary::CheckedRustStrings,
+        );
+    }
+    let program = aeneas_core::lower_fresh_vectors(input, &manifest.roots)?;
+    let profile = aeneas_core::source_profile(input, None)?;
     close_program(program, profile, manifest, vec![], None)
 }
 
@@ -87,6 +191,9 @@ pub fn compile_hosted_aeneas(
     authorized: &[u8],
 ) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
+    if matches!(manifest.boundary, BoundarySpec::Options) {
+        return Err("checked Option inputs require LLBC".into());
+    }
     let artifacts = manifest
         .source_artifacts
         .as_ref()
@@ -104,6 +211,8 @@ pub fn compile_hosted_aeneas(
 
 /// Compile against the caller's authorized, generated host boundary table.
 /// Target import identities accompany the validated Core unit as separate data.
+/// For the reviewed static-text policy use a target checking returned Str
+/// values, e.g. backend_js::lower_unit_with_checked_text_imports.
 pub fn compile_hosted_llbc(
     input: &[u8],
     manifest: &[u8],
@@ -134,7 +243,22 @@ pub fn compile_hosted_llbc_external(
     compile_hosted(input, manifest, authorized, HostedMode::External)
 }
 
+/// Standalone external roots cannot import capabilities. The unhosted
+/// compiler selects this entry before lowering. No binding file opts in.
+pub fn compile_standalone_external(
+    input: &[u8],
+    manifest: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_hosted(
+        input,
+        manifest,
+        br#"{"imports":{},"host_signatures":{}}"#,
+        HostedMode::Standalone,
+    )
+}
+
 enum HostedMode {
+    Standalone,
     Primitive,
     Wire,
     External,
@@ -148,10 +272,38 @@ fn compile_hosted(
 ) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
     let (source, profile) = checked_llbc(input, &manifest)?;
-    let resolved = crate::llbc_host_capabilities::resolve(&source, authorized)?;
-    let (program, capabilities, targets) = if matches!(mode, HostedMode::External) {
+    let resolved = if matches!(mode, HostedMode::Primitive) {
+        crate::llbc_host_capabilities::resolve_primitive(&source, authorized)?
+    } else {
+        crate::llbc_host_capabilities::resolve(&source, authorized)?
+    };
+    let (program, capabilities, targets) = if matches!(manifest.boundary, BoundarySpec::Options) {
+        if !matches!(mode, HostedMode::Primitive) {
+            return Err("checked Option inputs require primitive host authority".into());
+        }
+        llbc_unit::lower_options(&source, &manifest.roots, profile, &resolved)?
+    } else if matches!(mode, HostedMode::External | HostedMode::Standalone) {
+        if matches!(mode, HostedMode::Standalone)
+            && (!resolved.is_empty()
+                || source
+                    .translated
+                    .fun_decls
+                    .iter()
+                    .flatten()
+                    .any(|d| d.item_meta.is_extern))
+        {
+            return Err("standalone updates require an unhosted source".into());
+        }
         let exported = manifest.exports.iter().map(|e| e.function).collect();
-        llbc_unit::lower_hosted_external(&source, &manifest.roots, profile, &resolved, &exported)?
+        llbc_unit::lower_hosted_external(
+            &source,
+            &manifest.roots,
+            profile,
+            &resolved,
+            &exported,
+            authorized,
+            matches!(mode, HostedMode::Standalone),
+        )?
     } else {
         llbc_unit::lower_hosted(
             &source,
@@ -189,7 +341,7 @@ fn checked_llbc(
     input: &[u8],
     manifest: &Manifest,
 ) -> Result<(llbc::Source, core_ir::PointerWidth), String> {
-    if matches!(manifest.boundary, BoundarySpec::CheckedRustText) {
+    if matches!(manifest.boundary, BoundarySpec::Text) {
         return Err("borrowed text boundary requires Aeneas".into());
     }
     if manifest.source_artifacts.is_some() {
@@ -215,9 +367,21 @@ fn close_program(
     external: Option<ExternalAbi>,
 ) -> Result<CompilationUnit, String> {
     let boundary = match manifest.boundary {
-        BoundarySpec::CheckedRustScalars => Boundary::CheckedRustScalars,
-        BoundarySpec::CheckedRustText => Boundary::CheckedRustText,
+        BoundarySpec::Scalars => Boundary::CheckedRustScalars,
+        BoundarySpec::Text => Boundary::CheckedRustText,
+        BoundarySpec::Options => Boundary::CheckedRustOptions,
     };
+    close_at_boundary(program, profile, manifest, capabilities, external, boundary)
+}
+
+fn close_at_boundary(
+    program: Program,
+    profile: core_ir::PointerWidth,
+    manifest: Manifest,
+    capabilities: Vec<HostCapability>,
+    external: Option<ExternalAbi>,
+    boundary: Boundary,
+) -> Result<CompilationUnit, String> {
     if manifest
         .exports
         .iter()

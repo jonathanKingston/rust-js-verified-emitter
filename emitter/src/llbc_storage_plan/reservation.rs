@@ -92,6 +92,7 @@ fn inert_local_scalar(destination: &l::Place, operand: &l::Operand) -> bool {
         && matches!(shape(destination.ty.get()), Ok(Shape::U32 | Shape::Bool))
         && match operand {
             l::Operand::Const(_) => true,
+            l::Operand::Read(_) => false,
             l::Operand::Move(source) | l::Operand::Copy(source, _) => {
                 matches!(source.kind, l::PlaceKind::Local(_))
                     && matches!(shape(source.ty.get()), Ok(Shape::U32 | Shape::Bool))
@@ -277,6 +278,43 @@ pub(super) fn check(
             }
             continue;
         }
+        if function.panic_site(&statement.kind) {
+            if writable.is_some() || readonly.is_some() || active_append.is_some() {
+                return Err("literal panic interrupts a temporary loan".into());
+            }
+            continue;
+        }
+        if let l::StatementKind::Switch(switch) = &statement.kind
+            && scope.field_types.plain.is_some()
+        {
+            if writable.is_some()
+                || readonly.is_some()
+                || active_append.is_some()
+                || live
+                    .iter()
+                    .any(|local| origins.get(local) != Some(&Origin::Parameter(*local)))
+            {
+                return Err("private scalar switch crosses a temporary loan".into());
+            }
+            // inspect has checked every arm. Only an original live formal
+            // may provide an address here, never a consumed/released loan.
+            for s in switch.branches.iter().flat_map(|arm| &arm.statements) {
+                if let l::StatementKind::Assign(dst, value) = &s.kind
+                    && !function.panic_site(&s.kind)
+                {
+                    owners.check(s)?;
+                    for p in std::iter::once(dst).chain(read_places(value)) {
+                        let local = root(p);
+                        if retired.contains(&local)
+                            || matches!(locals.get(&local), Some(Shape::Reference { .. }))
+                                && !live.contains(&local)
+                        {
+                            return Err("private scalar branch uses a retired loan".into());
+                        }
+                    }
+                }
+            }
+        }
         owners.check(statement)?;
         if let Some(exit) = function.owned_return
             && exit.statement == position
@@ -393,6 +431,7 @@ pub(super) fn check(
                     && readonly.is_none()
                     && active_append.is_none()
                     && function.readonly_loops.contains(&position) => {}
+            l::StatementKind::Switch(_) if scope.field_types.plain.is_some() => {}
             l::StatementKind::Switch(switch)
                 if writable.is_none()
                     && active_append.is_none()

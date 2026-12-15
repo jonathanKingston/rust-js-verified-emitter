@@ -175,6 +175,7 @@ fn fragment(source: &l::Source, decl: &l::Declaration, records: &RecordContext<'
             .unwrap(),
         type_only: false,
         storage_plan: None,
+        arrays: Default::default(),
         slice_plan: Default::default(),
         moved_vectors: Default::default(),
         vector_loans: plan,

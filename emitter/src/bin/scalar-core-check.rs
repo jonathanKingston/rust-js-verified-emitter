@@ -9,6 +9,9 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
     match value {
         Value::UInt { value, .. } => Ok(value.to_string()),
         Value::Bool(value) => Ok(value.to_string()),
+        Value::I32(_) | Value::F64(_) => {
+            Err("scalar-core-check supports only u32/bool results".into())
+        }
         Value::Vector { .. } => {
             Err("scalar-core-check supports only u32/bool results; Vector result refused".into())
         }
@@ -17,6 +20,7 @@ fn scalar_output(value: Value) -> Result<String, Box<dyn Error>> {
         }
         Value::OptionalRecord { .. }
         | Value::Option { .. }
+        | Value::Result { .. }
         | Value::WireRecord { .. }
         | Value::WireVector { .. }
         | Value::OptionalWireRecord { .. } => Err(

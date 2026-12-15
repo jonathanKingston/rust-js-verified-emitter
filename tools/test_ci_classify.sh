@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Run the real classifier on synthetic PR and push histories.
+set -euo pipefail
+script=$(cd "$(dirname "$0")" && pwd)/ci_classify.sh
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp"
+git init -q
+git config user.name Test
+git config user.email test@example.invalid
+git config diff.renames true
+commit() {
+    git add -A
+    git -c commit.gpgsign=false commit -qm fixture
+    git rev-parse HEAD
+}
+echo 'fn main() {}' >main.rs
+a=$(commit)
+mv main.rs main.md
+b=$(commit)
+echo doc >>main.md
+c=$(commit)
+mkdir crates
+mv main.md crates/README.md
+d=$(commit)
+mv crates/README.md public.md
+f=$(commit)
+mv public.md main.rs
+g=$(commit)
+git checkout -q --orphan unrelated
+echo doc >other.md
+e=$(commit)
+
+failed=0
+check() {
+    local name=$1 expected=$2 from=$3 to=$4 event
+    for event in push pull_request; do
+        : >out
+        if EVENT=$event BASE_SHA=$from HEAD_SHA=$to BEFORE=$from AFTER=$to \
+            GITHUB_OUTPUT="$tmp/out" bash "$script" >log 2>&1 &&
+            printf 'code=%s\nfull=%s\n' "$expected" "$expected" | cmp -s - out; then
+            echo "PASS $event $name"
+        else
+            echo "FAIL $event $name"
+            cat log
+            failed=1
+        fi
+    done
+}
+check missing-base true 1111111111111111111111111111111111111111 "$c"
+check missing-head true "$b" 1111111111111111111111111111111111111111
+check zero true 0000000000000000000000000000000000000000 "$c"
+check empty-base true '' "$c"
+check empty-head true "$b" ''
+check null true null "$c"
+check tree true "$(git rev-parse "$b^{tree}")" "$c"
+check invalid true HEAD "$c"
+check source true "$a" "$b"
+check destination true "$f" "$g"
+check crate-source true "$d" "$f"
+check crate-destination true "$c" "$d"
+check docs false "$b" "$c"
+check unrelated true "$a" "$e"
+exit "$failed"

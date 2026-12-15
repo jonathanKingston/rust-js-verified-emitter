@@ -10,6 +10,7 @@ use std::{
 enum End<'a> {
     Missing,
     Return,
+    ExplicitPanic,
     Jump(usize),
     Switch(&'a l::Switch, Vec<usize>),
     MatchOptional {
@@ -69,6 +70,7 @@ impl<'a> Graph<'a> {
                     | l::StatementKind::Break(_)
                     | l::StatementKind::Continue(_)
                     | l::StatementKind::Return
+                    | l::StatementKind::Panic(_)
             )
         });
         let Some(position) = control else {
@@ -77,6 +79,14 @@ impl<'a> Graph<'a> {
         let actions = statements[..position].iter().collect();
         let end = match &statements[position].kind {
             l::StatementKind::Return => End::Return,
+            l::StatementKind::Panic(site) => {
+                // The adjacent literal constructor and its two single-use
+                // temporaries cannot reach a continuation or a back edge.
+                if !lower.records.literal_panic.panic(site) || position + 1 != statements.len() {
+                    return Err("loop panic requires a witnessed terminal literal".into());
+                }
+                End::ExplicitPanic
+            }
             l::StatementKind::Break(level) | l::StatementKind::Continue(level) => {
                 let &(header, exit) = loops
                     .iter()
@@ -104,6 +114,15 @@ impl<'a> Graph<'a> {
                     let retired = match payload_type {
                         c::Type::UInt(c::UInt::U32) => None,
                         c::Type::Record(_) => Some(plan.option_local),
+                        c::Type::String if lower.option_drops.strings.takes_string(switch) => {
+                            Some(plan.option_local)
+                        }
+                        c::Type::Str
+                            if lower.option_drops.patterns.payload(plan.option_local)
+                                == Some(payload) =>
+                        {
+                            Some(plan.option_local)
+                        }
                         _ => return Err("scalar Core refuses discriminant switch".into()),
                     };
                     let none = self.sequence(&plan.none.statements, next, loops, lower)?;
@@ -156,7 +175,7 @@ fn targets(end: &End<'_>) -> Vec<(usize, EdgeTransfer)> {
             transfer,
             ..
         } => vec![(*none, EdgeTransfer::default()), (*some, *transfer)],
-        _ => vec![],
+        End::Missing | End::Return | End::ExplicitPanic => vec![],
     }
 }
 pub(super) fn contains_loop(block: &l::Block) -> bool {
@@ -295,7 +314,20 @@ pub(super) fn lower(
     let mut moves = LocalMoves::new();
     for &id in &order {
         for &statement in &graph.nodes[id].actions {
-            if let l::StatementKind::Assign(destination, value) = &statement.kind
+            if let Some(transfer) = lower.option_drops.strings.transfer(statement) {
+                moves.insert(ptr::from_ref(statement), transfer.clone());
+            } else if let l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) =
+                statement.kind
+                && let Some(payload) = lower.option_drops.patterns.payload(id)
+            {
+                moves.insert(
+                    ptr::from_ref(statement),
+                    optional_records::OwnershipMove {
+                        sources: BTreeSet::from([payload]),
+                        destination: None,
+                    },
+                );
+            } else if let l::StatementKind::Assign(destination, value) = &statement.kind
                 && let Some(transfer) = lower.optional_local_move(destination, value)?
             {
                 moves.insert(
@@ -416,6 +448,7 @@ pub(super) fn lower(
         };
         let terminator = match &node.end {
             End::Missing => return Err("scalar Core path has no return".into()),
+            End::ExplicitPanic => c::Terminator::Trap(c::Trap::Explicit),
             End::Return => {
                 c::Terminator::Return(env.get(&0).ok_or("uninitialized return local")?.0)
             }
@@ -440,6 +473,10 @@ pub(super) fn lower(
                 let none = edge(*none, EdgeTransfer::default())?;
                 match (ty, transfer.retired) {
                     (c::Type::Option(c::OptionPayload::UInt(c::UInt::U32)), None)
+                    | (
+                        c::Type::Option(c::OptionPayload::Str | c::OptionPayload::String),
+                        Some(_),
+                    )
                     | (c::Type::OptionalRecord(_), Some(_)) => {
                         c::Terminator::MatchOptionalRecord { option, some, none }
                     }
@@ -477,7 +514,7 @@ fn switch_end(
         Some(plan) => plan,
         None => switch_plan::validate(switch, ty)?,
     };
-    let (kind, cases, fallback) = match plan {
+    let (cases, fallback) = match plan {
         switch_plan::SwitchPlan::Bool(arms) => {
             return Ok(c::Terminator::Branch {
                 condition: subject,
@@ -485,11 +522,9 @@ fn switch_end(
                 no: edges[arms[0]].clone(),
             });
         }
-        switch_plan::SwitchPlan::Unsigned {
-            kind,
-            cases,
-            fallback,
-        } => (kind, cases, fallback),
+        switch_plan::SwitchPlan::Integer {
+            cases, fallback, ..
+        } => (cases, fallback),
     };
     if cases.is_empty() {
         return Ok(c::Terminator::Jump(edges[fallback].clone()));
@@ -520,14 +555,8 @@ fn switch_end(
     let mut active_instructions = std::mem::take(instructions);
     let mut active_index = None;
     let mut active_parameters = vec![];
-    for (i, &(value, arm)) in cases.iter().enumerate() {
-        let tag = lower.push(
-            c::Operation::Literal(c::Value::UInt {
-                ty: kind,
-                value: value.into(),
-            }),
-            &mut active_instructions,
-        );
+    for (i, (value, arm)) in cases.into_iter().enumerate() {
+        let tag = lower.push(c::Operation::Literal(value), &mut active_instructions);
         let condition = lower.push(
             c::Operation::Compare {
                 ty,
@@ -638,6 +667,7 @@ mod tests {
             body_regions: 0,
             storage_plan: None,
             type_only: false,
+            arrays: Default::default(),
             slice_plan: byte_slices::Plan::default(),
             vector_loans: Default::default(),
             vector_appends: Default::default(),

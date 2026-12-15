@@ -2,11 +2,11 @@
   "provenance": "Actual pinned Lean4.36.0 diagnostic from the coherent source-witness mutation in the PR29/31/33 gate. Fresh focused exporter/certificate run over tracked retained actual Counter extraction; not a fresh Rust extraction, benchmark, or positive proof artifact. Lean refuses elaboration with exit1; sorryAx printed for the failed theorem is not an accepted proof.",
   "sourceHeadBeforeGuardFix": "1fdb9d5e315bace16fa6f324d4dbe0b6353a5fd9",
   "inputs": {
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/AeneasScalar.lean": "fb23868fde99538c8f91e03f1bcce0ea51ad97cb28697fa6c856e718fb3b1a88",
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/AeneasScalarTactics.lean": "0980785da101e7e421300c96cb16232b53494d51d97a54fa738662768ce12dee",
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/ExportAeneasScalar.lean": "4ba22658d6f5095a25137ee23759e3805fba4d4ca9a5b8da3d1fa82c9d829951",
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/proof/generated/Counter.lean": "12b202cd3eed02df3a719b7c44e1b44b95512be2d62f37951af8ea97472eee54",
-    "/Users/jonathankingston/.codex/worktrees/restack-shared-units-29-31-33/rust-js-verified-emitter/tools/lean_rejection.mjs": "eb57a736e3cdacfdbbc413ad92b290ba1f4bf670b774fbb0ef96381e4d3f97e1"
+    "$REPO/proof/AeneasScalar.lean": "fb23868fde99538c8f91e03f1bcce0ea51ad97cb28697fa6c856e718fb3b1a88",
+    "$REPO/proof/AeneasScalarTactics.lean": "0980785da101e7e421300c96cb16232b53494d51d97a54fa738662768ce12dee",
+    "$REPO/proof/ExportAeneasScalar.lean": "4ba22658d6f5095a25137ee23759e3805fba4d4ca9a5b8da3d1fa82c9d829951",
+    "$REPO/proof/generated/Counter.lean": "12b202cd3eed02df3a719b7c44e1b44b95512be2d62f37951af8ea97472eee54",
+    "$REPO/tools/lean_rejection.mjs": "eb57a736e3cdacfdbbc413ad92b290ba1f4bf670b774fbb0ef96381e4d3f97e1"
   },
   "canonicalDocumentSha256": "c494af9a569c5dc0d9ad98497e63a2386c1bf927d59d636831446b14fd4d2ca5",
   "canonicalCertificateSha256": "812bb798b39a9e1f052a280f8713d11a7db3aef0c8f866e35ebd9864c0e59211",

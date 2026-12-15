@@ -7,12 +7,24 @@ use std::collections::BTreeSet;
 pub enum SchemaType {
     Bool,
     U32,
+    I32,
+    F64,
+    LiveU32(LiveU32Schema),
+    LiveI32(LiveI32Schema),
     Record(RecordSchema),
     Optional(OptionSchema),
     Enum(EnumSchema),
     Vector(VectorSchema),
     Text(TextSchema),
 }
+
+/// Check each u32 observation without coercing a changed getter.
+#[derive(Debug, Clone)]
+pub struct LiveU32Schema(Symbol);
+
+/// Four independent observations, each checked including the sign of zero.
+#[derive(Debug, Clone)]
+pub struct LiveI32Schema(Symbol);
 
 /// A nullable value wrapper with a module-owned `value` label.
 #[derive(Debug, Clone)]
@@ -56,9 +68,49 @@ impl SchemaType {
         Ok(Self::Enum(EnumSchema(tags)))
     }
 
+    /// Keep the original three reads on valid inputs. Checking only one
+    /// half of the range per read lets alternating invalid integers pass.
+    pub fn live_u32(module: &mut ModuleBuilder) -> Result<(Self, Stmt), BuildError> {
+        let function = module.symbol("guard_bound")?;
+        let value = module.symbol("number")?;
+        let guard = Stmt::function(
+            &function,
+            vec![value.clone()],
+            vec![Stmt::return_(conjunction(vec![
+                Expr::is_integer(Expr::local(&value)),
+                Expr::binary(Binary::GreaterEqual, Expr::local(&value), number(0)),
+                Expr::binary(Binary::LessEqual, Expr::local(&value), number(u32::MAX)),
+            ]))],
+        );
+        Ok((Self::LiveU32(LiveU32Schema(function)), guard))
+    }
+
+    /// A changing getter must not combine partial tests on different
+    /// invalid integers. Evaluate the usual i32 predicate on each capture.
+    pub fn live_i32(module: &mut ModuleBuilder) -> Result<(Self, Stmt), BuildError> {
+        let function = module.symbol("guard_signed")?;
+        let value = module.symbol("number")?;
+        let guard = Stmt::function(
+            &function,
+            vec![value.clone()],
+            vec![Stmt::return_(Self::I32.predicate(&value))],
+        );
+        Ok((Self::LiveI32(LiveI32Schema(function)), guard))
+    }
+
     /// Construct a unary helper for a native JS array whose items satisfy the
     /// schema. Include the helper before its use, after any element helpers.
     pub fn vector(module: &mut ModuleBuilder, element: &Self) -> Result<(Self, Stmt), BuildError> {
+        Self::vector_with_length(module, element, &crate::ArrayLength::default())
+    }
+
+    /// Preserve every loop test while validating a proxy's length result
+    /// before numeric comparison when the caller requires checked data.
+    pub fn vector_with_length(
+        module: &mut ModuleBuilder,
+        element: &Self,
+        length: &crate::ArrayLength,
+    ) -> Result<(Self, Stmt), BuildError> {
         let function = module.symbol("guard_vector")?;
         let value = module.symbol("vector")?;
         let index = module.numeric_index("index")?;
@@ -68,7 +120,7 @@ impl SchemaType {
             vec![value.clone()],
             vec![
                 reject_unless(Expr::is_array(Expr::local(&value))),
-                Stmt::for_each_index(
+                length.each(
                     &value,
                     &index,
                     vec![
@@ -94,7 +146,8 @@ impl SchemaType {
         Ok((Self::Text(TextSchema(function)), guard))
     }
 
-    fn predicate(&self, root: &Symbol) -> Expr {
+    /// Check an already captured root without wrapping or rereading its parent.
+    pub fn predicate(&self, root: &Symbol) -> Expr {
         let mut checks = Vec::new();
         self.append_checks(root, &mut Vec::new(), &mut checks);
         conjunction(checks)
@@ -104,11 +157,26 @@ impl SchemaType {
         let read = || Expr::schema_path_read(root, path);
         match self {
             Self::Bool => checks.push(Expr::typeof_is(read(), Typeof::Boolean)),
+            // The vector guard and the checked read bind the element once.
+            // Preserve IEEE Number values verbatim, including NaN and -0.
+            Self::F64 => checks.push(Expr::typeof_is(read(), Typeof::Number)),
+            Self::I32 => checks.extend([
+                Expr::is_integer(read()),
+                Expr::binary(Binary::GreaterEqual, read(), Expr::i32(i32::MIN)),
+                Expr::binary(Binary::LessEqual, read(), Expr::i32(i32::MAX)),
+                Expr::logical_not(Expr::is_negative_zero(read())),
+            ]),
             Self::U32 => checks.extend([
                 Expr::is_integer(read()),
                 Expr::binary(Binary::GreaterEqual, read(), number(0)),
                 Expr::binary(Binary::LessEqual, read(), number(u32::MAX)),
             ]),
+            Self::LiveU32(LiveU32Schema(helper)) => {
+                checks.extend((0..3).map(|_| Expr::call(Expr::local(helper), vec![read()])));
+            }
+            Self::LiveI32(LiveI32Schema(helper)) => {
+                checks.extend((0..4).map(|_| Expr::call(Expr::local(helper), vec![read()])));
+            }
             Self::Record(record) => record.append_checks(root, path, checks),
             Self::Optional(option) => {
                 let none = Expr::binary(Binary::Equal, read(), Expr::null());
@@ -158,8 +226,13 @@ impl RecordSchema {
     /// property reads. Each check rereads its path in the declared order.
     /// Calls to a text or vector helper read the argument path once.
     pub fn predicate(&self, root: &Symbol) -> Expr {
+        self.predicate_at(root, &[])
+    }
+
+    /// Preserve a fresh read of every path component on every check.
+    pub fn predicate_at(&self, root: &Symbol, path: &[SchemaField]) -> Expr {
         let mut checks = Vec::new();
-        self.append_checks(root, &mut Vec::new(), &mut checks);
+        self.append_checks(root, &mut path.to_vec(), &mut checks);
         conjunction(checks)
     }
 

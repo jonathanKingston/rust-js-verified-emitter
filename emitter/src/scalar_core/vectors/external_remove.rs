@@ -2,6 +2,8 @@
 //! read and a fresh checked remove/consume on each selected loop iteration.
 //! It supplies source roles and required effects to an external ABI backend.
 
+pub(crate) mod fixed;
+
 use super::{
     Result, l,
     length::{StandardVecMethod, check_standard_vec_method},
@@ -150,7 +152,7 @@ fn product<'a>(source: &'a l::Source, ty: &Value) -> Result<(&'a l::TypeDeclarat
     ))
 }
 
-fn canonical_unit(source: &l::Source, ty: &Value) -> bool {
+pub(crate) fn canonical_unit(source: &l::Source, ty: &Value) -> bool {
     let adt = &ty["Untagged"]["Adt"];
     let Some(no) = id(&adt["id"]) else {
         return false;
@@ -177,6 +179,10 @@ struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     fn parse(declaration: &'a l::Declaration) -> Result<Self> {
+        Self::with_args(declaration, 1)
+    }
+
+    fn with_args(declaration: &'a l::Declaration, count: usize) -> Result<Self> {
         if declaration
             .body
             .as_object()
@@ -187,7 +193,7 @@ impl<'a> Scope<'a> {
         let raw = &declaration.body["Structured"];
         let region_count = raw["bound_body_regions"].as_u64().ok_or(BODY)?;
         let mut locals = BTreeMap::new();
-        if raw["locals"]["arg_count"] != 1 {
+        if raw["locals"]["arg_count"] != count {
             return Err(BODY.into());
         }
         for local in raw["locals"]["locals"].as_array().ok_or(BODY)? {

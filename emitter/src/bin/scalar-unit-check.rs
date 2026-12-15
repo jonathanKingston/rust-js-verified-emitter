@@ -9,6 +9,7 @@ fn record_json(
     value: &Value,
 ) -> Result<serde_json::Value, String> {
     Ok(match value {
+        Value::Result { .. } => return Err("private Result cannot cross the diagnostic ABI".into()),
         Value::Vector { elements, .. } => serde_json::Value::Array(
             elements
                 .iter()
@@ -40,6 +41,17 @@ fn record_json(
         }
         Value::Unit => serde_json::Value::Null,
         Value::Bool(value) => (*value).into(),
+        Value::I32(value) => (*value).into(),
+        Value::F64(bits) => {
+            let value = f64::from_bits(*bits);
+            match value {
+                v if v.is_nan() => "NaN".into(),
+                f64::INFINITY => "Infinity".into(),
+                f64::NEG_INFINITY => "-Infinity".into(),
+                v if v == 0.0 && v.is_sign_negative() => "-0".into(),
+                v => v.into(),
+            }
+        }
         Value::UInt { value, .. } => (*value).into(),
         Value::Record(value) => {
             let layout = unit
@@ -60,6 +72,29 @@ fn record_json(
         }
     })
 }
+fn parse_scalar_option(
+    payload: core_ir::OptionPayload,
+    text: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    if !matches!(
+        payload,
+        core_ir::OptionPayload::I32
+            | core_ir::OptionPayload::F64
+            | core_ir::OptionPayload::Bool
+            | core_ir::OptionPayload::UInt(UInt::U32)
+    ) {
+        return Err("unsupported diagnostic argument".into());
+    }
+    let value = if text == "none" {
+        None
+    } else {
+        let value = text
+            .strip_prefix("some:")
+            .ok_or("expected none or some:VALUE")?;
+        Some(parse_argument(&payload.ty(), value)?.into())
+    };
+    Ok(Value::Option { payload, value })
+}
 fn parse_hex(hex: &str, malformed: &'static str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     if hex.len() % 2 != 0 || !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(malformed.into());
@@ -75,6 +110,8 @@ fn parse_hex(hex: &str, malformed: &'static str) -> Result<Vec<u8>, Box<dyn std:
 fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(match ty {
         Type::Array { .. } => return Err("arrays require a separate diagnostic ABI".into()),
+        Type::I32 => Value::I32(text.parse()?),
+        Type::F64 => Value::F64(text.parse::<f64>()?.to_bits()),
         Type::UInt(UInt::U32) => Value::UInt {
             ty: UInt::U32,
             value: text.parse::<u32>()?.into(),
@@ -104,13 +141,25 @@ fn parse_borrowed_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> 
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let [frontend, input, manifest]: [String; 3] = env::args()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| "usage: scalar-unit-check FRONTEND INPUT MANIFEST")?;
-    let unit =
-        llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?;
+    let mut args = env::args().skip(1).peekable();
+    let trap_kind = args.next_if(|arg| arg == "--trap-kind").is_some();
+    let mode = args.next_if(|arg| matches!(arg.as_str(), "--fresh-vectors" | "--text-values"));
+    let [frontend, input, manifest]: [String; 3] = args.collect::<Vec<_>>().try_into().map_err(
+        |_| "usage: scalar-unit-check [--trap-kind] [--fresh-vectors|--text-values] FRONTEND INPUT MANIFEST",
+    )?;
+    let unit = if mode.as_deref() == Some("--text-values") {
+        if frontend != "aeneas" {
+            return Err("text values require Aeneas".into());
+        }
+        llbc_emit_js::compilation::compile_text_values(&fs::read(input)?, &fs::read(manifest)?)?
+    } else if mode.is_some() {
+        if frontend != "aeneas" {
+            return Err("fresh vectors require Aeneas".into());
+        }
+        llbc_emit_js::compilation::compile_fresh_aeneas(&fs::read(input)?, &fs::read(manifest)?)?
+    } else {
+        llbc_emit_js::compilation::compile(&frontend, &fs::read(input)?, &fs::read(manifest)?)?
+    };
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut fields = line.split_whitespace();
@@ -129,8 +178,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .zip(fields)
             .map(|(ty, text)| {
-                if *ty == Type::Str && unit.boundary() == core_ir::Boundary::CheckedRustText {
+                if *ty == Type::Str
+                    && matches!(
+                        unit.boundary(),
+                        core_ir::Boundary::CheckedRustText | core_ir::Boundary::CheckedRustStrings
+                    )
+                {
                     parse_borrowed_text(text)
+                } else if let Type::Option(payload) = *ty
+                    && unit.boundary() == core_ir::Boundary::CheckedRustOptions
+                {
+                    parse_scalar_option(payload, text)
                 } else {
                     parse_argument(ty, text)
                 }
@@ -142,8 +200,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::Bool(value)) => println!("{value}"),
             Ok(Value::Unit) => println!("unit"),
             Ok(
-                value @ (Value::Record(_)
+                value @ (Value::I32(_)
+                | Value::F64(_)
+                | Value::Record(_)
                 | Value::Option { .. }
+                | Value::Result { .. }
                 | Value::String(_)
                 | Value::Vector { .. }
                 | Value::Enum { .. }),
@@ -167,6 +228,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(Value::RecordRef(_) | Value::External(_)) => {
                 return Err("storage references require a separate diagnostic ABI".into());
             }
+            Err(ExecutionError::Trap(kind)) if trap_kind => println!("trap:{kind:?}"),
             Err(ExecutionError::Trap(_)) => println!("panic"),
             Err(error) => return Err(format!("reference execution: {error:?}").into()),
         }

@@ -621,3 +621,47 @@ fn separated_bound_provenance_revokes_for_different_views_indices_effects_length
         }
     }
 }
+
+#[test]
+fn indexed_profile_observes_the_second_bound_after_the_same_guard() {
+    for profile in [PointerWidth::Bits32, PointerWidth::Bits64] {
+        let unit = unit("good", profile);
+        let indexed =
+            backend_js::lower_unit_with_byte_reads(&unit, backend_js::ByteReads::CheckEveryRead)
+                .unwrap();
+        let guarded = backend_js::lower_unit(&unit).unwrap();
+        assert_ne!(indexed.source(), guarded.source());
+        let compact =
+            backend_js::lower_unit_with_byte_reads(&unit, backend_js::ByteReads::CompactLoop)
+                .unwrap();
+        assert_eq!(indexed.source(), compact.source());
+        node(
+            indexed.source(),
+            r#"
+          for (const stop of ['stable','shrink','throw','mutate']) {
+            let reads = 0;
+            const marker = {};
+            const view = Uint8Array.of(35,32);
+            Object.defineProperty(view,'length',{get(){
+              if (++reads === 3) {
+                if (stop==='throw') throw marker;
+                if (stop==='shrink') return 0;
+                if (stop==='mutate') view[0]=10;
+              }
+              return 2;
+            }});
+            const read = () => m.read(view,new Uint8Array(),-0,0,true);
+            if(stop==='throw') assert.throws(read,e=>e===marker);
+            else if(stop==='shrink') assert.throws(read,{name:'Error',message:'Rust panic'});
+            else assert.equal(read(),stop==='mutate'?10:35);
+            assert.equal(reads,3);
+          }
+          let reads=0;
+          const view=Uint8Array.of(35,32);
+          Object.defineProperty(view,'length',{get(){++reads;return 2}});
+          assert.equal(m.read(view,new Uint8Array(),0xffffffff,0,true),0);
+          assert.equal(reads,2);
+        "#,
+        );
+    }
+}

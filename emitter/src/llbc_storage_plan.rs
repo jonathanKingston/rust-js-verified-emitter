@@ -11,12 +11,14 @@ use crate::{
 mod conditional;
 mod fresh_arm;
 mod hosted_text_suffix;
+pub(crate) mod owned_traversal;
 mod owner_liveness;
 mod readonly_flow;
 mod readonly_frame;
 mod readonly_loop_effects;
 mod readonly_option_loop;
 mod reservation;
+mod scalar_exits;
 pub(crate) mod split;
 mod transfer;
 use hosted_text_suffix::HostedTextSuffix;
@@ -40,7 +42,12 @@ pub enum Shape {
     U32,
     Usize,
     OptionalU32,
+    OptionalString,
     OptionalRecord(l::Id),
+    Result {
+        ok: Box<Shape>,
+        err: Box<Shape>,
+    },
     SharedOptionalU32(RegionIdentity),
     SharedString(RegionIdentity),
     Vector(Box<Shape>),
@@ -97,8 +104,11 @@ pub struct FunctionPlan {
     fresh_host_records: Vec<fresh_host_records::Witness>,
     record_value_result: bool,
     pub(crate) readonly_frame: bool,
+    pub(crate) owned_reader: bool,
+    pub(crate) owned_traversal: Option<l::Id>,
     pub(crate) readonly_field_owner: Option<StableOwner>,
     erased_panic_locals: BTreeSet<l::Id>,
+    plain_panic: crate::scalar_core::literal_panic::Plan,
     readonly_loops: BTreeSet<usize>,
     pub(crate) readonly_payloads: BTreeSet<l::Id>,
     value_calls: BTreeSet<l::Id>,
@@ -106,6 +116,23 @@ pub struct FunctionPlan {
 }
 
 impl FunctionPlan {
+    // The literal witness validates adjacency, exact single-use temporaries,
+    // promoted text, target declarations and both cleanup paths. Scalar Core
+    // still lowers the original body, including the terminal trap.
+    fn panic_site(&self, kind: &l::StatementKind) -> bool {
+        match kind {
+            l::StatementKind::StorageLive(id) | l::StatementKind::StorageDead(id) => {
+                self.plain_panic.erased_local(*id) || self.plain_panic.text_local(*id)
+            }
+            l::StatementKind::Assign(dst, l::Rvalue::Ref(_)) => {
+                matches!(dst.kind,l::PlaceKind::Local(id) if self.plain_panic.text_local(id))
+            }
+            l::StatementKind::Call(call) => self.plain_panic.constructor(call),
+            l::StatementKind::Panic(panic) => self.plain_panic.panic(panic),
+            _ => false,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn traversal_test(declaration: l::Id, model: l::Id, output: l::Id) -> Self {
         Self::empty(
@@ -137,8 +164,11 @@ impl FunctionPlan {
             fresh_host_records: vec![],
             record_value_result: false,
             readonly_frame: false,
+            owned_reader: false,
+            owned_traversal: None,
             readonly_field_owner: None,
             erased_panic_locals: BTreeSet::new(),
+            plain_panic: Default::default(),
             readonly_loops: BTreeSet::new(),
             readonly_payloads: BTreeSet::new(),
             value_calls: BTreeSet::new(),
@@ -202,6 +232,7 @@ fn region(v: &Value) -> Result<RegionIdentity> {
 }
 #[derive(Clone, Copy, Default)]
 pub(crate) struct FieldTypes<'a> {
+    plain: Option<&'a crate::scalar_core::RecordContext<'a>>,
     hosted: bool,
     option: Option<&'a l::TypeDeclaration>,
     vectors: Option<&'a crate::scalar_core::vectors::Intrinsics>,
@@ -215,6 +246,7 @@ impl<'a> FieldTypes<'a> {
     pub(crate) fn shared(records: &'a crate::scalar_core::RecordContext<'a>) -> Self {
         Self {
             hosted: true,
+            plain: None,
             option: records.option_declaration,
             vectors: Some(&records.vectors),
             enums: Some(&records.enums),
@@ -254,12 +286,45 @@ fn shape(t: &l::Type) -> Result<Shape> {
 }
 
 fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
+    if let (l::Type::Adt(adt), Some(records)) = (t, types.context)
+        && let Some([ok, err]) = records.result_payloads(adt)?
+    {
+        let payload = |ty: &l::Type| {
+            let shape = value_shape(ty, types)?;
+            if matches!(
+                shape,
+                Shape::Unit
+                    | Shape::Bool
+                    | Shape::U32
+                    | Shape::Usize
+                    | Shape::String
+                    | Shape::OptionalU32
+                    | Shape::OptionalString
+                    | Shape::OptionalRecord(_)
+                    | Shape::Enum(_)
+                    | Shape::Record(_)
+            ) {
+                Ok(Box::new(shape))
+            } else {
+                Err("storage Result requires owned value payloads".to_owned())
+            }
+        };
+        return Ok(Shape::Result {
+            ok: payload(ok.get())?,
+            err: payload(err.get())?,
+        });
+    }
+    value_shape(t, types)
+}
+
+fn value_shape(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
     if let (l::Type::Adt(adt), Some(option)) = (t, types.option)
         && adt.id == option.def_id
         && let Some(payload) = l::option_schema::payload(option, adt)?
     {
-        return match shaped(payload.get(), types)? {
+        return match value_shape(payload.get(), types)? {
             Shape::U32 => Ok(Shape::OptionalU32),
+            Shape::String if types.context.is_some() => Ok(Shape::OptionalString),
             Shape::Record(id)
                 if types
                     .context
@@ -267,7 +332,10 @@ fn shaped(t: &l::Type, types: FieldTypes<'_>) -> Result<Shape> {
             {
                 Ok(Shape::OptionalRecord(id))
             }
-            _ => Err("storage Option requires a checked u32 or owned nominal record shape".into()),
+            _ => Err(
+                "storage Option requires a checked u32, owned String or nominal record shape"
+                    .into(),
+            ),
         };
     }
     if types.hosted && crate::scalar_core::promoted_str::shared_ref(t) {
@@ -446,6 +514,7 @@ fn operand(
     initialized: &BTreeSet<l::Id>,
 ) -> Result<Shape> {
     match o {
+        l::Operand::Read(_) => Err("storage plan refuses const item reads".into()),
         l::Operand::Copy(p, _) | l::Operand::Move(p) => {
             let q = place(p, scope, layouts)?;
             if !initialized.contains(&q.local) {
@@ -506,6 +575,41 @@ pub fn analyze(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
         FieldTypes::default(),
     )
 }
+/// Select a closed frame only for a source that calls an authenticated
+/// lookup. The full frame still checks all loans, calls and releases.
+pub(crate) fn has_checked_lookup(
+    body: &l::StructuredBody,
+    records: &crate::scalar_core::RecordContext<'_>,
+) -> bool {
+    body.locals.arg_count == 0
+        && contains_method(&body.body, records, |leaf| {
+            leaf.result == crate::scalar_core::readonly_host_leaf::Output::CheckedResult
+                && leaf.arguments.len() == 2
+        })
+}
+
+fn contains_method(
+    block: &l::Block,
+    records: &crate::scalar_core::RecordContext<'_>,
+    selected: fn(&crate::scalar_core::readonly_host_leaf::Leaf) -> bool,
+) -> bool {
+    block
+        .statements
+        .iter()
+        .any(|statement| match &statement.kind {
+            l::StatementKind::Call(call) => {
+                let l::Function::Regular(target) = &call.call.func;
+                let l::FunctionKind::Fun(id) = target.kind;
+                records.readonly_host_leaves.get(&id).is_some_and(selected)
+            }
+            l::StatementKind::Switch(choice) => choice
+                .branches
+                .iter()
+                .any(|branch| contains_method(branch, records, selected)),
+            _ => false,
+        })
+}
+
 fn analyze_impl(
     source: &l::Source,
     roots: &[l::Id],
@@ -542,6 +646,7 @@ fn analyze_impl(
     let mut queue = roots.to_vec();
     let mut plans = vec![];
     let mut visited = BTreeSet::new();
+    let mut reader_calls = BTreeSet::new();
     let mut readonly_frames: BTreeSet<_> = field_types
         .context
         .into_iter()
@@ -618,6 +723,29 @@ fn analyze_impl(
         {
             readonly_frames.insert(id);
         }
+        let owned_reader = parameters.is_empty()
+            && matches!(result, Shape::Record(_))
+            && field_types
+                .context
+                .is_some_and(|records| has_checked_lookup(&body, records));
+        // A private readonly writer may have a temporary owned product
+        // and a String across a checked receiver call. It is never itself
+        // a public root. The frame and drop plans check each use.
+        let owned_writer = checked_private
+            && matches!(
+                parameters.as_slice(),
+                [Shape::Reference {
+                    access: Access::Shared,
+                    ..
+                }]
+            )
+            && result == Shape::Unit
+            && field_types
+                .context
+                .is_some_and(|r| contains_method(&body.body, r, |leaf| leaf.checked_text_write()));
+        if owned_reader {
+            readonly_frames.insert(id);
+        }
         let start = mixed.get(&id).copied();
         let hosted_text = match (start, field_types.context) {
             (None, Some(records)) => HostedTextSuffix::find(source, &d.body, &body, records)?,
@@ -626,6 +754,7 @@ fn analyze_impl(
         let frame_panic = match field_types
             .context
             .filter(|_| readonly_frames.contains(&id))
+            .or(field_types.plain)
         {
             Some(records) => crate::scalar_core::literal_panic::Plan::build(
                 &body, source, &d.body, &decls, records,
@@ -636,7 +765,11 @@ fn analyze_impl(
             .locals
             .locals
             .iter()
-            .filter_map(|local| frame_panic.erased_local(local.index).then_some(local.index))
+            .filter_map(|local| {
+                (frame_panic.erased_local(local.index)
+                    || (field_types.plain.is_some() && frame_panic.text_local(local.index)))
+                .then_some(local.index)
+            })
             .collect();
         let scope = split::Scope::for_body(
             &body,
@@ -712,8 +845,15 @@ fn analyze_impl(
             }
         }
         let mut plan = FunctionPlan::empty(id, parameters, result);
+        plan.owned_reader = owned_reader || owned_writer;
+        if owned_writer {
+            readonly_frame::writer::check(&body.body, &scope.locals)?;
+        }
         plan.hosted_text_suffix = hosted_text;
         plan.erased_panic_locals = erased_panic_locals;
+        if field_types.plain.is_some() {
+            plan.plain_panic = frame_panic.clone();
+        }
         if let Some(context) = field_types.context {
             if let Some(records) = context.fresh_host_records.get(&id) {
                 plan.fresh_host_records.clone_from(records);
@@ -741,8 +881,48 @@ fn analyze_impl(
             plans.push(plan);
             continue;
         }
+        if (reader_calls.contains(&id) || checked_private)
+            && !public_root
+            && scope.offset == 0
+            && d.src == "Normal"
+            && let [
+                Shape::Reference {
+                    record,
+                    access: Access::Shared,
+                    ..
+                },
+            ] = plan.parameters.as_slice()
+            && matches!(plan.result, Shape::Record(_) | Shape::String)
+            && let Some(records) = field_types.context
+            && !records.wire_records.contains(record)
+            && locals.values().any(|s| {
+                matches!(
+                    s,
+                    Shape::VectorReference {
+                        access: Access::Shared,
+                        ..
+                    }
+                )
+            })
+            && locals.values().any(|s| {
+                matches!(
+                    s,
+                    Shape::VectorReference {
+                        access: Access::Writable,
+                        ..
+                    }
+                )
+            }) == matches!(plan.result, Shape::Record(_))
+        {
+            owned_traversal::check(&scope, &layouts, &decls, d, records, source)?;
+            plan.owned_traversal = Some(*record);
+            plan.record_value_result = matches!(plan.result, Shape::Record(_));
+            plan.readonly_frame = true;
+            plans.push(plan);
+            continue;
+        }
         if readonly_frames.contains(&id) {
-            if public_root
+            if (public_root && !owned_reader)
                 || scope.offset != 0
                 || plan.parameters.iter().any(|shape| {
                     matches!(
@@ -757,11 +937,14 @@ fn analyze_impl(
             {
                 return Err("readonly frame requires a closed private signature".into());
             }
-            readonly_frame::check(&scope, &layouts, &decls, &mut plan, d, &frame_panic)
+            readonly_frame::check(&scope, &layouts, &decls, &mut plan, d, &frame_panic, &body)
                 .map_err(|failure| format!("{failure} in readonly declaration {id}"))?;
             plan.readonly_frame = true;
             if matches!(plan.result, Shape::Record(_)) {
                 plan.record_value_result = true;
+            }
+            if plan.owned_reader {
+                reader_calls.extend(plan.callees.iter().copied());
             }
             readonly_frames.extend(plan.callees.iter().copied());
         } else if body
@@ -888,6 +1071,13 @@ fn inspect(
         }
         if returned {
             return Err("statement after return".into());
+        }
+        if plan.panic_site(&s.kind) {
+            if pending.is_some() {
+                return Err("panic cannot interrupt a storage reservation".into());
+            }
+            returned = matches!(s.kind, l::StatementKind::Panic(_));
+            continue;
         }
         if plan
             .readonly_options
@@ -1537,6 +1727,34 @@ fn inspect(
                     return Err("reserved borrow not consumed by immediate call".into());
                 }
                 let destination = place(&call.dest, scope, layouts)?;
+                // A zero-input product producer cannot borrow anything
+                // from this frame. Admit its result only into the fresh
+                // owner of an already witnessed private traversal. Its body,
+                // result type and complete call graph still undergo normal
+                // source checking and the private-vector domain check.
+                let private_owner = pending.is_none()
+                    && references.is_empty()
+                    && d.item_meta.is_local
+                    && !d.item_meta.is_extern
+                    && !d.item_meta.attr_info.public
+                    && d.src == "Normal"
+                    && call.call.args.is_empty()
+                    && scope
+                        .field_types
+                        .context
+                        .filter(|records| {
+                            records
+                                .private_row_producers
+                                .contains_key(&std::ptr::from_ref(&d.body))
+                        })
+                        .and_then(|records| {
+                            records.private_field_observations.get(&plan.declaration)
+                        })
+                        .is_some_and(|witness| {
+                            position < witness.field.traversal
+                                && destination.local == witness.field.owner
+                                && result == Shape::Record(witness.owner_type)
+                        });
                 let string_getter = destination.shape == Shape::String
                     && leaf.is_some_and(|leaf| {
                         leaf.result == crate::scalar_core::readonly_host_leaf::Output::OwnedString
@@ -1558,12 +1776,15 @@ fn inspect(
                         return Err("owned String getter requires a vacant live local".into());
                     }
                 }
-                let owned_result =
-                    ((text_only || readonly_host || fresh_producer || readonly_product)
-                        && matches!(destination.shape, Shape::Record(_)))
-                        || ((readonly_host || optional_call)
-                            && matches!(destination.shape, Shape::OptionalRecord(_)))
-                        || string_getter;
+                let owned_result = ((text_only
+                    || readonly_host
+                    || fresh_producer
+                    || readonly_product
+                    || private_owner)
+                    && matches!(destination.shape, Shape::Record(_)))
+                    || ((readonly_host || optional_call)
+                        && matches!(destination.shape, Shape::OptionalRecord(_)))
+                    || string_getter;
                 if destination.dereference
                     || !destination.fields.is_empty()
                     || !(matches!(destination.shape, Shape::U32 | Shape::Bool | Shape::Unit)
@@ -1582,7 +1803,11 @@ fn inspect(
                     return Err("missing unwind resume".into());
                 };
                 let checked_inventory = prefix.iter().all(|statement| match &statement.kind {
-                    l::StatementKind::StorageDead(id) => locals.contains_key(id),
+                    l::StatementKind::StorageDead(id) => {
+                        locals.contains_key(id)
+                            || plan.plain_panic.erased_local(*id)
+                            || plan.plain_panic.text_local(*id)
+                    }
                     l::StatementKind::Drop { place, .. } if scope.field_types.hosted => {
                         matches!(place.kind, l::PlaceKind::Local(id) if locals.contains_key(&id))
                     }
@@ -1606,7 +1831,7 @@ fn inspect(
                 // unit still discovers and validates their source bodies.
                 if text_only || enum_only {
                     plan.value_calls.insert(id);
-                } else if !readonly_host {
+                } else if !readonly_host && !private_owner {
                     plan.callees.insert(id);
                 }
             }
@@ -1660,6 +1885,15 @@ fn inspect(
             {
                 // The original drop and unwind still need a separate checked
                 // vacancy witness in scalar Core discovery and lowering.
+            }
+            l::StatementKind::Switch(switch)
+                if scope.field_types.plain.is_some()
+                    && !scope.fallthrough
+                    && pending.is_none()
+                    && references.is_empty() =>
+            {
+                initialized =
+                    scalar_exits::check(scope, layouts, decls, plan, switch, &initialized)?;
             }
             l::StatementKind::Switch(switch)
                 if pending.is_none() && conditional::value_only(scope, switch) =>
@@ -1780,13 +2014,20 @@ fn inspect(
 /// writable capability is suspended by explicit loans until its known closed
 /// call; one fresh disjoint local readonly argument may be prepared alongside it.
 /// No public references, arbitrary aliases, callbacks or reentrant calls.
-pub(crate) fn analyze_for_lowering(source: &l::Source, roots: &[l::Id]) -> Result<StoragePlan> {
+pub(crate) fn analyze_for_lowering(
+    source: &l::Source,
+    roots: &[l::Id],
+    records: &crate::scalar_core::RecordContext<'_>,
+) -> Result<StoragePlan> {
     analyze_for_lowering_with_suffixes(
         source,
         roots,
         &BTreeMap::new(),
         &BTreeSet::new(),
-        FieldTypes::default(),
+        FieldTypes {
+            plain: Some(records),
+            ..FieldTypes::default()
+        },
         &BTreeSet::new(),
     )
 }
@@ -2106,6 +2347,7 @@ pub(crate) fn check_optional_observer_for_test(
         &mut plan,
         declaration,
         &Default::default(),
+        &body,
     )?;
     plan.readonly_frame = true;
     Ok(plan)
