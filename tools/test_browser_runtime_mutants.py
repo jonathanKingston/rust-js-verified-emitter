@@ -37,6 +37,11 @@ MUTANTS = [
      "event => scope.dispatch((app, id = 0) => handler(app, { raw: id })));"),
     ("an event callback run by a timer gets raw undefined",
      "(app, id = 0) => handler(app, { raw: id })", "(app, id) => handler(app, { raw: id })"),
+    ("a fetch callback can be a listener",
+     'const native = callback(listener, "event", "timer");',
+     'const native = callback(listener, "event", "timer", "fetch");'),
+    ("a fetch callback can be a timer",
+     'const native = callback(id, "event", "timer");', 'const native = callback(id, "event", "timer", "fetch");'),
     ("stop runs unmount twice", "    if (stopped) return;\n    stopped = true;\n    try {",
      "    stopped = true;\n    try {"),
 ]

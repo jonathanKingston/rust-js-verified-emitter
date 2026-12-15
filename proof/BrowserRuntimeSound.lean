@@ -145,7 +145,8 @@ theorem getHandle_pres (id : Nat) (k : Kind) : Pres Inv (getHandle id k) := by u
 
 theorem hostFunction_pres (k : Key) : Pres Inv (hostFunction k) := by unfold hostFunction; pres
 
-theorem callback_pres (id : Nat) : Pres Inv (callback id) := by unfold callback; pres
+theorem callback_pres (id : Nat) (kinds : List CbKind) : Pres Inv (callback id kinds) := by
+  unfold callback; pres
 
 theorem eventTarget_pres (id : Nat) : Pres Inv (eventTarget id) := by
   unfold eventTarget; pres
