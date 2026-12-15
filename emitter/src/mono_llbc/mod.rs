@@ -295,6 +295,11 @@ impl Module<'_> {
                     continue;
                 }
                 "Loop" => {
+                    if let Some(zip) = self.zip_be_loop(x) {
+                        js.push_str(&format!("{indent}$drainBE(v{zip});\n"));
+                    }
+                    // Preserve normal validation and emit the fallback even
+                    // for a match. It also performs the final exhaustion step.
                     js.push_str(&format!("{indent}while (true) {{\n"));
                     self.block(x, js, &format!("{indent}  "), depth + 1)?;
                     js.push_str(&format!("{indent}}}\n"));

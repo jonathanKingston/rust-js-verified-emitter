@@ -53,6 +53,15 @@ try {
   const decode = inner.findIndex(calls('core::num::from_be_bytes'));
   assert(decode > 0);
   assert.match(code, / = \$readBE\(v\d+\)/);
+  assert.match(code, /^ +\$drainBE\(v\d+\);/m);
+  // Change the successful branch to exit early. The optimized loop must
+  // disappear and the new control flow must affect the actual digest.
+  const branches = inner.find(s => s.kind.Switch).kind.Switch.branches;
+  branches[1].statements.push(structuredClone(branches[0].statements[0]));
+  const earlyPath = emit('early');
+  branches[1].statements.pop();
+  assert.doesNotMatch(readFileSync(earlyPath, 'utf8'), /^ +\$drainBE\(/m);
+  const early = await import(pathToFileURL(earlyPath));
   // Without the immediate lifetime end we must keep ordinary array copies.
   const [end] = inner.splice(decode + 1, 1);
   assert.equal(end.kind.StorageDead, inner[decode].kind.Call.call.args[0].Move.kind.Local);
@@ -64,6 +73,7 @@ try {
   const fallback = await import(pathToFileURL(copyFile));
   const current = await import(pathToFileURL(entry));
   const message = Uint8Array.from({length: 129}, (_, i) => 255-i);
+  assert.notDeepEqual(early.sha256(message), current.sha256(message));
   assert.deepEqual(fallback.sha256(message), current.sha256(message));
   const chunks = outer.statements.find(calls('core::slice::chunks_exact')).kind.Call;
   const size = chunks.call.args[1].Const.Untagged.kind.Integer.Unsigned;
@@ -96,8 +106,8 @@ try {
 
 // Exercise the private iterators in the exact emitted module. Keep these
 // probes outside the exported Rust API and the measured artifact.
-const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray };';
-const { $mut, $chunks, $zip, $next, $readBE, $tryArray } = await import(
+const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE };';
+const { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE } = await import(
   'data:text/javascript;base64,' + Buffer.from(probe).toString('base64')
 );
 const words = [1, 2, 3];
@@ -126,3 +136,40 @@ const owned = $tryArray(window, 4)[0];
 window.fill(0);
 assert.equal($readBE(owned), 0x800102ff);
 console.log('Checked big-endian reads and owned fallback passed');
+
+// Compare the original iterator loop to the fast path at every short
+// boundary, including partially consumed inputs and the final failed next.
+function consume(length, count, skip, optimize) {
+  const dest = Array(count).fill(91);
+  const src = Uint8Array.from({ length: length+3 }, (_, i) => i*71).subarray(3);
+  const slots = $mut(dest);
+  const chunks = $chunks(src, 4);
+  if (skip & 1) slots.next();
+  if (skip & 2) chunks.next();
+  const it = $zip(slots, chunks);
+  if (optimize) $drainBE(it);
+  for (;;) {
+    const item = $next(it);
+    if (item.tag === 0) break;
+    const [slot, bytes] = item[0];
+    slot.value = $readBE(bytes);
+    assert(!optimize, 'missed a complete pair');
+  }
+  assert.equal($next(it).tag, 0);
+  return { dest, left: slots.i, right: chunks.i };
+}
+for (let length = 0; length <= 20; ++length) {
+  for (let count = 0; count <= 6; ++count) {
+    for (let skip = 0; skip < 4; ++skip) {
+      const slow = consume(length, count, skip, false);
+      const fast = consume(length, count, skip, true);
+      assert.deepEqual(fast.dest, slow.dest);
+      assert.equal(fast.left, slow.left);
+      assert.equal(fast.right, slow.right);
+    }
+  }
+}
+const unrelated = $zip([1].values(), [2].values());
+$drainBE(unrelated);
+assert.deepEqual($next(unrelated)[0], [1,2]);
+console.log('588 zip boundary and cursor comparisons passed');
