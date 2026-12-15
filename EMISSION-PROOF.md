@@ -148,6 +148,19 @@ ordinary data objects. Browser classes, handle lifetime, array and string
 operations, DOM effects, and actual application behavior are exercised through
 JavaScript and Chromium tests. Formal DOM semantics and compiler-wide type preservation are open roadmap items.
 
+`proof/BrowserRuntime.lean` models the scope machinery of the platform
+runtime: `start` and `stop`, the `scope.dispatch` queue and `drain`,
+`scopeCall` frames and their handles, Function handles, and the listener and
+timer lists that `stop` disposes. An application is a script of `js-dom` calls
+per callback, and the host is a small DOM (listener lists with the DOM's
+duplicate and removal rules, one-shot timers). The model is checked, not yet
+proved: `tools/browser_runtime_diff.mjs` runs the real `start` from
+`dom-checked.mjs`, with the generated `dom-idl.mjs`, on a stub DOM with the same
+rules and compares the callback log and the host's final listeners and timers,
+and `tools/test_browser_runtime_mutants.py` plants 12 bugs (callbacks after
+`stop`, nested callbacks, LIFO queue, listeners or timers left after `stop`, and
+others), all caught.
+
 ## Concrete LLBC Option
 
 `proof/LlbcOption.lean` checks the two target layouts used by the LLBC emitter.

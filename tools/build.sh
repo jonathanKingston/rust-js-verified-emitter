@@ -216,6 +216,11 @@ time (
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
+    # The scope runtime in dom-checked.mjs (start, stop, dispatch, handles, listeners, timers)
+    # against the Lean model in BrowserRuntime.lean, with the generated dom-idl.mjs beside it.
+    lean -DwarningAsError=true --root=proof proof/BrowserRuntime.lean
+    node tools/browser_runtime_diff.mjs "$staged"
+    python3 tools/test_browser_runtime_mutants.py "$staged"
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
