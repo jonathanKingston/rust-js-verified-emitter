@@ -484,7 +484,8 @@ discriminant as a `u32`). The emitters print a field-less enum as its
 discriminant, so `Enc` relates `enumeration id x` to the number `x`, the
 checker reads `enum_literal` as that literal, and `Returns` says the call
 returns it. The other functions there take enum parameters or match on enums,
-which `RunAeneasScalar` does not export yet.
+which `RunAeneasScalar` does not export yet (`accepts_filter`, `borrowed_owned`,
+`code`, `owned_free`, `owned_method`; they stay in `tools/proof_coverage.json`).
 
 `tools/aeneas_nested_record_fixture.rs` gives `pair` and `choose`, which
 return a record whose fields are records. The emitter builds nested arrays and
