@@ -203,9 +203,10 @@ def nullTest : SVal → Option Bool
   | _ => none
 
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
-  | .var x => match lookupS env x with
-    | some .havoc => none
-    | v => v
+  | .var x => lookupS env x
+  -- A string is never read as a scalar: it may stand for anything (such as a
+  -- panic message the emitter stores before a throw).
+  | .lit (.str _) => some .havoc
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef

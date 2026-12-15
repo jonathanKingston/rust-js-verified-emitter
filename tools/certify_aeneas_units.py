@@ -10,12 +10,12 @@ proof/ValidateAeneasJsMain.lean. Every listed export must be certified and its
 certificate must pass Lean's kernel. Then each applicable edit in MUTATIONS is
 applied to each module, and the kernel must refute the edited certificate.
 
-With DEFAULT_EMITTER_PATH (llbc-emit-js) and SCALAR_MJS (the Lean-generated scalar
-runtime its modules import), each fixture in DEFAULT_EMITTER is instead compiled to
-one module the way tools/compile_crate.sh compiles a user's crate, and every
-listed export of that module must be certified against its Aeneas tree in the
-same way. Edits in DEFAULT_MUTATIONS are applied inside the functions the export reaches
-(the exported function and its callees, such as closure bodies).
+Each fixture in DEFAULT_EMITTER is instead emitted by DEFAULT_EMITTER_PATH
+(llbc-emit-js, as tools/compile_crate.sh compiles a user's crate), one module per
+export: Charon starts from that function, so the module holds it and what it
+calls, and imports SCALAR_MJS (the Lean-generated scalar runtime). Every listed
+export must be certified against its Aeneas tree in the same way, and the edits
+in DEFAULT_MUTATIONS must be refuted.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
 import json
@@ -36,18 +36,25 @@ FIXTURES = [
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
-     ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
+     ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either", "classify"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["guard_order", "comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
     ("ByteIndex", "tools/byte_index.rs", "byte_index", "ByteIndexSource", ["read_byte"]),
+    ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u32", "ge_u32", "ge_usize", "gt_usize", "not", "outside", "clamp"]),
+    ("ConstItems", "tools/const_items.rs", "const_items", "ConstItemsSource", ["capped", "enabled", "tier"]),
     ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
      ["direct", "captured", "chained", "picked"]),
 ]
 
-# Fixtures above emitted by the default emitter (llbc-emit-js), whole crate at a
-# time as tools/compile_crate.sh compiles them, instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "ByteIndex", "Closures"}
+# Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "ByteIndex", "CompareNot",
+                   "ConstItems", "Closures"}
+
+# Default-emitter exports whose edits are not run: refuting a false claim about
+# nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
+NO_MUTATIONS = {"nested"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -156,24 +163,6 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
     print(f"  {label}: refused", flush=True)
 
 
-FUNCTION = re.compile(r"^function (\$\w+)\(.*?^}\n", re.S | re.M)
-
-
-def reached_spans(text, exported):
-    """Start and end of each function the export `exported` reaches through calls, in
-    module order: the exported function and, for example, the closure bodies it calls."""
-    spans = {m.group(1): (m.start(), m.end()) for m in FUNCTION.finditer(text)}
-    seen, todo = set(), [re.search(rf"(\$\w+) as {re.escape(exported)}\b", text).group(1)]
-    while todo:
-        local = todo.pop()
-        if local in seen or local not in spans:
-            continue
-        seen.add(local)
-        start, end = spans[local]
-        todo += re.findall(r"(\$f\d+)\(", text[start:end])
-    return sorted(spans[local] for local in seen)
-
-
 def main():
     root, bundle, out_root, emitter, default_emitter, scalar = map(Path, sys.argv[1:7])
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
@@ -200,28 +189,28 @@ def main():
         if name not in DEFAULT_EMITTER:
             continue
         out = out_root / name
-        llbc, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
-        # One module for the whole crate, as tools/compile_crate.sh writes it.
-        bindings = out / "bindings.json"
-        bindings.write_text(json.dumps({"exports": {fn: fn for fn in exports}, "imports": {}}))
-        js = out / "default.mjs"
-        run([default_emitter, llbc, js, bindings])
+        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
         runtime = out / "scalar.mjs"
         runtime.write_bytes(scalar.read_bytes())
         extra = [("./scalar.mjs", runtime)]
-        text = js.read_text()
         for fn in exports:
+            # The export and what it calls, as compile_crate.sh would compile a crate holding only those.
+            llbc = out / f"{fn}.llbc"
+            run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+                 f"--start-from=crate::{fn}", f"--dest-file={llbc}", "--", f"--crate-name={crate}",
+                 "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / source], rust_env)
+            bindings = out / f"{fn}.bindings.json"
+            bindings.write_text(json.dumps({"exports": {fn: fn}, "imports": {}}))
+            js = out / f"{fn}.mjs"
+            run([default_emitter, llbc, js, bindings])
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
             certified += 1
-            for label, (pattern, replacement) in DEFAULT_MUTATIONS.items():
-                # The first match in code the export reaches.
-                for start, end in reached_spans(text, fn):
-                    body, count = re.subn(pattern, replacement, text[start:end], count=1)
-                    if count:
-                        break
+            text = js.read_text()
+            for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
+                mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
                     continue
-                refuted(root, env, out, label, fn, js, text, text[:start] + body + text[end:], extra)
+                refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused += 1
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)
 
