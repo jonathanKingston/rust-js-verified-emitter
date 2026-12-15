@@ -238,6 +238,13 @@ const capabilities = {
   putContext2d: value => put(value instanceof CanvasRenderingContext2D ? value : null),
   performance: id => get(id, Performance),
   consoleCall: (member, data) => console[member](data),
+  stringMap: id => get(id, DOMStringMap),
+  // Only the map's own properties are data attributes, never its prototype's.
+  stringMapCall: (special, map, name, value) => {
+    if (special === "getter") return Object.hasOwn(map, name) ? map[name] : null;
+    if (special === "setter") { map[name] = value; return; }
+    delete map[name];
+  },
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,
