@@ -1939,7 +1939,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) (scalarEnumMatch := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -1952,7 +1952,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     throw (IO.userError "private optional record requires --private-product-results")
   if privateStrLiterals && !(borrowedText && privateProductResults) then
     throw (IO.userError "private str literals require --borrowed-text and --private-product-results")
-  if privateEnumMatch && !privateProductResults then
+  -- `--scalar-enum-match` admits field-less enum matches in a plain scalar unit,
+  -- for the compact-control emitter and the generic checker.
+  if privateEnumMatch && !privateProductResults && !scalarEnumMatch then
     throw (IO.userError "private enum match requires --private-product-results")
   if privateEnumResult && !privateProductResults then
     throw (IO.userError "private enum result requires --private-product-results")
@@ -2297,6 +2299,9 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let privateStrLiterals := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-str-literals"
   let args := if privateStrLiterals then args.dropLast else args
+  let scalarEnumMatch := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--scalar-enum-match"
+  let args := if scalarEnumMatch then args.dropLast else args
   let privateEnumMatch := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-enum-match"
   let args := if privateEnumMatch then args.dropLast else args
@@ -2368,7 +2373,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateEnumMatch := privateEnumMatch || scalarEnumMatch) (scalarEnumMatch := scalarEnumMatch)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
       (privateOptionalU32Match := privateOptionalU32Match)
   let [moduleText, rootText, output, certificate, reference] := args
