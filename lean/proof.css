@@ -4,3 +4,6 @@
 svg .hot-label{fill:#fff}
 
 .import-input{grid-template-columns:minmax(0,1fr)}.import-input input{min-width:0;width:100%}
+
+#proof-panels[hidden]{display:none}
+#source{max-height:30rem}
