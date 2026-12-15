@@ -106,8 +106,8 @@ try {
 
 // Exercise the private iterators in the exact emitted module. Keep these
 // probes outside the exported Rust API and the measured artifact.
-const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE, $each, $enumerate };';
-const { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE, $each, $enumerate } = await import(
+const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE, $each, $enumerate, $be };';
+const { $mut, $chunks, $zip, $next, $readBE, $tryArray, $drainBE, $each, $enumerate, $be } = await import(
   'data:text/javascript;base64,' + Buffer.from(probe).toString('base64')
 );
 const words = [1, 2, 3];
@@ -198,3 +198,21 @@ const nested = [];
 $each($enumerate($enumerate([5, 6].values())), nested, record);
 assert.deepEqual(nested, [[0, [0, 5]], [1, [1, 6]]]);
 console.log('Partial enumeration, retained slots and generic fallback passed');
+
+const reference = new DataView(new ArrayBuffer(4));
+function checkWord(x) {
+  reference.setUint32(0, x);
+  const result = $be(x, 4);
+  assert.deepEqual(result, new Uint8Array(reference.buffer));
+  assert.equal($readBE(result), x);
+}
+for (const x of [0, 1, 0x7fffffff, 0x80000000, 0x89abcdef, 0xffffffff]) checkWord(x);
+for (let shift = 0; shift < 32; shift += 8) {
+  for (let byte = 0; byte < 256; ++byte) checkWord((byte << shift) >>> 0);
+}
+const firstWord = $be(0xffffffff, 4);
+const nextWord = $be(0xffffffff, 4);
+firstWord.fill(0);
+assert.equal($readBE(nextWord), 0xffffffff);
+assert.deepEqual([...$be(0x80010203040506ffn, 8)], [128,1,2,3,4,5,6,255]);
+console.log('Big-endian byte writes and output ownership passed');
