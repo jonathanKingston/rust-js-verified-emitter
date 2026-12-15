@@ -38,6 +38,24 @@ counts. Neither comparison is a proof of general Rust async semantics.
 ./check-model.sh
 ```
 
+## Proofs over the generated Lean model
+
+The pinned Charon and Aeneas regenerate `Explicit.lean` from `explicit.rs`.
+`ExplicitProof.lean` imports that output and proves for every byte event that
+completed and cancelled states are absorbing, and that a waiting state
+completes if and only if the event is Ready. Lean checks all three without
+`sorry`. This covers the generated model of the synchronous step, not the
+native future, task context, or a JavaScript or Wasm backend.
+
+Use Lean 4.36.0, the pinned Aeneas bundle and compiled Aeneas libraries
+including its matching Mathlib and other dependencies. If the libraries
+aren't installed under the bundle's `backends/lean/.lake`, supply their
+`lib/lean` directories via `LEAN_PATH`.
+
+```sh
+./check-generated-proof.sh /path/to/vetch-pinned-aeneas
+```
+
 ## Next experiment
 
 Add the newer LLBC schema without weakening the existing checks. Then
