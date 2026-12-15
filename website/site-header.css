@@ -57,3 +57,33 @@ nav.vetch-section-links {
   border: 0;
   background: transparent;
 }
+
+/* Avoid stacking each demo's original top padding under the shared header. */
+body > nav.vetch-site-header ~ main {
+  padding-block-start: clamp(.75rem, 1.75vw, 1.5rem);
+}
+body > nav.vetch-site-header ~ main > .opening {
+  padding-block-start: .25rem;
+  padding-block-end: clamp(1.5rem, 4vw, 3rem);
+}
+body > nav.vetch-site-header ~ main > .opening .eyebrow {
+  margin-block-start: 0;
+}
+body > nav.vetch-site-header ~ main > header {
+  padding-block-start: 0;
+}
+body > nav.vetch-site-header ~ main > header,
+body > nav.vetch-site-header ~ main > h1,
+body > nav.vetch-site-header ~ main > header h1 {
+  margin-block-start: 0;
+}
+body > nav.vetch-site-header ~ main > header > .eyebrow:first-child,
+body > nav.vetch-site-header ~ main > header > h1:first-child {
+  margin-block-start: 0;
+}
+body.csv-page > nav.vetch-site-header ~ main {
+  padding-block-start: 0;
+}
+body.csv-page > nav.vetch-site-header ~ main > .intro {
+  margin-block-start: clamp(.9rem, 2vw, 1.5rem);
+}
