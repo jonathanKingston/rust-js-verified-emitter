@@ -80,6 +80,8 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # `classify` never reads the `Err` payload (a unit), so which slot it copies changes nothing.
+    ("TryFrom", "classify", "result payload slot"),
 }
 
 
