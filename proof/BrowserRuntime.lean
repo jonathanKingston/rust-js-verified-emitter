@@ -106,10 +106,9 @@ structure Run where
   deriving DecidableEq, Repr
 
 /-- The second argument a callback gets: none for a timer callback, else
-    `{ raw }` with a handle, or with `undefined` when no event was passed. -/
+    `{ raw }` with a handle, which is 0 when no event was passed. -/
 inductive Raw where
   | none
-  | undef
   | handle (n : Nat)
   deriving DecidableEq, Repr
 
@@ -330,7 +329,7 @@ def runQueued (app : App) (r : Run) : M Unit :=
     | none => throw .typeError
     | some k =>
       spend
-      emit (.run k (if k.timer then .none else match h with | some n => .handle n | none => .undef))
+      emit (.run k (if k.timer then .none else .handle (h.getD 0)))
       execScript (app.script k)
 
 /-- The `while (pending.length)` loop; `fuel` exceeds the budget. -/
@@ -440,7 +439,6 @@ def Out.toJson : Out → Json
   | .mount => Json.arr #["mount"]
   | .unmount => Json.arr #["unmount"]
   | .run k .none => Json.arr #["run", k.toJson]
-  | .run k .undef => Json.arr #["run", k.toJson, "undefined"]
   | .run k (.handle n) => Json.arr #["run", k.toJson, n]
   | .val n => Json.arr #["val", n]
   | .unit => Json.arr #["unit"]
