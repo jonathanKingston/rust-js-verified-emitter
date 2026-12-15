@@ -21,10 +21,10 @@ included), every push to `main` and manual dispatch.
 | --- | --- |
 | `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
 | `Quick checks` (~7 min) | The Lean proof-coverage ratchet (`tools/proof_coverage.py`, see below), `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
-| `Pinned Linux verification` (~85 min) | Everything below |
+| `Pinned Linux verification` (225 min limit) | Everything below |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
-  minutes and does not hold a runner for 85. If quick checks or classification
+  minutes without tying up a runner for the full suite. If quick checks or classification
   fail, the full gate job still starts and fails at once, so it can never show
   as passed (GitHub counts a *skipped* job as passing a required check).
 - **Docs-only changes** skip both tiers. A change counts as docs-only when every
