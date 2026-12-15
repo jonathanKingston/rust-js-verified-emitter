@@ -58,9 +58,22 @@ trap 'rm -rf -- "$lean_out"' EXIT
 llbc="${output%.mjs}.llbc"
 (
     cd "$crate"
+    # An opt-in root limits Charon to one dependency call graph. Ordinary
+    # builds still start at the local crate.
+    root=$(node -e '
+        const {dependency_root: root} = JSON.parse(require("fs").readFileSync(process.argv[1]));
+        if (root !== undefined) {
+            if (typeof root !== "string" || !/^[a-zA-Z_]\w*(::[a-zA-Z_]\w*)+$/.test(root))
+                throw Error("expected a dependency path");
+            process.stdout.write(root);
+        }' "$bindings")
+    set -- --dest-file="$llbc"
+    if [[ -n $root ]]; then
+        set -- "$@" --start-from "$root" --include "${root%%::*}"
+    fi
     RUSTUP_TOOLCHAIN="$toolchain" CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true \
         "$aeneas/charon" cargo --preset=aeneas --sysroot=default --no-dedup-serialized-ast \
-        --dest-file="$llbc"
+        "$@"
 )
 
 # 4. LLBC -> JavaScript and TypeScript declarations.
