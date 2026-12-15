@@ -431,6 +431,28 @@ need four more checker rules, each proved:
   in place of the helper's parameters (`chkLeafB`). The certificate's
   `fns_ok` ties the helper's name to its tree.
 
+It also compiles `tools/llbc_optional_scalar_fixture.rs` and certifies
+`read`, `wrap` and `either`, which pass Rust `Option<u32>` and `Option<bool>`
+values. The emitters print `None` as `null` and `Some(x)` as a fresh
+`{ ["value"]: x }`, and the export returns that object or `null`. The checks
+for these exports are:
+
+- the JsCore parser reads `o["key"]` as `o.key` when `key` is a plain name,
+  as JavaScript does;
+- the executor tracks `null`, and decides `x === null` and `x !== null`
+  where `x` is known to be `null` or an object on the current path. It then
+  runs only the arm that is taken, so a read of `x["value"]` on the dead arm
+  is never looked at;
+- an inlined helper may branch (`if present { Some(v) } else { None }`): the
+  caller's rest is checked in each arm;
+- the checker knows on each path whether an Aeneas local is `None` or
+  `Some(s)`, and checks `match` on it as the arm that is taken;
+- an export returns JavaScript `null` for `None` and a fresh object whose
+  only field `value` holds `x` for `Some(x)` (`Returns`).
+
+The edits for these modules flip a `null` test, rename the `value` field, and
+return an object where the code returned `null`.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports
