@@ -45,6 +45,34 @@ try {
     return output;
   }
   assert.equal(readFileSync(emit('original'), 'utf8'), code);
+  const compress = body('sha2::sha256::soft::compress').body.Structured.body;
+  const outer = compress.statements.find(s => s.kind.Loop).kind.Loop;
+  const inner = outer.statements.find(s => s.kind.Loop).kind.Loop.statements;
+  const calls = path => s => s.kind.Call && name(
+    source.translated.fun_decls[s.kind.Call.call.func.Regular.kind.Fun]) === path;
+  const decode = inner.findIndex(calls('core::num::from_be_bytes'));
+  assert(decode > 0);
+  assert.match(code, / = \$readBE\(v\d+\)/);
+  // Without the immediate lifetime end we must keep ordinary array copies.
+  const [end] = inner.splice(decode + 1, 1);
+  assert.equal(end.kind.StorageDead, inner[decode].kind.Call.call.args[0].Move.kind.Local);
+  const copyFile = emit('copy');
+  inner.splice(decode + 1, 0, end);
+  const copy = readFileSync(copyFile, 'utf8');
+  assert.match(copy, / = \$tryArray\(v\d+, 4\)/);
+  assert.doesNotMatch(copy, / = \$readBE\(/);
+  const fallback = await import(pathToFileURL(copyFile));
+  const current = await import(pathToFileURL(entry));
+  const message = Uint8Array.from({length: 129}, (_, i) => 255-i);
+  assert.deepEqual(fallback.sha256(message), current.sha256(message));
+  const chunks = outer.statements.find(calls('core::slice::chunks_exact')).kind.Call;
+  const size = chunks.call.args[1].Const.Untagged.kind.Integer.Unsigned;
+  assert.deepEqual(size, ['Usize', '4']);
+  size[1] = '3';
+  const short = await import(pathToFileURL(emit('short')));
+  assert.throws(() => short.sha256(message), /Rust panic/);
+  size[1] = '4';
+
   const delegate = body('sha2::sha256::compress256');
   const original = delegate.body;
   delegate.body = 'Opaque';
@@ -68,8 +96,8 @@ try {
 
 // Exercise the private iterators in the exact emitted module. Keep these
 // probes outside the exported Rust API and the measured artifact.
-const probe = code + '\nexport { $mut, $chunks, $zip, $next };';
-const { $mut, $chunks, $zip, $next } = await import(
+const probe = code + '\nexport { $mut, $chunks, $zip, $next, $readBE, $tryArray };';
+const { $mut, $chunks, $zip, $next, $readBE, $tryArray } = await import(
   'data:text/javascript;base64,' + Buffer.from(probe).toString('base64')
 );
 const words = [1, 2, 3];
@@ -90,3 +118,11 @@ const right = words.values();
 assert.equal($next($zip($chunks(bytes, 6), right)).tag, 0);
 assert.equal(right.next().value, 9);
 console.log('Iterator locations, views, exhaustion and panic passed');
+
+const window = Uint8Array.of(0, 0x80, 1, 2, 0xff, 0).subarray(1, 5);
+assert.equal($readBE(window), 0x800102ff);
+for (const n of [0, 3, 5]) assert.throws(() => $readBE(new Uint8Array(n)), /Rust panic/);
+const owned = $tryArray(window, 4)[0];
+window.fill(0);
+assert.equal($readBE(owned), 0x800102ff);
+console.log('Checked big-endian reads and owned fallback passed');
