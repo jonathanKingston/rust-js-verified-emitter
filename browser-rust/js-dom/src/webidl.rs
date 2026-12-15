@@ -133,6 +133,10 @@ unsafe extern "Rust" {
     safe fn dom_mouse_shift_key(event: u32) -> bool;
     safe fn dom_mouse_alt_key(event: u32) -> bool;
     safe fn dom_mouse_meta_key(event: u32) -> bool;
+    safe fn dom_style(node: u32) -> u32;
+    safe fn dom_style_get_property_value(style: u32, property: &str) -> Result<String, DomError>;
+    safe fn dom_style_set_property(style: u32, property: &str, value: &str) -> Result<(), DomError>;
+    safe fn dom_style_remove_property(style: u32, property: &str) -> Result<String, DomError>;
     safe fn dom_local_storage() -> Result<u32, DomError>;
     safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
     safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
@@ -144,10 +148,11 @@ unsafe extern "Rust" {
     safe fn dom_add_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32, options_once: u32, options_passive: u32) -> Result<(), DomError>;
     safe fn dom_remove_event_listener(node: u32, type_: &str, listener: u32) -> Result<(), DomError>;
     safe fn dom_remove_event_listener_with_options(node: u32, type_: &str, listener: u32, options_capture: u32) -> Result<(), DomError>;
-    safe fn dom_set_timeout(handler: u32, timeout: u32) -> Result<u32, DomError>;
-    safe fn dom_clear_timeout(handle: u32);
-    safe fn dom_request_animation_frame(callback: u32) -> Result<u32, DomError>;
-    safe fn dom_cancel_animation_frame(handle: u32) -> Result<(), DomError>;
+    safe fn dom_set_timeout(handler: u32, timeout: i32) -> Result<i32, DomError>;
+    safe fn dom_clear_timeout(handle: i32);
+    safe fn dom_request_animation_frame(callback: u32) -> Result<i32, DomError>;
+    safe fn dom_cancel_animation_frame(handle: i32) -> Result<(), DomError>;
+    safe fn dom_fetch_text(input: &str, callback: u32);
 }
 
 pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
@@ -497,6 +502,10 @@ impl Element {
         DomRect { raw: dom_get_bounding_client_rect(self.raw) }
     }
 
+    pub fn style(&self) -> CssStyleDeclaration {
+        CssStyleDeclaration { raw: dom_style(self.raw) }
+    }
+
     pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
@@ -568,6 +577,13 @@ impl Event {
 }
 
 impl Window {
+    pub fn local_storage(&self) -> Result<Option<Storage>, DomError> {
+        match dom_local_storage() {
+            Ok(raw) => Ok(optional_storage(raw)),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
@@ -584,20 +600,24 @@ impl Window {
         dom_remove_event_listener_with_options(self.raw, type_, listener.raw, options.capture)
     }
 
-    pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: u32) -> Result<u32, DomError> {
+    pub fn set_timeout_with_callback_and_timeout_and_arguments_0(&self, handler: &Function, timeout: i32) -> Result<i32, DomError> {
         dom_set_timeout(handler.raw, timeout)
     }
 
-    pub fn clear_timeout_with_handle(&self, handle: u32) {
+    pub fn clear_timeout_with_handle(&self, handle: i32) {
         dom_clear_timeout(handle);
     }
 
-    pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError> {
+    pub fn request_animation_frame(&self, callback: &Function) -> Result<i32, DomError> {
         dom_request_animation_frame(callback.raw)
     }
 
-    pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError> {
+    pub fn cancel_animation_frame(&self, handle: i32) -> Result<(), DomError> {
         dom_cancel_animation_frame(handle)
+    }
+
+    pub fn fetch_text_with_str(&self, input: &str, callback: &Function) {
+        dom_fetch_text(input, callback.raw);
     }
 }
 
@@ -816,6 +836,20 @@ impl DomRect {
 
     pub fn left(&self) -> f64 {
         dom_rect_left(self.raw)
+    }
+}
+
+impl CssStyleDeclaration {
+    pub fn get_property_value(&self, property: &str) -> Result<String, DomError> {
+        dom_style_get_property_value(self.raw, property)
+    }
+
+    pub fn set_property(&self, property: &str, value: &str) -> Result<(), DomError> {
+        dom_style_set_property(self.raw, property, value)
+    }
+
+    pub fn remove_property(&self, property: &str) -> Result<String, DomError> {
+        dom_style_remove_property(self.raw, property)
     }
 }
 

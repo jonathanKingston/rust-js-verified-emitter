@@ -37,6 +37,9 @@ impl Target {
             Self::Direct(Receiver::NodeList) => (Scope::NodeList, Some("list")),
             Self::Direct(Receiver::HtmlCollection) => (Scope::HtmlCollection, Some("collection")),
             Self::Direct(Receiver::DomRect) => (Scope::DomRect, Some("rect")),
+            Self::Direct(Receiver::CssStyleDeclaration) => {
+                (Scope::CssStyleDeclaration, Some("style"))
+            }
             Self::Direct(_) => (Scope::Element, Some("node")),
             Self::KeyboardEvent => (Scope::KeyboardEvent, Some("event")),
             Self::MouseEvent => (Scope::MouseEvent, Some("event")),
@@ -279,12 +282,13 @@ pub fn resolve_timer_pair(
             "Window.{clear} must take the {set} handle and return undefined"
         ));
     }
+    // Handles and delays are Web IDL `long`, which web-sys binds as `i32`.
     let mut params = vec![(
         if timeout { "handler" } else { "callback" }.into(),
         Rust::FunctionRef,
     )];
     if timeout {
-        params.push(("timeout".into(), Rust::U32));
+        params.push(("timeout".into(), Rust::I32));
     }
     let (set_name, clear_name) = names;
     let mut schedule = Binding::new(
@@ -292,7 +296,7 @@ pub fn resolve_timer_pair(
         Some(&format!("dom_{}", snake_case(set))),
         Scope::Window,
         params,
-        Rust::U32,
+        Rust::I32,
         Plan::Schedule {
             set,
             clear,
@@ -305,7 +309,7 @@ pub fn resolve_timer_pair(
         clear_name,
         Some(&format!("dom_{}", snake_case(clear))),
         Scope::Window,
-        vec![("handle".into(), Rust::U32)],
+        vec![("handle".into(), Rust::I32)],
         Rust::Unit,
         Plan::Cancel { set, clear },
     );
@@ -313,6 +317,44 @@ pub fn resolve_timer_pair(
     // web-sys catches cancelAnimationFrame but not clearTimeout.
     cancel.throws = !timeout;
     Ok([schedule, cancel])
+}
+
+/// `Window.fetch` followed by `Response.text`, delivered to a callback as
+/// `Result<String, DomError>`. web-sys returns a `Promise` from
+/// `fetch_with_str`; js-dom has no promises yet, so it takes the callback
+/// that a `.then` would. Network errors (a `TypeError`) and aborts reach Rust
+/// as `Err` with the error's name. An HTTP error status still has a body, as
+/// with `fetch`, so it reaches Rust as `Ok`.
+pub fn resolve_fetch_text(idl: &Idl<'_>, rust_name: &str) -> Result<Binding, String> {
+    let Signature::Method { inputs, .. } = idl.member("Window", "fetch")?.signature else {
+        return Err("Window.fetch must be an operation".into());
+    };
+    if !matches!(inputs.as_slice(), [input, init] if input.name == "input" && !input.optional && init.optional)
+    {
+        return Err("Window.fetch must take an input and optional init".into());
+    }
+    let Signature::Method { inputs, .. } = idl.member("Response", "text")?.signature else {
+        return Err("Response.text must be an operation".into());
+    };
+    if !inputs.is_empty() {
+        return Err("Response.text must take no arguments".into());
+    }
+    let mut binding = Binding::new(
+        rust_name,
+        Some("dom_fetch_text"),
+        Scope::Window,
+        vec![
+            ("input".into(), Rust::Str),
+            ("callback".into(), Rust::FunctionRef),
+        ],
+        Rust::Unit,
+        Plan::FetchText {
+            fetch: "fetch",
+            text: "text",
+        },
+    );
+    binding.idl = Some(("Window", "fetch"));
+    Ok(binding)
 }
 
 fn listener_method(idl: &Idl<'_>, receiver: &str, member: &str) -> Result<Rust, String> {
@@ -489,6 +531,7 @@ fn output_type(value: &Value<'_>) -> Result<Rust, String> {
         Value::Object("NodeList") => Ok(Rust::NodeList),
         Value::Object("HTMLCollection") => Ok(Rust::HtmlCollection),
         Value::Object("DOMRect") => Ok(Rust::DomRect),
+        Value::Object("CSSStyleProperties") => Ok(Rust::CssStyleDeclaration),
         Value::Optional(inner) if **inner == Value::Object("Element") => Ok(Rust::MaybeElement),
         _ => Err(format!(
             "result {value:?} needs an explicit Rust projection"
@@ -734,16 +777,58 @@ mod tests {
         )?);
         let rust = bindings::rust(&bindings, &[]);
         for signature in [
-            "pub fn set_timeout(&self, handler: &Function, timeout: u32) -> Result<u32, DomError>",
-            "pub fn clear_timeout(&self, handle: u32)",
-            "pub fn request_animation_frame(&self, callback: &Function) -> Result<u32, DomError>",
-            "pub fn cancel_animation_frame(&self, handle: u32) -> Result<(), DomError>",
+            "pub fn set_timeout(&self, handler: &Function, timeout: i32) -> Result<i32, DomError>",
+            "pub fn clear_timeout(&self, handle: i32)",
+            "pub fn request_animation_frame(&self, callback: &Function) -> Result<i32, DomError>",
+            "pub fn cancel_animation_frame(&self, handle: i32) -> Result<(), DomError>",
         ] {
             assert!(rust.contains(signature), "{signature}\n{rust}");
         }
         let javascript = javascript::generate(&idl, &bindings)?;
         assert!(javascript.contains(r#""setTimeout", "clearTimeout""#));
         assert!(javascript.contains(r#""requestAnimationFrame", "cancelAnimationFrame""#));
+        Ok(())
+    }
+
+    const FETCH_IDL: &str = "
+        interface Window {};
+        interface mixin Body { Promise<USVString> text(); };
+        interface Response {};
+        Response includes Body;
+        interface mixin WindowOrWorkerGlobalScope {};
+        Window includes WindowOrWorkerGlobalScope;
+        partial interface mixin WindowOrWorkerGlobalScope {
+          Promise<Response> fetch(RequestInfo input, optional RequestInit init = {});
+        };
+    ";
+
+    #[test]
+    fn fetch_text_takes_a_callback() -> Result<(), Box<dyn std::error::Error>> {
+        let idl = Idl::parse(&[("fetch.idl", FETCH_IDL)])?;
+        let bindings = [resolve_fetch_text(&idl, "fetch_text_with_str")?];
+        let rust = bindings::rust(&bindings, &[]);
+        assert!(
+            rust.contains("safe fn dom_fetch_text(input: &str, callback: u32);"),
+            "{rust}"
+        );
+        assert!(
+            rust.contains("pub fn fetch_text_with_str(&self, input: &str, callback: &Function)"),
+            "{rust}"
+        );
+        let javascript = javascript::generate(&idl, &bindings)?;
+        assert!(javascript.contains(r#""fetch", "text""#), "{javascript}");
+        // A fetch without an input, or a body reader that takes arguments, is refused.
+        for (before, after) in [
+            ("RequestInfo input,", ""),
+            ("text();", "text(DOMString encoding);"),
+        ] {
+            let changed = FETCH_IDL.replace(before, after);
+            let idl = Idl::parse(&[("fetch.idl", &changed)])?;
+            assert!(
+                resolve_fetch_text(&idl, "fetch_text_with_str").is_err(),
+                "{after}"
+            );
+        }
         Ok(())
     }
 

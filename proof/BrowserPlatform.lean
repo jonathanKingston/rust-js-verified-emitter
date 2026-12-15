@@ -89,6 +89,10 @@ const eventFunction = handler => hostFunction(handler, scope =>
   event => scope.dispatch((app, id = 0) => handler(app, { raw: id }), event));
 const timerFunction = handler => hostFunction(handler, scope =>
   () => scope.dispatch(app => handler(app)));
+// The native function takes the `{ ok }` or `{ err: { name } }` result that
+// Rust receives as `Result<String, DomError>`. The Rust callback checks it.
+const fetchFunction = handler => hostFunction(handler, scope =>
+  result => scope.dispatch(app => handler(app, result)));
 
 function callback(id) {
   const native = frame?.scope.functions.get(id);
@@ -155,6 +159,34 @@ function cancel(handle, set, clear) {
   frame.scope.timers.delete(`${set}:${handle}`);
 }
 
+// Fetch a resource and read its body as text, then call the Rust callback
+// with the result. A rejection, such as a network TypeError or an
+// AbortError, reaches Rust as its error name. Stopping the application
+// aborts a pending request, and its callback never runs.
+function fetchText(input, id, fetch, text) {
+  const native = callback(id);
+  const { timers } = frame.scope;
+  const controller = new AbortController();
+  const key = {};
+  timers.set(key, () => controller.abort());
+  const settle = result => {
+    if (timers.delete(key)) native(result);
+  };
+  let pending;
+  try {
+    pending = window[fetch](input, { signal: controller.signal });
+  } catch (error) {
+    pending = Promise.reject(error);
+  }
+  pending.then(response => response[text]()).then(
+    body => settle({ ok: body }),
+    error => settle({ err: { name: errorName(error) } }));
+}
+
+const errorName = error =>
+  error !== null && typeof error === "object" && typeof error.name === "string"
+    && error.name.isWellFormed() ? error.name : "Error";
+
 // Event subinterfaces Rust may narrow an event handle to, each with an
 // attribute whose native getter brand-checks the event. Unlike `instanceof`,
 // the brand check also accepts events made in another browser realm.
@@ -182,12 +214,21 @@ const capabilities = {
   queryRoot: id => id === 0 ? document : element(id),
   element,
   htmlElement: id => get(id, HTMLElement),
+  inlineStyleElement: id => {
+    const value = element(id);
+    if (!(value instanceof HTMLElement || value instanceof SVGElement ||
+          (typeof MathMLElement === "function" && value instanceof MathMLElement))) {
+      throw new TypeError("Element does not support inline style");
+    }
+    return value;
+  },
   input,
   tokenList: id => get(id, DOMTokenList),
   storage: id => get(id, Storage),
   nodeList: id => get(id, NodeList),
   htmlCollection: id => get(id, HTMLCollection),
   domRect: id => get(id, DOMRect),
+  styleDeclaration: id => get(id, CSSStyleDeclaration),
   invoke: invokeDomMethod,
   read: (receiver, member) => receiver[member],
   write: writeDomProperty,
@@ -222,6 +263,7 @@ const capabilities = {
   unlisten: removeListener,
   schedule,
   cancel,
+  fetchText,
   dictionary,
 };
 const generatedDom = Object.create(null);
