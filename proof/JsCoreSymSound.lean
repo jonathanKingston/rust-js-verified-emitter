@@ -191,7 +191,7 @@ def SVal.Den (lv : List Value) : SVal → Value → Prop
   | .havoc, _ => True
 
 def SlotDen (lv : List Value) (s : Slot) (b : Binding) : Prop :=
-  s.name = b.name ∧ s.constant = b.constant ∧ SVal.Den ps base lv s.value b.value
+  s.name = b.name ∧ (b.constant = true → s.constant = true) ∧ SVal.Den ps base lv s.value b.value
 
 def EnvDen (lv : List Value) : SEnv → Locals → Prop := L2 (SlotDen ps base lv)
 
@@ -642,9 +642,129 @@ theorem guard_call {p : Program} {path path' : String} {g : Name} {fn : Function
       simp [okTy, isBytesValue, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, lookup,
         List.find?, ht t1 h1, bind, Except.bind, pure, Except.pure]
 
+/-- The same guard printed inline, on a local. -/
+theorem guard_stmt {p : Program} {path : String} {q : Name} {st : Stmt} {t : Ty}
+    (hg : guardTy? ⟨"", [q], [st]⟩ = some t) {ls : Locals} {w : Value} (hlk : lookup ls q = .ok w) (h : Heap) :
+    execStmt 28 p path ls h st = if okTy h w t then .ok (.next, ls, h) else .error .thrown := by
+  have hfind : ∃ bq, ls.find? (fun x => x.name == q) = some bq ∧ bq.value = w := by
+    unfold lookup at hlk; split at hlk <;> simp_all
+  obtain ⟨bq, hbq, hw⟩ := hfind
+  obtain ⟨v, hp, hs⟩ := guardTy?_spec hg
+  have ht : ∀ t1 : Stmt, isThrow t1 = true → ∀ ls f, 10 ≤ f → execStmt f p path ls h t1 = .error .thrown :=
+    fun t1 h1 ls f hf => execStmt_lift (throw_exec h1 ls h) thrown_ne_fuel hf
+  simp only [List.cons.injEq, and_true] at hp; subst hp
+  rcases hs with ⟨rfl, t1, t2, t3, h1, h2, h3, hb⟩ | ⟨rfl, t1, h1, hb⟩ | ⟨rfl, t1, h1, hb⟩ | ⟨rfl, t1, h1, hb⟩ <;>
+    simp only [u32Nested, u32Or, boolCheck, bytesCheck, List.cons.injEq, and_true] at hb <;> subst hb
+  · cases w with
+    | num n =>
+      by_cases n1 : n < 0
+      · have : okTy h (.num n) .u32 = false := Bool.eq_false_iff.mpr fun e => by have := (okTy_iff _ _ (by decide)).1 e; simp only [hasTy, u32Max] at this; omega
+        simp [this, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+          binary, Lit.value, n1, ht t1 h1, bind, Except.bind, pure, Except.pure]
+      · by_cases n2 : n > 4294967295
+        · have : okTy h (.num n) .u32 = false := Bool.eq_false_iff.mpr fun e => by have := (okTy_iff _ _ (by decide)).1 e; simp only [hasTy, u32Max] at this; omega
+          simp [this, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+            binary, Lit.value, n1, n2, ht t2 h2, bind, Except.bind, pure, Except.pure]
+        · have : okTy h (.num n) .u32 = true := (okTy_iff _ _ (by decide)).2 (by simp only [hasTy, u32Max]; omega)
+          simp [this, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+            binary, Lit.value, n1, n2, bind, Except.bind, pure, Except.pure, List.take]
+    | _ =>
+      simp [okTy, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+        ht t3 h3, bind, Except.bind, pure, Except.pure]
+  · cases w with
+    | num n =>
+      by_cases n1 : n < 0
+      · have : okTy h (.num n) .u32 = false := Bool.eq_false_iff.mpr fun e => by have := (okTy_iff _ _ (by decide)).1 e; simp only [hasTy, u32Max] at this; omega
+        simp [this, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+          binary, Lit.value, n1, ht t1 h1, bind, Except.bind, pure, Except.pure]
+      · by_cases n2 : n > 4294967295
+        · have : okTy h (.num n) .u32 = false := Bool.eq_false_iff.mpr fun e => by have := (okTy_iff _ _ (by decide)).1 e; simp only [hasTy, u32Max] at this; omega
+          simp [this, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+            binary, Lit.value, n1, n2, ht t1 h1, bind, Except.bind, pure, Except.pure]
+        · have : okTy h (.num n) .u32 = true := (okTy_iff _ _ (by decide)).2 (by simp only [hasTy, u32Max]; omega)
+          simp [this, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+            binary, Lit.value, n1, n2, bind, Except.bind, pure, Except.pure]
+    | _ =>
+      simp [okTy, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+        ht t1 h1, bind, Except.bind, pure, Except.pure]
+  · cases w <;>
+      simp [okTy, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk, hbq, hw,
+        binary, typeName, Lit.value, ht t1 h1, bind, Except.bind, pure, Except.pure]
+  · have hm : u32Max = 4294967295 := rfl
+    cases w with
+    | ref a =>
+      cases ha : h[a]? with
+      | none =>
+        simp [okTy, ha, isBytesValue, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr,
+          hlk, hbq, hw, ht t1 h1, bind, Except.bind, pure, Except.pure]
+      | some o =>
+        cases o with
+        | bytes cs =>
+          by_cases hl : (cs.length : Int) > 4294967295
+          · have : ¬ ((cs.length : Int) ≤ u32Max) := by rw [hm]; omega
+            simp [okTy, ha, this, isBytesValue, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7,
+              evalExpr, hlk, hbq, hw, getField, binary, Lit.value, hl, ht t1 h1, bind, Except.bind,
+              pure, Except.pure]
+          · have : ((cs.length : Int) ≤ u32Max) := by rw [hm]; omega
+            simp [okTy, ha, this, isBytesValue, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7,
+              evalExpr, hlk, hbq, hw, getField, binary, Lit.value, hl, bind, Except.bind,
+              pure, Except.pure]
+        | _ =>
+          simp [okTy, ha, isBytesValue, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr,
+            hlk, hbq, hw, ht t1 h1, bind, Except.bind, pure, Except.pure]
+    | _ =>
+      simp [okTy, isBytesValue, execList.eq_3, execList.eq_2, execStmt.eq_6, execStmt.eq_7, evalExpr, hlk,
+        hbq, hw, ht t1 h1, bind, Except.bind, pure, Except.pure]
+
+
 theorem sim_congr {α β : Type} {ps : Ctx} {lv : List Value} {T T' : STree α} {G : α → List Value → β → Prop}
     {C : Nat → Except Fault β} (he : T'.run ps lv = T.run ps lv) (hs : Sim ps lv T G C) : Sim ps lv T' G C := by
   unfold Sim at hs ⊢; rw [he]; exact hs
+
+/-! ## Recognised branches -/
+
+def bigintE (v : Name) : Expr := .bin .strictEq (.typeOf (.var v)) (.lit (.str "bigint"))
+
+def indexGuardE (v : Name) (b : Int) : Expr :=
+  .or (.or (.not (.or (bigintE v) (.isInteger (.var v)))) (.bin .lt (.var v) (.lit (.num 0))))
+    (.bin .ge (.var v) (.lit (.num b)))
+
+theorem bigintTest?_spec {c : Expr} {v : Name} (h : bigintTest? c = some v) : c = bigintE v := by
+  unfold bigintTest? at h; split at h <;> simp_all [bigintE]
+
+theorem indexGuard?_spec {c : Expr} {v : Name} {b : Int} (h : indexGuard? c = some (v, b)) :
+    c = indexGuardE v b := by
+  unfold indexGuard? at h
+  split at h
+  · rename_i t v2 v3 v4 b'
+    cases ht : bigintTest? t with
+    | none => simp [ht] at h
+    | some v' =>
+      simp only [ht] at h
+      split at h
+      · rename_i hv
+        obtain ⟨rfl, rfl, rfl⟩ := hv
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        rw [bigintTest?_spec ht]; rfl
+      · cases h
+  · cases h
+
+theorem eval_bigint {p : Program} {path : String} {ls : Locals} {h : Heap} {v : Name} {x : Value}
+    (hl : lookup ls v = .ok x) (f : Nat) :
+    evalExpr (f + 3) p path ls h (bigintE v) = .ok (.bool false, h) := by
+  have : typeName x ≠ "bigint" := by cases x <;> simp [typeName]
+  simp [bigintE, evalExpr.eq_16, evalExpr.eq_14, evalExpr.eq_6, evalExpr.eq_2, hl, binary, Lit.value, this,
+    bind, Except.bind, pure, Except.pure]
+
+theorem eval_index_guard {p : Program} {path : String} {ls : Locals} {h : Heap} {v : Name} {x : Int}
+    (hl : lookup ls v = .ok (.num x)) (hx : 0 ≤ x) (b : Int) (f : Nat) :
+    evalExpr (f + 7) p path ls h (indexGuardE v b) = .ok (.bool (decide (x ≥ b)), h) := by
+  have hb := eval_bigint (p := p) (path := path) (h := h) hl f
+  have hx' : ¬ x < 0 := by omega
+  simp only [indexGuardE] at *
+  simp [evalExpr.eq_18, evalExpr.eq_15, evalExpr.eq_11, evalExpr.eq_16, evalExpr.eq_6, evalExpr.eq_2, hl, hb,
+    binary, Lit.value, hx', bind, Except.bind, pure, Except.pure]
 
 /-! ## Denotations survive new locals -/
 
@@ -670,6 +790,51 @@ theorem fieldsDen_append {lv : List Value} (more : List Value) {r : SRecord} {fs
 theorem heapDen_append {lv : List Value} (more : List Value) {sh : SHeap} {h : Heap}
     (hh : HeapDen ps base lv sh h) : HeapDen ps base (lv ++ more) sh h :=
   ⟨hh.1, fun a r hr => let ⟨fs, h1, h2⟩ := hh.2.1 a r hr; ⟨fs, h1, fieldsDen_append more h2⟩, hh.2.2⟩
+
+theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s = true →
+    evalE ps (L ++ M) s = evalE ps L s
+  | .param _, _ => rfl
+  | .local i, h => by
+    simp only [SExpr.below, decide_eq_true_eq] at h
+    simp [evalE, List.getElem?_append_left h]
+  | .lit _, _ => rfl
+  | .boolean _, _ => rfl
+  | .less a b, h | .greater a b, h | .lessEq a b, h | .greaterEq a b, h | .equal a b, h
+  | .different a b, h | .plus a b, h => by
+    simp only [SExpr.below, Bool.and_eq_true] at h
+    simp only [evalE, evalE_below L M a h.1, evalE_below L M b h.2]
+  | .not a, h => by
+    simp only [SExpr.below] at h
+    simp only [evalE, evalE_below L M a h]
+  | .byteLen _, _ => rfl
+  | .byteAt _ a, h => by
+    simp only [SExpr.below] at h
+    simp only [evalE, evalE_below L M a h]
+
+theorem den_below {L M : List Value} {v : SVal} {w : Value} (hb : SVal.below L.length v = true)
+    (h : SVal.Den ps base (L ++ M) v w) : SVal.Den ps base L v w := by
+  cases v with
+  | scalar s t =>
+    simp only [SVal.below] at hb
+    exact ⟨by rw [← evalE_below L M s hb]; exact h.1, h.2⟩
+  | _ => exact h
+
+theorem heapDen_below {L M : List Value} {sh : SHeap} {h : Heap} (hb : SHeap.below L.length sh = true)
+    (hh : HeapDen ps base (L ++ M) sh h) : HeapDen ps base L sh h := by
+  refine ⟨hh.1, fun a r hr => ?_, hh.2.2⟩
+  obtain ⟨fs, h1, h2⟩ := hh.2.1 a r hr
+  have hr' : r ∈ sh := List.mem_of_getElem? hr
+  have hall : r.fields.all (fun (_, v) => SVal.below L.length v) = true := by
+    simp only [SHeap.below, List.all_eq_true] at hb
+    simpa [List.all_eq_true] using hb r hr'
+  refine ⟨fs, h1, ?_⟩
+  clear h1 hr hr'
+  generalize r.fields = rf at h2 hall
+  induction h2 with
+  | nil => exact .nil
+  | cons hd _ ih =>
+    simp only [List.all_cons, Bool.and_eq_true] at hall
+    exact .cons ⟨hd.1, den_below hall.1 hd.2⟩ (ih hall.2)
 
 theorem den_ext {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) {v : SVal} {w : Value}
     (h : SVal.Den ps base lv v w) : SVal.Den ps base lv' v w := by
@@ -721,7 +886,10 @@ theorem storeS_sound {lv : List Value} {env : SEnv} {ls : Locals} (he : EnvDen p
       simp only [storeS, hx, ↓reduceIte] at hs
       by_cases hk : s.constant = true
       · simp [hk] at hs
-      · have hk' : b.constant = false := by rw [← hc]; simpa using hk
+      · have hk' : b.constant = false := by
+          cases h : b.constant
+          · rfl
+          · exact absurd (hc h) hk
         rw [if_neg hk, Option.some.injEq] at hs
         subst hs
         refine ⟨{ b with value := w } :: ls, ?_, .cons ⟨hn, hc, hv⟩ (by assumption)⟩
@@ -740,7 +908,7 @@ theorem storeS_sound {lv : List Value} {env : SEnv} {ls : Locals} (he : EnvDen p
 theorem envDen_snoc {lv : List Value} {env : SEnv} {ls : Locals} (he : EnvDen ps base lv env ls)
     (x : Name) (c : Bool) {v : SVal} {w : Value} (hv : SVal.Den ps base lv v w) :
     EnvDen ps base lv (env ++ [⟨x, c, v⟩]) (ls ++ [⟨x, c, w⟩]) :=
-  L2.append he (.cons ⟨rfl, rfl, hv⟩ .nil)
+  L2.append he (.cons ⟨rfl, id, hv⟩ .nil)
 
 /-! ## The heap -/
 
@@ -1010,7 +1178,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
         · cases hv
     · cases hv
-  | .null, v, hv | .index _ _, v, hv | .object _ _, v, hv | .call _ _, v, hv | .isInteger _, v, hv
+  | .null, v, hv | .index _ _, v, hv | .object _ _, v, hv | .call _ _, v, hv | .isInteger _, v, hv | .toNumber _, v, hv
   | .isBytes _, v, hv | .newError _ _, v, hv | .typeOf _, v, hv | .and _ _, v, hv | .or _ _, v, hv => by
     simp [pureE] at hv
 
@@ -1064,7 +1232,7 @@ theorem params_den {lv : List Value} : ∀ (qs : List Name) {vs : List SVal} {ws
   | [], _, _, _, _ => by simp [paramSlots, bindParams]; exact .nil
   | q :: qs, _, _, .cons hvw hrest, hl => by
     simp only [List.length_cons, Nat.add_right_cancel_iff] at hl
-    exact .cons ⟨rfl, rfl, hvw⟩ (params_den qs hrest hl)
+    exact .cons ⟨rfl, id, hvw⟩ (params_den qs hrest hl)
   | _ :: _, _, _, .nil, hl => by simp at hl
 
 /-! ## Loops -/
@@ -1143,28 +1311,38 @@ theorem loopVars_eval {lv vs : List Value} :
     simp [List.getElem?_append_right, hj])
   simpa [loopVars, List.range_eq_range'] using this
 
-theorem gen_count : ∀ (n : Nat) (env : SEnv),
-    stateCount (generalizeEnv n env).1 = (generalizeEnv n env).2.length
+theorem loopVars_eval_more {lv vs more : List Value} :
+    evalAll ps (lv ++ vs ++ more) (loopVars lv.length vs.length) = some vs := by
+  have := loopVars_eval' (ps := ps) (lv ++ vs ++ more) lv.length vs 0 (fun j hj => by
+    simp [List.getElem?_append_right, List.getElem?_append_left, hj])
+  simpa [loopVars, List.range_eq_range'] using this
+
+theorem gen_count (as : List Name) : ∀ (n : Nat) (env : SEnv),
+    stateCount (generalizeEnv as n env).1 = (generalizeEnv as n env).2.length
   | _, [] => rfl
   | n, b :: rest => by
     unfold generalizeEnv
     by_cases hc : b.constant = true
     · simp only [hc, ↓reduceIte, stateCount, isState, Bool.not_true, Bool.false_and, Bool.false_eq_true,
         Nat.zero_add]
-      exact gen_count n rest
+      exact gen_count as n rest
     · simp only [hc, Bool.false_eq_true, ↓reduceIte]
       cases hv : b.value with
       | scalar s t =>
-        simp only [stateCount, isState, hc, Bool.not_false, Bool.true_and, ↓reduceIte, List.length_cons]
-        rw [gen_count (n + 1) rest]; omega
+        by_cases ha : as.contains b.name = true
+        · simp only [ha, ↓reduceIte, stateCount, isState, hc, Bool.not_false, Bool.true_and, List.length_cons]
+          rw [gen_count as (n + 1) rest]; omega
+        · simp only [ha, Bool.false_eq_true, ↓reduceIte, stateCount, isState, Bool.not_true, Bool.false_and,
+            Nat.zero_add]
+          exact gen_count as n rest
       | undef =>
         simp only [stateCount, isState, hc, Bool.not_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte,
           Nat.zero_add]
-        exact gen_count n rest
+        exact gen_count as n rest
       | ref _ | bytes _ | havoc =>
         simp only [stateCount, isState, hc, hv, Bool.not_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte,
           Nat.zero_add]
-        exact gen_count n rest
+        exact gen_count as n rest
 
 theorem loopVals_count : ∀ {env env' : SEnv} {es : List SExpr}, loopVals env env' = some es →
     es.length = stateCount env
@@ -1197,17 +1375,18 @@ theorem loopVals_count : ∀ {env env' : SEnv} {es : List SExpr}, loopVals env e
   | _ :: _, [], _, h => by simp [loopVals] at h
 
 /-- The loop state on entry. -/
-theorem gen_sound {lv : List Value} : ∀ (env : SEnv) (ls : Locals) (n : Nat), EnvDen ps base lv env ls →
-    HeadOK n (generalizeEnv n env).1 ∧
-    ∃ vs, evalAll ps lv (generalizeEnv n env).2 = some vs ∧
+theorem gen_sound (as : List Name) {lv : List Value} : ∀ (env : SEnv) (ls : Locals) (n : Nat),
+    EnvDen ps base lv env ls →
+    HeadOK n (generalizeEnv as n env).1 ∧
+    ∃ vs, evalAll ps lv (generalizeEnv as n env).2 = some vs ∧
       ∀ X, (∃ more, X = lv ++ more) → (∀ i (hi : i < vs.length), X[n + i]? = some vs[i]) →
-        EnvDen ps base X (generalizeEnv n env).1 ls ∧ FixedDen ps base lv (generalizeEnv n env).1 ls
+        EnvDen ps base X (generalizeEnv as n env).1 ls ∧ FixedDen ps base lv (generalizeEnv as n env).1 ls
   | [], [], n, .nil => ⟨trivial, [], rfl, fun _ _ _ => ⟨.nil, .nil⟩⟩
   | b :: rest, l :: ls, n, .cons ⟨hn, hc, hv⟩ hrest => by
     unfold generalizeEnv
     by_cases hk : b.constant = true
     · rw [if_pos hk]
-      obtain ⟨hok, vs, hvs, hX⟩ := gen_sound rest ls n hrest
+      obtain ⟨hok, vs, hvs, hX⟩ := gen_sound as rest ls n hrest
       have hst : isState b = false := by simp [isState, hk]
       refine ⟨?_, vs, hvs, fun X ext hx => ?_⟩
       · simpa [HeadOK, hst] using hok
@@ -1218,26 +1397,35 @@ theorem gen_sound {lv : List Value} : ∀ (env : SEnv) (ls : Locals) (n : Nat), 
       cases hb : b.value with
       | scalar s t =>
         rw [hb] at hv
-        obtain ⟨hok, vs, hvs, hX⟩ := gen_sound rest ls (n + 1) hrest
-        have hst : isState { b with value := .scalar (.local n) t } = true := by simp [isState, hk']
-        refine ⟨?_, l.value :: vs, ?_, fun X ext hx => ?_⟩
-        · simpa [HeadOK, hst] using hok
-        · simp [evalAll, hv.1, hvs, bind, Option.bind, pure]
-        · have h0 := hx 0 (by simp)
-          obtain ⟨h1, h2⟩ := hX X ext (fun i hi => by
-            have := hx (i + 1) (by simp; omega)
-            simpa [Nat.add_assoc, Nat.add_comm 1 i] using this)
-          refine ⟨.cons ⟨hn, hc, ?_, hv.2⟩ h1, .cons (fun e => by rw [hst] at e; cases e) h2⟩
-          simpa [evalE] using h0
+        by_cases ha : as.contains b.name = true
+        · simp only [ha, ↓reduceIte]
+          obtain ⟨hok, vs, hvs, hX⟩ := gen_sound as rest ls (n + 1) hrest
+          have hst : isState { b with value := .scalar (.local n) t } = true := by simp [isState, hk']
+          refine ⟨?_, l.value :: vs, ?_, fun X ext hx => ?_⟩
+          · simpa [HeadOK, hst] using hok
+          · simp [evalAll, hv.1, hvs, bind, Option.bind, pure]
+          · have h0 := hx 0 (by simp)
+            obtain ⟨h1, h2⟩ := hX X ext (fun i hi => by
+              have := hx (i + 1) (by simp; omega)
+              simpa [Nat.add_assoc, Nat.add_comm 1 i] using this)
+            refine ⟨.cons ⟨hn, hc, ?_, hv.2⟩ h1, .cons (fun e => by rw [hst] at e; cases e) h2⟩
+            simpa [evalE] using h0
+        · simp only [ha, Bool.false_eq_true, ↓reduceIte]
+          obtain ⟨hok, vs, hvs, hX⟩ := gen_sound as rest ls n hrest
+          have hst : isState ⟨b.name, true, .scalar s t⟩ = false := by simp [isState]
+          refine ⟨?_, vs, hvs, fun X ext hx => ?_⟩
+          · simp only [HeadOK, hst, Bool.false_eq_true, false_implies, true_and, ↓reduceIte]; exact hok
+          · obtain ⟨h1, h2⟩ := hX X ext hx
+            exact ⟨.cons ⟨hn, fun _ => rfl, den_ext ext hv⟩ h1, .cons (fun _ => hv) h2⟩
       | undef =>
-        obtain ⟨hok, vs, hvs, hX⟩ := gen_sound rest ls n hrest
+        obtain ⟨hok, vs, hvs, hX⟩ := gen_sound as rest ls n hrest
         have hst : isState { b with value := .havoc } = false := by simp [isState]
         refine ⟨?_, vs, hvs, fun X ext hx => ?_⟩
         · simpa [HeadOK, hst] using hok
         · obtain ⟨h1, h2⟩ := hX X ext hx
           exact ⟨.cons ⟨hn, hc, trivial⟩ h1, .cons (fun _ => trivial) h2⟩
       | ref a | bytes a | havoc =>
-        obtain ⟨hok, vs, hvs, hX⟩ := gen_sound rest ls n hrest
+        obtain ⟨hok, vs, hvs, hX⟩ := gen_sound as rest ls n hrest
         have hst : isState b = false := by simp [isState, hb]
         refine ⟨?_, vs, hvs, fun X ext hx => ?_⟩
         · simpa [HeadOK, hst] using hok
@@ -1281,7 +1469,7 @@ theorem loopVals_sound {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) 
               obtain ⟨h1, h2⟩ := hX X e (fun i hi => by
                 have := hx (i + 1) (by simp; omega)
                 simpa [Nat.add_assoc, Nat.add_comm 1 i] using this)
-              refine ⟨.cons ⟨by rw [hn, hn1], by rw [hc, hc1], ?_⟩ h1, .cons (fun e => by rw [hs] at e; cases e) h2⟩
+              refine ⟨.cons ⟨by rw [hn, hn1], (fun h => hc ▸ hc1 h), ?_⟩ h1, .cons (fun e => by rw [hs] at e; cases e) h2⟩
               rw [ha]
               exact ⟨by simpa [evalE] using h0, hv1.2⟩
           · cases h
@@ -1309,7 +1497,7 @@ theorem loopVals_sound {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) 
         obtain ⟨vs, hvs, hX⟩ := loopVals_sound ext as bs ls ls1 n es hrest hok' hfr hr1
         refine ⟨vs, hvs, fun X e hx => ?_⟩
         obtain ⟨h1, h2⟩ := hX X e hx
-        exact ⟨.cons ⟨by rw [hn, hn1], by rw [hc, hc1], den_ext e hfa⟩ h1, .cons (fun _ => hfa) h2⟩
+        exact ⟨.cons ⟨by rw [hn, hn1], (fun h => hc ▸ hc1 h), den_ext e hfa⟩ h1, .cons (fun _ => hfa) h2⟩
     · cases h
   | [], _ :: _, _, _, _, _, h, _, _, _ => by simp [loopVals] at h
   | _ :: _, [], _, _, _, _, h, _, _, _ => by simp [loopVals] at h
@@ -1339,6 +1527,68 @@ def GO : Out → List Value → Flow × Locals × Heap → Prop
 def GD : Out → List Value → Locals × Heap → Prop
   | .next st, lv, (ls, h) => Corr ps base lv st ls h
   | _, _, _ => False
+
+def GA : List SVal × SHeap × Nat → List Value → List Value × Heap → Prop
+  | (vs, sh, n), lv, (ws, h) => L2 (SVal.Den ps base lv) vs ws ∧ HeapDen ps base lv sh h ∧ lv.length = n
+
+/-- Arguments read left to right by a sound reader are sound. -/
+theorem args_sim {p : Program} {path : String} {rhs : St → Expr → Option (STree VOut)}
+    (hr : ∀ st e T, rhs st e = some T → ∀ lv ls h, Corr ps base lv st ls h →
+      Sim ps lv T (GV ps base) (fun f => evalExpr f p path ls h e)) (env : SEnv) :
+    ∀ args sh n T, symArgs rhs env sh n args = some T → ∀ lv ls h, Corr ps base lv ⟨env, sh, n⟩ ls h →
+      Sim ps lv T (GA ps base) (fun f => evalList f p path ls h args) := by
+  intro args
+  induction args with
+  | nil =>
+    intro sh n T hs lv ls h hc
+    simp only [symArgs, Option.some.injEq] at hs; subst hs
+    exact ⟨1, ([], h), by simp [evalList], .nil, hc.2.1, hc.2.2⟩
+  | cons e rest ihr =>
+    intro sh n T hs lv ls h hc
+    simp only [symArgs, bind, Option.bind] at hs
+    cases ht : rhs ⟨env, sh, n⟩ e with
+    | none => simp [ht] at hs
+    | some t =>
+    simp only [ht] at hs
+    have h1 := hr _ e t ht lv ls h hc
+    refine graft_sim hs h1 (D := fun cv f => do
+        let (ws, h2) ← evalList f p path ls cv.2 rest
+        return (cv.1 :: ws, h2)) ?_ ?_ ?_
+    · intro a lv' cv t' hG hrun hk
+      obtain ⟨v, sh', n'⟩ := a
+      obtain ⟨w, h'⟩ := cv
+      obtain ⟨hw, hh', hn'⟩ := hG
+      have ext := run_ext ps t lv lv' _ hrun
+      cases hra : symArgs rhs env sh' n' rest with
+      | none => simp [hra] at hk
+      | some R =>
+      simp only [hra] at hk
+      have hR := ihr sh' n' R hra lv' ls h' ⟨envDen_ext ext hc.1, hh', hn'⟩
+      refine graft_sim hk hR (D := fun cw _ => .ok (w :: cw.1, cw.2)) ?_ ?_ ?_
+      · intro b lv'' cw t'' hG2 hrun2 hk2
+        obtain ⟨vs, sh'', n''⟩ := b
+        obtain ⟨ws, h''⟩ := cw
+        obtain ⟨hws, hh'', hn''⟩ := hG2
+        simp only [Option.some.injEq] at hk2; subst hk2
+        exact ⟨0, _, rfl, .cons (den_ext (run_ext ps R lv' lv'' _ hrun2) hw) hws, hh'', hn''⟩
+      · intro b lv'' cw t'' f f' r _ _ _ hcw hd hne
+        refine ⟨f, ?_⟩
+        rw [← hd]; simp [hcw, bind, Except.bind, pure, Except.pure]
+      · intro f hcw
+        exact ⟨f, by simp [hcw, bind, Except.bind]⟩
+    · intro a lv' cv t' f f' r _ _ _ hcv hd hne
+      subst hd
+      refine ⟨max f f' + 1, ?_⟩
+      cases hrest : evalList f' p path ls cv.2 rest with
+      | error err =>
+        simp only [hrest, bind, Except.bind] at hne ⊢
+        simp [evalList, evalExpr_lift hcv ok_ne_fuel (Nat.le_max_left f f'),
+          evalList_lift hrest hne (Nat.le_max_right f f'), bind, Except.bind]
+      | ok res =>
+        simp [evalList, evalExpr_lift hcv ok_ne_fuel (Nat.le_max_left f f'),
+          evalList_lift hrest ok_ne_fuel (Nat.le_max_right f f'), bind, Except.bind, pure, Except.pure]
+    · intro f hcv
+      exact ⟨f + 1, by simp [evalList, hcv, bind, Except.bind]⟩
 
 def Good (p : Program) (k : Nat) : Prop :=
   (∀ path sh n g vs T, symCall k p path sh n g vs = some T → ∀ lv ws h, L2 (SVal.Den ps base lv) vs ws →
@@ -1370,6 +1620,41 @@ theorem branch_step {p : Program} {path : String} {ls : Locals} {h : Heap} {c : 
       | some no => execStmt (max fc F) p path ls h no
       | none => .ok (.next, ls, h) := by
   cases b <;> cases no <;> simp [execStmt.eq_7, eval_max hfc, bind, Except.bind, pure, Except.pure]
+
+/-- The compact emitter's byte-index guard throws exactly when the index is at least `b`. -/
+theorem index_guard_sim {p : Program} {path : String} {st : St} {ls : Locals} {h : Heap} {lv : List Value}
+    {v : Name} {b : Int} {s : SExpr} {yes : Stmt} {no : Option Stmt}
+    (hc : Corr ps base lv st ls h) (hv : lookupS st.env v = some (.scalar s .u32))
+    (hy : isThrow yes = true) (hno : isEmptyElse no = true) (hb0 : 0 ≤ b) (hb1 : b ≤ u32Max) :
+    Sim ps lv (.branch (.greaterEq s (.lit b.toNat)) .panic (.leaf (.next st))) (GO ps base)
+      (fun f => execStmt f p path ls h (.branch (indexGuardE v b) yes no)) := by
+  obtain ⟨w, hl, hd⟩ := lookupS_sound hc.1 hv
+  obtain ⟨x, rfl, hx, hx0, _⟩ := den_u32 hd
+  have hg := eval_index_guard (p := p) (path := path) (h := h) hl hx0 b 0
+  have step := branch_step (yes := yes) (no := no) hg 10
+  have hbn : ((b.toNat : Nat) : Int) = b := Int.toNat_of_nonneg hb0
+  unfold Sim
+  by_cases hge : x ≥ b
+  · simp only [STree.run, evalE, hx, hbn, hb1, ↓reduceIte, compareNum, hge, decide_true]
+    refine ⟨max 7 10 + 1, ?_⟩
+    rw [step]; simp only [hge, decide_true, ↓reduceIte]
+    exact throw_exec hy ls h
+  · simp only [STree.run, evalE, hx, hbn, hb1, ↓reduceIte, compareNum, hge, decide_false]
+    refine ⟨max 7 10 + 1, (.next, ls, h), ?_, rfl, hc⟩
+    rw [step]; simp only [hge, decide_false, Bool.false_eq_true, ↓reduceIte]
+    rcases isEmptyElse_cases hno with rfl | rfl
+    · rfl
+    · simp [execStmt.eq_6, execList, bind, Except.bind, pure, Except.pure]
+
+/-- `if (typeof v === "bigint") ...` never runs its first branch. -/
+theorem bigint_exec {p : Program} {path : String} {ls : Locals} {h : Heap} {v : Name} {x : Value}
+    (hl : lookup ls v = .ok x) (yes : Stmt) (no : Option Stmt) (F : Nat) :
+    execStmt (max 3 F + 1) p path ls h (.branch (bigintE v) yes no) =
+      match no with
+      | some no => execStmt (max 3 F) p path ls h no
+      | none => .ok (.next, ls, h) := by
+  have hg := eval_bigint (p := p) (path := path) (h := h) hl 0
+  rw [branch_step hg F]; rfl
 
 /-- What `callFunction` does with the flow its body ended in. -/
 def finish : Flow × Locals × Heap → Except Fault (Value × Heap)
@@ -1569,6 +1854,17 @@ theorem loop_again {ls ls' : Locals} {h h' : Heap} {fc fb f2 : Nat} {fl : Flow}
   generalize max (max fc fb) f2 = F at e1 e2 e3
   rcases hfl with rfl | rfl | ⟨x, rfl, rfl⟩ <;> simp [execStmt.eq_8, e1, e2, e3, bind, Except.bind]
 
+/-- An iteration that returns from the function. -/
+theorem loop_ret {ls ls' : Locals} {h h' : Heap} {fc fb : Nat} {w : Value}
+    (hc : evalExpr fc p path ls h c = .ok (.bool true, h))
+    (hb : execStmt fb p path ls h body = .ok (.ret w, ls', h')) :
+    ∃ F, execStmt F p path ls h (.loop label c body) = .ok (.ret w, ls', h') := by
+  refine ⟨max fc fb + 1, ?_⟩
+  have e1 := evalExpr_lift hc ok_ne_fuel (Nat.le_max_left fc fb)
+  have e2 := execStmt_lift hb ok_ne_fuel (Nat.le_max_right fc fb)
+  generalize max fc fb = F at e1 e2
+  simp [execStmt.eq_8, e1, e2, bind, Except.bind, pure, Except.pure]
+
 /-- An iteration that leaves the loop. -/
 theorem loop_brk {ls ls' : Locals} {h h' : Heap} {fc fb : Nat} {fl : Flow}
     (hc : evalExpr fc p path ls h c = .ok (.bool true, h))
@@ -1675,7 +1971,25 @@ theorem rhs_good : ∀ path st e T, symRhs (k + 1) p path st e = some T → ∀ 
   · rename_i g args
     simp only [bind, Option.bind] at hs
     cases hl : pureList st.env st.heap args with
-    | none => simp [hl] at hs
+    | none =>
+      simp only [hl] at hs
+      cases ha : symArgs (symRhs k p path) st.env st.heap st.n args with
+      | none => simp [ha] at hs
+      | some A =>
+      simp only [ha] at hs
+      have hA := args_sim ps base (ih.2.1 path) st.env args st.heap st.n A ha lv ls h ⟨he, hh, hn⟩
+      refine graft_sim hs hA (D := fun cw f => callFunction f p path g cw.1 cw.2) ?_ ?_ ?_
+      · intro a lv' cw t' hG hrun hk
+        obtain ⟨vs, sh', n'⟩ := a
+        obtain ⟨ws, h'⟩ := cw
+        obtain ⟨hws, hh', hn'⟩ := hG
+        exact ih.1 path sh' n' g vs t' hk lv' ws h' hws hh' hn'
+      · intro a lv' cw t' f f' r _ _ _ hcw hd hne
+        subst hd
+        exact ⟨max f f' + 1, by simp [evalExpr.eq_10, evalList_lift hcw ok_ne_fuel (Nat.le_max_left f f'),
+          callFunction_lift rfl hne (Nat.le_max_right f f'), bind, Except.bind]⟩
+      · intro f hcw
+        exact ⟨f + 1, by simp [evalExpr.eq_10, hcw, bind, Except.bind]⟩
     | some vs =>
       simp only [hl] at hs
       obtain ⟨ws, hws, f1, hf1⟩ := pureList_sound he hh p path args vs hl
@@ -1944,7 +2258,47 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       · intro f hcv
         exact ⟨f + 1, by simp [execStmt.eq_6, hcv, bind, Except.bind]⟩
   | branch c yes no =>
-    simp only [symStmt, bind, Option.bind] at hs
+    simp only [symStmt] at hs
+    cases hig : indexGuard? c with
+    | some vb =>
+      obtain ⟨v, b⟩ := vb
+      have hc := indexGuard?_spec hig; subst hc
+      simp only [hig, bind, Option.bind] at hs
+      cases hv : lookupS st.env v with
+      | none => simp [hv] at hs
+      | some sv =>
+      rcases sv with ⟨s, _ | _ | _⟩ | _ | _ | _ | _ <;> simp only [hv] at hs <;> try cases hs
+      split at hs
+      · rename_i hcond
+        obtain ⟨hy, hno, hb0, hb1⟩ := hcond
+        simp only [pure, Option.some.injEq] at hs; subst hs
+        exact index_guard_sim ps base ⟨he, hh, hn⟩ hv hy hno hb0 hb1
+      · cases hs
+    | none =>
+    cases hbt : bigintTest? c with
+    | some v =>
+      have hc := bigintTest?_spec hbt; subst hc
+      simp only [hig, hbt, bind, Option.bind] at hs
+      cases hv : lookupS st.env v with
+      | none => simp [hv] at hs
+      | some sv =>
+      obtain ⟨w, hl, _⟩ := lookupS_sound he hv
+      rcases sv with ⟨s, t⟩ | _ | _ | _ | _ <;> simp only [hv] at hs <;> try cases hs
+      cases no with
+      | none =>
+        simp only [Option.some.injEq] at hs; subst hs
+        refine ⟨max 3 0 + 1, (.next, ls, h), ?_, rfl, he, hh, hn⟩
+        show execStmt _ _ _ _ _ _ = _
+        rw [bigint_exec hl yes none 0]
+      | some no' =>
+        have hN := ih.2.2.2.1 path st no' T hs lv ls h ⟨he, hh, hn⟩
+        refine sim_post hN ?_ ?_
+        · intro f a lv' b' _ hb' hG
+          exact ⟨max 3 f + 1, b', by rw [bigint_exec hl yes (some no') f]; exact execStmt_lift hb' ok_ne_fuel (Nat.le_max_right _ _), hG⟩
+        · intro f hb'
+          exact ⟨max 3 f + 1, by rw [bigint_exec hl yes (some no') f]; exact execStmt_lift hb' thrown_ne_fuel (Nat.le_max_right _ _)⟩
+    | none =>
+    simp only [hig, hbt, bind, Option.bind] at hs
     cases hcs : pureE st.env st.heap c with
     | none => simp [hcs] at hs
     | some v0 =>
@@ -2106,7 +2460,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
         execList_lift hcv thrown_ne_fuel (Nat.le_max_right fc f), bind, Except.bind]⟩
   | loop label c body =>
     simp only [symStmt] at hs
-    generalize hg : generalizeEnv st.n st.env = g at hs
+    generalize hg : generalizeEnv (assignedIn body) st.n st.env = g at hs
     obtain ⟨genv, init⟩ := g
     simp only [bind, Option.bind] at hs
     cases hcs : pureE genv st.heap c with
@@ -2119,49 +2473,210 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
     cases hb : symStmt k p path ⟨genv, st.heap, st.n + init.length⟩ body with
     | none => simp [hb] at hs
     | some B =>
-    cases hbt : finishLoop label ⟨genv, st.heap, st.n + init.length⟩ B with
-    | none => simp [hb, hbt] at hs
-    | some BT =>
-    simp only [hb, hbt, pure, Option.some.injEq] at hs; subst hs
-    have hgen := gen_sound (ps := ps) (base := base) st.env ls st.n he
+    have hgen := gen_sound (ps := ps) (base := base) (assignedIn body) st.env ls st.n he
     rw [hg] at hgen
     obtain ⟨hok, vs0, hvs0, hX0⟩ := hgen
     have hcount : stateCount genv = init.length := by
-      have := gen_count st.n st.env; rw [hg] at this; exact this
+      have := gen_count (assignedIn body) st.n st.env; rw [hg] at this; exact this
     have idx : ∀ vs : List Value, ∀ i (hi : i < vs.length), (lv ++ vs)[st.n + i]? = some vs[i] := by
       intro vs i hi; rw [← hn]; simp [List.getElem?_append_right, hi]
-    have main : ∀ K vs ls1 h1, vs.length = init.length → EnvDen ps base (lv ++ vs) genv ls1 →
-        FixedDen ps base lv genv ls1 → HeapDen ps base lv st.heap h1 →
-        match iterate (fun vs => evalT ps (lv ++ vs)
-            (.branch (.atom cs) BT (.exit (loopVars st.n init.length)))) .exit K vs with
-        | .exit vs' => ∃ f ls' h', execStmt f p path ls1 h1 (.loop label c body) = .ok (.next, ls', h') ∧
-            Corr ps base (lv ++ vs') ⟨genv, st.heap, st.n + init.length⟩ ls' h'
-        | .panic => ∃ f, execStmt f p path ls1 h1 (.loop label c body) = .error .thrown
-        | _ => True := by
-      intro K
-      induction K with
-      | zero => intros; simp only [iterate]
-      | succ K ihK =>
-        intro vs ls1 h1 hlen he1 hf1 hh1
-        have hh1' : HeapDen ps base (lv ++ vs) st.heap h1 := heapDen_ext ⟨vs, rfl⟩ hh1
-        obtain ⟨w, hw, fc, hfc⟩ := pureE_sound he1 hh1' p path c _ hcs
-        obtain ⟨bv, rfl, hbv⟩ := den_bool hw
-        have hcorr : Corr ps base (lv ++ vs) ⟨genv, st.heap, st.n + init.length⟩ ls1 h1 :=
-          ⟨he1, hh1', by simp [hn, hlen]⟩
-        cases bv with
-        | false =>
-          have hx : evalAll ps (lv ++ vs) (loopVars st.n init.length) = some vs := by
-            rw [← hn, ← hlen]; exact loopVars_eval
-          simp only [iterate]
-          rw [show evalT ps (lv ++ vs) (.branch (.atom cs) BT (.exit (loopVars st.n init.length))) = .exit vs by
-            simp [evalT, Cond.expr, hbv, hx]]
-          exact ⟨fc + 1, ls1, h1, loop_false hfc, hcorr⟩
-        | true =>
+    cases hfr : firstRet B with
+    | none =>
+      cases hbt : finishLoop label ⟨genv, st.heap, st.n + init.length⟩ B with
+      | none => simp [hb, hfr, hbt] at hs
+      | some BT =>
+      simp only [hb, hfr, hbt, pure, Option.some.injEq] at hs; subst hs
+      have main : ∀ K vs ls1 h1, vs.length = init.length → EnvDen ps base (lv ++ vs) genv ls1 →
+          FixedDen ps base lv genv ls1 → HeapDen ps base lv st.heap h1 →
+          match iterate (fun vs => evalT ps (lv ++ vs)
+              (.branch (.atom cs) BT (.exit (loopVars st.n init.length)))) .exit K vs with
+          | .exit vs' => ∃ f ls' h', execStmt f p path ls1 h1 (.loop label c body) = .ok (.next, ls', h') ∧
+              Corr ps base (lv ++ vs') ⟨genv, st.heap, st.n + init.length⟩ ls' h'
+          | .panic => ∃ f, execStmt f p path ls1 h1 (.loop label c body) = .error .thrown
+          | _ => True := by
+        intro K
+        induction K with
+        | zero => intros; simp only [iterate]
+        | succ K ihK =>
+          intro vs ls1 h1 hlen he1 hf1 hh1
+          have hh1' : HeapDen ps base (lv ++ vs) st.heap h1 := heapDen_ext ⟨vs, rfl⟩ hh1
+          obtain ⟨w, hw, fc, hfc⟩ := pureE_sound he1 hh1' p path c _ hcs
+          obtain ⟨bv, rfl, hbv⟩ := den_bool hw
+          have hcorr : Corr ps base (lv ++ vs) ⟨genv, st.heap, st.n + init.length⟩ ls1 h1 :=
+            ⟨he1, hh1', by simp [hn, hlen]⟩
+          cases bv with
+          | false =>
+            have hx : evalAll ps (lv ++ vs) (loopVars st.n init.length) = some vs := by
+              rw [← hn, ← hlen]; exact loopVars_eval
+            simp only [iterate]
+            rw [show evalT ps (lv ++ vs) (.branch (.atom cs) BT (.exit (loopVars st.n init.length))) = .exit vs by
+              simp [evalT, Cond.expr, hbv, hx]]
+            exact ⟨fc + 1, ls1, h1, loop_false hfc, hcorr⟩
+          | true =>
+            have hB := ih.2.2.2.1 path _ body B hb (lv ++ vs) ls1 h1 hcorr
+            have hF := finishWith_run ps (loopLeaf label ⟨genv, st.heap, st.n + init.length⟩) B BT hbt (lv ++ vs)
+            simp only [iterate]
+            rw [show evalT ps (lv ++ vs) (.branch (.atom cs) BT (.exit (loopVars st.n init.length))) =
+              evalT ps (lv ++ vs) BT by simp [evalT, Cond.expr, hbv]]
+            unfold Sim at hB
+            revert hB hF
+            cases hrun : B.run ps (lv ++ vs) with
+            | stuck => intro _ hF; rw [hF]; trivial
+            | panic => intro ⟨f, hf⟩ hF; rw [hF]; exact loop_throw hfc hf
+            | ok o lv' =>
+              intro ⟨fb, res, hres, hG⟩ ⟨t, hL, hE⟩
+              rw [hE]
+              have ext : ∃ more, lv' = lv ++ more := by
+                obtain ⟨more, rfl⟩ := run_ext ps B _ _ _ hrun; exact ⟨vs ++ more, by simp⟩
+              obtain ⟨fl, ls', h'⟩ := res
+              have again : ∀ (st' : St) es, loopVals genv st'.env = some es → st'.heap = st.heap →
+                  Corr ps base lv' st' ls' h' →
+                  ∃ vs2, evalAll ps lv' es = some vs2 ∧ vs2.length = init.length ∧
+                    EnvDen ps base (lv ++ vs2) genv ls' ∧ FixedDen ps base lv genv ls' ∧
+                    HeapDen ps base lv st.heap h' := by
+                intro st' es hl hheap ⟨he', hh', _⟩
+                obtain ⟨vs2, hvs2, hX⟩ := loopVals_sound ext genv st'.env ls1 ls' st.n es hl hok hf1 he'
+                have hl2 : vs2.length = init.length := by
+                  rw [evalAll_length hvs2, loopVals_count hl, hcount]
+                obtain ⟨e1, e2⟩ := hX (lv ++ vs2) ⟨vs2, rfl⟩ (idx vs2)
+                exact ⟨vs2, hvs2, hl2, e1, e2, heapDen_fix ext hh (hheap ▸ hh')⟩
+              have round : ∀ es, (∃ st', loopVals genv st'.env = some es ∧ st'.heap = st.heap ∧
+                  Corr ps base lv' st' ls' h') →
+                  (fl = .next ∨ fl = .cont none ∨ ∃ x, fl = .cont (some x) ∧ label = some x) →
+                  match (match evalT ps lv' (.next es) with
+                    | .next vs' => iterate (fun vs => evalT ps (lv ++ vs)
+                        (.branch (.atom cs) BT (.exit (loopVars st.n init.length)))) .exit K vs'
+                    | .exit vs' => Outcome.exit vs'
+                    | .panic => .panic
+                    | _ => .stuck) with
+                  | .exit vs' => ∃ f ls' h', execStmt f p path ls1 h1 (.loop label c body) = .ok (.next, ls', h') ∧
+                      Corr ps base (lv ++ vs') ⟨genv, st.heap, st.n + init.length⟩ ls' h'
+                  | .panic => ∃ f, execStmt f p path ls1 h1 (.loop label c body) = .error .thrown
+                  | _ => True := by
+                intro es ⟨st', hl, hheap, hc'⟩ hfl
+                obtain ⟨vs2, hvs2, hl2, e1, e2, e3⟩ := again st' es hl hheap hc'
+                rw [show evalT ps lv' (.next es) = .next vs2 by simp [evalT, hvs2]]
+                dsimp only
+                have hK := ihK vs2 ls' h' hl2 e1 e2 e3
+                revert hK
+                generalize iterate _ _ K vs2 = o
+                rcases o with _ | _ | _ | _ | vs' | _
+                · intro _; trivial
+                · intro ⟨f2, hx⟩; exact loop_again hfc hres hfl hx thrown_ne_fuel
+                · intro _; trivial
+                · intro _; trivial
+                · intro ⟨f2, ls'', h'', hx, hcr⟩
+                  obtain ⟨F, hF⟩ := loop_again hfc hres hfl hx ok_ne_fuel
+                  exact ⟨F, ls'', h'', hF, hcr⟩
+                · intro _; trivial
+              cases o with
+              | ret v sh n' => simp [loopLeaf] at hL
+              | next st' =>
+                obtain ⟨rfl, hc'⟩ := hG
+                simp only [loopLeaf] at hL
+                split at hL
+                · rename_i hheap
+                  cases hl : loopVals genv st'.env with
+                  | none => simp [hl] at hL
+                  | some es =>
+                    simp only [hl, Option.map_eq_map, Option.map_some, Option.some.injEq, Functor.map] at hL
+                    subst hL
+                    exact round es ⟨st', hl, hheap, hc'⟩ (.inl rfl)
+                · cases hL
+              | cont l st' =>
+                obtain ⟨rfl, hc'⟩ := hG
+                simp only [loopLeaf] at hL
+                split at hL
+                · rename_i hcond
+                  obtain ⟨hlab, hheap⟩ := hcond
+                  cases hl : loopVals genv st'.env with
+                  | none => simp [hl] at hL
+                  | some es =>
+                    simp only [hl, Option.map_eq_map, Option.map_some, Option.some.injEq, Functor.map] at hL
+                    subst hL
+                    refine round es ⟨st', hl, hheap, hc'⟩ ?_
+                    cases l with
+                    | none => exact .inr (.inl rfl)
+                    | some x => exact .inr (.inr ⟨x, rfl, (hlab.resolve_left (by simp)).symm⟩)
+                · cases hL
+              | brk l st' =>
+                obtain ⟨rfl, hc'⟩ := hG
+                simp only [loopLeaf] at hL
+                split at hL
+                · rename_i hcond
+                  obtain ⟨hlab, hheap⟩ := hcond
+                  cases hl : loopVals genv st'.env with
+                  | none => simp [hl] at hL
+                  | some es =>
+                    simp only [hl, Option.map_eq_map, Option.map_some, Option.some.injEq, Functor.map] at hL
+                    subst hL
+                    obtain ⟨vs2, hvs2, hl2, e1, e2, e3⟩ := again st' es hl hheap hc'
+                    rw [show evalT ps lv' (.exit es) = .exit vs2 by simp [evalT, hvs2]]
+                    dsimp only
+                    have hfl : Flow.brk l = .brk none ∨ ∃ x, Flow.brk l = .brk (some x) ∧ label = some x := by
+                      cases l with
+                      | none => exact .inl rfl
+                      | some x => exact .inr ⟨x, rfl, (hlab.resolve_left (by simp)).symm⟩
+                    obtain ⟨F, hF⟩ := loop_brk hfc hres hfl
+                    exact ⟨F, ls', h', hF, e1, heapDen_ext ⟨vs2, rfl⟩ e3, by simp [hn, hl2]⟩
+                · cases hL
+      have hlen0 : vs0.length = init.length := evalAll_length hvs0
+      obtain ⟨e1, e2⟩ := hX0 (lv ++ vs0) ⟨vs0, rfl⟩ (idx vs0)
+      have hm := main ps.fuel vs0 ls h hlen0 e1 e2 hh
+      unfold Sim
+      simp only [STree.run, hvs0]
+      revert hm
+      generalize iterate _ _ ps.fuel vs0 = o
+      rcases o with _ | _ | _ | _ | vs' | _
+      · intro _; trivial
+      · intro hm; exact hm
+      · intro _; trivial
+      · intro _; trivial
+      · intro ⟨f, ls', h', hx, hcr⟩; exact ⟨f, _, hx, rfl, hcr⟩
+      · intro _; trivial
+    | some vsh =>
+      obtain ⟨v, sh⟩ := vsh
+      simp only [hb, hfr] at hs
+      split at hs
+      rotate_left
+      · cases hs
+      rename_i hcond
+      obtain ⟨htrue, hvb, hshb⟩ := hcond
+      have hc0 : c = .bool true := by
+        unfold isTrue at htrue; split at htrue <;> simp_all
+      subst hc0
+      have hcs0 : cs = .boolean true := by
+        simp only [pureE, Option.some.injEq, SVal.scalar.injEq] at hcs; exact hcs.1.symm
+      subst hcs0
+      cases hbt : finishWith (retLeaf label ⟨genv, st.heap, st.n + init.length⟩ v sh st.n init.length) B with
+      | none => simp [hbt] at hs
+      | some BT =>
+      simp only [hbt, pure, Option.some.injEq] at hs; subst hs
+      have hb_len : ∀ vs : List Value, vs.length = init.length → (lv ++ vs).length = st.n + init.length := by
+        intro vs hl; simp [hn, hl]
+      have main : ∀ K vs ls1 h1, vs.length = init.length → EnvDen ps base (lv ++ vs) genv ls1 →
+          FixedDen ps base lv genv ls1 → HeapDen ps base lv st.heap h1 →
+          match iterate (fun vs => evalT ps (lv ++ vs)
+              (.branch (.atom (.boolean true)) BT (.exit (loopVars st.n init.length)))) .exit K vs with
+          | .exit vs' => ∃ f ls' h' w, execStmt f p path ls1 h1 (.loop label (.bool true) body) = .ok (.ret w, ls', h') ∧
+              SVal.Den ps base (lv ++ vs') v w ∧ HeapDen ps base (lv ++ vs') sh h' ∧ vs'.length = init.length
+          | .panic => ∃ f, execStmt f p path ls1 h1 (.loop label (.bool true) body) = .error .thrown
+          | _ => True := by
+        intro K
+        induction K with
+        | zero => intros; simp only [iterate]
+        | succ K ihK =>
+          intro vs ls1 h1 hlen he1 hf1 hh1
+          have hh1' : HeapDen ps base (lv ++ vs) st.heap h1 := heapDen_ext ⟨vs, rfl⟩ hh1
+          have hfc : evalExpr 1 p path ls1 h1 (.bool true) = .ok (.bool true, h1) := by simp [evalExpr]
+          have hcorr : Corr ps base (lv ++ vs) ⟨genv, st.heap, st.n + init.length⟩ ls1 h1 :=
+            ⟨he1, hh1', by simp [hn, hlen]⟩
           have hB := ih.2.2.2.1 path _ body B hb (lv ++ vs) ls1 h1 hcorr
-          have hF := finishWith_run ps (loopLeaf label ⟨genv, st.heap, st.n + init.length⟩) B BT hbt (lv ++ vs)
+          have hF := finishWith_run ps (retLeaf label ⟨genv, st.heap, st.n + init.length⟩ v sh st.n init.length)
+            B BT hbt (lv ++ vs)
           simp only [iterate]
-          rw [show evalT ps (lv ++ vs) (.branch (.atom cs) BT (.exit (loopVars st.n init.length))) =
-            evalT ps (lv ++ vs) BT by simp [evalT, Cond.expr, hbv]]
+          rw [show evalT ps (lv ++ vs) (.branch (.atom (.boolean true)) BT (.exit (loopVars st.n init.length))) =
+            evalT ps (lv ++ vs) BT by simp [evalT, Cond.expr, evalE]]
           unfold Sim at hB
           revert hB hF
           cases hrun : B.run ps (lv ++ vs) with
@@ -2189,13 +2704,14 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
                 (fl = .next ∨ fl = .cont none ∨ ∃ x, fl = .cont (some x) ∧ label = some x) →
                 match (match evalT ps lv' (.next es) with
                   | .next vs' => iterate (fun vs => evalT ps (lv ++ vs)
-                      (.branch (.atom cs) BT (.exit (loopVars st.n init.length)))) .exit K vs'
+                      (.branch (.atom (.boolean true)) BT (.exit (loopVars st.n init.length)))) .exit K vs'
                   | .exit vs' => Outcome.exit vs'
                   | .panic => .panic
                   | _ => .stuck) with
-                | .exit vs' => ∃ f ls' h', execStmt f p path ls1 h1 (.loop label c body) = .ok (.next, ls', h') ∧
-                    Corr ps base (lv ++ vs') ⟨genv, st.heap, st.n + init.length⟩ ls' h'
-                | .panic => ∃ f, execStmt f p path ls1 h1 (.loop label c body) = .error .thrown
+                | .exit vs' => ∃ f ls' h' w, execStmt f p path ls1 h1 (.loop label (.bool true) body) =
+                    .ok (.ret w, ls', h') ∧
+                    SVal.Den ps base (lv ++ vs') v w ∧ HeapDen ps base (lv ++ vs') sh h' ∧ vs'.length = init.length
+                | .panic => ∃ f, execStmt f p path ls1 h1 (.loop label (.bool true) body) = .error .thrown
                 | _ => True := by
               intro es ⟨st', hl, hheap, hc'⟩ hfl
               obtain ⟨vs2, hvs2, hl2, e1, e2, e3⟩ := again st' es hl hheap hc'
@@ -2209,15 +2725,32 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
               · intro ⟨f2, hx⟩; exact loop_again hfc hres hfl hx thrown_ne_fuel
               · intro _; trivial
               · intro _; trivial
-              · intro ⟨f2, ls'', h'', hx, hcr⟩
+              · intro ⟨f2, ls'', h'', w, hx, hcr⟩
                 obtain ⟨F, hF⟩ := loop_again hfc hres hfl hx ok_ne_fuel
-                exact ⟨F, ls'', h'', hF, hcr⟩
+                exact ⟨F, ls'', h'', w, hF, hcr⟩
               · intro _; trivial
             cases o with
-            | ret v sh n' => simp [loopLeaf] at hL
+            | ret v' sh' n' =>
+              simp only [retLeaf] at hL
+              split at hL
+              · rename_i hvv
+                obtain ⟨rfl, rfl⟩ := hvv
+                simp only [Option.some.injEq] at hL; subst hL
+                obtain ⟨w, rfl, hw, hhw, _⟩ := hG
+                obtain ⟨more, hmore⟩ := run_ext ps B _ _ _ hrun
+                have hx : evalAll ps lv' (loopVars st.n init.length) = some vs := by
+                  rw [hmore, ← hn, ← hlen]; exact loopVars_eval_more
+                rw [show evalT ps lv' (.exit (loopVars st.n init.length)) = .exit vs by simp [evalT, hx]]
+                dsimp only
+                obtain ⟨F, hF⟩ := loop_ret hfc hres
+                rw [hmore] at hw hhw
+                refine ⟨F, ls', h', w, hF, den_below ?_ hw, heapDen_below ?_ hhw, hlen⟩
+                · rw [hb_len vs hlen]; exact hvb
+                · rw [hb_len vs hlen]; exact hshb
+              · cases hL
             | next st' =>
               obtain ⟨rfl, hc'⟩ := hG
-              simp only [loopLeaf] at hL
+              simp only [retLeaf, loopLeaf] at hL
               split at hL
               · rename_i hheap
                 cases hl : loopVals genv st'.env with
@@ -2229,7 +2762,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
               · cases hL
             | cont l st' =>
               obtain ⟨rfl, hc'⟩ := hG
-              simp only [loopLeaf] at hL
+              simp only [retLeaf, loopLeaf] at hL
               split at hL
               · rename_i hcond
                 obtain ⟨hlab, hheap⟩ := hcond
@@ -2243,41 +2776,22 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
                   | none => exact .inr (.inl rfl)
                   | some x => exact .inr (.inr ⟨x, rfl, (hlab.resolve_left (by simp)).symm⟩)
               · cases hL
-            | brk l st' =>
-              obtain ⟨rfl, hc'⟩ := hG
-              simp only [loopLeaf] at hL
-              split at hL
-              · rename_i hcond
-                obtain ⟨hlab, hheap⟩ := hcond
-                cases hl : loopVals genv st'.env with
-                | none => simp [hl] at hL
-                | some es =>
-                  simp only [hl, Option.map_eq_map, Option.map_some, Option.some.injEq, Functor.map] at hL
-                  subst hL
-                  obtain ⟨vs2, hvs2, hl2, e1, e2, e3⟩ := again st' es hl hheap hc'
-                  rw [show evalT ps lv' (.exit es) = .exit vs2 by simp [evalT, hvs2]]
-                  dsimp only
-                  have hfl : Flow.brk l = .brk none ∨ ∃ x, Flow.brk l = .brk (some x) ∧ label = some x := by
-                    cases l with
-                    | none => exact .inl rfl
-                    | some x => exact .inr ⟨x, rfl, (hlab.resolve_left (by simp)).symm⟩
-                  obtain ⟨F, hF⟩ := loop_brk hfc hres hfl
-                  exact ⟨F, ls', h', hF, e1, heapDen_ext ⟨vs2, rfl⟩ e3, by simp [hn, hl2]⟩
-              · cases hL
-    have hlen0 : vs0.length = init.length := evalAll_length hvs0
-    obtain ⟨e1, e2⟩ := hX0 (lv ++ vs0) ⟨vs0, rfl⟩ (idx vs0)
-    have hm := main ps.fuel vs0 ls h hlen0 e1 e2 hh
-    unfold Sim
-    simp only [STree.run, hvs0]
-    revert hm
-    generalize iterate _ _ ps.fuel vs0 = o
-    rcases o with _ | _ | _ | _ | vs' | _
-    · intro _; trivial
-    · intro hm; exact hm
-    · intro _; trivial
-    · intro _; trivial
-    · intro ⟨f, ls', h', hx, hcr⟩; exact ⟨f, _, hx, rfl, hcr⟩
-    · intro _; trivial
+            | brk l st' => simp [retLeaf] at hL
+      have hlen0 : vs0.length = init.length := evalAll_length hvs0
+      obtain ⟨e1, e2⟩ := hX0 (lv ++ vs0) ⟨vs0, rfl⟩ (idx vs0)
+      have hm := main ps.fuel vs0 ls h hlen0 e1 e2 hh
+      unfold Sim
+      simp only [STree.run, hvs0]
+      revert hm
+      generalize iterate _ _ ps.fuel vs0 = o
+      rcases o with _ | _ | _ | _ | vs' | _
+      · intro _; trivial
+      · intro hm; exact hm
+      · intro _; trivial
+      · intro _; trivial
+      · intro ⟨f, ls', h', w, hx, hw, hhw, hl'⟩
+        exact ⟨f, _, hx, w, rfl, hw, hhw, by simp [hn, hl']⟩
+      · intro _; trivial
 
 theorem list_good : ∀ path st ss T, symList (k + 1) p path st ss = some T → ∀ lv ls h,
     Corr ps base lv st ls h → Sim ps lv T (GO ps base) (fun f => execList f p path ls h ss) := by
@@ -2344,7 +2858,19 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
     simp only [SExpr.canon, evalE, iha, ihb]
     cases evalE ps lv a <;> cases evalE ps lv b <;> simp [compareNum]
     rename_i x y; cases x <;> cases y <;> simp [compareNum]
-  | less a b iha ihb | lessEq a b iha ihb | equal a b iha ihb | different a b iha ihb =>
+  | equal a b iha ihb =>
+    cases b with
+    | boolean c =>
+      cases c
+      · simp only [SExpr.canon, evalE, iha]
+        cases evalE ps lv a with
+        | none => rfl
+        | some x => cases x <;> simp [equalValues]
+      · simp only [SExpr.canon, evalE, iha]
+    | _ =>
+      show _ = equalValues true (evalE ps lv a) (evalE ps lv _)
+      rw [← iha, ← ihb]; rfl
+  | less a b iha ihb | lessEq a b iha ihb | different a b iha ihb =>
     simp only [SExpr.canon, evalE, iha, ihb]
   | «not» a iha => simp only [SExpr.canon, evalE, iha]
   | plus a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
@@ -2478,6 +3004,39 @@ theorem guards_run {p : Program} {path : String} : ∀ (qs : List Name) (ts : Li
                 exact ⟨41, by simp [execList.eq_3, hs, bind, Except.bind]⟩
         · cases hc
       · cases hc
+    · rename_i q0 qs0 t ts0 st0 more _ hqs
+      simp only [List.cons.injEq] at hqs
+      obtain ⟨rfl, rfl⟩ := hqs
+      split at hc
+      · rename_i ht
+        cases ws with
+        | nil => exact hl.elim
+        | cons w ws =>
+          obtain ⟨hw, hl⟩ := hl
+          have hs := guard_stmt (p := p) (path := path) ht hw h
+          obtain ⟨ih1, ih2⟩ := ih ts0 more rest hc ls ws h hl
+          simp only [allOk, Bool.and_eq_true, Bool.and_eq_false_iff]
+          constructor
+          · intro ⟨hok, hrest⟩ f r hrun hr'
+            obtain ⟨F, hF⟩ := ih1 hrest f r hrun hr'
+            simp only [hok, ↓reduceIte] at hs
+            refine ⟨max 28 F + 1, ?_⟩
+            simp [execList.eq_3, execStmt_lift hs ok_ne_fuel (Nat.le_max_left 28 F),
+              execList_lift hF hr' (Nat.le_max_right 28 F), bind, Except.bind]
+          · intro hbad
+            by_cases hok : okTy h w t = true
+            · have hrest : allOk h ws ts0 = false := by
+                rcases hbad with h1 | h1
+                · rw [hok] at h1; cases h1
+                · exact h1
+              obtain ⟨F, hF⟩ := ih2 hrest
+              simp only [hok, ↓reduceIte] at hs
+              refine ⟨max 28 F + 1, ?_⟩
+              simp [execList.eq_3, execStmt_lift hs ok_ne_fuel (Nat.le_max_left 28 F),
+                execList_lift hF thrown_ne_fuel (Nat.le_max_right 28 F), bind, Except.bind]
+            · simp only [hok, Bool.false_eq_true, ↓reduceIte] at hs
+              exact ⟨29, by simp [execList.eq_3, hs, bind, Except.bind]⟩
+      · cases hc
     · cases hc
 
 theorem init_den (vs : List Value) (h0 : Heap) (fuel : Nat) : ∀ (qs : List Name) (ts : List Ty) (i : Nat),
@@ -2501,7 +3060,7 @@ theorem init_den (vs : List Value) (h0 : Heap) (fuel : Nat) : ∀ (qs : List Nam
       rw [← hrest] at ih
       cases t with
       | bytes =>
-        refine .cons ⟨rfl, rfl, ?_⟩ ih
+        refine .cons ⟨rfl, id, ?_⟩ ih
         have hk := hok.1
         cases v with
         | ref a =>
@@ -2518,8 +3077,8 @@ theorem init_den (vs : List Value) (h0 : Heap) (fuel : Nat) : ∀ (qs : List Nam
               exact ⟨hv, a, cs, rfl, hlt, ha, hk⟩
             | _ => simp [okTy, ha] at hk
         | _ => simp [okTy] at hk
-      | u32 => exact .cons ⟨rfl, rfl, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
-      | bool => exact .cons ⟨rfl, rfl, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
+      | u32 => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
+      | bool => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
   | [], _ :: _, _, hl, _ => by simp at hl
   | _ :: _, [], _, hl, _ => by simp at hl
 

@@ -47,6 +47,10 @@ TIMEFORMAT="[validation] build core models and runtime: %3R s"
 time (
     cd "$app"
     RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml --target-dir "$app/target/emitter"
+    # The opt-in compact-control emitter, kept in its own target directory (as in verify_compact_scanner.py);
+    # its Aeneas-route scanner is certified by the generic checker below.
+    RUSTUP_TOOLCHAIN="$toolchain" cargo build --locked --manifest-path emitter/Cargo.toml \
+        --features backend-js/compact-control --target-dir "$app/target/compact-scanner" --bin scalar-unit-emit
     target/emitter/debug/webidl-dom-bindgen node_modules/@webref/idl "$staged"
     diff -u browser-rust/js-dom/src/webidl.rs "$staged/webidl.rs"
     python3 tools/websys_parity.py "$staged/dom-idl-members.json"
@@ -59,8 +63,11 @@ time (
         lean -DwarningAsError=true --root=proof -o "$staged/ScalarBitOps.olean" proof/ScalarBitOps.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/ScalarWrapping.lean
+    lean -DwarningAsError=true --root=proof proof/ScalarRanges.lean
+    lean -DwarningAsError=true --root=proof proof/ScalarIterators.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/ScalarCompare.lean
+    lean -DwarningAsError=true --root=proof proof/ScalarUnwrap.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof -o "$staged/CoreUnsignedValues.olean" proof/CoreUnsignedValues.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
@@ -186,8 +193,12 @@ time (
     python3 tools/test_result_mapping.py proof/LlbcResult.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserPlatform.olean" proof/BrowserPlatform.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserWire.olean" proof/BrowserWire.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuards.olean" proof/BrowserGuards.lean
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserJson.olean" proof/BrowserJson.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuardsSound.olean" proof/BrowserGuardsSound.lean
+    lean -DwarningAsError=true --root=proof proof/BrowserStorage.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
     lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
@@ -209,6 +220,13 @@ time (
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
+    # The guards in dom-checked.mjs are printed from the model BrowserGuardsSound.lean proves
+    # against decode; check the printed JavaScript against that model in Node.
+    lean -DwarningAsError=true --run proof/BrowserBoundary.lean guards > "$staged/browser-guards.mjs"
+    node tools/browser_guards_diff.mjs "$staged/browser-guards.mjs"
+    python3 tools/test_browser_guards_mutants.py "$staged/browser-guards.mjs"
+    # BrowserStorage.lean proves stored snapshots read back; check its JSON model against V8.
+    node tools/browser_storage_diff.mjs
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
@@ -1113,6 +1131,11 @@ time (
         check node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreCalls.olean" "$2/proof/AeneasJsCoreCalls.lean"
+        # Proved once: the checker that relates JsCore trees to Aeneas trees with
+        # loops, records, byte reads and inlined loop callees is sound.
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoop.olean" "$2/proof/AeneasLoop.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreScalarFuel.olean" "$2/proof/JsCoreScalarFuel.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreCheck.olean" "$2/proof/AeneasJsCoreCheck.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
@@ -1189,6 +1212,56 @@ time (
             ./scalar-add.mjs "$1/dist/scalar-add.mjs" ../../dist/scalar-add.mjs
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
         check python3 "$2/tools/test_counter_validation.py" scanner "$1/dist" "$2/proof/ValidateScannerJsMain.lean"
+        # The same generic driver certifies the shipped scanner against the tree
+        # Aeneas exports for the Rust scanner (a loop called from scan, byte reads,
+        # records), with no proof specific to the scanner.
+        mkdir -p "$1/scanner-generic"
+        check node "$2/tools/source_target_header.mjs" Scanner "$1/scanner.llbc" "$1/Scanner.lean" \
+            "$1/scanner-generic/source-target.json"
+        check lean -DwarningAsError=true --run "$2/proof/RunAeneasScalar.lean" Scanner MarkdownModel.scan \
+            "$1/scanner-generic/unit.json" "$1/scanner-generic/ScannerAeneasArtifact.lean" unit.json --closed-calls \
+            --source-target64 "$1/scanner-generic/source-target.json" "$1/scanner.llbc" "$1/Scanner.lean"
+        check lean -j1 -M6144 -DElab.async=false -DwarningAsError=true --root="$1/scanner-generic" \
+            -o "$1/ScannerAeneasArtifact.olean" "$1/scanner-generic/ScannerAeneasArtifact.lean"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasJsMain.lean" GenericAeneasScanner \
+            "$1/scanner-generic/GenericAeneasScanner.lean" ScannerAeneasArtifact \
+            "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
+            "$2/scanner-scalar-unit.json" scanner.mjs \
+            scanner.mjs "$1/dist/scanner.mjs" ../dist/scanner.mjs \
+            ./scalar-add.mjs "$1/dist/scalar-add.mjs" ../dist/scalar-add.mjs
+        if ! grep -q "theorem e0_scan_agrees" "$1/scanner-generic/GenericAeneasScanner.lean"; then
+            echo "The generic driver did not certify the shipped scanner." >&2
+            exit 1
+        fi
+        check lean -DwarningAsError=true --root="$1/scanner-generic" "$1/scanner-generic/GenericAeneasScanner.lean"
+        # The certificate claims heading-count overflow throws: an unchecked add must be refused.
+        check python3 "$2/tools/test_scanner_overflow_claim.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
+            ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
+            "$2/scanner-scalar-unit.json"
+        # The compact-control Aeneas-route scanner (a while (true) loop with an index
+        # guard, a checked add helper and records as arrays) gets the same certificate
+        # from the same unit, with no proof specific to that emitter or the scanner.
+        check node "$2/tools/compact_scanner_manifest.mjs" MarkdownModel "$1/scanner.llbc" "$1/Scanner.lean" \
+            "$1/scanner-generic/compact-manifest.json"
+        check "$2/target/compact-scanner/debug/scalar-unit-emit" aeneas "$1/scanner-generic/unit.json" \
+            "$1/scanner-generic/compact-manifest.json" "$1/scanner-generic/scanner-compact.mjs"
+        check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasJsMain.lean" GenericCompactScanner \
+            "$1/scanner-generic/GenericCompactScanner.lean" ScannerAeneasArtifact \
+            "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
+            "$1/scanner-generic/compact-manifest.json" scanner.mjs \
+            scanner.mjs "$1/scanner-generic/scanner-compact.mjs" scanner-compact.mjs
+        if ! grep -q "theorem e0_scan_agrees" "$1/scanner-generic/GenericCompactScanner.lean"; then
+            echo "The generic driver did not certify the compact-control scanner." >&2
+            exit 1
+        fi
+        check lean -DwarningAsError=true --root="$1/scanner-generic" "$1/scanner-generic/GenericCompactScanner.lean"
+        check python3 "$2/tools/test_compact_scanner_certificate.py" "$1/scanner-generic/scanner-compact.mjs" \
+            "$2/proof/ValidateAeneasJsMain.lean" ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" \
+            "$1/scanner-generic/unit.json" "$1/scanner-generic/compact-manifest.json"
+        # Aeneas fixture units through the compact-control emitter: each listed export
+        # must get a kernel-checked certificate, and edited modules must be refused.
+        check python3 "$2/tools/certify_aeneas_units.py" "$2" "$3" "$1/aeneas-units" \
+            "$2/target/compact-scanner/debug/scalar-unit-emit"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
