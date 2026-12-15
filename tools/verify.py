@@ -18,6 +18,7 @@ import uuid
 from test_validation import require_rejection
 from verify_shared_counter import verify_shared_counter_browser
 from verify_compact_scanner import verify_compact_scanner
+from verify_fetch_dom import verify as verify_fetch_dom
 from validation_timing import TIMINGS, timed
 from test_typed_host import verify_typed_host
 from test_host_callbacks import verify_host_callbacks
@@ -430,6 +431,26 @@ def verify_ranges(bundle, rust_env, temp):
     run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
          "tools/ranges_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/ranges.mjs", native, output])
+
+
+@timed("iterator loops and Option arms")
+def verify_iterators(bundle, rust_env, temp):
+    output = emit_fixture("iterators", bundle, rust_env, temp)
+    native = temp / "iterators-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/iterators_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/iterators.mjs", native, output])
+
+
+@timed("String and Vec at the boundary")
+def verify_collections(bundle, rust_env, temp):
+    output = emit_fixture("collections", bundle, rust_env, temp)
+    native = temp / "collections-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/collections_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/collections.mjs", native, output])
 
 
 @timed("unwrap, expect and unwrap_or")
@@ -962,6 +983,8 @@ def verify_all(args):
         verify_compare_not(bundle, native_env, temp)
         verify_const_items(bundle, native_env, temp)
         verify_ranges(bundle, native_env, temp)
+        verify_iterators(bundle, native_env, temp)
+        verify_collections(bundle, native_env, temp)
         verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
@@ -1019,6 +1042,8 @@ def verify_all(args):
         verify_browser(args.chrome, args.chrome_no_sandbox, temp / "profile", retirement)
         with TIMINGS.stage("shared LLBC counter demo"):
             verify_shared_counter_browser(args.chrome, args.chrome_no_sandbox, retirement)
+        with TIMINGS.stage("js-dom fetch example"):
+            verify_fetch_dom(bundle, native_env, temp, args.chrome, args.chrome_no_sandbox)
         verify_shared_todo_browser(args.chrome, args.chrome_no_sandbox, shared_todo)
         verify_revised_todo_browser(args.chrome, args.chrome_no_sandbox, revised_todo)
         benchmark_backends(args.chrome, args.chrome_no_sandbox, revised_todo, retirement)
