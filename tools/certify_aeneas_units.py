@@ -20,7 +20,11 @@ import sys
 # name, Rust source, crate, Aeneas namespace, exports that must certify
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
-     ["rotate", "flip", "classify", "record", "calls"]),
+     ["rotate", "flip", "classify", "record", "calls", "captured", "nested"]),
+    ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
+     ["read", "wrap", "either"]),
+    ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
+     ["boundary", "grouped", "returning", "looping"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -36,6 +40,11 @@ MUTATIONS = {
     "constant changed": (r"(const \$\w+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
     "state updates swapped": (r"(\$\w+) = (\$\w+);\n(\s*)(\$\w+) = (\$\w+);\n(\s*)continue",
                               r"\1 = \5;\n\3\4 = \2;\n\6continue"),
+    "null test flipped": (r"([!=])== null", lambda m: ("===" if m.group(1) == "!" else "!==") + " null"),
+    "payload field renamed": (r'\["value"\]:', '["other"]:'),
+    "none made some": (r"(const \$\w+ = )null;", r'\1{ ["value"]: 0 };'),
+    "u8 guard widened": (r"> 255\b", "> 256"),
+    "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
 }
 
 

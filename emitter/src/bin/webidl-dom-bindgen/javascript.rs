@@ -13,12 +13,17 @@ const CAPABILITIES: &[&str] = &[
     "queryRoot",
     "element",
     "htmlElement",
+    "inlineStyleElement",
     "input",
     "tokenList",
     "storage",
     "nodeList",
     "htmlCollection",
     "domRect",
+    "styleDeclaration",
+    "canvas",
+    "context2d",
+    "putContext2d",
     "invoke",
     "read",
     "write",
@@ -43,6 +48,7 @@ const CAPABILITIES: &[&str] = &[
     "unlisten",
     "schedule",
     "cancel",
+    "fetchText",
     "dictionary",
 ];
 
@@ -109,12 +115,16 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::QueryRoot => "queryRoot",
         Receiver::Element => "element",
         Receiver::Html => "htmlElement",
+        Receiver::InlineStyle => "inlineStyleElement",
         Receiver::Input => "input",
         Receiver::TokenList => "tokenList",
         Receiver::Storage => "storage",
         Receiver::NodeList => "nodeList",
         Receiver::HtmlCollection => "htmlCollection",
         Receiver::DomRect => "domRect",
+        Receiver::CssStyleDeclaration => "styleDeclaration",
+        Receiver::Canvas => "canvas",
+        Receiver::Context2d => "context2d",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -195,6 +205,7 @@ fn lower(
                 },
                 ResultPolicy::NumericId => optional(Value::Text),
                 ResultPolicy::ElementNode => optional(Value::Object("Node")),
+                ResultPolicy::Context2d => optional(Value::Object("RenderingContext")),
                 ResultPolicy::ElementTarget | ResultPolicy::Int32 | ResultPolicy::Nullable => {
                     return Err("only attribute reads use this result policy".into());
                 }
@@ -221,6 +232,7 @@ fn lower(
                 ResultPolicy::NumericId => Some("number"),
                 ResultPolicy::BoolUnion => unreachable!("rejected above"),
                 ResultPolicy::ElementNode => Some("putElement"),
+                ResultPolicy::Context2d => Some("putContext2d"),
             };
             emit(caps, binding, "invoke", arguments, lifted)
         }
@@ -441,6 +453,13 @@ fn lower(
             vec![local(0), Expr::string(set), Expr::string(clear)],
             None,
         ),
+        Plan::FetchText { fetch, text } => emit(
+            caps,
+            binding,
+            "fetchText",
+            vec![local(0), local(1), Expr::string(fetch), Expr::string(text)],
+            None,
+        ),
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
@@ -485,6 +504,8 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::DomRect => Ok(Value::Object("DOMRect")),
+        // `style` is a CSSStyleProperties, which inherits CSSStyleDeclaration.
+        Rust::CssStyleDeclaration => Ok(Value::Object("CSSStyleProperties")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
         _ => Err("result needs an explicit native projection".into()),
     }
@@ -500,7 +521,8 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::MaybeStorage
         | Rust::NodeList
         | Rust::HtmlCollection
-        | Rust::DomRect => Some("put"),
+        | Rust::DomRect
+        | Rust::CssStyleDeclaration => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
@@ -539,7 +561,7 @@ fn method<'a>(
     supplied: &[Value<'_>],
     expected: &Value<'_>,
 ) -> Result<&'a str, String> {
-    let member = idl.member(receiver, name)?;
+    let member = idl.member_with_arity(receiver, name, Some(supplied.len()))?;
     if let Signature::Method { inputs, output } = &member.signature {
         let mut omitted = inputs.iter().skip(supplied.len());
         let variadic = inputs.last().filter(|input| input.variadic);

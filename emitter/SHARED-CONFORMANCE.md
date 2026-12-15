@@ -15,8 +15,16 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The ordinary `llbc-emit-js --shared` selection yields 114 of 148 individual
-interfaces and 13 of 18 whole modules. Across separately authorized profiles
+The ordinary flagless `scalar-unit-emit llbc` selection yields 148 of 148
+individual interfaces and 18 of 18 whole modules. When the scalar admission
+refuses an unhosted module, the command tries two existing routes in order and
+emits the first that admits it: the [checked live payload route](../LLBC-LIVE-PAYLOADS.md)
+for modules whose selected roots use local payload enums, tuples or `Result`
+(it keeps the existing emitter's repeated observations), then the standalone
+external-view route for exported mutable record roots such as TodoMVC's
+(identical bytes to `--host-bindings` with an empty table plus `--wire-views
+--external-views`). Everything the scalar admission accepts keeps its bytes,
+and a module every route refuses reports the scalar refusal. Across separately authorized profiles
 the same fixtures reach 148 of 148 and 18 of 18. The [reviewed three-argument
 package and fixed language cohorts](../tools/cli_equivalence/inventory/README.md)
 use separate invocations and authority. These counts measure emission and declaration compatibility.
