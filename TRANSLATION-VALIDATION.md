@@ -543,6 +543,16 @@ arm taken. The edits for these modules make an `Ok` an `Err`, invert the
 `r[0]` test, and read the tag where the payload is. Results do not cross the
 export boundary yet.
 
+The `Try` fixture (`tools/aeneas_try_fixture.rs`) certifies Rust's `?` on
+`Result<T, E>`. Aeneas writes `r?` as `branch r` matched on `Continue`/`Break`
+and `from_residual` with the identity `From`; the exporter reads that as a
+match on `r` whose `Err` arm returns `Err(e)`, and the source certificate
+proves the two agree. Helpers that use `?` call other helpers, so the checker
+inlines calls inside inlined helpers (`chkLeafB` takes the call checker `sub`,
+proved sound by `leafAt_sound`, at most eight calls deep) and checks any bound
+step whose last local feeds the rest (`afterCall`). An extra edit makes the
+early `Err` return an `Ok`.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
