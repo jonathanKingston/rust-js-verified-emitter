@@ -36,9 +36,10 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
-    # A default-emitter fixture whose functions the checker already covers.
-    ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
-     ["le_u32", "ge_u32", "le_u8", "lt_u8", "not", "outside", "clamp"]),
+    # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
+    # through the default emitter).
+    ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u8", "lt_u8"]),
 ]
 
 KERNEL_REJECTION = re.compile(
