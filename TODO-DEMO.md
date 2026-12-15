@@ -179,6 +179,13 @@ web-sys's `clear_rect`, `fill_rect`, `stroke_rect`, `begin_path`,
 plain forms leave out. [`examples/canvas-dom`](examples/canvas-dom) draws
 with it, and its browser page reads the pixels back.
 
+`js_dom::console` has web-sys's `log_1`, `info_1`, `warn_1`, `error_1` and
+`debug_1`. Each takes a `&str`, since js-dom has no `JsValue`.
+`Window::performance()` returns `Option<Performance>` as web-sys does, and
+`Performance::now()` returns `f64` milliseconds. Neither throws.
+[`examples/console-dom`](examples/console-dom) logs at each level and times a
+click, and its browser page checks the console lines.
+
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
 `EventListenerOptions` and `ScrollIntoViewOptions` with `ScrollBehavior`,

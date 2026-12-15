@@ -78,6 +78,12 @@ pub struct CanvasRenderingContext2d {
     raw: u32,
 }
 
+/// The window's `Performance`, from `Window::performance`, valid within the
+/// current browser callback.
+pub struct Performance {
+    raw: u32,
+}
+
 /// The browser window, as web-sys's `Window`.
 pub struct Window {
     raw: u32,
@@ -171,6 +177,14 @@ fn optional_context_2d(raw: u32) -> Option<CanvasRenderingContext2d> {
         None
     } else {
         Some(CanvasRenderingContext2d { raw })
+    }
+}
+
+fn optional_performance(raw: u32) -> Option<Performance> {
+    if raw == 0 {
+        None
+    } else {
+        Some(Performance { raw })
     }
 }
 
