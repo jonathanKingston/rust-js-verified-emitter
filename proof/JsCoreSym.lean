@@ -79,6 +79,18 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ isThrow t = true then some .bytes else none
   | _, _ => none
 
+/-- The `u8` guard the emitters print for a parameter, which returns its
+argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
+else throw; return v;`. -/
+def u8Guard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.branch (.isInteger (.var v1))
+      (.block [.branch (.bin .lt (.var v2) (.lit (.num 0))) t1 none,
+               .branch (.bin .gt (.var v3) (.lit (.num 255))) t2 none]) (some t3),
+      .ret (some (.var v4))] =>
+    v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ isThrow t1 = true ∧ isThrow t2 = true ∧ isThrow t3 = true
+  | _, _ => false
+
 /-- `typeof v === "bigint"`: false for every value JsCore models. -/
 def bigintTest? : Expr → Option Name
   | .bin .strictEq (.typeOf (.var v)) (.lit (.str "bigint")) => some v
@@ -106,6 +118,8 @@ inductive SVal where
   /-- A local whose value is not tracked (one not yet assigned on entry to a
   loop). Reading it is refused. -/
   | havoc
+  /-- JavaScript `null`, as the emitters print for Rust's `None`. -/
+  | null
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -176,6 +190,18 @@ def setFieldS : SRecord → Name → SVal → SRecord
 
 /-! ## Expressions without effects -/
 
+/-- A literal condition: its arm is the only one run (a `null` test whose
+answer is known on this path). -/
+def litBool : SExpr → Option Bool
+  | .boolean b => some b
+  | _ => none
+
+/-- Whether a value known to be `null` or an object is `null`. -/
+def nullTest : SVal → Option Bool
+  | .null => some true
+  | .ref _ => some false
+  | _ => none
+
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => match lookupS env x with
     | some .havoc => none
@@ -183,6 +209,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
+  | .null => some .null
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
@@ -202,6 +229,11 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
       | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
       | _ => none
+    -- `x === null` where `x` is known to be `null` or an object.
+    | some x, some .null => match op, nullTest x with
+      | .strictEq, some b => some (.scalar (.boolean b) .bool)
+      | .strictNe, some b => some (.scalar (.boolean !b) .bool)
+      | _, _ => none
     | _, _ => none
   | _ => none
 
@@ -352,6 +384,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
+  | .null | .undef => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -484,11 +517,17 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
         | none => some (.leaf (.next st))
       | none, none => do
         let .scalar s .bool ← pureE st.env st.heap c | none
-        let y ← symStmt k p path st yes
-        let n ← match no with
+        match litBool s with
+        | some true => symStmt k p path st yes
+        | some false => match no with
           | some no => symStmt k p path st no
           | none => some (.leaf (.next st))
-        return .branch s y n
+        | none => do
+          let y ← symStmt k p path st yes
+          let n ← match no with
+            | some no => symStmt k p path st no
+            | none => some (.leaf (.next st))
+          return .branch s y n
     | .ret none => some (.leaf (.ret .undef st.heap st.n))
     | .ret (some e) => do
       let t ← symRhs k p path st e
@@ -533,19 +572,31 @@ end
 
 /-! ## Entry -/
 
-/-- Every parameter is checked by its guard, in order. -/
-def checkGuards (p : Program) (path : String) : List Name → List Ty → List Stmt → Option (List Stmt)
+/-- Every parameter is checked by its guard, in order. `seen` holds the names
+already bound (the parameters, and locals the guards declared). -/
+def checkGuards (p : Program) (path : String) (seen : List Name) :
+    List Name → List Ty → List Stmt → Option (List Stmt)
   | [], [], rest => some rest
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
-    | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path qs ts rest else none
+    | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
+    | none => none
+  -- `const x = checkU8(q)`: the guard returns `q`, so the rest reads `const x = q`.
+  | q :: qs, .u8 :: ts, .decl true [(x, some (.call g [.var q']))] :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ u8Guard? fn = true ∧ seen.contains x = false then
+        (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
+      else none
     | none => none
   | q :: qs, t :: ts, s :: rest =>
-    if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path qs ts rest else none
+    if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
   | _, _, _ => none
 
 def initialSlots : Nat → List Name → List Ty → SEnv
   | i, q :: qs, .bytes :: ts => ⟨q, false, .bytes i⟩ :: initialSlots (i + 1) qs ts
+  -- A `u8` is a number in `u32` range.
+  | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
@@ -554,9 +605,11 @@ def scalarFields : SRecord → Option (List (Name × SExpr))
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
   | _ => none
 
-/-- A finished body returns a scalar or a fresh record of scalars. -/
+/-- A finished body returns a scalar, `null` or a fresh record of scalars. -/
 def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
+  | .ret .null _ _ => some (.ret .null)
+  | .ret .undef _ _ => some (.ret .undef)
   | .ret (.ref a) sh _ => match sh[a]? with
     | some ⟨.record, fs⟩ => .record <$> scalarFields fs
     | _ => none
@@ -571,7 +624,7 @@ def symExport (k : Nat) (p : Program) (path : String) (exported : Name) (tys : L
   let (localName, _) ← m.exports.find? (·.2 == exported)
   let fn ← m.function? localName
   if fn.params.length = tys.length ∧ distinct fn.params = true then
-    let rest ← checkGuards p path fn.params tys fn.body
+    let rest ← checkGuards p path fn.params fn.params tys fn.body
     let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest
     finishTree t
   else none
