@@ -7,7 +7,7 @@ const source = files.map(name => readFileSync('node_modules/sjcl/core/' + name +
 writeFileSync('out/sjcl.mjs', source.join('\n') + '\nexport default sjcl;\n');
 
 const sizes = {};
-for (const name of ['sjcl', 'vetch', 'direct', 'binaryen', 'portable', 'rustcrypto']) {
+for (const name of ['sjcl', 'vetch', 'direct', 'llbc', 'binaryen', 'portable', 'rustcrypto']) {
   const wasm = name === 'portable' || name === 'rustcrypto';
   const entry = 'adapters/' + (wasm ? 'wasm' : name) + '.mjs';
   const binary = wasm ? [readFileSync('out/' + name + '.wasm')] : [];
