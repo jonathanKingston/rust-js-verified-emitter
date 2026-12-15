@@ -1,0 +1,14 @@
+{
+  "traffic.mjs": {
+    "raw": 5643,
+    "gzip": 2416,
+    "brotli": 2124,
+    "sha256": "0f9d963e0d080138b984b93c65c088376b89926121d4c4bcf077ae9afb246e05"
+  },
+  "traffic.wasm": {
+    "raw": 3824,
+    "gzip": 2091,
+    "brotli": 1842,
+    "sha256": "e3016098efd36e80fdc8c5310a1f279a29fc99fff8ac20958568136f674584f6"
+  }
+}
