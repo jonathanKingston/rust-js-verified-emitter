@@ -2,9 +2,9 @@
 
 The [unmodified RustCrypto SHA-256 example](../rustcrypto-sha256) runs as
 synchronous JavaScript through Vetch. On this M1 Max the median 1 KiB digest
-in Chromium took 768 µs through Vetch, 18 µs through Binaryen,
+in Chromium took 607.4 µs through Vetch, 17.8 µs through Binaryen,
 3.8 µs in direct Wasm and 12.6 µs with SJCL.
-The minified Vetch build of RustCrypto transferred in 7,228 Brotli bytes
+The minified Vetch build of RustCrypto transferred in 7,247 Brotli bytes
 for SHA-256 alone. All other measured bundles include HMAC as well.
 
 The two Vetch rows have different inputs. One compiles the established
@@ -90,9 +90,9 @@ counted.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | SJCL | 17880 | 6273 | 5336 | 5225 | 2128 | 1961 |
 | Portable via Vetch | 18803 | 5149 | 3602 | 7943 | 3673 | 2900 |
-| RustCrypto via Vetch | 48658 | 11896 | 7622 | 24653 | 9708 | 7228 |
+| RustCrypto via Vetch | 47941 | 11916 | 7593 | 23892 | 9739 | 7247 |
 | RustCrypto via Binaryen | 131867 | 20500 | 15686 | 46750 | 14668 | 11365 |
-| Portable Wasm | 22844 | 9621 | 8258 | 22533 | 9436 | 8108 |
+| Portable Wasm | 22844 | 9621 | 8235 | 22533 | 9436 | 8085 |
 | RustCrypto Wasm | 26130 | 9831 | 7913 | 25819 | 9646 | 7763 |
 
 ## Warm median microseconds per call
@@ -107,21 +107,21 @@ limit precision. Native has no JS boundary. No cold-start measurements.
 
 | Engine | Route | SHA 32 B | HMAC 32 B | SHA 1 KiB | HMAC 1 KiB | SHA 64 KiB | HMAC 64 KiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Native | RustCrypto | 0.23 | 0.81 | 5.46 | 4.81 | 234.01 | 309.12 |
-| Node | SJCL | 1.86 | 8.54 | 14.13 | 16.51 | 1266.98 | 2637.12 |
-| Node | Portable via Vetch | 10.09 | 53.30 | 293.33 | 370.86 | 25229.10 | 26882.58 |
-| Node | RustCrypto via Vetch | 249.11 | — | 3000.57 | — | 65736.19 | — |
-| Node | RustCrypto via Binaryen | 5.43 | 5.13 | 17.39 | 20.75 | 1069.63 | 1021.05 |
-| Node | Portable Wasm | 0.79 | 4.13 | 10.08 | 13.82 | 607.34 | 598.20 |
-| Node | RustCrypto Wasm | 0.37 | 1.16 | 3.92 | 4.74 | 230.07 | 243.73 |
-| Node | Web Crypto (async) | 18.37 | 42.75 | 12.14 | 25.93 | 51.97 | 85.87 |
-| Chromium | SJCL | 0.97 | 3.67 | 12.60 | 15.60 | 750.00 | 750.00 |
-| Chromium | Portable via Vetch | 3.10 | 10.87 | 62.40 | 78.40 | 4758.33 | 5008.33 |
-| Chromium | RustCrypto via Vetch | 49.43 | — | 768.00 | — | 45291.67 | — |
-| Chromium | RustCrypto via Binaryen | 3.57 | 4.60 | 18.00 | 21.20 | 2350.00 | 2350.00 |
-| Chromium | Portable Wasm | 0.77 | 2.93 | 8.60 | 12.00 | 516.67 | 575.00 |
-| Chromium | RustCrypto Wasm | 0.40 | 1.10 | 3.80 | 4.60 | 233.33 | 225.00 |
-| Chromium | Web Crypto (async) | 1.80 | 3.60 | 2.00 | 4.40 | 31.00 | 35.00 |
+| Native | RustCrypto | 0.21 | 0.76 | 3.23 | 3.82 | 188.62 | 190.85 |
+| Node | SJCL | 1.21 | 3.71 | 11.78 | 14.26 | 740.16 | 756.50 |
+| Node | Portable via Vetch | 3.98 | 14.59 | 96.72 | 117.96 | 7427.11 | 7928.14 |
+| Node | RustCrypto via Vetch | 41.50 | — | 665.37 | — | 40419.20 | — |
+| Node | RustCrypto via Binaryen | 3.41 | 4.52 | 18.97 | 20.98 | 1042.09 | 1076.64 |
+| Node | Portable Wasm | 0.78 | 3.33 | 9.15 | 12.57 | 538.08 | 573.40 |
+| Node | RustCrypto Wasm | 0.37 | 1.10 | 3.95 | 4.71 | 233.04 | 236.64 |
+| Node | Web Crypto (async) | 12.68 | 27.67 | 21.53 | 34.47 | 54.32 | 64.53 |
+| Chromium | SJCL | 1.00 | 3.80 | 12.60 | 15.40 | 750.00 | 758.33 |
+| Chromium | Portable via Vetch | 3.07 | 10.77 | 58.00 | 71.80 | 4700.00 | 5058.33 |
+| Chromium | RustCrypto via Vetch | 40.93 | — | 607.40 | — | 36758.33 | — |
+| Chromium | RustCrypto via Binaryen | 3.37 | 4.53 | 17.80 | 21.60 | 2308.33 | 2250.00 |
+| Chromium | Portable Wasm | 0.73 | 2.87 | 8.60 | 11.80 | 491.67 | 550.00 |
+| Chromium | RustCrypto Wasm | 0.40 | 1.07 | 3.80 | 4.60 | 225.00 | 233.33 |
+| Chromium | Web Crypto (async) | 1.70 | 3.60 | 2.00 | 4.00 | 32.00 | 34.00 |
 
 ## Later AES and AEAD experiment
 

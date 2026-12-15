@@ -1551,8 +1551,15 @@ impl<'a> FunctionEmitter<'a> {
             Operand::Copy(place, _) => {
                 let ty = place.ty.get();
                 if self.module.bindings.fixed_arrays {
-                    if ty.fixed().is_some() {
-                        return Ok(format!("Array.from({})", self.place(place, false)?));
+                    if let Some(layout) = ty.fixed() {
+                        let array = self.place(place, false)?;
+                        // Both plain arrays and Uint32Array copy on slice.
+                        // A byte array can be a Node Buffer whose slice aliases.
+                        return Ok(if layout.byte {
+                            format!("Array.from({array})")
+                        } else {
+                            format!("{array}.slice()")
+                        });
                     }
                     if matches!(ty, Type::Ref(_, base, Mutability::Shared)
                         if base.get().fixed().is_some() || base.get().blocks().is_some())

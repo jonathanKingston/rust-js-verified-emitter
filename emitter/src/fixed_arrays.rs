@@ -69,9 +69,19 @@ function $disjoint(a, b) {
       b.byteOffset < a.byteOffset + a.byteLength)) throw new TypeError("Aliased mutable array");
 }"#;
 
-pub(super) const SLOT: &str = r#"function $slot(array, i) {
+// Keep a distinct location for each borrow. Share accessor functions on
+// the prototype instead of creating two closures on every iteration.
+pub(super) const SLOT: &str = r#"class $ArraySlot {
+  constructor(array, i) {
+    this.array = array;
+    this.i = i;
+  }
+  get value() { return this.array[this.i]; }
+  set value(x) { this.array[this.i] = x; }
+}
+function $slot(array, i) {
   if (i >= array.length) throw new Error("Rust panic");
-  return { get value() { return array[i]; }, set value(x) { array[i] = x; } };
+  return new $ArraySlot(array, i);
 }"#;
 
 pub(super) const WRITE: &str = r#"function $overwrite(target, source) {
