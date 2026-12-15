@@ -48,9 +48,14 @@ partial def exprOk : Json → Bool
       exprOk a && exprOk b
   | _ => false
 
+/-- A record literal whose fields are expressions or record literals. -/
+partial def recordOk : Json → Bool
+  | .arr #[.str "record", _, .arr es] => es.all recordOk
+  | e => exprOk e
+
 /-- A value `readR` reads: a record literal, an option or an expression. -/
 def valueOk : Json → Bool
-  | .arr #[.str "record", _, .arr es] => es.all exprOk
+  | .arr #[.str "record", _, .arr es] => es.all recordOk
   | .arr #[.str "some", e] => exprOk e
   | .arr #[.str "none", _] => true
   | e => exprOk e

@@ -30,6 +30,8 @@ FIXTURES = [
     ("Unsigned", "tools/aeneas_unsigned_fixture.rs", "aeneas_unsigned_fixture", "UnsignedSource",
      ["byte_identity", "byte_constant", "widen", "narrow", "byte_equal", "byte_different", "byte_less",
       "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
+    ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
+     ["pair", "choose"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -52,6 +54,8 @@ MUTATIONS = {
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
     "u8 cast narrowed": (r"% 256;", "% 255;"),
+    "nested field renamed": (r'\["before"\]:', '["first"]:'),
+    "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
 }
 
 

@@ -348,7 +348,7 @@ their value (`canon_eval`), so `a > b` matches `b < a`. It covers the reading
 above plus the following:
 
 - records, record fields and record results (returned as a fresh object with
-  the record's field names, given by the unit);
+  the record's field names, given by the unit), including records of records;
 - Aeneas loops (`continue` and `done`) against JsCore loops (`next` and
   `exit`), including a loop in a called function, which the emitter inlines;
 - JavaScript `+` for a checked Rust addition `a + 1`, where the code has just
@@ -482,6 +482,18 @@ discriminant, so `Enc` relates `enumeration id x` to the number `x`, the
 checker reads `enum_literal` as that literal, and `Returns` says the call
 returns it. The other functions there take enum parameters or match on enums,
 which `RunAeneasScalar` does not export yet.
+
+`tools/aeneas_nested_record_fixture.rs` gives `pair` and `choose`, which
+return a record whose fields are records. The emitter builds nested arrays and
+converts them with one `recordObject` helper per record type. The executor
+follows a call in an object field (`symRhs`), and when a returned object has
+object fields it returns `Tree.obj`, a tree of `RExpr` fields
+(`objFields`); `symExport_sound` says the call returns objects in the final
+heap matching it (`RValAt`). The checker reads nested record literals
+(`readN`, `Ent.nested`) and `nOk` compares them field by field against the
+table's names. `Returns` now says a record result is an object whose record
+fields are objects in turn (`RecAt`). The edits for these modules rename an
+outer field and convert the wrong inner record.
 
 `tools/aeneas_unsigned_fixture.rs` needs nothing new: its `u8` identity,
 constants, widening and narrowing casts, comparisons, a call and a record
