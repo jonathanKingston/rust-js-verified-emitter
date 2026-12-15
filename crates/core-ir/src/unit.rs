@@ -372,7 +372,10 @@ impl CompilationUnit {
         views: Vec<(RecordId, PayloadView)>,
     ) -> Result<Self, String> {
         for (id, view) in &views {
-            let layout = self.records.get(id.0).ok_or("unknown payload view record")?;
+            let layout = self
+                .records
+                .get(id.0)
+                .ok_or("unknown payload view record")?;
             if layout.fields.first().map(|f| f.ty) != Some(Type::UInt(crate::UInt::U32))
                 || view.variants.is_empty()
                 || view.variants.len() > 256
@@ -401,14 +404,21 @@ impl CompilationUnit {
                 return Err("payload view leaves a record slot unread".into());
             }
         }
-        if views.iter().enumerate().any(|(i, (id, _))| views[..i].iter().any(|(j, _)| j == id)) {
+        if views
+            .iter()
+            .enumerate()
+            .any(|(i, (id, _))| views[..i].iter().any(|(j, _)| j == id))
+        {
             return Err("duplicate payload view".into());
         }
         self.payload_views = views;
         Ok(self)
     }
     pub fn payload_view(&self, id: RecordId) -> Option<&PayloadView> {
-        self.payload_views.iter().find(|(r, _)| *r == id).map(|(_, v)| v)
+        self.payload_views
+            .iter()
+            .find(|(r, _)| *r == id)
+            .map(|(_, v)| v)
     }
     /// All admitted members use this one explicit target pointer width.
     pub fn profile(&self) -> PointerWidth {
