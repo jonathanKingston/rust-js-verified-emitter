@@ -35,6 +35,8 @@ pub enum Rust {
     MaybeMouseEvent,
     DomRect,
     CssStyleDeclaration,
+    /// `Option<CanvasRenderingContext2d>`: a canvas's 2D context, if it has one.
+    MaybeContext2d,
 }
 
 impl Rust {
@@ -66,6 +68,7 @@ impl Rust {
             Self::MaybeMouseEvent => "Option<MouseEvent>",
             Self::DomRect => "DomRect",
             Self::CssStyleDeclaration => "CssStyleDeclaration",
+            Self::MaybeContext2d => "Option<CanvasRenderingContext2d>",
         }
         .into()
     }
@@ -84,7 +87,8 @@ impl Rust {
             | Self::MaybeKeyboardEvent
             | Self::MaybeMouseEvent
             | Self::DomRect
-            | Self::CssStyleDeclaration => Self::U32,
+            | Self::CssStyleDeclaration
+            | Self::MaybeContext2d => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -123,6 +127,7 @@ pub enum Scope {
     HtmlCollection,
     DomRect,
     CssStyleDeclaration,
+    Context2d,
 }
 
 impl Scope {
@@ -162,6 +167,10 @@ pub enum Receiver {
     DomRect,
     /// A `CSSStyleDeclaration` handle such as an element's `style`.
     CssStyleDeclaration,
+    /// An `HTMLCanvasElement`, which js-dom reaches through its Element handle.
+    Canvas,
+    /// A `CanvasRenderingContext2D` handle from a canvas's `getContext("2d")`.
+    Context2d,
 }
 
 impl Receiver {
@@ -182,6 +191,8 @@ impl Receiver {
             Self::HtmlCollection => "HTMLCollection",
             Self::DomRect => "DOMRect",
             Self::CssStyleDeclaration => "CSSStyleDeclaration",
+            Self::Canvas => "HTMLCanvasElement",
+            Self::Context2d => "CanvasRenderingContext2D",
         }
     }
 }
@@ -232,6 +243,10 @@ pub enum ResultPolicy {
     /// Project a `Node?` collection item to `Option<Element>`, keeping only
     /// Elements, since js-dom has no `Node` handle.
     ElementNode,
+    /// Project `getContext`'s `RenderingContext?` to
+    /// `Option<CanvasRenderingContext2d>`, keeping only a 2D context, as
+    /// web-sys callers do with `dyn_into`.
+    Context2d,
 }
 
 #[derive(Clone, Copy)]
@@ -373,7 +388,8 @@ impl Binding {
             | Scope::NodeList
             | Scope::HtmlCollection
             | Scope::DomRect
-            | Scope::CssStyleDeclaration => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::CssStyleDeclaration
+            | Scope::Context2d => ("    ", Some("&self"), Some("self.raw")),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
             Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
@@ -422,6 +438,7 @@ impl Binding {
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::CssStyleDeclaration => Some(format!("CssStyleDeclaration {{ {field} }}")),
+                Rust::MaybeContext2d => Some(format!("optional_context_2d({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 Rust::MaybeMouseEvent => Some(format!("optional_mouse_event({raw})")),
@@ -511,6 +528,7 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("HtmlCollection", Scope::HtmlCollection),
         ("DomRect", Scope::DomRect),
         ("CssStyleDeclaration", Scope::CssStyleDeclaration),
+        ("CanvasRenderingContext2d", Scope::Context2d),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -540,6 +558,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::HtmlCollection => json!("HtmlCollection"),
                     Scope::DomRect => json!("DomRect"),
                     Scope::CssStyleDeclaration => json!("CssStyleDeclaration"),
+                    Scope::Context2d => json!("CanvasRenderingContext2d"),
                 };
                 let (interface, member) = binding
                     .idl

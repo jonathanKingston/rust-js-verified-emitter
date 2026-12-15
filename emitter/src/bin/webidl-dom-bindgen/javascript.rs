@@ -21,6 +21,9 @@ const CAPABILITIES: &[&str] = &[
     "htmlCollection",
     "domRect",
     "styleDeclaration",
+    "canvas",
+    "context2d",
+    "putContext2d",
     "invoke",
     "read",
     "write",
@@ -120,6 +123,8 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::HtmlCollection => "htmlCollection",
         Receiver::DomRect => "domRect",
         Receiver::CssStyleDeclaration => "styleDeclaration",
+        Receiver::Canvas => "canvas",
+        Receiver::Context2d => "context2d",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -200,6 +205,7 @@ fn lower(
                 },
                 ResultPolicy::NumericId => optional(Value::Text),
                 ResultPolicy::ElementNode => optional(Value::Object("Node")),
+                ResultPolicy::Context2d => optional(Value::Object("RenderingContext")),
                 ResultPolicy::ElementTarget | ResultPolicy::Int32 | ResultPolicy::Nullable => {
                     return Err("only attribute reads use this result policy".into());
                 }
@@ -226,6 +232,7 @@ fn lower(
                 ResultPolicy::NumericId => Some("number"),
                 ResultPolicy::BoolUnion => unreachable!("rejected above"),
                 ResultPolicy::ElementNode => Some("putElement"),
+                ResultPolicy::Context2d => Some("putContext2d"),
             };
             emit(caps, binding, "invoke", arguments, lifted)
         }
@@ -554,7 +561,7 @@ fn method<'a>(
     supplied: &[Value<'_>],
     expected: &Value<'_>,
 ) -> Result<&'a str, String> {
-    let member = idl.member(receiver, name)?;
+    let member = idl.member_with_arity(receiver, name, Some(supplied.len()))?;
     if let Signature::Method { inputs, output } = &member.signature {
         let mut omitted = inputs.iter().skip(supplied.len());
         let variadic = inputs.last().filter(|input| input.variadic);

@@ -137,6 +137,36 @@ unsafe extern "Rust" {
     safe fn dom_style_get_property_value(style: u32, property: &str) -> Result<String, DomError>;
     safe fn dom_style_set_property(style: u32, property: &str, value: &str) -> Result<(), DomError>;
     safe fn dom_style_remove_property(style: u32, property: &str) -> Result<String, DomError>;
+    safe fn dom_canvas_width(node: u32) -> u32;
+    safe fn dom_canvas_set_width(node: u32, value: u32);
+    safe fn dom_canvas_height(node: u32) -> u32;
+    safe fn dom_canvas_set_height(node: u32, value: u32);
+    safe fn dom_canvas_get_context(node: u32, context_id: &str) -> Result<u32, DomError>;
+    safe fn dom_context_clear_rect(context: u32, x: f64, y: f64, w: f64, h: f64);
+    safe fn dom_context_fill_rect(context: u32, x: f64, y: f64, w: f64, h: f64);
+    safe fn dom_context_stroke_rect(context: u32, x: f64, y: f64, w: f64, h: f64);
+    safe fn dom_context_begin_path(context: u32);
+    safe fn dom_context_close_path(context: u32);
+    safe fn dom_context_move_to(context: u32, x: f64, y: f64);
+    safe fn dom_context_line_to(context: u32, x: f64, y: f64);
+    safe fn dom_context_rect(context: u32, x: f64, y: f64, w: f64, h: f64);
+    safe fn dom_context_save(context: u32);
+    safe fn dom_context_restore(context: u32);
+    safe fn dom_context_translate(context: u32, x: f64, y: f64) -> Result<(), DomError>;
+    safe fn dom_context_rotate(context: u32, angle: f64) -> Result<(), DomError>;
+    safe fn dom_context_scale(context: u32, x: f64, y: f64) -> Result<(), DomError>;
+    safe fn dom_context_arc(context: u32, x: f64, y: f64, radius: f64, start_angle: f64, end_angle: f64) -> Result<(), DomError>;
+    safe fn dom_context_fill(context: u32);
+    safe fn dom_context_stroke(context: u32);
+    safe fn dom_context_fill_text(context: u32, text: &str, x: f64, y: f64) -> Result<(), DomError>;
+    safe fn dom_context_set_fill_style_str(context: u32, value: &str);
+    safe fn dom_context_set_stroke_style_str(context: u32, value: &str);
+    safe fn dom_context_line_width(context: u32) -> f64;
+    safe fn dom_context_set_line_width(context: u32, value: f64);
+    safe fn dom_context_font(context: u32) -> String;
+    safe fn dom_context_set_font(context: u32, value: &str);
+    safe fn dom_context_global_alpha(context: u32) -> f64;
+    safe fn dom_context_set_global_alpha(context: u32, value: f64);
     safe fn dom_local_storage() -> Result<u32, DomError>;
     safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
     safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
@@ -506,6 +536,29 @@ impl Element {
         CssStyleDeclaration { raw: dom_style(self.raw) }
     }
 
+    pub fn width(&self) -> u32 {
+        dom_canvas_width(self.raw)
+    }
+
+    pub fn set_width(&self, value: u32) {
+        dom_canvas_set_width(self.raw, value);
+    }
+
+    pub fn height(&self) -> u32 {
+        dom_canvas_height(self.raw)
+    }
+
+    pub fn set_height(&self, value: u32) {
+        dom_canvas_set_height(self.raw, value);
+    }
+
+    pub fn get_context(&self, context_id: &str) -> Result<Option<CanvasRenderingContext2d>, DomError> {
+        match dom_canvas_get_context(self.raw, context_id) {
+            Ok(raw) => Ok(optional_context_2d(raw)),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn add_event_listener_with_callback(&self, type_: &str, listener: &Function) -> Result<(), DomError> {
         dom_add_event_listener(self.raw, type_, listener.raw)
     }
@@ -850,6 +903,108 @@ impl CssStyleDeclaration {
 
     pub fn remove_property(&self, property: &str) -> Result<String, DomError> {
         dom_style_remove_property(self.raw, property)
+    }
+}
+
+impl CanvasRenderingContext2d {
+    pub fn clear_rect(&self, x: f64, y: f64, w: f64, h: f64) {
+        dom_context_clear_rect(self.raw, x, y, w, h);
+    }
+
+    pub fn fill_rect(&self, x: f64, y: f64, w: f64, h: f64) {
+        dom_context_fill_rect(self.raw, x, y, w, h);
+    }
+
+    pub fn stroke_rect(&self, x: f64, y: f64, w: f64, h: f64) {
+        dom_context_stroke_rect(self.raw, x, y, w, h);
+    }
+
+    pub fn begin_path(&self) {
+        dom_context_begin_path(self.raw);
+    }
+
+    pub fn close_path(&self) {
+        dom_context_close_path(self.raw);
+    }
+
+    pub fn move_to(&self, x: f64, y: f64) {
+        dom_context_move_to(self.raw, x, y);
+    }
+
+    pub fn line_to(&self, x: f64, y: f64) {
+        dom_context_line_to(self.raw, x, y);
+    }
+
+    pub fn rect(&self, x: f64, y: f64, w: f64, h: f64) {
+        dom_context_rect(self.raw, x, y, w, h);
+    }
+
+    pub fn save(&self) {
+        dom_context_save(self.raw);
+    }
+
+    pub fn restore(&self) {
+        dom_context_restore(self.raw);
+    }
+
+    pub fn translate(&self, x: f64, y: f64) -> Result<(), DomError> {
+        dom_context_translate(self.raw, x, y)
+    }
+
+    pub fn rotate(&self, angle: f64) -> Result<(), DomError> {
+        dom_context_rotate(self.raw, angle)
+    }
+
+    pub fn scale(&self, x: f64, y: f64) -> Result<(), DomError> {
+        dom_context_scale(self.raw, x, y)
+    }
+
+    pub fn arc(&self, x: f64, y: f64, radius: f64, start_angle: f64, end_angle: f64) -> Result<(), DomError> {
+        dom_context_arc(self.raw, x, y, radius, start_angle, end_angle)
+    }
+
+    pub fn fill(&self) {
+        dom_context_fill(self.raw);
+    }
+
+    pub fn stroke(&self) {
+        dom_context_stroke(self.raw);
+    }
+
+    pub fn fill_text(&self, text: &str, x: f64, y: f64) -> Result<(), DomError> {
+        dom_context_fill_text(self.raw, text, x, y)
+    }
+
+    pub fn set_fill_style_str(&self, value: &str) {
+        dom_context_set_fill_style_str(self.raw, value);
+    }
+
+    pub fn set_stroke_style_str(&self, value: &str) {
+        dom_context_set_stroke_style_str(self.raw, value);
+    }
+
+    pub fn line_width(&self) -> f64 {
+        dom_context_line_width(self.raw)
+    }
+
+    pub fn set_line_width(&self, value: f64) {
+        dom_context_set_line_width(self.raw, value);
+    }
+
+    pub fn font(&self) -> String {
+        dom_context_font(self.raw)
+    }
+
+    pub fn set_font(&self, value: &str) {
+        dom_context_set_font(self.raw, value);
+    }
+
+    pub fn global_alpha(&self) -> f64 {
+        dom_context_global_alpha(self.raw)
+    }
+
+    pub fn set_global_alpha(&self, value: f64) {
+        dom_context_set_global_alpha(self.raw, value);
     }
 }
 

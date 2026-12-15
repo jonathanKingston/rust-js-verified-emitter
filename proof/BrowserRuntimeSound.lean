@@ -5,11 +5,12 @@ What `stop` guarantees, proved over the runtime model in `BrowserRuntime.lean`.
 
 `Inv` says the runtime's own lists cover the host: every listener on a host
 target has an entry in `scope.listeners` that `dispose` removes, and every
-pending host timer has its key in `scope.timers`. Every runtime operation keeps
-it. So `dispose` leaves the host with no listener and no timer from the app
-(`dispose_clears`), `stop` and a failed `start` end in that state
-(`stop_clean`, `start_error_clean`), and from then on no host step runs a
-callback or logs anything (`clean_step`, `stopped_quiet`).
+pending host timer and fetch has its key in `scope.timers`. Every runtime
+operation keeps it. So `dispose` leaves the host with no listener, timer or
+pending fetch from the app (`dispose_run`), `stop` and a failed `start` end in
+that state (`stop_step_clean`, `startFailed_clean`), and from then on no host
+step, including a fetch settling, runs a callback or logs anything
+(`clean_step`, `quiet_after_stop`).
 -/
 
 namespace BrowserRuntime
@@ -100,20 +101,22 @@ end Combinators
 
 def Inv (s : St) : Prop :=
   (∀ r ∈ s.dom, ∃ e ∈ s.listeners, e.matches r = true) ∧
-  (∀ p ∈ s.hostTimers, (p.raf, p.handle) ∈ s.timers)
+  (∀ p ∈ s.hostTimers, (p.raf, p.handle) ∈ s.timers) ∧
+  (∀ f ∈ s.hostFetches, f.id ∈ s.fetchKeys)
 
-/-- A step that changes none of the four lists keeps `Inv`. -/
+/-- A step that changes none of the six lists keeps `Inv`. -/
 theorem inv_of_lists {s s' : St} (h : Inv s) (hd : s'.dom = s.dom) (hl : s'.listeners = s.listeners)
-    (ht : s'.timers = s.timers) (hh : s'.hostTimers = s.hostTimers) : Inv s' := by
+    (ht : s'.timers = s.timers) (hh : s'.hostTimers = s.hostTimers)
+    (hf : s'.hostFetches = s.hostFetches) (hk : s'.fetchKeys = s.fetchKeys) : Inv s' := by
   unfold Inv at *
-  rw [hd, hl, ht, hh]
+  rw [hd, hl, ht, hh, hf, hk]
   exact h
 
 /-- Closes the goal for a `modify` that keeps the lists (for `Inv`) or
     `stopped` (for `Live`). -/
 macro "lists" : tactic =>
   `(tactic| (intro s hs; first
-    | exact inv_of_lists hs rfl rfl rfl rfl
+    | exact inv_of_lists hs rfl rfl rfl rfl rfl rfl
     | exact hs
     | (split <;> exact hs)
     | (simp only []; split <;> exact hs)))
@@ -145,7 +148,8 @@ theorem getHandle_pres (id : Nat) (k : Kind) : Pres Inv (getHandle id k) := by u
 
 theorem hostFunction_pres (k : Key) : Pres Inv (hostFunction k) := by unfold hostFunction; pres
 
-theorem callback_pres (id : Nat) : Pres Inv (callback id) := by unfold callback; pres
+theorem callback_pres (id : Nat) (kinds : List CbKind) : Pres Inv (callback id kinds) := by
+  unfold callback; pres
 
 theorem eventTarget_pres (id : Nat) : Pres Inv (eventTarget id) := by
   unfold eventTarget; pres
@@ -160,7 +164,7 @@ theorem dispatchQueued_pres (r : Run) : Pres Inv (dispatchQueued r) := by
   intro s hs
   split
   · exact hs
-  · exact inv_of_lists hs rfl rfl rfl rfl
+  · exact inv_of_lists hs rfl rfl rfl rfl rfl rfl
 
 /-! ### The four operations that change the lists -/
 
@@ -168,13 +172,13 @@ theorem addListener_pres (t : Obj) (type : String) (n : Nat) (cap : Bool) :
     Pres Inv (addListener t type n cap) := by
   unfold addListener
   apply pres_modify
-  intro s ⟨hl, ht⟩
+  intro s ⟨hl, ht, hf⟩
   simp only []
   split
-  · refine ⟨fun r hr => ?_, ht⟩
+  · refine ⟨fun r hr => ?_, ht, hf⟩
     obtain ⟨e, he, hm⟩ := hl r hr
     exact ⟨e, List.mem_append_left _ he, hm⟩
-  · refine ⟨fun r hr => ?_, ht⟩
+  · refine ⟨fun r hr => ?_, ht, hf⟩
     rcases List.mem_append.mp hr with hr | hr
     · obtain ⟨e, he, hm⟩ := hl r hr
       exact ⟨e, List.mem_append_left _ he, hm⟩
@@ -186,8 +190,8 @@ theorem removeListener_pres (t : Obj) (type : String) (n : Nat) (cap : Bool) :
     Pres Inv (removeListener t type n cap) := by
   unfold removeListener
   apply pres_modify
-  intro s ⟨hl, ht⟩
-  refine ⟨fun r hr => ?_, ht⟩
+  intro s ⟨hl, ht, hf⟩
+  refine ⟨fun r hr => ?_, ht, hf⟩
   simp only [List.mem_filter, Bool.not_eq_true'] at hr
   obtain ⟨e, he, hm⟩ := hl r hr.1
   refine ⟨e, List.mem_filter.mpr ⟨he, ?_⟩, hm⟩
@@ -199,8 +203,8 @@ theorem removeListener_pres (t : Obj) (type : String) (n : Nat) (cap : Bool) :
 theorem addTimer_pres (raf : Bool) (n : Nat) : Pres Inv (addTimer raf n) := by
   unfold addTimer
   apply pres_modifyGet
-  intro s ⟨hl, ht⟩
-  refine ⟨hl, fun p hp => ?_⟩
+  intro s ⟨hl, ht, hf⟩
+  refine ⟨hl, fun p hp => ?_, hf⟩
   rcases List.mem_append.mp hp with hp | hp
   · exact List.mem_append_left _ (ht p hp)
   · simp only [List.mem_singleton] at hp
@@ -210,8 +214,8 @@ theorem addTimer_pres (raf : Bool) (n : Nat) : Pres Inv (addTimer raf n) := by
 theorem clearTimer_pres (raf : Bool) (h : Nat) : Pres Inv (clearTimer raf h) := by
   unfold clearTimer
   apply pres_modify
-  intro s ⟨hl, ht⟩
-  refine ⟨hl, fun p hp => ?_⟩
+  intro s ⟨hl, ht, hf⟩
+  refine ⟨hl, fun p hp => ?_, hf⟩
   simp only [List.mem_filter] at hp
   refine List.mem_filter.mpr ⟨ht p hp.1, ?_⟩
   simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at hp
@@ -223,16 +227,45 @@ theorem hostRemove_pres (t : Obj) (type : String) (n : Nat) (cap : Bool) :
     Pres Inv (hostRemove t type n cap) := by
   unfold hostRemove
   apply pres_modify
-  intro s ⟨hl, ht⟩
-  exact ⟨fun r hr => hl r (List.mem_filter.mp hr).1, ht⟩
+  intro s ⟨hl, ht, hf⟩
+  exact ⟨fun r hr => hl r (List.mem_filter.mp hr).1, ht, hf⟩
 
 theorem hostClear_pres (raf : Bool) (h : Nat) : Pres Inv (hostClear raf h) := by
   unfold hostClear
   apply pres_modify
-  intro s ⟨hl, ht⟩
-  exact ⟨hl, fun p hp => ht p (List.mem_filter.mp hp).1⟩
+  intro s ⟨hl, ht, hf⟩
+  exact ⟨hl, fun p hp => ht p (List.mem_filter.mp hp).1, hf⟩
+
+theorem addFetch_pres (n : Nat) : Pres Inv (addFetch n) := by
+  unfold addFetch
+  apply pres_modify
+  intro s ⟨hl, ht, hf⟩
+  refine ⟨hl, ht, fun f hf' => ?_⟩
+  rcases List.mem_append.mp hf' with hf' | hf'
+  · exact List.mem_append_left _ (hf f hf')
+  · simp only [List.mem_singleton] at hf'
+    subst hf'
+    exact List.mem_append_right _ (List.mem_singleton_self _)
+
+theorem hostAbort_pres (id : Nat) : Pres Inv (hostAbort id) := by
+  unfold hostAbort
+  apply pres_modify
+  intro s ⟨hl, ht, hf⟩
+  exact ⟨hl, ht, fun f hf' => hf f (List.mem_filter.mp hf').1⟩
+
+theorem settleFetch_pres (id : Nat) : Pres Inv (settleFetch id) := by
+  unfold settleFetch
+  apply pres_modifyGet
+  intro s ⟨hl, ht, hf⟩
+  refine ⟨hl, ht, fun f hf' => ?_⟩
+  simp only [List.mem_filter, bne_iff_ne, ne_eq] at hf' ⊢
+  exact ⟨hf f hf'.1, hf'.2⟩
 
 /-! ### Everything else keeps `Inv` -/
+
+macro_rules | `(tactic| pres_step) => `(tactic| exact addFetch_pres _)
+macro_rules | `(tactic| pres_step) => `(tactic| exact hostAbort_pres _)
+macro_rules | `(tactic| pres_step) => `(tactic| exact settleFetch_pres _)
 
 macro_rules | `(tactic| pres_step) => `(tactic| exact addListener_pres _ _ _ _)
 macro_rules | `(tactic| pres_step) => `(tactic| exact removeListener_pres _ _ _ _)
@@ -263,7 +296,7 @@ theorem scopeCall_pres {P : St → Prop} (event : Option Obj) (body : Option Nat
   | none => exact pres_bind (pres_pure _) hb
 
 theorem inv_frame (f : Option Frame) (s : St) (h : Inv s) : Inv { s with frame := f } :=
-  inv_of_lists h rfl rfl rfl rfl
+  inv_of_lists h rfl rfl rfl rfl rfl rfl
 
 theorem runQueued_pres (app : App) (r : Run) : Pres Inv (runQueued app r) := by
   unfold runQueued
@@ -302,6 +335,9 @@ theorem hostEvent_pres (app : App) (t : Obj) (type : String) : Pres Inv (hostEve
 
 theorem hostTimer_pres (app : App) (i : Nat) : Pres Inv (hostTimer app i) := by
   unfold hostTimer report; pres
+
+theorem hostSettle_pres (app : App) (i : Nat) (ok : Bool) : Pres Inv (hostSettle app i ok) := by
+  unfold hostSettle report; pres
 
 /-! ### Callbacks never change `stopped` -/
 
@@ -351,16 +387,21 @@ theorem hostEvent_stays (b : Bool) (app : App) (t : Obj) (type : String) :
 theorem hostTimer_stays (b : Bool) (app : App) (i : Nat) : Pres (Stays b) (hostTimer app i) := by
   unfold hostTimer report; pres
 
+theorem hostSettle_stays (b : Bool) (app : App) (i : Nat) (ok : Bool) :
+    Pres (Stays b) (hostSettle app i ok) := by
+  unfold hostSettle report; pres
+
 /-! ### `dispose` -/
 
 theorem forM_hostRemove (L : List Entry) : ∀ s : St, (∀ r ∈ s.dom, ∃ e ∈ L, e.matches r = true) →
     ∃ s', (L.forM fun e => hostRemove e.target e.type e.native e.capture) s = .ok () s' ∧
       s'.dom = [] ∧ s'.listeners = s.listeners ∧ s'.timers = s.timers ∧
-      s'.hostTimers = s.hostTimers ∧ s'.stopped = s.stopped ∧ s'.log = s.log := by
+      s'.hostTimers = s.hostTimers ∧ s'.hostFetches = s.hostFetches ∧ s'.fetchKeys = s.fetchKeys ∧
+      s'.stopped = s.stopped ∧ s'.log = s.log := by
   induction L with
   | nil =>
     intro s h
-    refine ⟨s, rfl, ?_, rfl, rfl, rfl, rfl, rfl⟩
+    refine ⟨s, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     cases hd : s.dom with
     | nil => rfl
     | cons r _ =>
@@ -381,11 +422,12 @@ theorem forM_hostClear (L : List (Bool × Nat)) : ∀ s : St,
     (∀ p ∈ s.hostTimers, (p.raf, p.handle) ∈ L) →
     ∃ s', (L.forM fun k => hostClear k.1 k.2) s = .ok () s' ∧
       s'.hostTimers = [] ∧ s'.dom = s.dom ∧ s'.listeners = s.listeners ∧ s'.timers = s.timers ∧
+      s'.hostFetches = s.hostFetches ∧ s'.fetchKeys = s.fetchKeys ∧
       s'.stopped = s.stopped ∧ s'.log = s.log := by
   induction L with
   | nil =>
     intro s h
-    refine ⟨s, rfl, ?_, rfl, rfl, rfl, rfl, rfl⟩
+    refine ⟨s, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
     cases hd : s.hostTimers with
     | nil => rfl
     | cons p _ =>
@@ -402,32 +444,64 @@ theorem forM_hostClear (L : List (Bool × Nat)) : ∀ s : St,
       · exact hk)
     exact ⟨s', h1, h2⟩
 
+theorem forM_hostAbort (L : List Nat) : ∀ s : St, (∀ f ∈ s.hostFetches, f.id ∈ L) →
+    ∃ s', (L.forM hostAbort) s = .ok () s' ∧
+      s'.hostFetches = [] ∧ s'.dom = s.dom ∧ s'.listeners = s.listeners ∧ s'.timers = s.timers ∧
+      s'.hostTimers = s.hostTimers ∧ s'.fetchKeys = s.fetchKeys ∧
+      s'.stopped = s.stopped ∧ s'.log = s.log := by
+  induction L with
+  | nil =>
+    intro s h
+    refine ⟨s, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    cases hd : s.hostFetches with
+    | nil => rfl
+    | cons f _ =>
+      have := h f (by rw [hd]; exact List.mem_cons_self ..)
+      cases this
+  | cons k l ih =>
+    intro s h
+    obtain ⟨s', h1, h2⟩ := ih { s with hostFetches := s.hostFetches.filter (·.id != k) } (by
+      intro f hf
+      simp only [List.mem_filter, bne_iff_ne, ne_eq] at hf
+      rcases List.mem_cons.mp (h f hf.1) with hk | hk
+      · exact absurd hk hf.2
+      · exact hk)
+    exact ⟨s', h1, h2⟩
+
 theorem dispose_run (s : St) (h : Inv s) :
-    ∃ s', dispose s = .ok () s' ∧ s'.dom = [] ∧ s'.hostTimers = [] ∧ s'.listeners = [] ∧
-      s'.timers = [] ∧ s'.stopped = s.stopped ∧ s'.log = s.log := by
-  obtain ⟨s1, h1, d1, l1, t1, ht1, st1, lg1⟩ := forM_hostRemove s.listeners s h.1
-  obtain ⟨s3, h3, ht3, d3, l3, t3, st3, lg3⟩ := forM_hostClear s1.timers { s1 with listeners := [] }
-    (by intro p hp; rw [t1]; exact h.2 p (ht1 ▸ hp))
-  refine ⟨{ s3 with timers := [] }, ?_, by simp [d3, d1], ht3, l3, rfl, by simp [st3, st1],
-    by simp [lg3, lg1]⟩
+    ∃ s', dispose s = .ok () s' ∧ s'.dom = [] ∧ s'.hostTimers = [] ∧ s'.hostFetches = [] ∧
+      s'.listeners = [] ∧ s'.timers = [] ∧ s'.fetchKeys = [] ∧ s'.stopped = s.stopped ∧
+      s'.log = s.log := by
+  obtain ⟨hl, ht, hf⟩ := h
+  obtain ⟨s1, h1, d1, l1, t1, ht1, f1, k1, st1, lg1⟩ := forM_hostRemove s.listeners s hl
+  obtain ⟨s3, h3, ht3, d3, l3, t3, f3, k3, st3, lg3⟩ := forM_hostClear s1.timers { s1 with listeners := [] }
+    (by intro p hp; rw [t1]; exact ht p (ht1 ▸ hp))
+  obtain ⟨s5, h5, f5, d5, l5, t5, ht5, k5, st5, lg5⟩ := forM_hostAbort s3.fetchKeys { s3 with timers := [] }
+    (by intro f hf'; rw [k3, k1]; exact hf f (by rw [← f1, ← f3]; exact hf'))
+  refine ⟨{ s5 with fetchKeys := [] }, ?_, by simp [d5, d3, d1], by simp [ht5, ht3], f5,
+    by simp [l5, l3], t5, rfl, by simp [st5, st3, st1], by simp [lg5, lg3, lg1]⟩
   unfold dispose
   simp only [bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get]
   rw [h1]
   simp only [modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet]
   rw [h3]
+  simp only []
+  rw [h5]
 
 /-! ## What `stop` guarantees -/
 
-/-- Stopped, with no listener and no timer from the app on the host. -/
-def Clean (s : St) : Prop := s.stopped = true ∧ s.dom = [] ∧ s.hostTimers = []
+/-- Stopped, with no listener, timer or fetch from the app on the host. -/
+def Clean (s : St) : Prop := s.stopped = true ∧ s.dom = [] ∧ s.hostTimers = [] ∧ s.hostFetches = []
 
 /-- `Inv`, and a stopped app has left the host clean. -/
-def Good (s : St) : Prop := Inv s ∧ (s.stopped = true → s.dom = [] ∧ s.hostTimers = [])
+def Good (s : St) : Prop :=
+  Inv s ∧ (s.stopped = true → s.dom = [] ∧ s.hostTimers = [] ∧ s.hostFetches = [])
 
 theorem Clean.inv {s : St} (h : Clean s) : Inv s := by
-  refine ⟨fun r hr => ?_, fun p hp => ?_⟩
+  refine ⟨fun r hr => ?_, fun p hp => ?_, fun f hf => ?_⟩
   · rw [h.2.1] at hr; cases hr
-  · rw [h.2.2] at hp; cases hp
+  · rw [h.2.2.1] at hp; cases hp
+  · rw [h.2.2.2] at hf; cases hf
 
 theorem Clean.good {s : St} (h : Clean s) : Good s := ⟨h.inv, fun _ => h.2⟩
 
@@ -442,20 +516,24 @@ theorem pres_and {P Q : St → Prop} {m : M α} (hp : Pres P m) (hq : Pres Q m) 
     callback, logs nothing and leaves the host clean. -/
 theorem clean_step (app : App) (st : Step) (s : St) (h : Clean s) :
     ∃ s', step app st s = .ok () s' ∧ Clean s' ∧ s'.log = s.log := by
-  obtain ⟨hs, hd, ht⟩ := h
+  obtain ⟨hs, hd, ht, hf⟩ := h
   cases st with
   | event target type =>
-    refine ⟨{ s with nextObj := s.nextObj + 1 }, ?_, ⟨hs, hd, ht⟩, rfl⟩
+    refine ⟨{ s with nextObj := s.nextObj + 1 }, ?_, ⟨hs, hd, ht, hf⟩, rfl⟩
     cases target <;>
     simp [step, hostEvent, freshEvent, targetRegs, hd, bind, EStateM.bind, modifyGet,
       MonadStateOf.modifyGet, EStateM.modifyGet, get, getThe, MonadStateOf.get, EStateM.get,
       pure, EStateM.pure]
   | timer i =>
-    refine ⟨s, ?_, ⟨hs, hd, ht⟩, rfl⟩
+    refine ⟨s, ?_, ⟨hs, hd, ht, hf⟩, rfl⟩
     simp [step, hostTimer, ht, bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get,
       pure, EStateM.pure]
+  | settle i ok =>
+    refine ⟨s, ?_, ⟨hs, hd, ht, hf⟩, rfl⟩
+    simp [step, hostSettle, hf, bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get,
+      pure, EStateM.pure]
   | stop =>
-    refine ⟨s, ?_, ⟨hs, hd, ht⟩, rfl⟩
+    refine ⟨s, ?_, ⟨hs, hd, ht, hf⟩, rfl⟩
     simp [step, report, stop, hs, bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get,
       pure, EStateM.pure, tryCatch, tryCatchThe, MonadExceptOf.tryCatch, EStateM.tryCatch]
 
@@ -502,13 +580,13 @@ theorem stop_clean (app : App) (s : St) (h : Inv s) (hs : s.stopped = false) :
   let s1 : St := { s with stopped := true }
   have hx : Inv (Result.st (x s1)) ∧ Stays true (Result.st (x s1)) :=
     Pres.def.mp (pres_and (scopeCall_pres _ _ put_pres inv_frame fun _ => by pres)
-      (scopeCall_stays true _ _ fun _ => by pres)) s1 ⟨inv_of_lists h rfl rfl rfl rfl, rfl⟩
-  obtain ⟨s', hd, d', t', _, _, st', _⟩ := dispose_run _ hx.1
+      (scopeCall_stays true _ _ fun _ => by pres)) s1 ⟨inv_of_lists h rfl rfl rfl rfl rfl rfl, rfl⟩
+  obtain ⟨s', hd, d', t', f', _, _, _, st', _⟩ := dispose_run _ hx.1
   have : Result.st (stop app s) = Result.st (tryFinally' x dispose s1) := by
     simp [stop, hs, bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get, modify,
       modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet, x, s1]
   rw [this, tryFinally'_st x dispose s1 ⟨s', hd⟩, hd]
-  exact ⟨st'.trans hx.2, d', t'⟩
+  exact ⟨st'.trans hx.2, d', t', f'⟩
 
 theorem bind_st {P : St → Prop} (x : M α) (f : α → M β) (s : St)
     (hx : P (Result.st (x s))) (hf : ∀ a, Pres P (f a)) : P (Result.st ((x >>= f) s)) := by
@@ -558,17 +636,22 @@ theorem step_good (app : App) (st : Step) (s : St) (h : Good s) : Good (Result.s
     | timer i =>
       have h' := Pres.def.mp (pres_and (hostTimer_pres app i) (hostTimer_stays false app i)) s ⟨h.1, hs⟩
       exact good_of_live h'.1 h'.2
+    | settle i ok =>
+      have h' := Pres.def.mp (pres_and (hostSettle_pres app i ok) (hostSettle_stays false app i ok)) s
+        ⟨h.1, hs⟩
+      exact good_of_live h'.1 h'.2
     | stop => exact (stop_step_clean app s h).good
 
 /-- A failed `start` sets `stopped` and disposes. -/
 theorem startFailed_clean (e : Err) (t : St) (h : Inv t) :
     Clean (Result.st ((do modify fun s : St => { s with stopped := true }; dispose; throw e : M Unit) t)) := by
-  obtain ⟨t', hd, d', ht', _, _, st', _⟩ := dispose_run { t with stopped := true } (inv_of_lists h rfl rfl rfl rfl)
+  obtain ⟨t', hd, d', ht', f', _, _, _, st', _⟩ :=
+    dispose_run { t with stopped := true } (inv_of_lists h rfl rfl rfl rfl rfl rfl)
   have : (do modify fun s : St => { s with stopped := true }; dispose; throw e : M Unit) t = .error e t' := by
     simp [bind, EStateM.bind, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet, hd, throw,
       throwThe, MonadExceptOf.throw, EStateM.throw]
   rw [this]
-  exact ⟨st', d', ht'⟩
+  exact ⟨st', d', ht', f'⟩
 
 theorem start_good (app : App) (s : St) (h : Inv s) (hs : s.stopped = false) :
     Good (Result.st (report (start app) s)) := by
@@ -589,7 +672,7 @@ theorem start_good (app : App) (s : St) (h : Inv s) (hs : s.stopped = false) :
     exact (startFailed_clean e s' h1.1).good
 
 theorem init_inv (budget : Nat) : Inv ({ budget } : St) :=
-  ⟨fun _ h => (nomatch h), fun _ h => (nomatch h)⟩
+  ⟨fun _ h => (nomatch h), fun _ h => (nomatch h), fun _ h => (nomatch h)⟩
 
 theorem runCase_st (app : App) (steps : List Step) (budget : Nat) :
     runCase app steps budget = Result.st (runAll app steps { budget }) := by

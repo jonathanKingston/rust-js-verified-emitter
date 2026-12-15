@@ -21,6 +21,8 @@ inductive Ty where
   | u32 | bool
   /-- A `Uint8Array` of at most `u32Max` bytes. -/
   | bytes
+  /-- An integer from 0 to 255 (Rust's `u8`). -/
+  | u8
   deriving DecidableEq, Repr
 
 /-- What a tree is evaluated against: the arguments, the heap the caller
@@ -92,6 +94,7 @@ inductive Tree where
 def hasTy : Value → Ty → Prop
   | .num n, .u32 => 0 ≤ n ∧ n ≤ u32Max
   | .bool _, .bool => True
+  | .num n, .u8 => 0 ≤ n ∧ n ≤ 255
   | _, _ => False
 
 /-- The contents of the byte array passed as argument `i`. -/
