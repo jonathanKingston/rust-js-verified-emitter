@@ -110,6 +110,8 @@ inductive Stmt where
   | cont (label : Option Name)
   | ret (value : Option Expr)
   | throw (value : Expr)
+  /-- `l: { ... }`: a labelled block, left early by `break l`. -/
+  | labeled (label : Name) (body : Stmt)
   deriving Repr
 
 structure Function where
@@ -490,6 +492,11 @@ def execStmt : Nat → Program → String → Locals → Heap → Stmt → Excep
     | .throw e => do
         let _ ← evalExpr f p path ls h e
         .error .thrown
+    | .labeled l body => do
+        let (flow, ls, h) ← execStmt f p path ls h body
+        match flow with
+        | .brk (some l') => if l' = l then return (.next, ls, h) else return (flow, ls, h)
+        | _ => return (flow, ls, h)
 
 def execList : Nat → Program → String → Locals → Heap → List Stmt → Except Fault (Flow × Locals × Heap)
   | 0, _, _, _, _, _ => .error .fuel
@@ -564,6 +571,8 @@ structure Context where
   labels : List Name := []
   inLoop : Bool := false
   inBreakable : Bool := false
+  /-- Labels of enclosing labelled blocks: `break` may name them, `continue` may not. -/
+  blockLabels : List Name := []
 
 mutual
 def stmtOk : Nat → Context → Stmt → Bool
@@ -575,15 +584,20 @@ def stmtOk : Nat → Context → Stmt → Bool
     | .branch _ yes no => stmtOk f cx yes && (match no with | some n => stmtOk f cx n | none => true)
     | .loop label _ body =>
         let labels := match label with | some l => l :: cx.labels | none => cx.labels
-        let fresh := match label with | some l => !cx.labels.contains l | none => true
-        fresh && stmtOk f { labels, inLoop := true, inBreakable := true } body
+        let fresh := match label with
+          | some l => !cx.labels.contains l && !cx.blockLabels.contains l
+          | none => true
+        fresh && stmtOk f { cx with labels, inLoop := true, inBreakable := true } body
     | .switch _ clauses =>
         (clauses.filter (·.1.isNone)).length ≤ 1 &&
         listOk f { cx with inBreakable := true } (clauses.flatMap (·.2))
     | .brk none => cx.inBreakable
-    | .brk (some l) => cx.labels.contains l
+    | .brk (some l) => cx.labels.contains l || cx.blockLabels.contains l
     | .cont none => cx.inLoop
     | .cont (some l) => cx.labels.contains l
+    | .labeled l body =>
+        !cx.labels.contains l && !cx.blockLabels.contains l &&
+        stmtOk f { cx with blockLabels := l :: cx.blockLabels } body
 
 /-- A statement list forming one scope: its declarations are distinct. -/
 def listOk : Nat → Context → List Stmt → Bool
