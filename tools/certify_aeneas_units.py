@@ -36,6 +36,8 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
+    ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
+     ["or_zero", "code", "either"]),
     # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
@@ -65,6 +67,9 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    "result arm flipped": (r"\[true, ", "[false, "),
+    "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
+    "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
 }
@@ -74,6 +79,8 @@ MUTATIONS = {
 EQUIVALENT = {
     # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
     ("Unsigned", "snapshot", "result order"),
+    # `flag` returns Ok(true) or Err(false): each payload equals its tag.
+    ("Results", "either", "result payload slot"),
 }
 
 
