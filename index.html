@@ -1,0 +1,52 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vetch | Compiler field notes</title><link rel="stylesheet" href="style.css"></head>
+<body><main class="notebook">
+<div class="masthead"><span>Vetch</span><span>Compiler field notes</span></div>
+<header class="opening">
+<div><p class="eyebrow">Browser demos</p><h1>Vetch</h1><p class="intro">An experimental Rust compiler for the browser. Run demos built from Rust. Compare emitted JavaScript, direct WebAssembly and shared bytecode where available.</p><p class="proof-note"><strong>What “checked” means here</strong><br>Lean checks selected generated modules against a model. Browser tests check how the pieces work together. These demos serve minified, browser-tested JavaScript. The Lean checks apply to selected original emitted modules, not the minified files.</p><a class="jump-to-demos" href="#register">Jump to the demos</a> · <a href="ci-explorer/">Open the CI log explorer</a> · <a href="ci-explorer/report-model/">Try the Wasm report model</a> · <a href="sizes/#build-types">Compare build types and sizes</a> · <a href="architecture/">See the target architecture</a></div>
+<figure><img src="counter.svg" alt="One Rust extraction feeds the JS emitter and the Aeneas model. Lean compares the output to the model. Browser and native tests run separately." width="480" height="466"><figcaption>The counter is the shortest path through the experiment. The dashed line follows the proof.</figcaption></figure>
+</header>
+<section aria-labelledby="register"><h2 id="register" class="section-title">Demos</h2><p class="mode-note">Choose a demo below, or <a href="sizes/#build-types">compare build types and download sizes</a>.</p>
+<article class="demo"><div><h3>Counter</h3><p>Change the count. Rust owns the update; browser JavaScript connects it to the page.</p><p class="evidence"><strong>Checked in Lean</strong> Selected original counter modules <span><strong>Tested</strong> Browser glue</span></p></div><a class="launch" href="browser/">Try the counter</a><details class="rust-source"><summary>Read the Rust</summary><p>The counter’s exported update calls the Rust method.</p><pre><code>pub fn update_mut(count: u32, increment: bool) -&gt; u32 {
+    let mut counter = Counter { count };
+    counter.update(increment);
+    counter.count
+}</code></pre><a href="https://github.com/jonathanKingston/vetch/blob/f7cadceff95ba28f4b5f42b4a5666de71837b506/src/update.rs">Open full Rust source</a></details></article>
+<article class="demo"><div><h3>TodoMVC</h3><p>Add a task, complete it and filter the list. Reload to see what was saved.</p><p class="evidence"><strong>Checked in Lean</strong> Model invariants <span><strong>Tested</strong> Whole browser app</span></p></div><a class="launch" href="browser/todo/">Try TodoMVC in JS</a> <a href="browser/todo-wasm/">Try TodoMVC in Wasm</a><details class="rust-source"><summary>Read the Rust</summary><p>This is the browser app’s Rust submit handler.</p><pre><code>fn add(app: &amp;mut App, event: &amp;Event) {
+    event.prevent_default();
+    let field = view::required(&quot;.new-todo&quot;);
+    let title = field.value();
+    let changed = todo::add(&amp;mut app.model, title.as_str());
+    if changed {
+        field.set_value(&quot;&quot;);
+        apply(app, true);
+    }
+}</code></pre><a href="https://github.com/jonathanKingston/vetch/blob/f7cadceff95ba28f4b5f42b4a5666de71837b506/browser-rust/todomvc/src/lib.rs#L140">Open full Rust source</a></details></article>
+<article class="demo"><div><h3>Heading scanner</h3><p>Paste text and change the chunk size. The count is carried across byte boundaries.</p><p class="evidence"><strong>Checked in Lean</strong> Original scanner module <span><strong>Tested</strong> Interactive wrapper</span></p></div><a class="launch" href="scanner/">Try the scanner</a><details class="rust-source"><summary>Read the Rust</summary><p>The exported scanner carries its phase and count from each chunk to the next.</p><pre><code>pub fn scan(chunk: &amp;[u8], mut phase: u32, mut headings: u32) -&gt; ScanState {
+    let mut offset = 0u32;
+    while (offset as usize) &lt; chunk.len() {
+        let byte = chunk[offset as usize];
+        offset += 1;
+        match byte {
+            b&#x27;\n&#x27; =&gt; {
+                phase = 0;
+                continue;
+            }
+            b&#x27;#&#x27; =&gt; {
+                if phase == 0 {
+                    phase = 1;
+                    continue;
+                }
+            }
+            b&#x27; &#x27; =&gt; {
+                if phase == 1 {
+                    headings += 1;
+                }
+            }
+            _ =&gt; {}
+        }
+        phase = 2;
+    }
+    ScanState { phase, headings }
+}</code></pre><a href="https://github.com/jonathanKingston/vetch/blob/f7cadceff95ba28f4b5f42b4a5666de71837b506/src/scanner.rs">Open full Rust source</a></details></article><article class="demo"><div><h3>Decimal parser</h3><p>Parse an amount in JavaScript and WebAssembly using the same instruction bytes. Compare with a direct Rust-to-Wasm build.</p><p class="evidence"><strong>Experimental</strong> Runtime comparisons, not a proof</p></div><a class="launch" href="bytecode/">Try the bytecode</a></article><article class="demo"><div><h3>CI log explorer</h3><p>Inspect up to 18,000 synthetic CI events. Find failing job groups, compare duration bands and open a local file without uploading it.</p><p class="evidence"><strong>Tested</strong> Native Rust, emitted JS and Wasm agree on the tested records</p></div><a class="launch" href="ci-explorer/">Try the CI explorer</a></article><article class="demo"><div><h3>Game of Life</h3><p>Draw a pattern, step it forward, or switch engines without losing the board. Each engine runs the same Rust rules.</p><p class="evidence"><strong>Tested</strong> Four builds matched native Rust</p></div><a class="launch" href="life/">Play Game of Life</a></article><article class="demo"><div><h3>CommonMark renderer</h3><p>Try one whole Rust parser across four build formats, or compare its output with commonmark.js and cmark.</p><p class="evidence"><strong>Lab</strong> 652 official examples, plus documented limits</p></div><a class="launch" href="commonmark-lab/">Try CommonMark</a></article><article class="demo"><div><h3>CSV inspector</h3><p>Open a CSV file or use a sample to find broken quotes and uneven rows. Compare four Rust builds with Papa Parse. Files stay in your browser.</p><p class="evidence"><strong>Lab</strong> Matched-input browser comparison</p></div><a class="launch" href="csv/">Inspect a CSV</a></article><article class="demo"><div><h3>Wasm report model</h3><p>Filter and rank CI failures with the full Rust report model compiled to WebAssembly. JavaScript reads files and displays the results.</p></div><a class="launch" href="ci-explorer/report-model/">Explore the report</a></article><article class="demo"><div><h3>Two-ink image maker</h3><p>Turn a photo into a two-colour print. Compare the original and the print, switch engines and export a PNG. Images stay in your browser.</p><p class="evidence"><strong>Lab</strong> The same Rust kernel in four builds</p></div><a class="launch" href="dither/">Make a two-ink print</a></article><article class="demo"><div><h3>Point brush</h3><p>Drag a rectangle to select points. Run the same selection in four Rust builds, a handwritten JavaScript scan or a point index.</p><p class="evidence"><strong>Lab</strong> Six engines matched on 882 queries</p></div><a class="launch" href="spatial/">Try the point brush</a></article></section>
+<footer><p>Compiler research demos · <a href="https://github.com/jonathanKingston/vetch/tree/f7cadceff95ba28f4b5f42b4a5666de71837b506">Base compiler revision f7cadcef</a>. See each demo’s receipt for its build inputs.</p><a href="LICENSE.txt">Project licence</a> · <a href="https://github.com/jonathanKingston/vetch/blob/f7cadceff95ba28f4b5f42b4a5666de71837b506/TRANSLATION-VALIDATION.md">What is checked</a><p><a href="demo-source.tar.gz" download>Demo source</a> · <a href="raw-emitted.tar.gz" download>Original emitted JavaScript</a> · <a href="original-artifacts.sha256.json">SHA-256 manifest</a></p></footer>
+</main></body></html>
