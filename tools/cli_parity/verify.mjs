@@ -259,8 +259,11 @@ const addJs = direct('addition',add,['checked_add']);
 command('checked_add.mjs',addJs);
 const todo = input('todo');
 const json = input('todo_json_fixture');
-for (const [name,reason] of [['todo',storage],['todo_json_fixture','unsupported storage-plan builtin']]) {
-  direct(name,input(name),roots[name],{reason});
+const noHosts = config('todo-no-hosts',{imports:{},host_signatures:{}});
+for (const name of ['todo','todo_json_fixture']) {
+  // The flagless unit command selects the standalone external route.
+  matchPair(direct(name,input(name),roots[name]),direct(name+'-views',input(name),roots[name],
+    {flags:['--host-bindings',noHosts,'--wire-views','--external-views']}));
   bridge(name,input(name),cli('todo-bindings'),profileGap);
   await types.surface(old(name,input(name),cli('todo-bindings')),roots[name]);
 }

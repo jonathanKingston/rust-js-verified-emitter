@@ -34,6 +34,9 @@ pub enum Rust {
     MaybeKeyboardEvent,
     MaybeMouseEvent,
     DomRect,
+    CssStyleDeclaration,
+    /// `Option<CanvasRenderingContext2d>`: a canvas's 2D context, if it has one.
+    MaybeContext2d,
 }
 
 impl Rust {
@@ -64,6 +67,8 @@ impl Rust {
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
             Self::MaybeMouseEvent => "Option<MouseEvent>",
             Self::DomRect => "DomRect",
+            Self::CssStyleDeclaration => "CssStyleDeclaration",
+            Self::MaybeContext2d => "Option<CanvasRenderingContext2d>",
         }
         .into()
     }
@@ -81,7 +86,9 @@ impl Rust {
             | Self::HtmlCollection
             | Self::MaybeKeyboardEvent
             | Self::MaybeMouseEvent
-            | Self::DomRect => Self::U32,
+            | Self::DomRect
+            | Self::CssStyleDeclaration
+            | Self::MaybeContext2d => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -119,6 +126,8 @@ pub enum Scope {
     NodeList,
     HtmlCollection,
     DomRect,
+    CssStyleDeclaration,
+    Context2d,
 }
 
 impl Scope {
@@ -142,6 +151,7 @@ pub enum Receiver {
     QueryRoot,
     Element,
     Html,
+    InlineStyle,
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
@@ -155,6 +165,12 @@ pub enum Receiver {
     HtmlCollection,
     /// A `DOMRect` handle such as the one `getBoundingClientRect` returns.
     DomRect,
+    /// A `CSSStyleDeclaration` handle such as an element's `style`.
+    CssStyleDeclaration,
+    /// An `HTMLCanvasElement`, which js-dom reaches through its Element handle.
+    Canvas,
+    /// A `CanvasRenderingContext2D` handle from a canvas's `getContext("2d")`.
+    Context2d,
 }
 
 impl Receiver {
@@ -166,7 +182,7 @@ impl Receiver {
         match self {
             Self::Document => "Document",
             Self::QueryRoot | Self::Element => "Element",
-            Self::Html => "HTMLElement",
+            Self::Html | Self::InlineStyle => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
             Self::Window => "Window",
@@ -174,6 +190,9 @@ impl Receiver {
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HTMLCollection",
             Self::DomRect => "DOMRect",
+            Self::CssStyleDeclaration => "CSSStyleDeclaration",
+            Self::Canvas => "HTMLCanvasElement",
+            Self::Context2d => "CanvasRenderingContext2D",
         }
     }
 }
@@ -224,6 +243,10 @@ pub enum ResultPolicy {
     /// Project a `Node?` collection item to `Option<Element>`, keeping only
     /// Elements, since js-dom has no `Node` handle.
     ElementNode,
+    /// Project `getContext`'s `RenderingContext?` to
+    /// `Option<CanvasRenderingContext2d>`, keeping only a 2D context, as
+    /// web-sys callers do with `dyn_into`.
+    Context2d,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +289,14 @@ pub enum Plan {
     Cancel {
         set: &'static str,
         clear: &'static str,
+    },
+    /// Fetch a resource and read its body as text, as
+    /// `fetch(input).then(response => response.text())`, then call the
+    /// callback with `Ok(text)` or `Err(DomError)`. The runtime aborts the
+    /// request if the application stops first.
+    FetchText {
+        fetch: &'static str,
+        text: &'static str,
     },
     TextEq,
 }
@@ -356,7 +387,9 @@ impl Binding {
             | Scope::Storage
             | Scope::NodeList
             | Scope::HtmlCollection
-            | Scope::DomRect => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::DomRect
+            | Scope::CssStyleDeclaration
+            | Scope::Context2d => ("    ", Some("&self"), Some("self.raw")),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
             Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
@@ -404,6 +437,8 @@ impl Binding {
                 Rust::NodeList => Some(format!("NodeList {{ {field} }}")),
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
+                Rust::CssStyleDeclaration => Some(format!("CssStyleDeclaration {{ {field} }}")),
+                Rust::MaybeContext2d => Some(format!("optional_context_2d({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 Rust::MaybeMouseEvent => Some(format!("optional_mouse_event({raw})")),
@@ -492,6 +527,8 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("NodeList", Scope::NodeList),
         ("HtmlCollection", Scope::HtmlCollection),
         ("DomRect", Scope::DomRect),
+        ("CssStyleDeclaration", Scope::CssStyleDeclaration),
+        ("CanvasRenderingContext2d", Scope::Context2d),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
@@ -520,6 +557,8 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::NodeList => json!("NodeList"),
                     Scope::HtmlCollection => json!("HtmlCollection"),
                     Scope::DomRect => json!("DomRect"),
+                    Scope::CssStyleDeclaration => json!("CssStyleDeclaration"),
+                    Scope::Context2d => json!("CanvasRenderingContext2d"),
                 };
                 let (interface, member) = binding
                     .idl
