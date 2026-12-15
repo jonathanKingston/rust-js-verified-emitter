@@ -40,6 +40,7 @@ pub enum Rust {
     /// `Option<Performance>`: the window's `performance`, as web-sys returns it.
     MaybePerformance,
     DomStringMap,
+    Location,
     /// `Option<InputEvent>` and the other narrowed events in `EVENT_HANDLES`.
     MaybeEvent(&'static str),
 }
@@ -83,6 +84,7 @@ impl Rust {
             Self::MaybeContext2d => "Option<CanvasRenderingContext2d>",
             Self::MaybePerformance => "Option<Performance>",
             Self::DomStringMap => "DomStringMap",
+            Self::Location => "Location",
         }
         .into()
     }
@@ -104,6 +106,7 @@ impl Rust {
             | Self::DomRect
             | Self::CssStyleDeclaration
             | Self::DomStringMap
+            | Self::Location
             | Self::MaybeContext2d
             | Self::MaybePerformance => Self::U32,
             Self::StaticStr => Self::Str,
@@ -149,6 +152,7 @@ pub enum Scope {
     Context2d,
     Performance,
     DomStringMap,
+    Location,
     /// A function in js-dom's `console` module, as web-sys's `console`.
     Console,
 }
@@ -195,6 +199,8 @@ pub enum Receiver {
     Context2d,
     /// A `Performance` handle such as `Window.performance`.
     Performance,
+    /// The window's `Location`, from `Window::location`.
+    Location,
 }
 
 impl Receiver {
@@ -218,6 +224,7 @@ impl Receiver {
             Self::Canvas => "HTMLCanvasElement",
             Self::Context2d => "CanvasRenderingContext2D",
             Self::Performance => "Performance",
+            Self::Location => "Location",
         }
     }
 }
@@ -430,7 +437,8 @@ impl Binding {
             | Scope::CssStyleDeclaration
             | Scope::Context2d
             | Scope::Performance
-            | Scope::DomStringMap => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::DomStringMap
+            | Scope::Location => ("    ", Some("&self"), Some("self.raw")),
             Scope::Console => ("    ", None, None),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
@@ -481,6 +489,7 @@ impl Binding {
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::CssStyleDeclaration => Some(format!("CssStyleDeclaration {{ {field} }}")),
                 Rust::DomStringMap => Some(format!("DomStringMap {{ {field} }}")),
+                Rust::Location => Some(format!("Location {{ {field} }}")),
                 Rust::MaybeContext2d => Some(format!("optional_context_2d({raw})")),
                 Rust::MaybePerformance => Some(format!("optional_performance({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
@@ -579,6 +588,7 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("CanvasRenderingContext2d", Scope::Context2d),
         ("Performance", Scope::Performance),
         ("DomStringMap", Scope::DomStringMap),
+        ("Location", Scope::Location),
     ]
     .into_iter()
     .chain(
@@ -623,6 +633,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Context2d => json!("CanvasRenderingContext2d"),
                     Scope::Performance => json!("Performance"),
                     Scope::DomStringMap => json!("DomStringMap"),
+                    Scope::Location => json!("Location"),
                     Scope::Console => json!("console"),
                 };
                 let (interface, member) = binding
