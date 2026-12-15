@@ -87,6 +87,11 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # `classify` and `remapped` never read the `Err` payload (a unit), so which slot it copies changes nothing.
+    ("TryFrom", "classify", "result payload slot"),
+    # The unit returned by `check_rejection` is discarded by its caller.
+    ("TryFrom", "remapped", "unit made a number"),
+    ("TryFrom", "remapped", "result payload slot"),
 }
 
 
