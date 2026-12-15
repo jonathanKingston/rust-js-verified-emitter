@@ -54,6 +54,8 @@ inductive SExpr where
   | null
   /-- JavaScript `undefined` (Rust's `()`). -/
   | undef
+  /-- `%` of a `u32` by a positive `u32`. -/
+  | rem (left right : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -69,6 +71,8 @@ def Cond.expr : Cond → SExpr
 
 inductive Op where
   | add | sub
+  /-- `u32` division and remainder: a zero divisor is a Rust panic. -/
+  | div | rem
   deriving DecidableEq, Repr
 
 inductive Tree where
@@ -144,6 +148,9 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | _, _ => none
   | .null => some .null
   | .undef => some .undef
+  | .rem a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => if 0 ≤ x ∧ 0 < y then some (.num (x % y)) else none
+    | _, _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
@@ -171,9 +178,13 @@ def iterate (step : List Value → Outcome) (after : List Value → Outcome) : N
     | .panic => .panic
     | _ => .stuck
 
+/-- The result of an operation, out of `u32` range exactly where Rust panics:
+a zero divisor gives `-1`. -/
 def Op.apply : Op → Int → Int → Int
   | .add, x, y => x + y
   | .sub, x, y => x - y
+  | .div, x, y => if y = 0 then -1 else x / y
+  | .rem, x, y => if y = 0 then -1 else x % y
 
 /-- Checked `u32` arithmetic: an out-of-range result is a Rust panic. -/
 def checked (op : Op) : Option Value → Option Value → Outcome

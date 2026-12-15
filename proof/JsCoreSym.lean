@@ -59,6 +59,14 @@ def helper? (fn : Function) : Option Op :=
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
       else none
     else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
+    else none
   | _, _ => none
 
 /-- An entry guard, in the shapes the emitters print. -/
@@ -229,6 +237,10 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .gt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greater sa sb) .bool) else none
       | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
       | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
+      -- Only by a positive literal, so the remainder is defined.
+      | .rem => match sb with
+        | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
+        | _ => none
       | _ => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
@@ -392,7 +404,8 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .local i => decide (i < b)
   | .lit _ => true
   | .boolean _ => true
-  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y =>
+  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
+  | .rem x y =>
     SExpr.below b x && SExpr.below b y
   | .not x => SExpr.below b x
   | .byteLen _ => true
@@ -711,6 +724,7 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .different a b => .different a.canon b.canon
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
+  | .rem a b => .rem a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 
