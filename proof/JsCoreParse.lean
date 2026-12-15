@@ -187,6 +187,11 @@ def fieldName : Tokens → Option (Name × Tokens)
 Dynamic subscripts still use the typed-array read semantics. -/
 def subscript (o : Expr) : Expr → Expr
   | .lit (.num n) => .field o (toString n)
+  -- `o["key"]` is `o.key` for a key we accept as a plain name.
+  | .lit (.str k) => match k.toList with
+    | c :: cs => if identStart c && cs.all identRest && !reserved.contains k then .field o k
+      else .index o (.lit (.str k))
+    | [] => .index o (.lit (.str k))
   | i => .index o i
 
 def distinctKeys (fields : List (Name × Expr)) : Bool := distinct (fields.map (·.1))

@@ -21,6 +21,8 @@ inductive Ty where
   | u32 | bool
   /-- A `Uint8Array` of at most `u32Max` bytes. -/
   | bytes
+  /-- An integer from 0 to 255 (Rust's `u8`). -/
+  | u8
   deriving DecidableEq, Repr
 
 /-- What a tree is evaluated against: the arguments, the heap the caller
@@ -48,6 +50,10 @@ inductive SExpr where
   | byteLen (param : Nat)
   /-- Byte `index` of the byte array passed as argument `param`. -/
   | byteAt (param : Nat) (index : SExpr)
+  /-- JavaScript `null` (Rust's `None`). -/
+  | null
+  /-- JavaScript `undefined` (Rust's `()`). -/
+  | undef
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -90,6 +96,7 @@ inductive Tree where
 def hasTy : Value → Ty → Prop
   | .num n, .u32 => 0 ≤ n ∧ n ≤ u32Max
   | .bool _, .bool => True
+  | .num n, .u8 => 0 ≤ n ∧ n ≤ 255
   | _, _ => False
 
 /-- The contents of the byte array passed as argument `i`. -/
@@ -107,6 +114,7 @@ def compareNum (op : Int → Int → Bool) : Option Value → Option Value → O
 def equalValues (same : Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.bool x), some (.bool y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
+  | some .undef, some .undef => some (.bool same)
   | _, _ => none
 
 def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
@@ -134,6 +142,8 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
       | some b => if 0 ≤ j ∧ b ≤ 255 then some (.num b) else none
       | none => none
     | _, _ => none
+  | .null => some .null
+  | .undef => some .undef
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
