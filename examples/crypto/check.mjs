@@ -73,10 +73,11 @@ if (!nodeOnly) {
 for (const [engine, results] of Object.entries(runs)) {
   console.log(engine);
   for (const [name, { checked, times }] of Object.entries(results)) {
-    assert.equal(checked, name === 'webcrypto' ? 241 : name === 'direct' ? 29 : 267);
+    assert.equal(checked, name === 'webcrypto' ? 241 : ['direct', 'llbc'].includes(name) ? 29 : 267);
     if (name === 'webcrypto') assert.equal(results[name].emptyKeyRejections, 26);
+    if (bench) assert.equal(times.length, workloads.length);
     for (const [i, timing] of times.entries()) {
-      if (name === 'direct' && workloads[i].key !== undefined) assert.equal(timing, null);
+      if (['direct', 'llbc'].includes(name) && workloads[i].key !== undefined) assert.equal(timing, null);
       else assert.equal(timing.samples.length, 7);
     }
     console.log(name, checked, times.map(t => t === null ? '-' : median(t.samples).toFixed(3)).join(' '));

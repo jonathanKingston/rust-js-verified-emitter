@@ -72,7 +72,7 @@ example : step 0x6a09e667 0xbb67ae85 0x3c6ef372 0xa54ff53a
 -- Raw bytes catch whitespace, invalid UTF-8 and appended data too.
 def main (args : List String) : IO Unit := do
   let [dir] := args | throw (IO.userError "expected output directory")
-  for name in ["portable.mjs", "scalar.mjs", "direct.mjs", "direct.blocks.mjs"] do
+  for name in ["portable.mjs", "scalar.mjs", "direct.mjs", "direct.blocks.mjs", "llbc.mjs"] do
     let expected ← IO.FS.readBinFile ("golden/" ++ name)
     let actual ← IO.FS.readBinFile (dir ++ "/" ++ name)
     unless actual == expected do

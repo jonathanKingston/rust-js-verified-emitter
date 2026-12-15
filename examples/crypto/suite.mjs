@@ -33,15 +33,43 @@ async function time(name, fn, {msg, k, iterations}) {
   return { iterations: n, samples };
 }
 
+// Run both Vetch builds on the very same message. Reverse the order
+// between batches to reduce bias from warmup and changing system load.
+function compareDigests(operations, paired, results) {
+  const names = ['direct', 'llbc'];
+  let sink = 0;
+  for (const { msg, k, iterations } of operations) {
+    if (k !== undefined) {
+      for (const name of names) results[name].times.push(null);
+      continue;
+    }
+    const samples = { direct: [], llbc: [] };
+    for (let trial = 0; trial < 8; ++trial) {
+      for (const name of names) {
+        const run = paired[name];
+        const start = performance.now();
+        for (let i = 0; i < iterations; ++i) sink ^= run(msg)[i % 32];
+        const elapsed = performance.now() - start;
+        if (trial) samples[name].push(elapsed * 1000 / iterations);
+      }
+      names.reverse();
+    }
+    for (const name of names) results[name].times.push({ iterations, samples: samples[name] });
+  }
+  globalThis.benchmarkSink = sink;
+}
+
 export async function suite({ cases, workloads, binaries, bench }) {
   const fixtures = cases.map(decode);
   for (const row of fixtures) row.before = row.msg.slice();
   const operations = workloads.map(decode);
   const results = {};
+  const paired = {};
   async function run(name, original, minified) {
     let checked = 0;
     let emptyKeyRejections = 0;
-    const supported = row => name !== 'direct' || row.k === undefined;
+    const shaOnly = name === 'llbc' || name === 'direct';
+    const supported = row => !shaOnly || row.k === undefined;
     for (const row of fixtures) {
       if (!supported(row)) continue;
       if (name === 'webcrypto') {
@@ -65,7 +93,8 @@ export async function suite({ cases, workloads, binaries, bench }) {
       checked++;
     }
     const times = [];
-    if (bench) for (const row of operations) times.push(supported(row) ? await time(name, original, row) : null);
+    if (shaOnly) paired[name] = original;
+    else if (bench) for (const row of operations) times.push(await time(name, original, row));
     results[name] = { checked, emptyKeyRejections, times };
   }
 
@@ -73,11 +102,12 @@ export async function suite({ cases, workloads, binaries, bench }) {
   try {
     globalThis.WebAssembly = undefined;
     globalThis.fetch = undefined;
-    for (const name of ['sjcl', 'vetch', 'direct', 'binaryen']) {
+    for (const name of ['sjcl', 'vetch', 'direct', 'llbc', 'binaryen']) {
       const original = await import('./adapters/' + name + '.mjs');
       const min = await import('./out/' + name + '.min.mjs');
       await run(name, original.default, min.default);
     }
+    if (bench) compareDigests(operations, paired, results);
   } finally {
     Object.assign(globalThis, { WebAssembly, fetch });
   }

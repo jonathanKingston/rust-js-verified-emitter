@@ -7,9 +7,12 @@ export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 bash ../../tools/compile_crate.sh "$bundle" portable bindings.json out/portable.mjs
 bash ../../tools/compile_crate.sh "$bundle" ../rustcrypto-sha256 ../rustcrypto-sha256/hybrid.json out/direct.mjs
 node ../rustcrypto-sha256/check-digest.mjs out/direct.mjs --hybrid
+bash ../../tools/compile_crate.sh "$bundle" ../rustcrypto-sha256 ../rustcrypto-sha256/digest.json out/llbc.mjs
+node ../rustcrypto-sha256/check-llbc.mjs out/llbc.mjs
+node ../rustcrypto-sha256/check-digest.mjs out/llbc.mjs
 lean --run Words.lean out
 mkdir -p out/mutant
-modules=(portable.mjs scalar.mjs direct.mjs direct.blocks.mjs)
+modules=(portable.mjs scalar.mjs direct.mjs direct.blocks.mjs llbc.mjs)
 for name in "${modules[@]}"; do
     for file in "${modules[@]}"; do cp "out/$file" out/mutant/; done
     printf ' ' >> "out/mutant/$name"
