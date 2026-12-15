@@ -14,7 +14,7 @@ labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
 `return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
 `Uint8Array` length and indexing,
 `+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
-`Number.isInteger`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
+`Number.isInteger`, `Array.isArray`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
 
 ## Fidelity rules
 
@@ -29,8 +29,16 @@ particular:
   Boolean, a property read needs an own property. Anything else is stuck.
 * Locals may not shadow one another, so block scoping is the prefix of the
   local list that existed when the block started.
-* The globals `undefined`, `Number`, `Uint8Array`, `Error`, `TypeError` and
+* The globals `undefined`, `Number`, `Array`, `Uint8Array`, `Error`, `TypeError` and
   `RangeError` are assumed to be the unmodified built-ins.
+* `Array.isArray` observes the array brand of modeled dense arrays only. Proxies
+  (including revoked proxies), exotic objects and host mutation of intrinsics
+  are outside the model. It does not inspect array properties or prototypes.
+* `Object.keys` models ordinary records with distinct own enumerable string
+  data properties in creation order. It sorts array-index keys before the
+  other names. It does not model coercions, proxy traps, getters, non-enumerable
+  properties, symbols, or host mutation of intrinsics. Other object kinds
+  are stuck rather than assigned an incomplete enumeration.
 
 Early (load-time) errors that JavaScript reports for this syntax are checked
 statically by `Program.wellFormed`, so the model never runs a module an engine
@@ -79,6 +87,8 @@ inductive Expr where
   | call (callee : Name) (args : List Expr)
   /-- `Number.isInteger(arg)` -/
   | isInteger (arg : Expr)
+  /-- The unmodified `Array.isArray(arg)`. -/
+  | isArray (arg : Expr)
   /-- `arg instanceof Uint8Array` -/
   | isBytes (arg : Expr)
   | newError (ctor : Ctor) (args : List Expr)
@@ -89,6 +99,8 @@ inductive Expr where
   | or (left right : Expr)
   /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
   | toNumber (arg : Expr)
+  /-- The unmodified `Object.keys(arg)`, on an ordinary modelled record. -/
+  | ownKeys (arg : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -274,6 +286,34 @@ def isBytesValue (h : Heap) : Value → Bool
     | _ => false
   | _ => false
 
+def isArrayValue (h : Heap) : Value → Except Fault Bool
+  | .ref a => match h[a]? with
+    | some (.dense _) => .ok true
+    | some _ => .ok false
+    | none => .error .stuck
+  | _ => .ok false
+
+/-- ECMAScript array index key: a canonical decimal integer below 2^32−1. -/
+def ownArrayIndex (key : Name) : Option Nat :=
+  let digits := key.toList
+  if digits.isEmpty || !(digits.all (fun c => '0' ≤ c && c ≤ '9')) then none else
+  let n := decimalValue digits
+  if n < 4294967295 && toString n == key then some n else none
+
+def orderedRecordKeys (keys : List Name) : List Name :=
+  let indices := keys.filterMap (fun k => (ownArrayIndex k).map (fun n => (n, k)))
+  let others := keys.filter (fun k => (ownArrayIndex k).isNone)
+  (indices.mergeSort (fun x y => x.1 ≤ y.1)).map Prod.snd ++ others
+
+def recordOwnKeys (h : Heap) : Value → Except Fault (List Name)
+  | .ref a => match h[a]? with
+    | some (.record fs) =>
+        let keys := fs.map Prod.fst
+        if keys.Nodup && !keys.contains "__proto__" then .ok (orderedRecordKeys keys) else .error .stuck
+    | _ => .error .stuck
+  | .null | .undef => .error .thrown
+  | _ => .error .stuck
+
 def binary : BinOp → Value → Value → Except Fault Value
   | .add, .num x, .num y => exact (x + y)
   | .sub, .num x, .num y => exact (x - y)
@@ -393,6 +433,15 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         match v with
         | .num n => return (.num n, h)
         | _ => .error .stuck
+
+    | .isArray a => do
+        let (v, h) ← evalExpr f p path ls h a
+        return (.bool (← isArrayValue h v), h)
+    | .ownKeys a => do
+        let (v, h) ← evalExpr f p path ls h a
+        let keys ← recordOwnKeys h v
+        let fields := keys.zipIdx.map (fun (k, i) => (toString i, Value.str k))
+        return (.ref h.length, h ++ [.dense fields])
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
   | 0, _, _, _, _, _ => .error .fuel
