@@ -51,7 +51,7 @@ node --input-type=module -e '
 | Name | Computation and boundary |
 | --- | --- |
 | SJCL | [Stanford library](https://crypto.stanford.edu/sjcl/) npm 1.0.8, identical core sources in both engines. Only sjcl, bitArray, codecBytes, sha256 and hmac, concatenated with an ES export. Includes conversion to and from bit arrays. |
-| RustCrypto via Vetch | [Entry](../rustcrypto-sha256/lib.rs) translated from optimized rustc IR by Vetch, linked to the LLBC-emitted [compressor](golden/direct.blocks.mjs). The [binding](../rustcrypto-sha256/digest.json) asserts the equivalence of compress256 and the soft backend. SHA-256 only. |
+| RustCrypto via Vetch | [Entry](../rustcrypto-sha256/lib.rs) translated from optimized rustc IR by Vetch, linked to the LLBC-emitted [compressor](golden/direct.blocks.mjs). The [binding](../rustcrypto-sha256/hybrid.json) asserts the equivalence of compress256 and the soft backend. SHA-256 only. |
 | Portable via Vetch | [Rust](portable/lib.rs) implements padding, schedule, rounds, digest encoding, key normalization and HMAC. Default LLBC emitter produces [portable.mjs](golden/portable.mjs) and imports [scalar.mjs](golden/scalar.mjs). [Adapter](adapters/vetch.mjs) converts Uint8Array to ordinary arrays and validates output. One u32 per byte, a match for round constants, explicit rotate shifts. |
 | RustCrypto via Binaryen | [RustCrypto calls](upstream/lib.rs) → wasm32-unknown-unknown → Binaryen 123.0.0 `wasm2js -O3 --enable-bulk-memory --enable-sign-ext`. The resulting `out/rustcrypto.mjs` runs synchronously with a JS array buffer and needs no .wasm at runtime. This bypasses Vetch. |
 | Portable Wasm | The same Rust as Portable via Vetch, widened inside the [Wasm wrapper](wasm/lib.rs). |

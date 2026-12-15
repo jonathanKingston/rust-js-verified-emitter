@@ -1,0 +1,67 @@
+// Re-emit from the single structured LLBC file in isolation. A missing
+// dependency body must fail. A changed padding byte must affect execution.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const entry = process.argv[2];
+const source = JSON.parse(readFileSync(entry.replace(/\.mjs$/, '.llbc')));
+const decls = source.translated.fun_decls.filter(Boolean);
+const name = d => d.item_meta.name.flatMap(p => p.Ident ? [p.Ident[0]] : []).join('::');
+const compiler = fileURLToPath(new URL('../../target/emitter/debug/llbc-emit-js', import.meta.url));
+const config = fileURLToPath(new URL('digest.json', import.meta.url));
+const code = readFileSync(entry, 'utf8');
+function body(path) {
+  const decl = decls.find(d => name(d) === path);
+  assert.equal(decl?.item_meta.is_local, false, path);
+  assert(decl.body.Structured, path);
+  assert(code.includes('// ' + path + '\nfunction $f' + decl.def_id + '('), path);
+  return decl;
+}
+for (const path of [
+  'digest::digest::digest', 'generic_array::generate::call_mut',
+  'block_buffer::digest_blocks', 'block_buffer::digest_pad',
+  'sha2::core_api::finalize_variable_core', 'sha2::sha256::compress256',
+  'sha2::sha256::soft::compress', 'sha2::sha256::soft::sha256_digest_round_x2',
+]) body(path);
+
+const dir = mkdtempSync(join(tmpdir(), 'vetch-llbc-'));
+try {
+  const file = join(dir, 'input.llbc');
+  function emit(label, error) {
+    const output = join(dir, label + '.mjs');
+    writeFileSync(file, JSON.stringify(source));
+    const run = spawnSync(compiler, [file, output, config], { encoding: 'utf8', cwd: dir });
+    if (error) {
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, error);
+      assert(!existsSync(output));
+    } else {
+      assert.equal(run.status, 0, run.stderr);
+    }
+    return output;
+  }
+  assert.equal(readFileSync(emit('original'), 'utf8'), code);
+  const delegate = body('sha2::sha256::compress256');
+  const original = delegate.body;
+  delegate.body = 'Opaque';
+  emit('opaque', /compress256: missing structured LLBC body/);
+  delegate.body = original;
+
+  const pad = body('block_buffer::len64_padding_be').body.Structured.body;
+  const call = pad.statements.map(s => s.kind.Call?.call)
+    .find(c => c?.func.Regular.kind.Fun === body('block_buffer::digest_pad').def_id);
+  const delim = call.args[1].Const.Untagged.kind.Integer.Unsigned;
+  assert.deepEqual(delim, ['U8', '128']);
+  delim[1] = '129';
+  const changed = await import(pathToFileURL(emit('changed')));
+  const originalModule = await import(pathToFileURL(entry));
+  const abc = Uint8Array.of(97,98,99);
+  assert.notDeepEqual(changed.sha256(abc), originalModule.sha256(abc));
+  console.log('Exact LLBC re-emission, missing body and padding mutation passed');
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

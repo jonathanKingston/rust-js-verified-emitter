@@ -3,6 +3,7 @@
 //! the ordinary emitter's generic specialization pass. Follow declaration IDs
 //! from one public entry. Unsupported reachable bodies are compilation errors.
 mod builders;
+mod ops;
 use builders::mutable_scalar;
 use serde::Deserialize;
 use serde_json::Value as V;
@@ -114,8 +115,10 @@ pub(super) fn emit(source: &V, config: &V) -> Result<(String, String)> {
         || source["has_errors"] != false
         || !t["preset"].is_null()
         || t["runtime_checks"]["overflow_checks"] != true
+        || list(&t["target_information"])?.len() != 1
+        || t["target_information"][0]["value"]["target_pointer_size"] != 8
     {
-        return Err("expected checked Charon 0.1.336 monomorphic LLBC".into());
+        return Err("expected checked 64-bit Charon 0.1.336 monomorphic LLBC".into());
     }
     let roots: Vec<_> = list(&t["fun_decls"])?
         .iter()
@@ -287,6 +290,9 @@ impl Module<'_> {
         if p["kind"]["Projection"][1] == "Deref"
             && !mutable_scalar(&p["kind"]["Projection"][0]["ty"])
         {
+            if p["ty"]["Untagged"].get("Array").is_some() {
+                return Ok(format!("$overwrite({}, {rhs})", self.place(p)?));
+            }
             return Err("unsupported write through a reference".into());
         }
         Ok(format!("{} = {rhs}", self.place(p)?))
@@ -324,7 +330,10 @@ impl Module<'_> {
                 if !p["ty"]["Untagged"]["Array"].is_null() || self.generic_size(&p["ty"]).is_ok() {
                     return Ok(format!("{code}.slice()"));
                 }
-                Ok(code)
+                match tag(&p["ty"]["Untagged"])? {
+                    ("Scalar" | "RawPtr" | "Ref", _) => Ok(code),
+                    _ => Err("unsupported aggregate copy".into()),
+                }
             }
             (k, _) => Err(format!("unsupported operand {k}")),
         }
@@ -334,33 +343,18 @@ impl Module<'_> {
         list(ops)?.iter().map(|x| self.operand(x)).collect()
     }
 
-    fn rvalue(&mut self, r: &V, _ty: &V) -> Result<String> {
+    fn rvalue(&mut self, r: &V, ty: &V) -> Result<String> {
         match tag(r)? {
             ("Use", x) => self.operand(&x[0]),
             ("Ref" | "RawPtr", x) => self.borrow(x),
-            ("UnaryOp", x) if scalar(_ty) == "Usize" && x[0]["Cast"].get("Scalar").is_some() => {
-                Ok(format!("$safe(Number({}))", self.operand(&x[1])?))
-            }
-            ("UnaryOp", x)
-                if scalar(&_ty["Untagged"]["RawPtr"][0]) == "U8"
-                    && x[0]["Cast"].get("RawPtr").is_some() =>
-            {
-                self.operand(&x[1])
-            }
-            ("BinaryOp", x) if scalar(_ty) == "Usize" => {
-                let a = self.operand(&x[1])?;
-                let b = self.operand(&x[2])?;
-                match tag(&x[0])? {
-                    ("BitOr", _) => Ok(format!("$safe(Number(BigInt({a}) | BigInt({b})))")),
-                    ("Shl", mode) if mode == "Panic" => {
-                        Ok(format!("$safe(Number(BigInt({a}) << BigInt({b})))"))
-                    }
-                    (k, _) => Err(format!("unsupported usize operation {k}")),
-                }
-            }
+            ("UnaryOp", x) => self.cast(x, ty),
+            ("BinaryOp", x) => self.binary(x, ty),
             ("Aggregate", x) => {
                 let fields = self.operands(&x[1])?.join(", ");
                 match tag(&x[0])? {
+                    ("Array", _) if scalar(&ty["Untagged"]["Array"][0]) == "U8" => {
+                        Ok(format!("Uint8Array.of({fields})"))
+                    }
                     ("Array", _) => Ok(format!("[{fields}]")),
                     ("Adt", a) if a[2].is_null() => {
                         if a[1].is_null() {
@@ -375,11 +369,18 @@ impl Module<'_> {
                     _ => Err("unsupported aggregate".into()),
                 }
             }
-            ("Repeat", x) if x["operand"].get("Const").is_some() => Ok(format!(
-                "Array({}).fill({})",
-                size(&x["count"])?,
-                self.operand(&x["operand"])?
-            )),
+            ("Repeat", x) if x["operand"].get("Const").is_some() => {
+                let ctor = match scalar(&ty["Untagged"]["Array"][0]) {
+                    "U8" => "new Uint8Array",
+                    "U32" => "Array",
+                    _ => return Err("unsupported array repeat".into()),
+                };
+                Ok(format!(
+                    "{ctor}({}).fill({})",
+                    size(&x["count"])?,
+                    self.operand(&x["operand"])?
+                ))
+            }
             (k, _) => Err(format!("unsupported rvalue {k}")),
         }
     }
@@ -402,9 +403,6 @@ impl Module<'_> {
             self.pending.insert(i);
             return Ok(format!("$f{i}({})", args.join(", ")));
         }
-        match (name.as_str(), args.as_slice()) {
-            ("core::slice::is_empty", [a]) => Ok(format!("({a}.length === 0)")),
-            _ => self.builder_call(&name, &d["signature"], &args),
-        }
+        self.core_call(&name, &d["signature"], &args)
     }
 }

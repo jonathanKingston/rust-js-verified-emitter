@@ -8,7 +8,7 @@ and Node 20 or later, set `BUNDLE` to the Aeneas bundle directory and run
 ```sh
 bash tools/compile_crate.sh "$BUNDLE" examples/rustcrypto-sha256 \
   examples/rustcrypto-sha256/digest.json target/crypto/sha256.mjs
-node examples/rustcrypto-sha256/check.mjs target/crypto/sha256.blocks.mjs
+node examples/rustcrypto-sha256/check-llbc.mjs target/crypto/sha256.mjs
 node examples/rustcrypto-sha256/check-digest.mjs target/crypto/sha256.mjs
 ```
 
@@ -17,13 +17,14 @@ import { sha256 } from './target/crypto/sha256.mjs';
 const digest = sha256(new TextEncoder().encode('abc')); // fresh 32-byte Uint8Array
 ```
 
-The emitted module imports its sibling `sha256.blocks.mjs`. Keep them
-together. The compiler also writes TypeScript declarations, the intermediate
-`.ll` and `.blocks.llbc` files and the standard scalar runtime. Neither JS
-module uses Wasm, Binaryen, a network service or a platform hash function.
+Only `sha256.mjs` is needed at runtime. The compiler also writes
+`sha256.llbc`, TypeScript declarations and the standard scalar runtime,
+which this module does not import. No Wasm, Binaryen, LLVM IR, host hash
+function or network service participates in this build or in execution.
 
-The digest test checks exact re-emission from the saved wrapper IR, rejects
-changed instructions, linkage and block dimensions, and compares 268
+The LLBC check re-emits the exact JS from the one saved graph, refuses
+a missing public compression body and changes the upstream padding byte
+to verify that it affects execution. The digest check compares 268
 messages to Node's SHA-256. It includes every length from 0 through 260,
 nonzero byte offsets and the million-a test vector. To also run the same
 cases in Chromium with Playwright available, use
@@ -36,37 +37,34 @@ NODE_PATH="$PWD/target/crypto-browser/node_modules" node examples/rustcrypto-sha
 
 ## How the full digest builds
 
-The ordinary LLBC path cannot lower all the generic Digest trait calls.
-[digest.json](digest.json) opts into two Vetch translations.
+[digest.json](digest.json) requests Charon monomorphization from
+`rustcrypto_sha256::sha256`. Charon specializes the trait implementations
+and includes bodies from sha2, digest, block-buffer, generic-array and
+typenum. This requires concrete tuple declarations, so the invocation
+omits the Aeneas preset. The Rust [LLBC emitter](../../emitter/src/mono_llbc)
+follows the concrete function IDs. The emitted graph includes initialization,
+buffering, bit counting, padding, truncation, output encoding, the public
+`compress256` and the portable compression loop. No binding substitutes one
+Rust function for another.
 
-1. Charon extracts the portable dependency body. The LLBC emitter compiles
-   the full compression loop and helper functions as described below.
-2. For the entry, rustc inlines the high-level Rust code in a scalar
-   release build. [Vetch's byte wrapper frontend](../../tools/byte_wrapper.mjs)
-   translates that optimized LLVM IR to JS, including initialization,
-   buffering, bit length, padding and output encoding. The only external
-   Rust call left is `sha2::sha256::compress256`.
+This opt-in mode targets the pinned Charon and trusted typed LLBC. Opaque
+core operations are modeled by the emitter, including byte-slice operations,
+iterator adapters, integer intrinsics and fixed-size GenericArray conversions.
+It models the byte layouts used here, including MaybeUninit during array
+construction. It does not model arbitrary pointer operations, unwinding,
+destructor side effects or all of Rust's aliasing rules. Slice indices must
+fit safe JS integers. Use ordinary, stable inputs. There is no Lean proof
+of the lowering or end-to-end digest and no side-channel or security claim.
 
-The binding explicitly maps that call to `sha2::sha256::soft::compress`.
-In this version with `force-soft`, the public function casts the slice
-of GenericArray blocks to a slice of byte arrays and delegates to the
-selected function. Vetch checks the symbol, state size and LLBC signature
-against the configured layout. It **trusts** the equivalence of those
-Rust functions and the byte layout. Review this mapping when changing the
-crate or features.
-
-This experimental frontend expects trusted output from the pinned rustc,
-a single unmangled `fn(&[u8]) -> [u8; N]` with an indirect result on a
-64-bit little-endian target, forward branches, a small set of scalar
-instructions and memory intrinsics, and a single configured block routine.
-It rejects unsupported operations. Changes in rustc, target or optimization
-may change the accepted IR. No Lean proof covers this frontend, the link
-or the end-to-end digest. The example uses public inputs only and makes no
-constant-time or production security claim.
+For the previous hybrid benchmark only, substitute `hybrid.json` and use
+a different output basename. That mode compiles the caller from optimized
+rustc LLVM IR and maps its external block call to the LLBC compressor.
+Use `check-digest.mjs <output> --hybrid` for that build. The unmangled
+symbol in the small Rust adapter is for this comparison only.
 
 ## Compile only the portable compressor
 
-For the LLBC-only build run
+For the original Aeneas-preset LLBC example run
 
 ```sh
 bash tools/compile_crate.sh "$BUNDLE" examples/rustcrypto-sha256 \

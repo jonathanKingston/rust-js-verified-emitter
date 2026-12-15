@@ -119,7 +119,7 @@ impl<'a> Module<'a> {
             }
             ("core::slice::iter_mut", [a]) if bytes(pointee(input)) => Ok(format!("$mut({a})")),
             ("core::iter::traits::iterator::Iterator::enumerate", [a]) => {
-                Ok(format!("{a}.entries()"))
+                Ok(format!("$enumerate({a})"))
             }
             ("core::iter::traits::iterator::Iterator::for_each", [a, b])
                 if path(self.decl(input)?)? == "core::iter::adapters::enumerate::Enumerate" =>

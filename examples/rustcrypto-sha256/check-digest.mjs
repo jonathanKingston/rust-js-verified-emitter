@@ -4,24 +4,32 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { lower } from '../../tools/byte_wrapper.mjs';
 
 const entry = pathToFileURL(process.argv[2]);
 const sibling = suffix => new URL(entry.href.replace(/\.mjs$/, suffix));
-const config = JSON.parse(readFileSync(new URL('digest.json', import.meta.url)));
-const llbc = JSON.parse(readFileSync(sibling('.blocks.llbc')));
-const ir = readFileSync(sibling('.ll'), 'utf8');
+const code = readFileSync(entry, 'utf8');
+const hybrid = process.argv.includes('--hybrid');
 const kernelName = basename(sibling('.blocks.mjs').pathname);
-const { code, types } = lower(ir, config, kernelName, llbc);
-assert.equal(code, readFileSync(entry, 'utf8'));
-assert.equal(types, readFileSync(sibling('.d.mts'), 'utf8'));
-assert.throws(() => lower(ir.replace('compress256(', 'wrongTarget('), config, kernelName, llbc), /unsupported call/);
-assert.throws(() => lower(ir.replace(' = alloca ', ' = mystery '), config, kernelName, llbc), /unsupported wrapper/);
-assert.throws(() => lower(ir.replace('sret(', 'unknown('), config, kernelName, llbc), /fixed byte result/);
+if (hybrid) {
+  const { lower } = await import('../../tools/byte_wrapper.mjs');
+  const config = JSON.parse(readFileSync(new URL('hybrid.json', import.meta.url)));
+  const llbc = JSON.parse(readFileSync(sibling('.blocks.llbc')));
+  const ir = readFileSync(sibling('.ll'), 'utf8');
+  const { code: expectedCode, types } = lower(ir, config, kernelName, llbc);
+  assert.equal(code, expectedCode);
+  assert.equal(types, readFileSync(sibling('.d.mts'), 'utf8'));
+  assert.throws(() => lower(ir.replace('compress256(', 'wrongTarget('), config, kernelName, llbc), /unsupported call/);
+  assert.throws(() => lower(ir.replace(' = alloca ', ' = mystery '), config, kernelName, llbc), /unsupported wrapper/);
+  assert.throws(() => lower(ir.replace('sret(', 'unknown('), config, kernelName, llbc), /fixed byte result/);
 
-for (const layout of [{state_words: 4}, {block_bytes: 32}]) {
-  const wrong = { ...config, byte_wrapper: { ...config.byte_wrapper, ...layout } };
-  assert.throws(() => lower(ir, wrong, kernelName, llbc), /kernel does not match/);
+  for (const layout of [{state_words: 4}, {block_bytes: 32}]) {
+    const wrong = { ...config, byte_wrapper: { ...config.byte_wrapper, ...layout } };
+    assert.throws(() => lower(ir, wrong, kernelName, llbc), /kernel does not match/);
+  }
+} else {
+  assert.doesNotMatch(code, /\b(?:import|WebAssembly|fetch|crypto)\b/);
+  assert.equal(readFileSync(sibling('.d.mts'), 'utf8'),
+    'export function sha256(message: Uint8Array): Uint8Array;\n');
 }
 
 // Execute identical tests in Node and Chromium. Include a nonzero input
@@ -70,8 +78,8 @@ if (process.argv.includes('--browser')) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({serviceWorkers: 'block'});
-    const files = new Map([['/entry.mjs', code],
-      ['/' + kernelName, readFileSync(sibling('.blocks.mjs'), 'utf8')]]);
+    const files = new Map([['/entry.mjs', code]]);
+    if (hybrid) files.set('/' + kernelName, readFileSync(sibling('.blocks.mjs'), 'utf8'));
     const origin = 'https://fixture.invalid';
     const rejected = [];
     await page.route('**/*', route => {
