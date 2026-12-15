@@ -159,7 +159,8 @@ tracked in `tools/websys_parity_gaps.json`.
 
 Inline style comes from the pinned `cssom.idl`, as in web-sys:
 `Element::style()` returns a `CssStyleDeclaration` handle (web-sys puts
-`style` on `HtmlElement`; js-dom has one `Element` handle), with
+`style` on `HtmlElement`; js-dom has one `Element` handle), accepting HTML, SVG and MathML elements.
+Other namespaces do not expose inline style. The handle provides
 `get_property_value`, `set_property(property, value)` and `remove_property`.
 They return `Result`, as web-sys catches them; a read-only declaration throws
 `NoModificationAllowedError`.

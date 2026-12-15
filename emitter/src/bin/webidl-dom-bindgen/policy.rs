@@ -788,12 +788,12 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         )?;
     }
 
-    // An element's inline style, as web-sys's `HtmlElement::style`. js-dom has
-    // one Element handle, so it sits on Element. CSSOM marks none of these
+    // Resolve the shared inline-style attribute through HTMLElement in Web IDL;
+    // the runtime also accepts SVG and MathML elements. CSSOM marks none of these
     // members as throwing, but web-sys catches them all (a read-only
     // declaration throws NoModificationAllowedError), so they return Result.
     select(
-        Direct(Html),
+        Direct(InlineStyle),
         "style",
         Read,
         Overrides {

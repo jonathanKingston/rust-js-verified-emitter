@@ -162,6 +162,7 @@ pub enum Receiver {
     QueryRoot,
     Element,
     Html,
+    InlineStyle,
     Input,
     /// A `DOMTokenList` handle such as the one `Element.classList` returns.
     TokenList,
@@ -194,7 +195,7 @@ impl Receiver {
         match self {
             Self::Document => "Document",
             Self::QueryRoot | Self::Element => "Element",
-            Self::Html => "HTMLElement",
+            Self::Html | Self::InlineStyle => "HTMLElement",
             Self::Input => "HTMLInputElement",
             Self::TokenList => "DOMTokenList",
             Self::Window => "Window",

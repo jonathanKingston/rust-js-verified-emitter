@@ -413,6 +413,61 @@ checked add made plain, changed byte literals and phase updates, the index
 guard one short, a wrong loop bound, swapped results or record fields, and a
 dropped entry guard) and requires the kernel to refute each certificate.
 
+`tools/certify_aeneas_units.py` does the same for Aeneas fixture units:
+it compiles `tools/aeneas_loop_fixture.rs` with Charon and Aeneas, emits
+`rotate`, `flip`, `classify`, `record` and `calls` with the compact-control
+emitter, and requires each certificate to pass the kernel. Then it applies
+edits to each module and requires the kernel to refute each certificate. The
+edits are a negation flipped, a loop bound, constant or assigned state
+changed, two state updates swapped, and swapped record fields. These exports
+need four more checker rules, each proved:
+
+- a function whose body is a call checks as `let x = call; return x`;
+- a value chosen by a branch (`let x = if c { a } else { b }; rest`) checks
+  against JavaScript that runs the rest in each arm;
+- `x === false` reads as `!x`; both are stuck unless `x` is a Boolean.
+- a call to a helper whose tree is one return or one checked `+` or `-`,
+  which the emitter inlines, checks as that step with the call's arguments
+  in place of the helper's parameters (`chkLeafB`). The certificate's
+  `fns_ok` ties the helper's name to its tree.
+
+It also compiles `tools/llbc_optional_scalar_fixture.rs` and certifies
+`read`, `wrap` and `either`, which pass Rust `Option<u32>` and `Option<bool>`
+values. The emitters print `None` as `null` and `Some(x)` as a fresh
+`{ ["value"]: x }`, and the export returns that object or `null`. The checks
+for these exports are:
+
+- the JsCore parser reads `o["key"]` as `o.key` when `key` is a plain name,
+  as JavaScript does;
+- the executor tracks `null`, and decides `x === null` and `x !== null`
+  where `x` is known to be `null` or an object on the current path. It then
+  runs only the arm that is taken, so a read of `x["value"]` on the dead arm
+  is never looked at;
+- an inlined helper may branch (`if present { Some(v) } else { None }`): the
+  caller's rest is checked in each arm;
+- the checker knows on each path whether an Aeneas local is `None` or
+  `Some(s)`, and checks `match` on it as the arm that is taken;
+- an export returns JavaScript `null` for `None` and a fresh object whose
+  only field `value` holds `x` for `Some(x)` (`Returns`).
+
+The edits for these modules flip a `null` test, rename the `value` field, and
+return an object where the code returned `null`.
+
+`tools/aeneas_byte_matches_fixture.rs` gives `boundary`, `grouped`,
+`returning` and `looping`, whose parameters or results are Rust `u8`. Their
+entry guard returns its argument (`const x = checkU8(v)`), so `checkGuards`
+reads that statement as the guard followed by `const x = v`
+(`guards_run`). The name `x` must not be bound already. A `u8` is a number in
+`u32` range, so the executor needs nothing else, and `Ty.u8` admits exactly
+the integers 0 to 255. The edit for these modules widens the guard to 256.
+`local` (`raw as u8`) is not certified yet: its `% 256` is not in JsCore.
+
+`captured` and `nested` return Rust's `()`, which the emitters print as
+`undefined` (`void 0`). `SExpr.undef` lets a tree return it, `Enc` relates
+`()` to `undefined`, and `Returns` says the call returns `undefined`. The edit
+for these modules returns `0` in its place. `guarded` is not certified yet:
+its `break` out of a labelled block is not in JsCore.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports
