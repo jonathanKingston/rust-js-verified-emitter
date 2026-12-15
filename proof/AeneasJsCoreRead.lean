@@ -46,6 +46,8 @@ def Enc (ctx : Ctx) : AValue → Value → Prop
   | .boolean b, w => w = .bool b
   | .bytes s, w => ∃ a, w = .ref a ∧ ctx.heap[a]? = some (.bytes (s.val.map (·.val))) ∧
       (s.val.length : Int) ≤ u32Max
+  | .optNone, w => w = .null
+  | .unit _, w => w = .undef
   | _, _ => False
 
 theorem enc_num {ctx : Ctx} {v : AValue} {w : Value} {n : Nat} (he : Enc ctx v w) (hn : numOf v = some n) :
@@ -71,6 +73,8 @@ def readE (env : List SExpr) : AeneasScalar.ScalarExpr → Option SExpr
   | .not a => return .not (← readE env a)
   | .cast .usize a => readE env a
   | .cast .u32 a => readE env a
+  -- `x as u8` is `x % 256` in JavaScript.
+  | .cast .u8 a => return .rem (← readE env a) (.lit 256)
   | .byteSliceLength (.param i) => some (.byteLen i)
   | _ => none
 
@@ -189,6 +193,12 @@ theorem cast_u32_u8_val (x : U8) : (UScalar.cast .U32 x).val = x.val := by
 theorem cast_u32_u32_val (x : U32) : (UScalar.cast .U32 x).val = x.val := by
   simp [UScalar.cast_val_eq]
 
+theorem cast_u8_u32_val (x : U32) : ((UScalar.cast .U8 x).val : Int) = (x.val : Int) % 256 := by
+  simp [UScalar.cast_val_eq]
+
+theorem cast_u8_u8_val (x : U8) : ((UScalar.cast .U8 x).val : Int) = (x.val : Int) % 256 := by
+  simp [UScalar.cast_val_eq]; have := x.hBounds; simp at this; omega
+
 section
 variable (ctx : Ctx) (P : List AValue) (JL : List Value) (env : List SExpr) (L : List AValue)
 
@@ -281,6 +291,25 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
     rw [evalE.eq_10, ewa, ewb, equal_enc ea eb hq false]; simp
   | .cast t a, s, hs, v, hv => by
     cases t <;> try (simp [readE] at hs; done)
+    case u8 =>
+      simp only [readE, Bind.bind, Option.bind] at hs
+      cases hsa : readE env a with
+      | none => simp [hsa] at hs
+      | some sa =>
+      simp only [hsa, Pure.pure, Option.some.injEq] at hs; subst hs
+      simp only [AeneasScalar.evalExpr, Bind.bind, Option.bind] at hv
+      cases hva : AeneasScalar.evalExpr P L a with
+      | none => simp [hva] at hv
+      | some va =>
+        obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa hsa va hva
+        cases va <;> simp [hva, AeneasScalar.castValue] at hv <;> subst hv <;> simp [Enc] at ea <;> subst ea
+        case uint x =>
+          refine ⟨.num (UScalar.cast .U8 x).val, ?_, rfl⟩
+          simp [evalE, ewa, u32Max, cast_u8_u32_val]
+        case byte x =>
+          refine ⟨.num (UScalar.cast .U8 x).val, ?_, rfl⟩
+          have hb := x.hBounds; simp at hb
+          simp [evalE, ewa, u32Max, cast_u8_u8_val]; omega
     all_goals
       simp only [readE] at hs
       simp only [AeneasScalar.evalExpr, Bind.bind, Option.bind] at hv
@@ -349,7 +378,7 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
     simp only [evalE] at h ⊢
     cases ha : evalE ctx JL a <;> cases hb : evalE ctx JL b <;> rw [ha, hb] at h <;>
       first | (simp [equalValues] at h; done) | (rw [iha _ ha, ihb _ hb]; exact h)
-  | plus a b iha ihb =>
+  | plus a b iha ihb | rem a b iha ihb =>
     intro w h
     simp only [evalE] at h ⊢
     cases ha : evalE ctx JL a <;> cases hb : evalE ctx JL b <;> rw [ha, hb] at h <;>
@@ -360,6 +389,8 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
     cases ha : evalE ctx JL a <;> rw [ha] at h <;>
       first | (simp at h; done) | (rw [iha _ ha]; exact h)
   | byteLen i => intro w h; simpa [evalE] using h
+  | null => intro w h; simpa [evalE] using h
+  | undef => intro w h; simpa [evalE] using h
   | byteAt i e ih =>
     intro w h
     simp only [evalE] at h ⊢
@@ -669,18 +700,21 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
 def Good : AValue → Prop
   | .uint _ => True
   | .boolean _ => True
+  | .byte _ => True
   | .bytes s => (s.val.length : Int) ≤ u32Max
   | _ => False
 
 def input : AValue → Input
   | .uint x => .num x.val
   | .boolean b => .bool b
+  | .byte x => .num x.val
   | .bytes s => .bytes (s.val.map (·.val))
   | _ => .undef
 
 def tyOf : AValue → Ty
   | .uint _ => .u32
   | .boolean _ => .bool
+  | .byte _ => .u8
   | _ => .bytes
 
 /-- `Enc` depends only on the heap, and only on cells already there. -/
@@ -713,6 +747,13 @@ theorem alloc_rel : ∀ (args : List AValue) (h : Heap), (∀ v ∈ args, Good v
       cases i with
       | zero => simp at hu; subst hu; exact ⟨_, rfl, fun c _ => by simp [Enc]⟩
       | succ i => simpa using hr i u (by simpa using hu)
+    case byte x =>
+      obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest h grest
+      refine ⟨.num x.val :: ws, h', by simp [allocateAll, allocate, input, ha], by simp [hlen], ?_⟩
+      intro i u hu
+      cases i with
+      | zero => simp at hu; subst hu; exact ⟨_, rfl, fun c _ => by simp [Enc]⟩
+      | succ i => simpa using hr i u (by simpa using hu)
     case bytes sl =>
       obtain ⟨ws, h', ha, hlen, hr⟩ := alloc_rel rest (h ++ [.bytes (sl.val.map (·.val))]) grest
       refine ⟨.ref h.length :: ws, [.bytes (sl.val.map (·.val))] ++ h',
@@ -730,9 +771,10 @@ theorem alloc_rel : ∀ (args : List AValue) (h : Heap), (∀ v ∈ args, Good v
 theorem okTy_tyOf (c : Ctx) (v : AValue) (w : Value) (g : Good v) (e : Enc c v w) :
     okTy c.heap w (tyOf v) = true := by
   cases v <;> simp [Good] at g <;> simp [Enc] at e
-  · subst e; simp [okTy, tyOf, u32_val_le]
-  · subst e; simp [okTy, tyOf]
-  · obtain ⟨a, rfl, ha, -⟩ := e; simp [okTy, tyOf, ha, g]
+  case uint => subst e; simp [okTy, tyOf, u32_val_le]
+  case byte x => subst e; simp [okTy, tyOf]; have := x.hBounds; simp at this; omega
+  case boolean => subst e; simp [okTy, tyOf]
+  case bytes => obtain ⟨a, rfl, ha, -⟩ := e; simp [okTy, tyOf, ha, g]
 
 theorem allOk_of (c : Ctx) : ∀ (args : List AValue) (ws : List Value), ws.length = args.length →
     (∀ v ∈ args, Good v) → (∀ (i : Nat) v, args[i]? = some v → ∃ w, ws[i]? = some w ∧ Enc c v w) →

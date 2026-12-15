@@ -35,6 +35,22 @@ try {
   equal(await run("./message.txt"), expected, "body");
   // The app sets its inline style through Element::style().set_property.
   equal(output.style.color, "green", "body colour");
+  // query_selector returns the same Element type for SVG as it does for HTML.
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "text");
+  output.replaceWith(svg);
+  svg.id = "output";
+  svg.setAttribute("data-src", "./message.txt");
+  const stopSvg = start(mount, unmount);
+  try {
+    for (let i = 0; i < 200 && svg.textContent !== expected; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    equal(svg.textContent, expected, "SVG body");
+    equal(svg.style.color, "green", "SVG body colour");
+  } finally {
+    stopSvg();
+    svg.replaceWith(output);
+  }
   // An HTTP error status still has a body, as with fetch().
   const missing = await run("./missing.txt");
   if (!missing.includes("404")) throw new Error(`missing: expected a 404 body, got ${missing}`);
