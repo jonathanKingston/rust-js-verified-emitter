@@ -58,6 +58,7 @@ def valueOk : Json → Bool
   | .arr #[.str "record", _, .arr es] => es.all recordOk
   | .arr #[.str "some", e] => exprOk e
   | .arr #[.str "none", _] => true
+  | .arr #[.str "result_ok", _, e] | .arr #[.str "result_err", _, e] => exprOk e
   | e => exprOk e
 
 mutual
@@ -91,6 +92,7 @@ partial def treeOk : Json → Bool
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "match_option", .arr #[.str "local", _], n, s] => treeOk n && treeOk s
+  | .arr #[.str "match_result", .arr #[.str "local", _], o, e] => treeOk o && treeOk e
   | .arr #[.str "match_enum", _, s, .arr arms] => exprOk s && arms.all fun
     | .arr #[_, t] => treeOk t
     | _ => false

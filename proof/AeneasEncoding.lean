@@ -144,18 +144,16 @@ theorem encodeExpr_record_bytes (id : Nat) (fields : List ScalarExpr) :
 
 theorem encodeExpr_none_bytes (payload : Scalar) :
     encodeExpr (.none payload) = "[\"none\"," ++ encodeScalar payload ++ "]" := rfl
-theorem encodeExpr_dataOk_bytes (failure : Scalar) (value : ScalarExpr) :
-    encodeExpr (.dataOk failure value) =
-      "[\"result_ok\"," ++ encodeScalar failure ++ "," ++ encodeExpr value ++ "]" := rfl
-theorem encodeExpr_dataErr_bytes (success : Scalar) (value : ScalarExpr) :
-    encodeExpr (.dataErr success value) =
-      "[\"result_err\"," ++ encodeScalar success ++ "," ++ encodeExpr value ++ "]" := rfl
 theorem encodeExpr_some_bytes (value : ScalarExpr) :
     encodeExpr (.some value) = "[\"some\"," ++ encodeExpr value ++ "]" := rfl
-theorem encode_matchDataResult_bytes (subject : ScalarExpr) (ok err : Tree) :
-    encode (.matchDataResult subject ok err) = "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
     encode (.matchOption subject no yes) = "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]" := rfl
+theorem encodeExpr_resultOk_bytes (err : Scalar) (value : ScalarExpr) :
+    encodeExpr (.resultOk err value) = "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExpr value ++ "]" := rfl
+theorem encodeExpr_resultErr_bytes (ok : Scalar) (value : ScalarExpr) :
+    encodeExpr (.resultErr ok value) = "[\"result_err\"," ++ encodeScalar ok ++ "," ++ encodeExpr value ++ "]" := rfl
+theorem encode_matchResult_bytes (subject : ScalarExpr) (ok err : Tree) :
+    encode (.matchResult subject ok err) = "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
@@ -253,10 +251,10 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_record_bytes
 #print axioms encodeExpr_none_bytes
 #print axioms encodeExpr_some_bytes
-#print axioms encodeExpr_dataOk_bytes
-#print axioms encodeExpr_dataErr_bytes
-#print axioms encode_matchDataResult_bytes
 #print axioms encode_matchOption_bytes
+#print axioms encodeExpr_resultOk_bytes
+#print axioms encodeExpr_resultErr_bytes
+#print axioms encode_matchResult_bytes
 end AeneasScalar
 
 /- Change only the term representation of string literals. The conversion

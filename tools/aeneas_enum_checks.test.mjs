@@ -37,7 +37,7 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  // Two independently checked exporter revisions share the text-value fixture.
  // Keep the exact predecessor for live indexing and retain main's enum capture.
  const text=JSON.parse(fs.readFileSync(new URL('./fixtures/pre-enum-match-text-values-enum-replay.json',import.meta.url)));
- const fieldlessPath=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ const fieldlessPath=new URL('./fixtures/fieldless-text-values-enum-replay.json',import.meta.url);
  assert.equal(hash(fieldlessPath),'b7bd20ccc8bfccc2a990110564cb790ad6091ff1df42c2c9949096cef9b5bf28');
  const fieldless=JSON.parse(fs.readFileSync(fieldlessPath));
  assert.deepEqual(fieldless,{...text,exporterSha256:'625b1bde1318f0113a48bf6b654bd1d4b696d3e60c420c42577dc3d43632350f'});
@@ -100,10 +100,19 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const frontRemovalProof=JSON.parse(fs.readFileSync(new URL('./fixtures/front-removal-enum-replay.json',import.meta.url)));
  assert.equal(frontRemovalProof.previousSha256,'7e609a8116cd754606067fd1b3690c1e35dedfe75474b18ce0a544084b5d2a91');
  assert.equal(hash(new URL('./fixtures/f64-reads-enum-replay.json',import.meta.url)),frontRemovalProof.previousSha256);
- const combined=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-match-enum-replay.json',import.meta.url)));
+ const mainCapture=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ assert.equal(hash(mainCapture),'58779c6f7acf64c1cc48b41ae8e016dcd1e86c505875632858fa6cc4e462713f');
+ assert.deepEqual(JSON.parse(fs.readFileSync(mainCapture)),{...fieldless,exporterSha256:'db3c0c06089fa0e2113bfdde9f6520e3c12ca8fe4b241ae97541030b86d0ca46'});
+ const prior=new URL('./fixtures/combined-match-enum-replay.json',import.meta.url);
+ const combined=JSON.parse(fs.readFileSync(prior));
+ const shared=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-value-enum-replay.json',import.meta.url)));
+ assert.equal(shared.previousSha256,'b6725d09313640f5eccafc4481e64184badf43147f0b1085be9b5d42057b3f93');
+ assert.equal(hash(prior),shared.previousSha256);
+ assert.equal(shared.generatedSourceSha256,combined.generatedSourceSha256);
+ assert.deepEqual(shared.cases,combined.cases);
  assert.equal(combined.previousSha256,'d765dd864a9802ad86df73da95e469fe02cf3914a8d9b866e8fa1ccbe06cb027');
  assert.equal(hash(new URL('./fixtures/front-removal-enum-replay.json',import.meta.url)),combined.previousSha256);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),combined.exporterSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),shared.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);
