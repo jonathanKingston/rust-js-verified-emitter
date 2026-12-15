@@ -14,6 +14,22 @@ through validated Core IR and restricted Oxc builders; default output is unchang
 
 ## CI tiers
 
+### Website-only changes
+
+`website/` is the source for the public Pages site, separate from the compiler's
+`browser/` fixtures. An HTML, CSS or SVG-only change under `website/` (outside
+`source/`, `vendor/` and `dist/`) gets the **Website checks** job without building
+the compiler. The job validates the static pages, local links and resources, and
+same-origin page policies. Any website JS, Wasm, bytecode, vendor, workflow or
+compiler change still selects the usual full checks. A failing website job
+also fails the existing verification check; it is not a bypass.
+
+Preview locally with `python3 -m http.server --directory website`. Once the
+website revision is green and merged, export that exact `website/` tree with
+`git archive <main-commit>:website` for the `gh-pages` publishing PR. Include
+renames and removals, not just new files. The publishing branch contains the
+same files at its root; do not maintain separate website sources there.
+
 Both tiers run on every pull request whatever its base (stacked PRs and drafts
 included), every push to `main` and manual dispatch.
 
