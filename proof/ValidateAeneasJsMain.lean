@@ -47,9 +47,11 @@ partial def exprOk : Json → Bool
       exprOk a && exprOk b
   | _ => false
 
-/-- A value `readR` reads: a record literal or an expression. -/
+/-- A value `readR` reads: a record literal, an option or an expression. -/
 def valueOk : Json → Bool
   | .arr #[.str "record", _, .arr es] => es.all exprOk
+  | .arr #[.str "some", e] => exprOk e
+  | .arr #[.str "none", _] => true
   | e => exprOk e
 
 mutual
@@ -69,6 +71,7 @@ partial def boundOk : Json → Bool
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
+  | .arr #[.str "branch", c, y, n] => exprOk c && boundOk y && boundOk n
   | _ => false
 end
 
@@ -80,6 +83,8 @@ partial def treeOk : Json → Bool
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
   | .arr #[.str "panic"] => true
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
+  | .arr #[.str "call", .str _, .arr args] => args.all exprOk
+  | .arr #[.str "match_option", .arr #[.str "local", _], n, s] => treeOk n && treeOk s
   | _ => false
 
 structure Param where
@@ -98,9 +103,11 @@ def param? : Json → Option Param
 def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "u32" => some "AeneasScalar.Value.uint"
   | .str "bool" => some "AeneasScalar.Value.boolean"
-  | j => match j.getObjValAs? Nat "record" with
-    | .ok i => if multi then some s!"{art}.encodeRecord{i}" else none
-    | .error _ => none
+  | j => match j.getObjValAs? Nat "record", j.getObjValAs? String "option" with
+    | .ok i, _ => if multi then some s!"{art}.encodeRecord{i}" else none
+    | _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
+    | _, .ok "bool" => some "(AeneasScalar.encodeOption AeneasScalar.Value.boolean)"
+    | _, _ => none
 
 def ident (index : Nat) (exported : String) : String :=
   s!"e{index}_{exported}".map fun c => if c.isAlphanum then c else '_'
@@ -240,7 +247,7 @@ def main (args : List String) : IO UInt32 := do
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
     else
-      skipped := skipped ++ [s!"{exported}: the result is not u32, bool or a record"]
+      skipped := skipped ++ [s!"{exported}: the result is not u32, bool, a record or an option of u32 or bool"]
   let mut sources := ""
   let mut keyed : List String := []
   let mut k := 0

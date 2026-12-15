@@ -227,6 +227,12 @@ time (
     python3 tools/test_browser_guards_mutants.py "$staged/browser-guards.mjs"
     # BrowserStorage.lean proves stored snapshots read back; check its JSON model against V8.
     node tools/browser_storage_diff.mjs
+    # The scope runtime in dom-checked.mjs (start, stop, dispatch, handles, listeners, timers)
+    # against the Lean model in BrowserRuntime.lean, with the generated dom-idl.mjs beside it.
+    lean -DwarningAsError=true --root=proof -o "$staged/BrowserRuntime.olean" proof/BrowserRuntime.lean
+    lean -DwarningAsError=true --root=proof proof/BrowserRuntimeSound.lean
+    node tools/browser_runtime_diff.mjs "$staged"
+    python3 tools/test_browser_runtime_mutants.py "$staged"
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
@@ -1258,6 +1264,10 @@ time (
         check python3 "$2/tools/test_compact_scanner_certificate.py" "$1/scanner-generic/scanner-compact.mjs" \
             "$2/proof/ValidateAeneasJsMain.lean" ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" \
             "$1/scanner-generic/unit.json" "$1/scanner-generic/compact-manifest.json"
+        # Aeneas fixture units through the compact-control emitter: each listed export
+        # must get a kernel-checked certificate, and edited modules must be refused.
+        check python3 "$2/tools/certify_aeneas_units.py" "$2" "$3" "$1/aeneas-units" \
+            "$2/target/compact-scanner/debug/scalar-unit-emit"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
