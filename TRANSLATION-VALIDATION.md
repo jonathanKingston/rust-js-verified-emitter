@@ -348,7 +348,7 @@ their value (`canon_eval`), so `a > b` matches `b < a`. It covers the reading
 above plus the following:
 
 - records, record fields and record results (returned as a fresh object with
-  the record's field names, given by the unit);
+  the record's field names, given by the unit), including records of records;
 - Aeneas loops (`continue` and `done`) against JsCore loops (`next` and
   `exit`), including a loop in a called function, which the emitter inlines;
 - JavaScript `+` for a checked Rust addition `a + 1`, where the code has just
@@ -474,6 +474,44 @@ returning `value % 256`. JsCore parses `%` (binding tighter than `+` and `-`;
 `SExpr.rem`, and the checker reads Aeneas `cast u8` as `% 256`
 (`cast_u8_u32_val`, `cast_u8_u8_val`). The edit for these modules casts with
 `% 255` instead.
+
+`tools/llbc_fieldless_enum_fixture.rs` gives `empty_filter`, `owned_zero` and
+`refuse_drop`, which return a field-less enum (and `zero`, which returns its
+discriminant as a `u32`). The emitters print a field-less enum as its
+discriminant, so `Enc` relates `enumeration id x` to the number `x`, the
+checker reads `enum_literal` as that literal, and `Returns` says the call
+returns it. The other functions there take enum parameters or match on enums,
+which `RunAeneasScalar` does not export yet (`accepts_filter`, `borrowed_owned`,
+`code`, `owned_free`, `owned_method`; they stay in `tools/proof_coverage.json`).
+
+`tools/aeneas_nested_record_fixture.rs` gives `pair` and `choose`, which
+return a record whose fields are records. The emitter builds nested arrays and
+converts them with one `recordObject` helper per record type. The executor
+follows a call in an object field (`symRhs`), and when a returned object has
+object fields it returns `Tree.obj`, a tree of `RExpr` fields
+(`objFields`); `symExport_sound` says the call returns objects in the final
+heap matching it (`RValAt`). The checker reads nested record literals
+(`readN`, `Ent.nested`) and `nOk` compares them field by field against the
+table's names. `Returns` now says a record result is an object whose record
+fields are objects in turn (`RecAt`). The edits for these modules rename an
+outer field and convert the wrong inner record.
+
+`dispatch` in the same enum fixture matches on a field-less enum. The exporter
+writes `match_enum` into a plain scalar unit only when asked
+(`--scalar-enum-match`; the private TodoMVC route still needs its product
+envelope), and only the compact-control build of the emitter admits it there
+(`backend_js::COMPACT_CONTROL`). The emitter prints the match as a chain of
+`===` tests on the discriminant whose last arm has no test. `chkArms` checks
+the arms in order against that chain (`chkArms_sound`): Aeneas takes the first
+arm whose tag is the discriminant, and an unmatched tag is `undef`, which is not
+claimed, so the untested last arm needs no exhaustiveness argument. The edit
+for this module changes an arm's result.
+
+`tools/aeneas_unsigned_fixture.rs` needs nothing new: its `u8` identity,
+constants, widening and narrowing casts, comparisons, a call and a record
+with a `u8` field certify with the `u8` and `%` support above. Its
+`unsupported_*` functions (a `u8` addition, `usize` and `i32`) are refused by
+`RunAeneasScalar`.
 
 `captured` and `nested` return Rust's `()`, which the emitters print as
 `undefined` (`void 0`). `SExpr.undef` lets a tree return it, `Enc` relates

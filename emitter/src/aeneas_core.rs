@@ -1144,7 +1144,9 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch { condition, yes, no }
             }
-            ("match_enum", [layout, subject, arms]) if self.features.hosted() => {
+            ("match_enum", [layout, subject, arms])
+                if self.features.hosted() || backend_js::COMPACT_CONTROL =>
+            {
                 let id = usize::try_from(layout.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
                 let layout = self
@@ -1716,7 +1718,7 @@ fn lower_document(
                 dependencies(yes, remaining - 1, found, features)?;
                 dependencies(no, remaining - 1, found, features)?;
             }
-            ("match_enum", [_, _, arms]) if features.hosted() => {
+            ("match_enum", [_, _, arms]) if features.hosted() || backend_js::COMPACT_CONTROL => {
                 for (_, arm) in enum_match_arms(arms)? {
                     dependencies(arm, remaining - 1, found, features)?;
                 }

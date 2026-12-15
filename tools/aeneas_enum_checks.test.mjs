@@ -34,12 +34,18 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const single=JSON.parse(fs.readFileSync(new URL('./fixtures/single-proof-enum-replay.json',import.meta.url)));
  assert.equal(single.previousSha256,'7b9a1b647d8a896c67dfeffdc1240ed73a8be618590f7d96cab787411ab85723');
  assert.equal(hash(new URL('./fixtures/signed-fields-enum-replay.json',import.meta.url)),single.previousSha256);
- const text=JSON.parse(fs.readFileSync(new URL('./fixtures/text-values-enum-replay.json',import.meta.url)));
+ // Two independently checked exporter revisions share the text-value fixture.
+ // Keep the exact predecessor for live indexing and retain main's enum capture.
+ const text=JSON.parse(fs.readFileSync(new URL('./fixtures/pre-enum-match-text-values-enum-replay.json',import.meta.url)));
+ const fieldlessPath=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ assert.equal(hash(fieldlessPath),'b7bd20ccc8bfccc2a990110564cb790ad6091ff1df42c2c9949096cef9b5bf28');
+ const fieldless=JSON.parse(fs.readFileSync(fieldlessPath));
+ assert.deepEqual(fieldless,{...text,exporterSha256:'625b1bde1318f0113a48bf6b654bd1d4b696d3e60c420c42577dc3d43632350f'});
  assert.equal(text.previousSha256,'024e0f6f4488a3104e02feb40b05020c7c56eedf92c0cda97e73c0ad7f9bbac7');
  assert.equal(hash(new URL('./fixtures/single-proof-enum-replay.json',import.meta.url)),text.previousSha256);
  const live=JSON.parse(fs.readFileSync(new URL('./fixtures/live-index-enum-replay.json',import.meta.url)));
  assert.equal(live.previousSha256,'58acfdabe87e6435063fdbc1e235390a92d86c90f49c1d55fc7bef9744405136');
- assert.equal(hash(new URL('./fixtures/text-values-enum-replay.json',import.meta.url)),live.previousSha256);
+ assert.equal(hash(new URL('./fixtures/pre-enum-match-text-values-enum-replay.json',import.meta.url)),live.previousSha256);
  const literal=JSON.parse(fs.readFileSync(new URL('./fixtures/literal-index-enum-replay.json',import.meta.url)));
  assert.equal(literal.previousSha256,'d18ff6231bad7b9852a44bbbc351bf727cf56b25d2f9897580bd9a33a31f017e');
  assert.equal(hash(new URL('./fixtures/live-index-enum-replay.json',import.meta.url)),literal.previousSha256);
@@ -94,7 +100,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const frontRemovalProof=JSON.parse(fs.readFileSync(new URL('./fixtures/front-removal-enum-replay.json',import.meta.url)));
  assert.equal(frontRemovalProof.previousSha256,'7e609a8116cd754606067fd1b3690c1e35dedfe75474b18ce0a544084b5d2a91');
  assert.equal(hash(new URL('./fixtures/f64-reads-enum-replay.json',import.meta.url)),frontRemovalProof.previousSha256);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),frontRemovalProof.exporterSha256);
+ const combined=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-match-enum-replay.json',import.meta.url)));
+ assert.equal(combined.previousSha256,'d765dd864a9802ad86df73da95e469fe02cf3914a8d9b866e8fa1ccbe06cb027');
+ assert.equal(hash(new URL('./fixtures/front-removal-enum-replay.json',import.meta.url)),combined.previousSha256);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),combined.exporterSha256);
+ assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
+ assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);
  assert.deepEqual(frontRemovalProof.cases,realReadsProof.cases);
  assert.equal(realReadsProof.generatedSourceSha256,textResultProof.generatedSourceSha256);
