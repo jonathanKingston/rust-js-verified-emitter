@@ -68,7 +68,9 @@ or call `.unwrap()`, `.expect()` or `.unwrap_or()` on it), private
 `Option` of scalars or scalar tuples and functions returning them (matched
 with `if let`, `_` arms and guards),
 `.unwrap()`/`.expect()`/`.unwrap_or()` on `Result`, `f64`, `Result` with
-`?` and a local error type, and generic functions and traits (static dispatch).
+`?` and a local error type, generic functions and traits (static dispatch), and closures called directly,
+passed to `F: Fn*` parameters or to `Option::map`/`and_then`/`filter`/
+`is_some_and`/`is_none_or`/`map_or`/`unwrap_or_else`/`or_else`.
 
 Rewrite these before compiling. They are rejected today:
 
@@ -77,7 +79,9 @@ Rewrite these before compiling. They are rejected today:
 | `for` over a `Vec`, or `.map()`/`.filter()`/`.zip()` and other adapters | `let mut i = 0; while i < n { …; i += 1; }` |
 | `total += x` where `x: &u32` | `total += *x` |
 | `Option<T>` for a record, `String` or `Vec` `T` | A local enum such as `enum Found { Yes(Item), No }` |
-| Other std methods (`map`, `unwrap_err`, …) | An explicit `match` |
+| Other std methods (`unwrap_err`, …) | An explicit `match` |
+| A closure that mutates a captured scalar (`\|x\| total += x`) | `let s = &mut state; move \|x\| s.total += x` with a local struct |
+| `opt.map(named_fn)` | `opt.map(\|v\| named_fn(v))` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | Tuples | A named struct |
 | `u8`/`u64`/`usize` parameters on exports | `u32` parameters |
