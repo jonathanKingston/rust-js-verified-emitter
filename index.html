@@ -1,12 +1,13 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta data-vetch-network="same-origin" http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vetch</title><link rel="stylesheet" href="style.css"><link rel="icon" href="vetch-pod.svg" type="image/svg+xml"></head>
-<body><main class="notebook">
-<div class="masthead"><img class="home-wordmark" src="vetch-wordmark.svg" alt="Vetch" width="108" height="26"><a href="https://github.com/jonathanKingston/vetch">GitHub</a></div>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta data-vetch-network="same-origin" http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vetch</title><link rel="stylesheet" href="style.css"><link rel="icon" href="vetch-pod.svg" type="image/svg+xml"><link rel="stylesheet" href="site-header.css"></head>
+<body>
+<nav class="vetch-site-header" aria-label="Site"><a class="vetch-site-logo" href="./" aria-label="Vetch home"><img src="vetch-wordmark.svg" width="108" height="26" alt="Vetch"></a><div class="vetch-site-links"><a href="#register">Demos</a><a href="architecture/">Architecture</a><a href="https://github.com/jonathanKingston/vetch">GitHub</a></div></nav><main class="notebook">
+
 <header class="opening">
 <div><p class="eyebrow">Browser demos</p><h1>Vetch</h1><p class="intro">An experimental Rust compiler for the browser. Compare JavaScript, WebAssembly and bytecode in the demos below.</p><p class="proof-note"><strong>What Lean checks</strong><br>Lean checks some of the original compiler output against a model. The minified files served here are browser-tested, not checked by Lean.</p><a class="jump-to-demos" href="#register">Jump to the demos</a> · <a href="ci-explorer/">Open the CI log explorer</a> · <a href="ci-explorer/report-model/">Try the Wasm report model</a> · <a href="sizes/#build-types">Compare build types and sizes</a> · <a href="architecture/">See the target architecture</a></div>
-<figure><svg class="home-trace" xmlns="http://www.w3.org/2000/svg" width="480" height="466" viewBox="0 0 480 466"
-     role="img" aria-labelledby="home-trace-title home-trace-desc">
-  <title id="home-trace-title">How the default counter is checked</title>
-  <desc id="home-trace-desc">Charon extracts one LLBC file from Rust. Solid arrows show the emitter route and dashed arrows show the Aeneas model route. Lean checks the exact JavaScript module and helper against the model. Separate tests compare native results and exercise the browser.</desc>
+<figure><svg class="home-trace" xmlns="http://www.w3.org/2000/svg" width="480" height="328" viewBox="0 0 480 328"
+     role="img" aria-labelledby="home-trace-title" aria-describedby="home-trace-desc">
+  <title id="home-trace-title">How Vetch checks the counter</title>
+  <desc id="home-trace-desc">The same Rust source feeds the JavaScript emitter and a model of the program. Lean checks that the generated JavaScript behaves like the model.</desc>
   <defs>
     <marker id="home-trace-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
       <path fill="#242A28" d="M0 0 8 4 0 8Z"/>
@@ -17,7 +18,6 @@
       .home-trace .label { font: bold 23px Georgia, serif }
       .home-trace .emit { fill: #2F5246 }
       .home-trace .proof { fill: #633B52 }
-      .home-trace .test { fill: #735435 }
       .home-trace .flow { fill: none; stroke-width: 1.8; marker-end: url(#home-trace-arrow) }
       .home-trace .trace, .home-trace .readout { opacity: 0 }
       .home-trace .trace {
@@ -43,37 +43,31 @@
       }
     </style>
   </defs>
-  <rect width="480" height="466" fill="#F3ECE1"/>
-  <text class="label" x="240" y="34">Rust · update.rs</text>
-  <text x="240" y="63">Charon extracts counter.llbc</text>
+  <rect width="480" height="328" fill="#F3ECE1"/>
+  <text class="label" x="240" y="34">Rust source</text>
+  <text x="240" y="63">Charon extracts the program</text>
   <path class="flow" stroke="#2F5246" d="M240 78H122V108"/>
   <path class="flow" stroke="#633B52" stroke-dasharray="6 4" d="M240 78H358V108"/>
   <g fill="none" stroke-width="1.5">
-    <rect x="15" y="112" width="214" height="111" stroke="#2F5246"/>
-    <rect x="251" y="112" width="214" height="111" stroke="#633B52"/>
+    <rect x="15" y="112" width="214" height="85" stroke="#2F5246"/>
+    <rect x="251" y="112" width="214" height="85" stroke="#633B52"/>
   </g>
-  <text class="label emit" x="122" y="143">JS emitter</text>
-  <text x="122" y="176">counter.mjs</text>
-  <text x="122" y="201">imports scalar.mjs</text>
-  <text class="label proof" x="358" y="143">Aeneas</text>
-  <text x="358" y="176">Rust operations</text>
-  <text x="358" y="201">as Lean functions</text>
-  <path class="flow" stroke="#2F5246" d="M122 223V264"/>
-  <path class="flow" stroke="#633B52" stroke-dasharray="6 4" d="M358 223V264"/>
-  <rect x="15" y="268" width="450" height="104" fill="none" stroke="#633B52" stroke-width="1.5"/>
+  <text class="label emit" x="122" y="146">JS emitter</text>
+  <text x="122" y="177">Produces JavaScript</text>
+  <text class="label proof" x="358" y="146">Aeneas</text>
+  <text x="358" y="177">Models the program</text>
+  <path class="flow" stroke="#2F5246" d="M122 197V236"/>
+  <path class="flow" stroke="#633B52" stroke-dasharray="6 4" d="M358 197V236"/>
+  <rect x="15" y="240" width="450" height="74" fill="none" stroke="#633B52" stroke-width="1.5"/>
   <g aria-hidden="true" pointer-events="none">
     <path class="trace" pathLength="100" stroke="#527F6D" d="M240 78H122V106"/>
     <path class="trace" pathLength="100" stroke="#925A78" d="M240 78H358V106"/>
-    <path class="trace inlet" pathLength="100" stroke="#527F6D" d="M122 224V264"/>
-    <path class="trace inlet" pathLength="100" stroke="#925A78" d="M358 224V264"/>
-    <rect class="readout" x="16" y="269" width="448" height="102" fill="#925A78"/>
+    <path class="trace inlet" pathLength="100" stroke="#527F6D" d="M122 198V236"/>
+    <path class="trace inlet" pathLength="100" stroke="#925A78" d="M358 198V236"/>
+    <rect class="readout" x="16" y="241" width="448" height="72" fill="#925A78"/>
   </g>
-  <text class="label proof" x="240" y="300">Lean checks both exports</text>
-  <text x="240" y="330">Do these exact files behave like</text>
-  <text x="240" y="354">the model under the JS rules?</text>
-  <path d="M15 394H465" stroke="#735435" stroke-width="1.5" stroke-dasharray="2 4"/>
-  <text class="label test" x="240" y="423">Separate tests</text>
-  <text x="240" y="449">Native Rust · Node · TypeScript · Chromium</text>
+  <text class="label proof" x="240" y="270">Lean checks the output</text>
+  <text x="240" y="296">Does the JavaScript match the model?</text>
 </svg></figure>
 </header>
 <section aria-labelledby="register"><h2 id="register" class="section-title">Demos</h2>
