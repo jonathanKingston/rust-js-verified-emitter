@@ -13,9 +13,17 @@ class $Slot {
   set value(x) { this.array[this.i] = x; }
 }
 function $slot(a, i) { return new $Slot(a, $index(a, i)); }
-function* $mut(a) {
-  for (let i = 0; i < a.length; ++i) yield $slot(a, i);
+// Rust slices have a fixed extent. Yield a fresh location on every step
+// so retaining an earlier &mut never redirects writes to the next slot.
+class $Slots {
+  constructor(a) { this.a = a; this.i = 0; }
+  [Symbol.iterator]() { return this; }
+  next() {
+    if (this.i >= this.a.length) return {done: true};
+    return {done: false, value: new $Slot(this.a, this.i++)};
+  }
 }
+function $mut(a) { return new $Slots(a); }
 function* $enumerate(items) {
   let i = 0;
   for (const value of items) yield [i++, value];
@@ -68,20 +76,44 @@ function $copy(dest, src) {
   dest.set(src);
   return [];
 }
-function $chunks(bytes, n) {
-  if (n <= 0) $panic();
-  return (function* () {
-    for (let i = 0; i + n <= bytes.length; i += n) yield bytes.subarray(i, i + n);
-  })();
-}
-function* $zip(left, right) {
-  const it = right[Symbol.iterator]();
-  for (const value of left) {
-    const b = it.next();
-    if (b.done) return;
-    yield [value, b.value];
+class $Chunks {
+  constructor(bytes, n) {
+    if (n <= 0) $panic();
+    this.bytes = bytes;
+    this.n = n;
+    this.i = 0;
+  }
+  [Symbol.iterator]() { return this; }
+  next() {
+    const start = this.i;
+    const end = start + this.n;
+    if (end > this.bytes.length) return {done: true};
+    this.i = end;
+    return {done: false, value: this.bytes.subarray(start, end)};
   }
 }
+function $chunks(bytes, n) { return new $Chunks(bytes, n); }
+
+class $Zip {
+  constructor(left, right) {
+    this.left = left[Symbol.iterator]();
+    this.right = right[Symbol.iterator]();
+    this.done = false;
+  }
+  [Symbol.iterator]() { return this; }
+  next() {
+    if (!this.done) {
+      const a = this.left.next();
+      if (!a.done) {
+        const b = this.right.next();
+        if (!b.done) return {done: false, value: [a.value, b.value]};
+      }
+      this.done = true;
+    }
+    return {done: true};
+  }
+}
+function $zip(left, right) { return new $Zip(left, right); }
 function $next(it) {
   const x = it.next();
   return x.done ? {tag: 0} : {tag: 1, 0: x.value};
