@@ -41,6 +41,9 @@ FIXTURES = [
     # `TryFrom<u32>` for a field-less enum: a `Result<Enum, ()>` matched in the caller.
     ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
      ["classify", "remapped"], ["--scalar-enum-match"]),
+    # Payload enums inside a function, lowered to tagged records (`tag` + one slot per field).
+    ("PayloadEnum", "tools/payload_enum.rs", "payload_enum", "PayloadSource",
+     ["tagged_size"], ["--scalar-enum-match"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -71,6 +74,10 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    # `Rect { w, h }` reads slots 2 and 3; read the `Circle` slot instead of `w`.
+    "payload slot moved": (r"(\$\w+_argument)\[2\];(\s*const \$\w+ = \$\w+_argument\[3\];)", r"\1[1];\2"),
+    # The `Empty` arm compares the tag with 1 (`Rect`) before falling through.
+    "payload tag changed": (r"(const \$\w+ = )1;(\s*const \$\w+ = \$\w+ === \$\w+;)", r"\g<1>2;\2"),
 }
 
 

@@ -568,6 +568,21 @@ does, and `leafAt_sound` proves it for every depth from `chkLeafB_sound` and
 `FnsOk`. Inlined callees may also end in `panic` or a failed `assert!`. The
 edit for this module changes the rejected code.
 
+Payload enums (`enum Shape { Circle(u32), Rect { w: u32, h: u32 }, Empty }`)
+are read with `--scalar-enum-match` inside a unit, as a record: field `tag`
+holds the variant index and each variant field gets its own slot
+(`Circle_0`, `Rect_0`, `Rect_1`); unused slots hold 0 or `false`. A
+constructor is a record literal and a `match` is a chain of `tag ===` tests
+whose arms read the variant's slots. The certificate encodes the enum by
+constructor, decodes it exactly (`decodePayloadN_sound`), and splits source
+values by constructor (`scalar_payload_finish`). Payload enum fields may be
+u32, u8 or bool. A payload enum at the export boundary, in a loop, or inside
+an option, vector or result is refused for now. Parameters may now hold
+records: `penv` is a list of `Ent`, `readNode` reads a field of a record
+parameter or local (also a field of a field), and call arguments are read
+with `readR`, so a helper can take a record (`size(&t.shape)` in
+`tagged_size`). The edits for this module read another slot and change a tag.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a

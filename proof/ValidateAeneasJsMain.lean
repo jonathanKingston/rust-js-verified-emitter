@@ -34,6 +34,12 @@ partial def triples : List String → Option (List (String × String × String))
   | a :: b :: c :: rest => do return (a, b, c) :: (← triples rest)
   | _ => none
 
+/-- A record place: a parameter, a local, or a field of one. -/
+partial def placeOk : Json → Bool
+  | .arr #[.str "param", _] | .arr #[.str "local", _] => true
+  | .arr #[.str "field", _, _, b] => placeOk b
+  | _ => false
+
 /-- Tags of the expressions `AeneasJsCoreCheck.readE` reads. -/
 partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
@@ -42,7 +48,7 @@ partial def exprOk : Json → Bool
   | .arr #[.str "not", a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
-  | .arr #[.str "field", _, _, .arr #[.str "local", _]] => true
+  | .arr #[.str "field", _, _, b] => placeOk b
   | .arr #[.str t, a, b] =>
     ["less", "greater", "less_equal", "greater_equal", "equal", "different"].contains t &&
       exprOk a && exprOk b
@@ -189,14 +195,15 @@ def tableFor (art : String) (multi : Bool) (records : List (List String)) (funct
   s!"  lax := {lax}\n\n"
 
 /-- Each inlined callee computes as its artifact tree. -/
-def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) : String :=
+def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) (hasCallOk : Nat → Bool := fun _ => false) : String :=
   let each := String.join (functions.map fun (f, i, arity) =>
     s!"theorem fn_ok{i} (vs : List AeneasScalar.Value) :\n" ++
     s!"    {art}.calls {reprStr f} vs = .fail .undef ∨\n" ++
     s!"      {art}.calls {reprStr f} vs = AeneasScalar.evalCalls {art}.calls vs [] {art}.program{i} := by\n" ++
+    (if hasCallOk i then s!"  exact {art}.call_ok{i} vs\n\n" else
     s!"  rw [{art}.calls_lookup{i}]; unfold {art}.callDecoder{i}; split\n" ++
     s!"  · exact .inr ({art}.source_eq{i}" ++ String.join ((List.range arity).map fun _ => " _") ++ ").symm\n" ++
-    "  · exact .inl rfl\n\n")
+    "  · exact .inl rfl\n\n"))
   let cases := String.join (functions.map fun (f, i, _) =>
     s!"  by_cases h{i} : f = {reprStr f}\n" ++
     s!"  · subst h{i}; simp [tab] at h; subst h; exact fn_ok{i} vs\n")
@@ -277,7 +284,7 @@ def main (args : List String) : IO UInt32 := do
     k := k + 1
   let skippedText := String.join (skipped.map fun s => s!"-- Not certified: {s}\n")
   let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax
-  let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees else ""
+  let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees (fun i => (artText.splitOn s!"theorem call_ok{i} ").length > 1) else ""
   let certificate :=
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++
