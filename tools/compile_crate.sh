@@ -5,7 +5,9 @@
 #
 # Writes OUTPUT.mjs, OUTPUT.d.mts, the LLBC it was compiled from (OUTPUT.llbc)
 # and the Lean-generated scalar runtime (scalar.mjs) next to OUTPUT.mjs.
-# Needs rustup, `lean` 4.36.0 on PATH (elan picks it up from lean-toolchain)
+# With byte_wrapper, the LLBC and kernel are OUTPUT.blocks.{llbc,mjs,d.mts}
+# and the entry IR is OUTPUT.ll.
+# Needs Node 20+, rustup, `lean` 4.36.0 on PATH (elan picks it up from lean-toolchain)
 # and the pinned Aeneas release bundle, which contains Charon.
 # See "Compile your own crate" in README.md.
 set -euo pipefail
@@ -55,18 +57,28 @@ trap 'rm -rf -- "$lean_out"' EXIT
 )
 
 # 3. Rust -> LLBC with Charon. Overflow checks make Rust arithmetic panics explicit.
-llbc="${output%.mjs}.llbc"
+# Keep ordinary builds on the LLBC-only path. The optional wrapper gets
+# a separate sibling for the LLBC kernel and a private rustc IR input.
+selection=$(node -e '
+    const config = JSON.parse(require("fs").readFileSync(process.argv[1]));
+    const root = config.dependency_root ?? "";
+    if (root !== "" && (typeof root !== "string" || !/^[a-zA-Z_]\w*(::[a-zA-Z_]\w*)+$/.test(root)))
+        throw Error("expected a dependency path");
+    if (config.byte_wrapper && (!root || !config.fixed_arrays))
+        throw Error("byte_wrapper needs a dependency root and fixed arrays");
+    process.stdout.write((config.byte_wrapper ? "wrapper" : "llbc") + ":" + root);' "$bindings")
+root=${selection#*:}
+kernel=$output
+if [[ $selection == wrapper:* ]]; then
+    # Stage both modules. A rejected wrapper must not replace an older kernel.
+    wrapper="$lean_out/${output##*/}"
+    kernel="${wrapper%.mjs}.blocks.mjs"
+fi
+llbc="${kernel%.mjs}.llbc"
 (
     cd "$crate"
     # An opt-in root limits Charon to one dependency call graph. Ordinary
     # builds still start at the local crate.
-    root=$(node -e '
-        const {dependency_root: root} = JSON.parse(require("fs").readFileSync(process.argv[1]));
-        if (root !== undefined) {
-            if (typeof root !== "string" || !/^[a-zA-Z_]\w*(::[a-zA-Z_]\w*)+$/.test(root))
-                throw Error("expected a dependency path");
-            process.stdout.write(root);
-        }' "$bindings")
     set -- --dest-file="$llbc"
     if [[ -n $root ]]; then
         set -- "$@" --start-from "$root" --include "${root%%::*}"
@@ -77,5 +89,15 @@ llbc="${output%.mjs}.llbc"
 )
 
 # 4. LLBC -> JavaScript and TypeScript declarations.
-"$app/target/emitter/debug/llbc-emit-js" "$llbc" "$output" "$bindings"
+"$app/target/emitter/debug/llbc-emit-js" "$llbc" "$kernel" "$bindings"
+if [[ $selection == wrapper:* ]]; then
+    ir="$lean_out/wrapper.ll"
+    (cd "$crate" && RUSTUP_TOOLCHAIN="$toolchain" cargo rustc --locked --release --lib -- \
+        --emit="llvm-ir=$ir" -Cno-vectorize-loops -Cno-vectorize-slp \
+        -Csymbol-mangling-version=v0 -Ccodegen-units=1)
+    node "$app/tools/byte_wrapper.mjs" "$ir" "$bindings" "$kernel" "$wrapper"
+    cp "$kernel" "${kernel%.mjs}.d.mts" "$llbc" "$wrapper" "${wrapper%.mjs}.d.mts" "$output_dir/"
+    cp "$ir" "${output%.mjs}.ll"
+    echo "Linked ${output%.mjs}.blocks.mjs"
+fi
 echo "Wrote $output, ${output%.mjs}.d.mts and $output_dir/scalar.mjs"

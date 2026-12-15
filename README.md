@@ -170,9 +170,11 @@ node examples/byte-vectors/check.mjs out/bytes.mjs
 ```
 
 For a dependency entry point, see the
-[RustCrypto SHA-256 compression example](examples/rustcrypto-sha256).
+[RustCrypto SHA-256 example](examples/rustcrypto-sha256).
 It selects a structured dependency body with `dependency_root` and enables
-fixed array references and block slices with `fixed_arrays`.
+fixed array references and block slices with `fixed_arrays`. The optional
+experimental `byte_wrapper` path also compiles the full `Sha256::digest`
+entry using optimized rustc IR for the caller and LLBC for compression.
 
 The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
