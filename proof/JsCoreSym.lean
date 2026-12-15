@@ -264,6 +264,11 @@ def closeScope (n : Nat) : Out → Out
   | .cont l st => .cont l { st with env := st.env.take n }
   | o => o
 
+/-- What a block labelled `l` hands on: `break l` ends it. -/
+def endLabel (l : Name) : Out → Out
+  | .brk (some l') st => if l' = l then .next st else .brk (some l') st
+  | o => o
+
 /-- What a `switch` hands on: an unlabelled `break` ends it. -/
 def endSwitch : Out → Out
   | .brk none st => .next st
@@ -292,6 +297,7 @@ def assignedIn : Stmt → List Name
   | .branch _ y none => assignedIn y
   | .branch _ y (some n) => assignedIn y ++ assignedIn n
   | .loop _ _ b => assignedIn b
+  | .labeled _ b => assignedIn b
   | .switch _ cs => assignedClauses cs
   | _ => []
 def assignedList : List Stmt → List Name
@@ -304,47 +310,53 @@ end
 
 /-- The state at the head of a loop: each mutable scalar local becomes a
 fresh tree local (numbered from `n`), and each mutable local still
-`undefined` may hold anything. Returns the new locals and the initial state. -/
-def generalizeEnv (as : List Name) : Nat → SEnv → SEnv × List SExpr
+`undefined` may hold anything. A local in `pin` keeps its value: every
+iteration must end with it unchanged. Returns the new locals and the initial
+state. -/
+def generalizeEnv (as pin : List Name) : Nat → SEnv → SEnv × List SExpr
   | _, [] => ([], [])
   | n, b :: rest =>
     if b.constant then
-      let r := generalizeEnv as n rest
+      let r := generalizeEnv as pin n rest
       (b :: r.1, r.2)
     else match b.value with
       | .scalar s t =>
         if as.contains b.name then
-          let r := generalizeEnv as (n + 1) rest
-          ({ b with value := .scalar (.local n) t } :: r.1, s :: r.2)
+          if pin.contains b.name then
+            let r := generalizeEnv as pin n rest
+            (b :: r.1, r.2)
+          else
+            let r := generalizeEnv as pin (n + 1) rest
+            ({ b with value := .scalar (.local n) t } :: r.1, s :: r.2)
         else
           -- Never assigned in the loop: it keeps its value, and is treated as constant.
-          let r := generalizeEnv as n rest
+          let r := generalizeEnv as pin n rest
           ({ b with constant := true } :: r.1, r.2)
       | .undef =>
-        let r := generalizeEnv as n rest
+        let r := generalizeEnv as pin n rest
         ({ b with value := .havoc } :: r.1, r.2)
       | _ =>
-        let r := generalizeEnv as n rest
+        let r := generalizeEnv as pin n rest
         (b :: r.1, r.2)
 
-/-- A slot of the loop state: mutable and scalar at the loop head. -/
-def isState (b : Slot) : Bool :=
-  !b.constant && match b.value with
+/-- A slot of the loop state: mutable, scalar at the loop head, and not pinned. -/
+def isState (pin : List Name) (b : Slot) : Bool :=
+  !b.constant && !pin.contains b.name && match b.value with
     | .scalar _ _ => true
     | _ => false
 
 /-- The new loop state at the end of an iteration: the head `env` and the
 locals `env'` there must agree except in state slots (same type) and
 untracked ones. -/
-def loopVals : SEnv → SEnv → Option (List SExpr)
+def loopVals (pin : List Name) : SEnv → SEnv → Option (List SExpr)
   | [], [] => some []
   | a :: as, b :: bs =>
     if a.name = b.name ∧ a.constant = b.constant then
-      if isState a then match a.value, b.value with
-        | .scalar _ t, .scalar s t' => if t = t' then (s :: ·) <$> loopVals as bs else none
+      if isState pin a then match a.value, b.value with
+        | .scalar _ t, .scalar s t' => if t = t' then (s :: ·) <$> loopVals pin as bs else none
         | _, _ => none
-      else if a.value = .havoc then loopVals as bs
-      else if a.value = b.value then loopVals as bs
+      else if a.value = .havoc then loopVals pin as bs
+      else if a.value = b.value then loopVals pin as bs
       else none
     else none
   | _, _ => none
@@ -353,12 +365,12 @@ def loopVars (n m : Nat) : List SExpr := (List.range m).map fun i => .local (n +
 
 /-- How an iteration of the loop labelled `label`, with head state `head`,
 ends. -/
-def loopLeaf (label : Option Name) (head : St) : Out → Option Tree
-  | .next st => if st.heap = head.heap then .next <$> loopVals head.env st.env else none
+def loopLeaf (pin : List Name) (label : Option Name) (head : St) : Out → Option Tree
+  | .next st => if st.heap = head.heap then .next <$> loopVals pin head.env st.env else none
   | .cont l st =>
-    if (l = none ∨ l = label) ∧ st.heap = head.heap then .next <$> loopVals head.env st.env else none
+    if (l = none ∨ l = label) ∧ st.heap = head.heap then .next <$> loopVals pin head.env st.env else none
   | .brk l st =>
-    if (l = none ∨ l = label) ∧ st.heap = head.heap then .exit <$> loopVals head.env st.env else none
+    if (l = none ∨ l = label) ∧ st.heap = head.heap then .exit <$> loopVals pin head.env st.env else none
   | .ret _ _ _ => none
 
 /-- Turn a symbolic tree into a `Tree`, ending each path as `leaf` says. -/
@@ -370,8 +382,8 @@ def finishWith (leaf : Out → Option Tree) : STree Out → Option Tree
   | .let_ e t => do return .let_ e (← finishWith leaf t)
   | .loop i b a => do return .loop i b (← finishWith leaf a)
 
-def finishLoop (label : Option Name) (head : St) : STree Out → Option Tree :=
-  finishWith (loopLeaf label head)
+def finishLoop (pin : List Name) (label : Option Name) (head : St) : STree Out → Option Tree :=
+  finishWith (loopLeaf pin label head)
 
 /-- Locals below `b` only. -/
 def SExpr.below (b : Nat) : SExpr → Bool
@@ -409,10 +421,69 @@ def isTrue : Expr → Bool
 The returned value must depend only on the state at the head of the
 iteration (the tree locals from `n`, `m` of them), which is then the exit
 state. -/
-def retLeaf (label : Option Name) (head : St) (v : SVal) (sh : SHeap) (n m : Nat) : Out → Option Tree
+def retLeaf (pin : List Name) (label : Option Name) (head : St) (v : SVal) (sh : SHeap) (n m : Nat) :
+    Out → Option Tree
   | .ret v' sh' _ => if v' = v ∧ sh' = sh then some (.exit (loopVars n m)) else none
   | .brk _ _ => none
-  | o => loopLeaf label head o
+  | o => loopLeaf pin label head o
+
+mutual
+/-- How a statement sets locals: `(x, some y)` when `x` is set to a copy of
+`y` (or declared `undefined`, written `(x, some x)`), `(x, none)` otherwise. -/
+def copiesIn : Stmt → List (Name × Option Name)
+  | .assign (.var x) .set (.var y) => [(x, some y)]
+  | .assign (.var x) _ _ => [(x, none)]
+  | .decl _ bs => bs.map fun
+    | (x, none) | (x, some .undef) => (x, some x)
+    | (x, some (.var y)) => (x, some y)
+    | (x, some _) => (x, none)
+  | .block body => copiesList body
+  | .branch _ y none => copiesIn y
+  | .branch _ y (some n) => copiesIn y ++ copiesIn n
+  | .loop _ _ b | .labeled _ b => copiesIn b
+  | .switch _ cs => copiesClauses cs
+  | _ => []
+def copiesList : List Stmt → List (Name × Option Name)
+  | [] => []
+  | s :: rest => copiesIn s ++ copiesList rest
+def copiesClauses : List (Option Lit × List Stmt) → List (Name × Option Name)
+  | [] => []
+  | (_, ss) :: rest => copiesList ss ++ copiesClauses rest
+end
+
+/-- Drop every name set from something other than itself or a kept name. -/
+def keepCopies (es : List (Name × Option Name)) : Nat → List Name → List Name
+  | 0, ps => ps
+  | k + 1, ps =>
+    let ps' := ps.filter fun x => es.all fun (x', src) => x' != x || match src with
+      | some y => y == x || ps.contains y
+      | none => false
+    if ps'.length == ps.length then ps else keepCopies es k ps'
+
+/-- Loop locals that are only ever set to copies of each other (often through
+a join): every iteration leaves them as it found them, so they need not be
+loop state. Any choice is sound: each iteration's end is checked. -/
+def pinned (body : Stmt) : List Name :=
+  let es := copiesIn body
+  keepCopies es (es.length + 1) (es.map (·.1))
+
+/-- A loop whose body `sym` reads, from state `st`, with the locals `pin` pinned. -/
+def symLoop (sym : St → Option (STree Out)) (st : St) (label : Option Name) (c : Expr) (body : Stmt)
+    (pin : List Name) : Option (STree Out) := do
+  let g := generalizeEnv (assignedIn body) pin st.n st.env
+  let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
+  let .scalar cs .bool ← pureE head.env head.heap c | none
+  let b ← sym head
+  match firstRet b with
+  | none =>
+    let bt ← finishLoop pin label head b
+    return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.next head))
+  | some (v, sh) =>
+    -- Only `while (true)`: the loop is left by `return` alone.
+    if isTrue c = true ∧ v.below head.n = true ∧ SHeap.below head.n sh = true then
+      let bt ← finishWith (retLeaf pin label head v sh st.n g.2.length) b
+      return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.ret v sh head.n))
+    else none
 
 /-! ## Statements -/
 
@@ -543,21 +614,13 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
         | none => some (.leaf (.next st))
       let t ← switchChain run s dflt 0 clauses
       t.graft fun o => some (.leaf (endSwitch (closeScope st.env.length o)))
-    | .loop label c body => do
-      let g := generalizeEnv (assignedIn body) st.n st.env
-      let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
-      let .scalar cs .bool ← pureE head.env head.heap c | none
-      let b ← symStmt k p path head body
-      match firstRet b with
-      | none =>
-        let bt ← finishLoop label head b
-        return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.next head))
-      | some (v, sh) =>
-        -- Only `while (true)`: the loop is left by `return` alone.
-        if isTrue c = true ∧ v.below head.n = true ∧ SHeap.below head.n sh = true then
-          let bt ← finishWith (retLeaf label head v sh st.n g.2.length) b
-          return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.ret v sh head.n))
-        else none
+    | .labeled l body => do
+      let t ← symStmt k p path st body
+      t.graft fun o => some (.leaf (endLabel l o))
+    | .loop label c body =>
+      -- First with the copied locals pinned, then with none.
+      let sym := fun st' => symStmt k p path st' body
+      (symLoop sym st label c body (pinned body)).or (symLoop sym st label c body [])
     | _ => none
 
 def symList : Nat → Program → String → St → List Stmt → Option (STree Out)
