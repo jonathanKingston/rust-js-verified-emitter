@@ -36,6 +36,9 @@
 <div class="arch-boundary"><strong>Browser boundary</strong><p>Web IDL, browser policy and a JS built-ins table feed binding generation. The Rust wrappers are compiler inputs; generated runtime guards are checked against the boundary contract. The browser and its APIs still sit outside that model.</p></div>
 <figcaption id="map-caption">The end state, not a claim about today’s coverage. All supported production apps use the shared path; the legacy emitter is retired only after parity, verification and rollback.</figcaption>
 </figure>
+<section aria-labelledby="proof-coverage"><h2 class="section-title" id="proof-coverage">Proof coverage</h2>
+<p>The goal is a Lean certificate for every supported production export, checked against the JavaScript we ship. Today, Lean checks selected compiler outputs, including counter and scanner modules. The minified demos are tested in browsers; those minified files are not yet checked by Lean.</p>
+</section>
 <section aria-labelledby="status"><h2 class="section-title" id="status">How far along are we?</h2>
 <dl class="arch-ledger">
 <div><dt>Counter <span>Cutover candidate</span></dt><dd>The shared build and rollback passed a browser replay. Land <a href="https://github.com/jonathanKingston/vetch/pull/323">installer recovery</a>, then verify the <a href="https://github.com/jonathanKingston/vetch/pull/338">counter-only default</a> on current main. No default has changed yet.</dd></div>
@@ -51,6 +54,15 @@
 <li><strong>Switch one app at a time.</strong> Require fresh parity, proof, performance, and rollback evidence for each packaged app. Delete the legacy route only once none depends on it.</li>
 </ol>
 <p class="arch-aside"><strong>Separate track:</strong> the shared bytecode and direct Wasm <a href="../#register">Demos</a> are useful comparisons, but they are not a prerequisite for the JavaScript emitter cutover.</p>
+</section>
+<section aria-labelledby="reproduce"><h2 class="section-title" id="reproduce">Reproduce a demo build</h2>
+<p>Start with the demo’s build notes to find its inputs. The <a href="https://github.com/jonathanKingston/vetch/tree/f7cadceff95ba28f4b5f42b4a5666de71837b506">base compiler revision</a> is the starting point for the original demos; newer demos may use a different revision.</p>
+<ul>
+<li><a href="../demo-source.tar.gz" download>Demo source</a>: the source files for the original demo bundle.</li>
+<li><a href="../raw-emitted.tar.gz" download>Original JavaScript</a>: compiler output before minification.</li>
+<li><a href="../original-artifacts.sha256.json">SHA-256 hashes</a>: compare the original build files byte for byte.</li>
+</ul>
+<p><a href="https://github.com/jonathanKingston/vetch/blob/f7cadceff95ba28f4b5f42b4a5666de71837b506/TRANSLATION-VALIDATION.md">Read the translation-validation notes</a> for the proof assumptions.</p>
 </section>
 <footer><p>Compiler status checked against <a href="https://github.com/jonathanKingston/vetch/tree/53e019f24aacbfcc10b9c4d8229a5ef08cceeab6">main at <code>53e019f2</code></a>. Follow each demo’s receipt for its own build revision.</p></footer>
 </main></body></html>
