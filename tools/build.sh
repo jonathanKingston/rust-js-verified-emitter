@@ -64,6 +64,7 @@ time (
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/ScalarWrapping.lean
     lean -DwarningAsError=true --root=proof proof/ScalarRanges.lean
+    lean -DwarningAsError=true --root=proof proof/ScalarIterators.lean
     LEAN_PATH="$staged${LEAN_PATH:+:$LEAN_PATH}" \
         lean -DwarningAsError=true --root=proof proof/ScalarCompare.lean
     lean -DwarningAsError=true --root=proof proof/ScalarUnwrap.lean
