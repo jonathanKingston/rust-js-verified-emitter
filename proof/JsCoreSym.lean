@@ -228,6 +228,10 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .gt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greater sa sb) .bool) else none
       | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
       | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
+      -- Only by a positive literal, so the remainder is defined.
+      | .rem => match sb with
+        | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
+        | _ => none
       | _ => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
@@ -391,7 +395,8 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .local i => decide (i < b)
   | .lit _ => true
   | .boolean _ => true
-  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y =>
+  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
+  | .rem x y =>
     SExpr.below b x && SExpr.below b y
   | .not x => SExpr.below b x
   | .byteLen _ => true
@@ -705,6 +710,7 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .different a b => .different a.canon b.canon
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
+  | .rem a b => .rem a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 

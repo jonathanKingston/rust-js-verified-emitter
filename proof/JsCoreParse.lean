@@ -57,7 +57,7 @@ def maxLiteral : Nat := 9007199254740992
 
 def puncts3 : List String := ["===", "!=="]
 def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-="]
-def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!']
+def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
   | [] => ([], [])
@@ -265,16 +265,30 @@ def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
 def addExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
-      let (l, ts) ← unary f ts
+      let (l, ts) ← mulExpr f ts
       addTail f l ts
 
 def addTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
   | f + 1, l, ts =>
       match punct "+" ts, punct "-" ts with
-      | some ts, _ => do let (r, ts) ← unary f ts; addTail f (.bin .add l r) ts
-      | _, some ts => do let (r, ts) ← unary f ts; addTail f (.bin .sub l r) ts
+      | some ts, _ => do let (r, ts) ← mulExpr f ts; addTail f (.bin .add l r) ts
+      | _, some ts => do let (r, ts) ← mulExpr f ts; addTail f (.bin .sub l r) ts
       | none, none => some (l, ts)
+
+/-- `%` binds tighter than `+` and `-`. -/
+def mulExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← unary f ts
+      mulTail f l ts
+
+def mulTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "%" ts with
+      | some ts => do let (r, ts) ← unary f ts; mulTail f (.bin .rem l r) ts
+      | none => some (l, ts)
 
 def unary : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none

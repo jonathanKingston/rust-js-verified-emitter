@@ -57,6 +57,8 @@ inductive Lit where
 
 inductive BinOp where
   | add | sub | lt | gt | le | ge | strictEq | strictNe
+  /-- `%`, modelled for a non-negative dividend and a positive divisor only. -/
+  | rem
   deriving DecidableEq, Repr
 
 /-- A dense literal has own data properties "0", "1", ... . We only model
@@ -281,6 +283,8 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .ge, .num x, .num y => .ok (.bool (decide (x ≥ y)))
   | .strictEq, x, y => .ok (.bool (decide (x = y)))
   | .strictNe, x, y => .ok (.bool (decide (x ≠ y)))
+  -- A negative dividend may give `-0`, a zero divisor `NaN`: both are unmodelled.
+  | .rem, .num x, .num y => if 0 ≤ x ∧ 0 < y then .ok (.num (x % y)) else .error .stuck
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value
