@@ -837,6 +837,139 @@ pub fn bindings(idl: &Idl<'_>) -> Result<Vec<Binding>, String> {
         )?;
     }
 
+    // Canvas 2D, from HTML. js-dom has one Element handle, so the canvas
+    // members sit on Element (web-sys puts them on HtmlCanvasElement), and a
+    // non-canvas element is a wrong-kind handle. `get_context` keeps only a
+    // 2D context, which web-sys callers reach with `dyn_into`.
+    for (member, getter, setter) in [
+        ("width", "dom_canvas_width", "dom_canvas_set_width"),
+        ("height", "dom_canvas_height", "dom_canvas_set_height"),
+    ] {
+        select(
+            Direct(Canvas),
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(getter),
+                ..DEFAULT
+            },
+        )?;
+        select(
+            Direct(Canvas),
+            member,
+            Write,
+            Overrides {
+                abi_name: Some(setter),
+                ..DEFAULT
+            },
+        )?;
+    }
+    select(
+        Direct(Canvas),
+        "getContext",
+        Method,
+        Overrides {
+            abi_name: Some("dom_canvas_get_context"),
+            arity: Some(1),
+            result: ResultPolicy::Context2d,
+            throws: true,
+            ..DEFAULT
+        },
+    )?;
+    // Arity fixes the optional arguments web-sys's plain forms leave out:
+    // the counterclockwise flag of `arc`, the fill rule or path of `fill`
+    // and `stroke`, and the maxWidth of `fill_text`. `throws` follows
+    // web-sys's `catch` (a negative arc radius throws IndexSizeError).
+    for (member, abi_name, arity, throws) in [
+        ("clearRect", "dom_context_clear_rect", None, false),
+        ("fillRect", "dom_context_fill_rect", None, false),
+        ("strokeRect", "dom_context_stroke_rect", None, false),
+        ("beginPath", "dom_context_begin_path", None, false),
+        ("closePath", "dom_context_close_path", None, false),
+        ("moveTo", "dom_context_move_to", None, false),
+        ("lineTo", "dom_context_line_to", None, false),
+        ("rect", "dom_context_rect", None, false),
+        ("save", "dom_context_save", None, false),
+        ("restore", "dom_context_restore", None, false),
+        ("translate", "dom_context_translate", None, true),
+        ("rotate", "dom_context_rotate", None, true),
+        ("scale", "dom_context_scale", None, true),
+        ("arc", "dom_context_arc", Some(5), true),
+        ("fill", "dom_context_fill", Some(0), false),
+        ("stroke", "dom_context_stroke", Some(0), false),
+        ("fillText", "dom_context_fill_text", Some(3), true),
+    ] {
+        select(
+            Direct(Context2d),
+            member,
+            Method,
+            Overrides {
+                abi_name: Some(abi_name),
+                arity,
+                throws,
+                ..DEFAULT
+            },
+        )?;
+    }
+    // The style setters take the union's string branch, as web-sys's
+    // `set_fill_style_str` and `set_stroke_style_str` do.
+    for (member, rust_name, abi_name) in [
+        (
+            "fillStyle",
+            "set_fill_style_str",
+            "dom_context_set_fill_style_str",
+        ),
+        (
+            "strokeStyle",
+            "set_stroke_style_str",
+            "dom_context_set_stroke_style_str",
+        ),
+    ] {
+        select(
+            Direct(Context2d),
+            member,
+            Write,
+            Overrides {
+                rust_name: Some(rust_name),
+                abi_name: Some(abi_name),
+                argument_types: &[(0, Rust::Str)],
+                ..DEFAULT
+            },
+        )?;
+    }
+    for (member, getter, setter) in [
+        (
+            "lineWidth",
+            "dom_context_line_width",
+            "dom_context_set_line_width",
+        ),
+        ("font", "dom_context_font", "dom_context_set_font"),
+        (
+            "globalAlpha",
+            "dom_context_global_alpha",
+            "dom_context_set_global_alpha",
+        ),
+    ] {
+        select(
+            Direct(Context2d),
+            member,
+            Read,
+            Overrides {
+                abi_name: Some(getter),
+                ..DEFAULT
+            },
+        )?;
+        select(
+            Direct(Context2d),
+            member,
+            Write,
+            Overrides {
+                abi_name: Some(setter),
+                ..DEFAULT
+            },
+        )?;
+    }
+
     // Window.localStorage throws a SecurityError for opaque origins. web-sys
     // returns `Result<Option<Storage>, _>`, so js-dom does too. It is a
     // `Window` method, as in web-sys; the free `local_storage()` stays for

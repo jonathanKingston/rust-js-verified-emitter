@@ -132,6 +132,105 @@ impl<'a> Idl<'a> {
         Ok(Self(all))
     }
 
+    /// The one overload of operation `receiver.member` that a call with
+    /// exactly `arity` arguments selects: every later argument is optional
+    /// or variadic. Overloads that need more arguments are not candidates,
+    /// so `fill()` selects `fill(optional CanvasFillRule)` over
+    /// `fill(Path2D, optional CanvasFillRule)`.
+    pub fn overload(
+        &self,
+        receiver: &'a str,
+        member: &str,
+        arity: usize,
+    ) -> Result<Member<'a>, String> {
+        let qualified = format!("{receiver}.{member}");
+        let mut selected = Vec::new();
+        for (name, candidate) in self.candidates(receiver, member)? {
+            let signature = candidate
+                .signature()
+                .map_err(|err| format!("{qualified}: {err}"))?;
+            let Signature::Method { inputs, .. } = &signature else {
+                return Err(format!("{qualified}: overloads must be operations"));
+            };
+            if arity <= inputs.len()
+                && inputs[arity..]
+                    .iter()
+                    .all(|input| input.optional || input.variadic)
+            {
+                selected.push(Member { name, signature });
+            }
+        }
+        exactly_one(
+            selected.into_iter(),
+            &format!("{qualified} with {arity} arguments"),
+        )
+    }
+
+    /// `member`, or for an overloaded operation the overload that `arity`
+    /// arguments select.
+    pub fn member_with_arity(
+        &self,
+        receiver: &'a str,
+        member: &str,
+        arity: Option<usize>,
+    ) -> Result<Member<'a>, String> {
+        match (self.member(receiver, member), arity) {
+            (Ok(found), _) => Ok(found),
+            (Err(_), Some(arity)) if self.candidates(receiver, member)?.len() > 1 => {
+                self.overload(receiver, member, arity)
+            }
+            (Err(error), _) => Err(error),
+        }
+    }
+
+    fn candidates<'d>(
+        &'d self,
+        receiver: &'a str,
+        member: &str,
+    ) -> Result<Vec<(&'a str, Candidate<'d, 'a>)>, String> {
+        let lineage = self.lineage(receiver)?;
+        let direct = lineage
+            .iter()
+            .flat_map(|&owner| self.interface_members(owner));
+        let included = self.0.iter().filter_map(|definition| match definition {
+            Definition::IncludesStatement(link) if lineage.contains(&link.lhs_identifier.0) => {
+                Some(link.rhs_identifier.0)
+            }
+            _ => None,
+        });
+        let mut mixed = Vec::new();
+        for owner in included {
+            let primary = exactly_one(
+                self.0.iter().filter_map(|definition| match definition {
+                    Definition::InterfaceMixin(mixin) if mixin.identifier.0 == owner => {
+                        Some(&mixin.members.body)
+                    }
+                    _ => None,
+                }),
+                owner,
+            )?;
+            let partials = self.0.iter().filter_map(|definition| match definition {
+                Definition::PartialInterfaceMixin(mixin) if mixin.identifier.0 == owner => {
+                    Some(&mixin.members.body)
+                }
+                _ => None,
+            });
+            mixed.extend(
+                std::iter::once(primary)
+                    .chain(partials)
+                    .flatten()
+                    .map(Candidate::Mixin),
+            );
+        }
+        Ok(direct
+            .chain(mixed)
+            .filter_map(|candidate| {
+                let name = candidate.name()?;
+                (name == member).then_some((name, candidate))
+            })
+            .collect())
+    }
+
     pub fn member(&self, receiver: &'a str, member: &str) -> Result<Member<'a>, String> {
         let lineage = self.lineage(receiver)?;
         let direct = lineage
