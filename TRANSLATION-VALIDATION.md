@@ -475,6 +475,20 @@ returning `value % 256`. JsCore parses `%` (binding tighter than `+` and `-`;
 (`cast_u8_u32_val`, `cast_u8_u8_val`). The edit for these modules casts with
 `% 255` instead.
 
+`tools/llbc_fieldless_enum_fixture.rs` gives `empty_filter`, `owned_zero` and
+`refuse_drop`, which return a field-less enum (and `zero`, which returns its
+discriminant as a `u32`). The emitters print a field-less enum as its
+discriminant, so `Enc` relates `enumeration id x` to the number `x`, the
+checker reads `enum_literal` as that literal, and `Returns` says the call
+returns it. The other functions there take enum parameters or match on enums,
+which `RunAeneasScalar` does not export yet.
+
+`tools/aeneas_unsigned_fixture.rs` needs nothing new: its `u8` identity,
+constants, widening and narrowing casts, comparisons, a call and a record
+with a `u8` field certify with the `u8` and `%` support above. Its
+`unsupported_*` functions (a `u8` addition, `usize` and `i32`) are refused by
+`RunAeneasScalar`.
+
 `captured` and `nested` return Rust's `()`, which the emitters print as
 `undefined` (`void 0`). `SExpr.undef` lets a tree return it, `Enc` relates
 `()` to `undefined`, and `Returns` says the call returns `undefined`. The edit

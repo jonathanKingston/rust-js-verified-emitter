@@ -25,6 +25,11 @@ FIXTURES = [
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
      ["boundary", "grouped", "returning", "looping", "local"]),
+    ("Enums", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
+     ["zero", "empty_filter", "owned_zero", "refuse_drop"]),
+    ("Unsigned", "tools/aeneas_unsigned_fixture.rs", "aeneas_unsigned_fixture", "UnsignedSource",
+     ["byte_identity", "byte_constant", "widen", "narrow", "byte_equal", "byte_different", "byte_less",
+      "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -47,6 +52,13 @@ MUTATIONS = {
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
     "u8 cast narrowed": (r"% 256;", "% 255;"),
+}
+
+
+# Edits that keep the module's meaning, so the kernel rightly accepts them.
+EQUIVALENT = {
+    # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
+    ("Unsigned", "snapshot", "result order"),
 }
 
 
@@ -107,7 +119,7 @@ def main():
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0:
+                if count == 0 or (name, fn, label) in EQUIVALENT:
                     continue
                 js.write_text(mutated)
                 try:

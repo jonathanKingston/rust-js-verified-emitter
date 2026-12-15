@@ -62,6 +62,7 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
     | _ => none
   | .literal v => some (.lit v.val)
   | .byteLiteral v => some (.lit v.val)
+  | .enumLiteral _ tag => some (.lit tag.val)
   | .boolean b => some (.boolean b)
   | .unit => some .undef
   | .less a b => return .less (← readE penv env a) (← readE penv env b)
@@ -286,7 +287,11 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     exact ⟨.undef, rfl, rfl⟩
   | .record .., _, hs, _, _ => by simp [readE] at hs
   | .vectorEmpty .., _, hs, _, _ => by simp [readE] at hs
-  | .enumLiteral .., _, hs, _, _ => by simp [readE] at hs
+  | .enumLiteral id tag, s, hs, v, hv => by
+    simp only [readE, Option.some.injEq] at hs; subst hs
+    simp only [AeneasScalar.evalExpr, Option.some.injEq] at hv; subst hv
+    have : ((tag.val : Nat) : Int) ≤ u32Max := by have := tag.isLt; unfold u32Max; omega
+    exact ⟨.num (tag.val : Nat), by simp [evalE, this], by simp [Enc, U32.ofNatCore]⟩
   | .optionalU32None .., _, hs, _, _ => by simp [readE] at hs
   | .optionalU32Some .., _, hs, _, _ => by simp [readE] at hs
   | .vectorLength .., _, hs, _, _ => by simp [readE] at hs
@@ -629,6 +634,13 @@ def chkLeafB (tab : Tab) (penv : List SExpr) (fs : List SExpr) (env : List Ent) 
       K (env ++ [.scalar (.local n)]) (n + 1) j
   | .sub a b, .bind .sub sa sb j, K =>
     eqc (readE penv env a) sa && eqc (readE penv env b) sb && K (env ++ [.scalar (.local n)]) (n + 1) j
+  -- A tail `return a + b` is `let x = a + b; return x`.
+  | .add a b, .arith .add sa sb, K =>
+    eqc (readE penv env a) sa && eqc (readE penv env b) sb &&
+      K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
+  | .sub a b, .arith .sub sa sb, K =>
+    eqc (readE penv env a) sa && eqc (readE penv env b) sb &&
+      K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
   -- A callee that branches: the emitter inlines it, so the caller's rest runs in each arm.
   | .branch c y no, .branch c' y' n', K =>
     chkC penv env c c' && chkLeafB tab penv fs env n y y' K && chkLeafB tab penv fs env n no n' K
@@ -713,6 +725,13 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
       K (env ++ [.scalar (.local n)]) (n + 1) j
   | .sub a b, .bind .sub sa sb j, K =>
     eqc (readE penv env a) sa && eqc (readE penv env b) sb && K (env ++ [.scalar (.local n)]) (n + 1) j
+  -- A tail `return a + b` is `let x = a + b; return x`.
+  | .add a b, .arith .add sa sb, K =>
+    eqc (readE penv env a) sa && eqc (readE penv env b) sb &&
+      K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
+  | .sub a b, .arith .sub sa sb, K =>
+    eqc (readE penv env a) sa && eqc (readE penv env b) sb &&
+      K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
   | .panic, .panic, _ => true
   | .assertFail, .panic, _ => true
   | .byteSliceGet (.param p) i, .let_ (.byteAt q si) j, K =>
@@ -1436,6 +1455,14 @@ theorem chkB_ret_sound {α : Type} {Q : α → Outcome → Prop} (e : AExpr) (pe
     have := hK (env ++ [r]) [] j y (by simpa using h) (by simpa using localsRel_push hL hy)
     simpa using this
 
+theorem arith_eq_bind (ps : Ctx) (JL : List Value) (op : Op) (a b : SExpr) :
+    evalT ps JL (.arith op a b) = evalT ps JL (.bind op a b (.ret (.local JL.length))) := by
+  rw [evalT.eq_2, evalT.eq_4]
+  cases h : checked op (evalE ps JL a) (evalE ps JL b)
+  all_goals first
+    | (simp [evalT.eq_1, evalE]; done)
+    | (simp only [checked] at h; split at h <;> (try split at h) <;> (try split at h) <;> simp at h)
+
 theorem chkB_add_sound {α : Type} {Q : α → Outcome → Prop} (a b : AExpr) (penv : List SExpr)
     (env : List Ent) (JL : List Value) (P L : List AValue) (j : Tree) (K : List Ent → Nat → Tree → Bool)
     (g : AValue → Result α) (fs : List SExpr) (h : chkB tab cal penv fs env JL.length (.add a b) j K = true)
@@ -1456,6 +1483,18 @@ theorem chkB_add_sound {α : Type} {Q : α → Outcome → Prop} (a b : AExpr) (
       have := sim_arith (Q := Q) (lax := tab.lax) calls hP hL .add a b sa sb ha hb j' g (fun y w enc =>
         hK _ [w] j' y (by simpa using hk) (localsRel_push (localsRel_append [w] hL) (show EntRel ctx (JL ++ [w]) (.scalar (.local JL.length)) y from ⟨w, by simp [evalE], enc⟩)))
       simpa using this
+    case arith op sa sb =>
+      cases op
+      case sub => intro h; simp [chkB] at h
+      case add =>
+      intro h
+      simp only [chkB, Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨ha, hb⟩, hk⟩ := h
+      have := sim_arith (Q := Q) (lax := tab.lax) calls hP hL .add a b sa sb ha hb (.ret (.local JL.length)) g
+        (fun y w enc => hK _ [w] _ y (by simpa using hk) (localsRel_push (localsRel_append [w] hL)
+          (show EntRel ctx (JL ++ [w]) (.scalar (.local JL.length)) y from ⟨w, by simp [evalE], enc⟩)))
+      refine sim_congr_ev (by simpa using this) ⟨0, fun f _ => ?_⟩
+      exact arith_eq_bind _ _ _ _ _
     case let_ e j' =>
       cases e
       all_goals try (intro h; simp [chkB] at h; done)
@@ -1491,6 +1530,18 @@ theorem chkB_sub_sound {α : Type} {Q : α → Outcome → Prop} (a b : AExpr) (
     revert h
     cases j
     all_goals try (intro h; simp [chkB] at h; done)
+    case arith op sa sb =>
+      cases op
+      case add => intro h; simp [chkB] at h
+      case sub =>
+      intro h
+      simp only [chkB, Bool.and_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨ha, hb⟩, hk⟩ := h
+      have := sim_arith (Q := Q) (lax := tab.lax) calls hP hL .sub a b sa sb ha hb (.ret (.local JL.length)) g
+        (fun y w enc => hK _ [w] _ y (by simpa using hk) (localsRel_push (localsRel_append [w] hL)
+          (show EntRel ctx (JL ++ [w]) (.scalar (.local JL.length)) y from ⟨w, by simp [evalE], enc⟩)))
+      refine sim_congr_ev (by simpa using this) ⟨0, fun f _ => ?_⟩
+      exact arith_eq_bind _ _ _ _ _
     case bind op sa sb j' =>
     cases op
     case add => intro h; simp [chkB] at h
@@ -2056,6 +2107,7 @@ def Returns (tab : Tab) (v : AValue) (w : Value) (h : Heap) : Prop :=
     tab.names id = some (fs.map Prod.fst) ∧
     List.Forall₂ (fun p x => SameScalar x p.2) fs vs) ∧
   (v = .optNone → w = .null) ∧ (∀ u, v = .unit u → w = .undef) ∧
+  (∀ id x, v = .enumeration id x → w = .num x.val) ∧
   (∀ x, v = .optSome x → ∃ a p, w = .ref a ∧ h[a]? = some (.record [("value", p)]) ∧ SameScalar x p)
 
 theorem enc_bool {ctx : Ctx} {v : AValue} {w : Value} {b : Bool} (he : Enc ctx v w) (hb : v = .boolean b) :
@@ -2114,9 +2166,10 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
     · rename_i w
       obtain ⟨fu, hh, hcall⟩ := hx
       refine ⟨fu, w, hh, hcall, ⟨fun x hx => enc_num q hx, fun b hb => enc_bool q hb, fun id vs hv' => ?_,
-        fun hv' => ?_, fun u hv' => ?_, fun x hv' => ?_⟩⟩
+        fun hv' => ?_, fun u hv' => ?_, fun id x hv' => ?_, fun x hv' => ?_⟩⟩
       · subst hv'; simp [Enc] at q
       · subst hv'; simp only [Enc] at q; exact q
+      · subst hv'; exact q
       · subst hv'; exact q
       · subst hv'; simp [Enc] at q
     · rename_i fs
@@ -2124,13 +2177,13 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
       rcases q with ⟨id, vs, rfl, hn, hrel⟩ | ⟨x, p, rfl, rfl, e⟩
       · refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
           fun id' vs' hv' => ?_, fun hv' => by simp at hv', fun u hv' => by simp at hv',
-          fun x hv' => by simp at hv'⟩⟩
+          fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv'⟩⟩
         simp only [AeneasScalar.Value.record.injEq] at hv'
         obtain ⟨rfl, rfl⟩ := hv'
         exact ⟨a, fs, rfl, ha, hn, hrel.imp fun p x e => ⟨fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩⟩
       · refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
           fun id' vs' hv' => by simp at hv', fun hv' => by simp at hv', fun u hv' => by simp at hv',
-          fun x' hv' => ?_⟩⟩
+          fun _ _ hv' => by simp at hv', fun x' hv' => ?_⟩⟩
         simp only [AeneasScalar.Value.optSome.injEq] at hv'; subst hv'
         exact ⟨a, p, rfl, ha, fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩
   · obtain ⟨f0, hf0⟩ := S.2 e hfail c
