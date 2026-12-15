@@ -563,6 +563,31 @@ with a `u8` field certify with the `u8` and `%` support above. Its
 `unsupported_*` functions (a `u8` addition, `usize` and `i32`) are refused by
 `RunAeneasScalar`.
 
+Four `&[u8]` exports in `tools/aeneas_literal_bytes.rs` index the slice at
+0, 1, 4294967294 and 4294967295. The driver supplies the original LLBC and
+Lean source alongside the checked 64-bit target header. In compact control
+mode an adjacent u32 literal widened to usize needs just a live length
+comparison before the read. Other indices retain their existing checks.
+
+`chkByteGuard` checks that the comparison and the read use the same view
+and index. The ordinary agreement claim excludes array bounds failures.
+For these exports the certificate also checks the original literal index
+and proves `_short` on the parsed JS. For every byte list whose length is at
+most that index, the call throws. The extra claim matters even when there
+is no admissible in-bounds index, as at `u32::MAX`. Mutations change the
+literal, drop the guard, change the comparison at equality and substitute
+a different read index. The last three must refute the guard theorem.
+The proof uses the JsCore byte-list model. Getter timing and exception
+identity on live JS views are separate runtime tests.
+
+The other two functions in that fixture select a literal slot from a
+fresh private u32 array. Compact control emits an ordinal read only for
+an in-bounds widened literal next to the matching constructor. It retains
+the evaluation of every element. `chkArrayRet_sound` relates the original
+evaluation of all elements to the selected expression. The mutations
+change the ordinal and the contents of the array separately. A dynamic
+index or a slot outside the array keeps the ordinary checked path.
+
 `captured` and `nested` return Rust's `()`, which the emitters print as
 `undefined` (`void 0`). `SExpr.undef` lets a tree return it, `Enc` relates
 `()` to `undefined`, and `Returns` says the call returns `undefined`. The edit

@@ -33,6 +33,7 @@ private structure ExportState where
   enums : Array EnumInfo := #[]
   optionalRecords : List Nat := []
   usesWordArray : Bool := false
+  usesLiteralIndex : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -712,6 +713,20 @@ private partial def branchPredicate {α : Type} (branch : Condition → α → �
     return ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion true
   throwError "unsupported compound functional predicate: {e}"
 
+-- Keep literal indices in the same checked u32 → usize representation as
+-- computed selectors. Only the caller knows that this is a subscript.
+private def literalSubscript (kind : String) (e : Expr) : ExportM ScalarExpr := do
+  unless (← read).sourceTarget.isSome do throwError "literal index requires source target provenance"
+  let raw := e.getAppArgs[0]!
+  let n := if head raw ``OfNat.ofNat 3 then raw.getAppArgs[1]! else raw
+  let .lit (.natVal value) := n | throwError "expected a constant {kind} index"
+  unless !raw.hasLooseBVars && !raw.hasFVar && (← isDefEq raw (mkRawNatLit value)) do
+    throwError "expected a canonical index literal"
+  if h : value < 4294967296 then
+    modify (fun s => {s with usesLiteralIndex := true})
+    return .cast .usize (.literal ⟨value,h⟩)
+  throwError "constant {kind} index exceeds the u32 domain"
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -740,14 +755,16 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       | _ => throwError "expected an existing u32 value or literal array element"
       rest := args[2]!.consumeMData
     unless head rest ``List.nil 1 do throwError "excess fixed array elements"
-    let index ← expression ctx (fuel-1) a[3]! (some .usize)
+    let index ← if head a[3]! ``Aeneas.Std.Usize.ofNat 2 then literalSubscript "array" a[3]!
+      else expression ctx (fuel-1) a[3]! (some .usize)
     unless (← operandType ctx index) == .usize do throwError "expected a usize array index"
     modify (fun s => {s with usesWordArray := true})
     return .wordArrayGet values.toList index
   if head e ``Aeneas.Std.Slice.index_usize 3 then
     unless (← scalar a[0]!) == .u8 do throwError "expected Slice U8 index element"
     let slice ← expression ctx (fuel-1) a[1]! (some .bytes)
-    let index ← expression ctx (fuel-1) a[2]! (some .usize)
+    let index ← if head a[2]! ``Aeneas.Std.Usize.ofNat 2 then literalSubscript "slice" a[2]!
+      else expression ctx (fuel-1) a[2]! (some .usize)
     unless (← operandType ctx slice) == .bytes && (← operandType ctx index) == .usize do
       throwError "slice index operand type mismatch"
     return .byteSliceGet slice index
@@ -1003,12 +1020,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless expected == some (elementScalar element) do throwError "functional Vec::index result type mismatch"
     let vector ← expression ctx fuel a[4]! (some vectorType)
     let index ← if (← read).liveIndex && head a[5]! ``Aeneas.Std.Usize.ofNat 2 then do
-      let n := a[5]!.getAppArgs[0]!
-      let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
-      let .lit (.natVal value) := n | throwError "expected a constant vector index"
-      if h : value < 4294967296 then
-        pure (ScalarExpr.cast .usize (.literal ⟨value,h⟩))
-      else throwError "constant vector index exceeds the u32 domain"
+      literalSubscript "vector" a[5]!
     else expression ctx fuel a[5]! (some .usize)
     unless (← operandType ctx vector) == vectorType && (← operandType ctx index) == .usize do
       throwError "functional Vec::index operand type mismatch"
@@ -2890,7 +2902,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if state.usesWordArray then
         ["AeneasScalar.wordArrayGet_make", "evalArrayIndex", "List.map_cons", "List.map_nil",
          "Aeneas.Std.bind_assoc", "Aeneas.Std.bind_ok"] else []) ++
-      (if liveIndex then ["AeneasPrivateDecoders.castLiteralIndex"] else []) ++
+      (if liveIndex || state.usesLiteralIndex then ["AeneasPrivateDecoders.castLiteralIndex"] else []) ++
       (if privateVectorIndex then
         ["AeneasScalar.evalVectorIndex_encodeVector", "AeneasScalar.evalVectorIndex_mapped", "Aeneas.Std.bind_assoc"]
       else []) ++
@@ -3002,7 +3014,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     (if frontRemoval then "import AeneasFrontRemoval\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
-    (if privateRoundtrip.isEmpty && !optionResults && !resultInputs then "" else "import AeneasPrivateDecoders\n") ++
+    (if privateRoundtrip.isEmpty && !optionResults && !resultInputs && !state.usesLiteralIndex then "" else "import AeneasPrivateDecoders\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++

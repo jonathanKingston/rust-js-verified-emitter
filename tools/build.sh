@@ -1271,6 +1271,8 @@ time (
         check node "$2/tools/aeneas_bounded_bytes.mjs" "$1" "$3" "$2/target/emitter/debug" \
             "$2/target/compact-scanner/debug/scalar-unit-emit" "$1/dist" \
             "$1/scanner-generic/scanner-compact.mjs" "${LLBC_RETIREMENT_INPUTS:-$1}/aeneas-bounded-bytes"
+        check node "$2/tools/aeneas_literal_bytes.mjs" "$1" "$3" "$2/target/emitter/debug" \
+            "$2/target/compact-scanner/debug/scalar-unit-emit" "${LLBC_RETIREMENT_INPUTS:-$1}/aeneas-bounded-bytes/literal64"
         # Aeneas fixture units through the compact-control emitter: each listed export
         # must get a kernel-checked certificate, and edited modules must be refused.
         check python3 "$2/tools/certify_aeneas_units.py" "$2" "$3" "$1/aeneas-units" \

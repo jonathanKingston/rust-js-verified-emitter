@@ -716,6 +716,17 @@ def chkRet (tab : Tab) (penv : List SExpr) (env : List Ent) (e : AExpr) (j : Tre
   | some r => retOk tab r j
   | none => false
 
+/-- A final read of a private word array at a widened literal.
+The source position must exist. The JS result must be the value at that position. -/
+def chkArrayRet (tab : Tab) (penv : List SExpr) (env : List Ent)
+    (es : List AExpr) (index : AExpr) (j : Tree) : Bool :=
+  match index with
+  | .cast .usize (.literal n) =>
+    match es[n.val]? with
+    | some e => chkRet tab penv env e j
+    | none => false
+  | _ => false
+
 /-- The value a loop's first `done` reads, with JavaScript locals counted from `m`. -/
 def doneOf (penv : List SExpr) : List Ent → Nat → AeneasScalar.LoopStep → Option Ent
   | env, _, .done e => readR penv env e
@@ -830,6 +841,7 @@ known to be below `u32::MAX`) computes as `j`. -/
 def chkT (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) :
     List Ent → Nat → AeneasScalar.Tree → Tree → Bool
   | env, _, .ret e, j => chkRet tab penv env e j
+  | env, _, .wordArrayGet es index, j => chkArrayRet tab penv env es index j
   | env, _, .add a b, .arith .add sa sb => eqc (readE penv env a) sa && eqc (readE penv env b) sb
   | env, _, .sub a b, .arith .sub sa sb => eqc (readE penv env a) sa && eqc (readE penv env b) sb
   | env, n, .branch c y no, .branch c' y' n' =>
@@ -1911,6 +1923,47 @@ theorem chkRet_sound (e : AExpr) (penv : List SExpr) (env : List Ent) (JL : List
     exact ⟨fun v' hv' => by simp at hv'; subst hv'; exact ⟨o0, q, 0, fun f _ => ho f⟩,
       fun e' he' => by simp at he'⟩
 
+theorem evalArguments_at {P L : List AValue} {es : List AExpr} {vs : List AValue}
+    {i : Nat} {e : AExpr} (all : AeneasScalar.evalArguments P L es = some vs)
+    (atIndex : es[i]? = some e) :
+    ∃ v, vs[i]? = some v ∧ AeneasScalar.evalExpr P L e = some v := by
+  induction es generalizing vs i with
+  | nil => simp at atIndex
+  | cons a es ih =>
+    cases ha : AeneasScalar.evalExpr P L a <;> simp [AeneasScalar.evalArguments, ha] at all
+    cases hs : AeneasScalar.evalArguments P L es <;> simp [hs] at all
+    subst vs
+    cases i with
+    | zero => simp at atIndex; subst e; exact ⟨_, rfl, ha⟩
+    | succ i =>
+      simp only [List.getElem?_cons_succ] at atIndex ⊢
+      exact ih hs atIndex
+
+theorem chkArrayRet_sound (es : List AExpr) (index : AExpr) (penv : List SExpr)
+    (env : List Ent) (JL : List Value) (P L : List AValue) (j : Tree)
+    (h : chkArrayRet tab penv env es index j = true)
+    (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L) :
+    Sim tab.lax (VRel tab ctx) (AeneasScalar.evalCalls calls P L (.wordArrayGet es index))
+      fun f => evalT { ctx with fuel := f } JL j := by
+  unfold chkArrayRet at h
+  split at h <;> try contradiction
+  rename_i n
+  split at h <;> try contradiction
+  rename_i e he
+  simp only [AeneasScalar.evalCalls, AeneasScalar.evalExpr, AeneasScalar.castValue, Option.bind_some,
+    Option.bind_eq_bind]
+  cases hs : AeneasScalar.evalArguments P L es with
+  | none => exact sim_undef _ _ _
+  | some vs =>
+    obtain ⟨v, hv, ve⟩ := evalArguments_at hs he
+    have out := chkRet_sound tab calls ctx e penv env JL P L j h hP hL
+    simp only [AeneasScalar.evalCalls, ve] at out
+    have slot : vs[(UScalar.cast .Usize (U32.ofNatCore n.val n.isLt)).val]? = some v := by
+      rw [cast_usize_val]; exact hv
+    simp only [AeneasScalar.evalArrayIndex, AeneasScalar.readWordArray, slot]
+    cases v <;> simp only [bind_tc_ok, bind_tc_fail, Functor.map, pure_tc_eq] at out ⊢ <;>
+      first | exact out | exact sim_undef _ _ _
+
 theorem evalCalls_call_ret (P L : List AValue) (f : String) (args : List AExpr) :
     AeneasScalar.evalCalls calls P L (.call f args) =
       (do let y ← AeneasScalar.evalCalls calls P L (.call f args)
@@ -2117,6 +2170,9 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
     cases j <;> simp [chkT] at h
     exact ⟨fun v hv => by simp [AeneasScalar.evalCalls] at hv,
       fun e he c => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩⟩
+  | .wordArrayGet es index, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
+    simp only [chkT] at h
+    exact chkArrayRet_sound tab calls ctx es index penv env JL P L j h hP hL
   | .byteSliceGet .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorIndex .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorRemoveFront .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
@@ -2799,5 +2855,45 @@ theorem export_agrees_single {k : Nat} {prog : Program} {path : String} {exporte
       ∃ fuel, callExport fuel prog path exported (args.map input) = .error .thrown) :=
   export_agrees hc tab noCalls (noCalls_ok tab hnone) d hck args good htys enc
     (by rw [← evalWith_eq]; exact source)
+
+def firstByteIndex : AeneasScalar.Tree → Option Nat
+  | .bind .u8 (.byteSliceGet (.param 0) (.cast .usize (.literal n))) _ => some n.val
+  | _ => none
+
+/-- Recognize a leading check on the only byte slice. The guard must
+throw and must use exactly the literal that indexes this slice. -/
+def guardedLiteral (target : Tree) (i : Nat) : Bool :=
+  match target with
+  | .branch c y n => chkByteGuard c y n fun q s _ => q == 0 && s == .lit i
+  | _ => false
+
+/-- The generic Claim deliberately excludes array bounds. For a direct
+guarded literal read we can additionally prove the out-of-bounds case,
+including an index equal to the length, on the actual parsed export. -/
+theorem export_short_slice {k : Nat} {prog : Program} {path : String} {exported : Name}
+    {target : Tree} (hc : (symExport k prog path exported [.bytes]).map Tree.canon = some target.canon)
+    {i : Nat} (guarded : guardedLiteral target i = true) (fit : (i : Int) ≤ u32Max)
+    (xs : List Nat) (short : xs.length ≤ i) :
+    ∃ f, callExport f prog path exported [.bytes xs] = .error .thrown := by
+  have size : (xs.length : Int) ≤ u32Max := by omega
+  obtain ⟨t, checked, same⟩ := AeneasJsCoreScalar.computes hc
+  have typed : allOk (allocateAll [] [.bytes xs]).2 (pad 1 (allocateAll [] [.bytes xs]).1)
+      [.bytes] = true := by simp [allocateAll, allocate, pad, allOk, okTy, size]
+  have run := (symExport_sound checked [.bytes xs]).1 typed 0
+  rw [same] at run
+  have stopped : evalT ⟨[.ref 0], [.bytes xs], 0⟩ [] target = .panic := by
+    unfold guardedLiteral at guarded
+    split at guarded <;> try contradiction
+    unfold chkByteGuard at guarded
+    split at guarded <;> simp only [Bool.and_eq_true, beq_iff_eq, Bool.false_eq_true] at guarded
+    all_goals
+      obtain ⟨⟨rfl, rfl⟩, rfl, rfl⟩ := guarded
+      try simp only [eval_guard_ge]
+      let ctx : Ctx := ⟨[.ref 0], [.bytes xs], 0⟩
+      have pos : evalE ctx [] (.lit i) = some (.num i) := by simp [evalE, fit]
+      have view : bytesOf ctx 0 = some xs := rfl
+      rw [eval_byte_guard view size pos 0, ite_eq_left short]
+  simp only [allocateAll, allocate, List.length_nil, List.nil_append, stopped] at run
+  exact run
 
 end AeneasJsCoreCheck

@@ -6,6 +6,7 @@ assert.deepEqual=(a,b)=>{if(a!==null&&b!==null&&typeof a==='object'&&typeof b===
 assert.throws=(action,predicate)=>{try{action();}catch(error){assert(predicate===TypeError?error instanceof TypeError:predicate(error),'Wrong rejection');return;}throw Error('Expected rejection');};
 import {scannerCases, observeScanner, checkScannerBoundary, checkScannerChangingLength} from '../tools/scanner_unit_cases.mjs';
 import {checkByteIndex} from '../tools/byte_index_cases.mjs';
+import {check as checkLiterals} from '../tools/aeneas_literal_bytes_cases.mjs';
 
 const run = new URL(location.href).searchParams.get('run');
 assert(/^retirement-[a-z0-9_]+$/.test(run), 'Expected a fresh verification directory');
@@ -117,6 +118,14 @@ for (const name of ['default','compact']) {
   await checked(file+'.mjs',guard.variants[name].sha);
   await checked(file+'.d.mts',guard.variants[name].ts);
   assert.deepEqual(exerciseGuards(await import(base+file+'.mjs')),reference);
+}
+const literals = await (await fetch(base+'literal64/report.json')).json();
+assert(literals.complete);
+const rows64 = new TextDecoder().decode(await checked('literal64/rows.stdout',literals.hashes['rows.stdout']));
+for (const profile of ['legacy', 'aeneas', 'compact']) {
+  for (const ext of ['.mjs', '.d.mts']) await checked('literal64/'+profile+ext,literals.hashes[profile+ext]);
+  const api = await import(base+'literal64/'+profile+'.mjs');
+  assert.deepEqual(checkLiterals(api,rows64),literals.result);
 }
 document.querySelector('#result').textContent = 'BOUNDED VIEWS PASS';
 </script></body>

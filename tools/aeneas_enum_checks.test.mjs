@@ -123,7 +123,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(hash(new URL('./fixtures/combined-value-enum-replay.json',import.meta.url)),latest.previousSha256);
  assert.equal(latest.generatedSourceSha256,shared.generatedSourceSha256);
  assert.deepEqual(latest.cases,shared.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),latest.exporterSha256);
+ const subscript=JSON.parse(fs.readFileSync(new URL('./fixtures/literal-subscript-enum-replay.json',import.meta.url)));
+ assert.equal(subscript.previousSha256,'afa06ae4047541345d76fd19a20963abbabb63871565424831438fd3492503b6');
+ assert.equal(hash(new URL('./fixtures/combined-bounded-enum-replay.json',import.meta.url)),subscript.previousSha256);
+ assert.equal(subscript.generatedSourceSha256,latest.generatedSourceSha256);
+ assert.deepEqual(subscript.cases,latest.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),subscript.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

@@ -311,6 +311,54 @@ fn scoped_kernel(
     )
 }
 
+// A checked u32 literal widened to usize stays an exact Number. Only
+// follow the adjacent SSA definitions in this block. Dynamic indices
+// still require the full-width check before any conversion.
+fn widened_literal(prior: &[core_ir::Instruction], index: ValueId) -> Option<u32> {
+    let [.., literal, cast] = prior else {
+        return None;
+    };
+    let Operation::Cast {
+        value,
+        target: UInt::Usize,
+    } = cast.operation
+    else {
+        return None;
+    };
+    if cast.result != index || value != literal.result {
+        return None;
+    }
+    let Operation::Literal(Value::UInt {
+        ty: UInt::U32,
+        value,
+    }) = literal.operation
+    else {
+        return None;
+    };
+    u32::try_from(value).ok()
+}
+
+// The constructor is immediately before the index computation, so the
+// array is fresh. Earlier instructions (including traps) still execute.
+fn fresh_word_slot(
+    prior: &[core_ir::Instruction],
+    array: ValueId,
+    index: ValueId,
+) -> Option<usize> {
+    let [.., make, _, _] = prior else {
+        return None;
+    };
+    let Operation::Array {
+        element: UInt::U32,
+        values,
+    } = &make.operation
+    else {
+        return None;
+    };
+    let slot = usize::try_from(widened_literal(prior, index)?).ok()?;
+    (make.result == array && slot < values.len()).then_some(slot)
+}
+
 fn scalar_into(
     m: &mut ModuleBuilder,
     function: &ValidatedFunction,
@@ -753,10 +801,16 @@ fn scalar_into(
         for (instruction_index, i) in block.instructions.iter().enumerate() {
             let result_name = |m: &mut ModuleBuilder| plan.symbol(m, index, i.result, "value");
             if let Operation::ByteSliceGet { slice, index: at } = i.operation
-                && word_offsets
-                && !byte_bounds
-                    .as_ref()
-                    .is_some_and(|b| b.for_word_get(index, instruction_index, slice, at))
+                && (word_offsets
+                    || (cfg!(feature = "compact-control")
+                        && widened_literal(&block.instructions[..instruction_index], at).is_some()))
+                && !byte_bounds.as_ref().is_some_and(|b| {
+                    if word_offsets {
+                        b.for_word_get(index, instruction_index, slice, at)
+                    } else {
+                        b.for_get(index, instruction_index, slice, at)
+                    }
+                })
             {
                 // Preserve one live length observation followed by the
                 // original element read. Never repeat a dominating guard.
@@ -853,13 +907,20 @@ fn scalar_into(
                 }
                 Operation::ArrayLength(array) => Expr::number(u64::from(array_length(array)))?,
                 Operation::ArrayGet { array, index } => {
-                    let token = m.numeric_index("index")?;
-                    body.push(Stmt::checked_index(
-                        &token,
-                        Expr::local(&vars[&index]),
-                        array_length(array),
-                    ));
-                    Expr::indexed_read(&vars[&array], &token)
+                    if cfg!(feature = "compact-control")
+                        && let Some(slot) =
+                            fresh_word_slot(&block.instructions[..instruction_index], array, index)
+                    {
+                        Expr::record_field(Expr::local(&vars[&array]), slot)?
+                    } else {
+                        let token = m.numeric_index("index")?;
+                        body.push(Stmt::checked_index(
+                            &token,
+                            Expr::local(&vars[&index]),
+                            array_length(array),
+                        ));
+                        Expr::indexed_read(&vars[&array], &token)
+                    }
                 }
                 Operation::ArraySetCopy {
                     array,
