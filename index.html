@@ -9,6 +9,10 @@
 <article class="demo"><div><h3>Glitch art maker</h3><p>Tear rows, split colours and export a PNG. Compare four builds.</p></div><a class="launch" href="glitch/">Make glitch art</a></article>
 <article class="demo"><div><h3>Step sequencer</h3><p>Build a beat, use your own samples or play a continuous guitar take.</p></div><a class="launch" href="sequencer/">Open sequencer</a></article>
 <article class="demo"><div><h3>Music visualizer</h3><p>Align local audio tracks, edit them and export a WAV mix.</p></div><a class="launch" href="music/">Open visualizer</a></article>
+<article class="demo"><div><h3>Particle currents</h3><p>Bend the current around 4,096 points. Switch between five engines without resetting them.</p></div><a class="launch" href="particles/">Try Particle Currents</a></article>
+<article class="demo"><div><h3>Island routes</h3><p>Compare the shortest path with the easiest terrain.</p></div><a class="launch" href="island-routes/">Plan a route</a></article>
+<article class="demo"><div><h3>Pinboard</h3><p>Drop a dozen balls and tilt the board. Rapier handles collisions.</p></div><a class="launch" href="pinboard/">Play Pinboard</a></article>
+<article class="demo"><div><h3>Sound Filter</h3><p>Hear how cutoff changes a synthetic chord, buzz or noise. Compare floating- and fixed-point builds.</p></div><a class="launch" href="sound/">Try Sound Filter</a></article>
 <p class="mode-note">Choose a demo below, or <a href="sizes/#build-types">compare build types and download sizes</a>.</p>
 <article class="demo"><div><h3>Counter</h3><p>Change the count. Rust owns the update; browser JavaScript connects it to the page.</p><p class="evidence"><strong>Checked in Lean</strong> Selected original counter modules <span><strong>Tested</strong> Browser glue</span></p></div><a class="launch" href="browser/">Try the counter</a><details class="rust-source"><summary>Read the Rust</summary><p>The counter’s exported update calls the Rust method.</p><pre><code>pub fn update_mut(count: u32, increment: bool) -&gt; u32 {
     let mut counter = Counter { count };
