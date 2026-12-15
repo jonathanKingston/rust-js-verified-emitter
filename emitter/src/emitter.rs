@@ -289,41 +289,6 @@ fn primitive_u32_max(global: &GlobalDeclaration, decl: &Declaration) -> bool {
         && decl.body == "Opaque"
 }
 
-#[cfg(test)]
-mod primitive_max_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn only_the_pinned_primitive_u32_global_is_folded() {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../tests/fixtures/primitive-u32-max.json")).unwrap();
-        let matches = |v: &Value| {
-            let g = decode(&v[0]).unwrap();
-            let d = decode(&v[1]).unwrap();
-            primitive_u32_max(&g, &d)
-        };
-        assert!(matches(&fixture));
-        for (path, wrong) in [
-            (
-                "/0/item_meta/name/2/Impl/Ty/skip_binder/Untagged/Scalar/Integer/Unsigned",
-                json!("U8"),
-            ),
-            ("/0/item_meta/name/3/Ident/0", json!("MIN")),
-            ("/0/def_id", json!(999)),
-            ("/0/value/Untagged/kind/Call/0/kind/Fun", json!(999)),
-            ("/0/item_meta/opacity", json!("Transparent")),
-            ("/1/item_meta/is_local", json!(true)),
-            ("/1/signature/is_unsafe", json!(true)),
-            ("/1/src/GlobalInitializer/id", json!(999)),
-        ] {
-            let mut forged = fixture.clone();
-            *forged.pointer_mut(path).unwrap() = wrong;
-            assert!(!matches(&forged), "unexpectedly accepted {path}");
-        }
-    }
-}
-
 /// The literal a `const` initializer returns, when its body is just
 /// `_0 = const value; return`. Reads inline it and the initializer is not emitted.
 fn const_literal(decl: &Declaration) -> Result<Option<String>> {
@@ -3277,5 +3242,40 @@ impl<'a> FunctionEmitter<'a> {
         }
         lines.push("}".into());
         Ok((lines.join("\n"), typing))
+    }
+}
+
+#[cfg(test)]
+mod primitive_max_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_pinned_primitive_u32_global_is_folded() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/primitive-u32-max.json")).unwrap();
+        let matches = |v: &Value| {
+            let g = decode(&v[0]).unwrap();
+            let d = decode(&v[1]).unwrap();
+            primitive_u32_max(&g, &d)
+        };
+        assert!(matches(&fixture));
+        for (path, wrong) in [
+            (
+                "/0/item_meta/name/2/Impl/Ty/skip_binder/Untagged/Scalar/Integer/Unsigned",
+                json!("U8"),
+            ),
+            ("/0/item_meta/name/3/Ident/0", json!("MIN")),
+            ("/0/def_id", json!(999)),
+            ("/0/value/Untagged/kind/Call/0/kind/Fun", json!(999)),
+            ("/0/item_meta/opacity", json!("Transparent")),
+            ("/1/item_meta/is_local", json!(true)),
+            ("/1/signature/is_unsafe", json!(true)),
+            ("/1/src/GlobalInitializer/id", json!(999)),
+        ] {
+            let mut forged = fixture.clone();
+            *forged.pointer_mut(path).unwrap() = wrong;
+            assert!(!matches(&forged), "unexpectedly accepted {path}");
+        }
     }
 }
