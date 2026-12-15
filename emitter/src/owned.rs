@@ -160,7 +160,8 @@ impl Module {
         self.std_type(adt, "core", "option", "Option")
     }
 
-    /// `Option<u32>` or `Option<i32>`, the result of `checked_*` arithmetic.
+    /// `Option<T>` of a scalar `T` (see `copy_scalar`), such as the result of
+    /// `checked_*` arithmetic or of `next` on a range.
     /// Default modules can build and match these privately; they still cannot
     /// cross the public boundary outside the owned collection subset.
     pub(super) fn scalar_option(&self, ty: &Type) -> bool {
@@ -171,8 +172,28 @@ impl Module {
         let Some([element]) = adt.generics.get("types").map(Vec::as_slice) else {
             return false;
         };
-        decode::<Untagged<Type>>(element)
-            .is_ok_and(|element| element.get().unsigned("U32") || element.get().i32())
+        decode::<Untagged<Type>>(element).is_ok_and(|element| {
+            Self::copy_scalar(element.get()) || Self::scalar_tuple(element.get())
+        })
+    }
+
+    /// A tuple of scalars (see `copy_scalar`), such as `enumerate`'s
+    /// `(usize, &T)`. Private tuples are JS arrays.
+    pub(super) fn scalar_tuple(ty: &Type) -> bool {
+        matches!(ty, Type::Adt(tuple) if tuple.builtin.as_deref() == Some("Tuple")
+            && tuple.generics.get("types").is_some_and(|items| !items.is_empty()
+                && items.iter().all(|item| decode::<Untagged<Type>>(item)
+                    .is_ok_and(|item| Self::copy_scalar(item.get())))))
+    }
+
+    /// A `Copy` scalar, or a shared borrow of one. A shared borrow freezes its
+    /// place, so the JS value stands in for the reference.
+    pub(super) fn copy_scalar(ty: &Type) -> bool {
+        let ty = match ty {
+            Type::Ref(_, inner, Mutability::Shared) => inner.get(),
+            ty => ty,
+        };
+        ty.unsigned("U8") || ty.word() || ty.i32() || ty.f64() || ty.boolean() || ty.char_()
     }
 
     /// `Option<&str>`.
@@ -205,7 +226,7 @@ impl Module {
         decode(item).ok()
     }
 
-    fn is_string(&self, ty: &Type) -> bool {
+    pub(super) fn is_string(&self, ty: &Type) -> bool {
         matches!(ty, Type::Adt(adt) if self.std_type(adt, "alloc", "string", "String"))
     }
 
@@ -310,6 +331,14 @@ impl Module {
         {
             return self.owned_type(base.get());
         }
+        // A shared `&[T]` of scalars reads the caller's array like `&Vec<T>`.
+        if let Type::Ref(_, base, Mutability::Shared) = ty
+            && let Type::Slice(item, _) = base.get()
+            && !matches!(item.get(), Type::Ref(..))
+            && Self::copy_scalar(item.get())
+        {
+            return Ok(OwnedType::List(Box::new(self.owned_type(item.get())?)));
+        }
         self.owned_type(ty)
     }
 
@@ -401,6 +430,38 @@ impl FunctionEmitter<'_> {
                 args[0].clone()
             }
             (Some("alloc"), Some("string"), "new", []) if module.is_string(dest) => "\"\"".into(),
+            // JS strings are immutable values, so copying text is the identity.
+            (Some("alloc"), Some("string"), "to_string", [text])
+                if borrowed_str(text.ty()) && module.is_string(dest) =>
+            {
+                args[0].clone()
+            }
+            (Some("alloc"), Some("str"), "to_owned", [text])
+                if borrowed_str(text.ty()) && module.is_string(dest) =>
+            {
+                args[0].clone()
+            }
+            (Some("alloc"), Some("string"), "deref", [text])
+                if matches!(text.ty(), Type::Ref(_, base, Mutability::Shared) if module.is_string(base.get()))
+                    && borrowed_str(dest) =>
+            {
+                args[0].clone()
+            }
+            (Some("alloc"), Some("string"), "clone", [text])
+                if matches!(text.ty(), Type::Ref(_, base, Mutability::Shared) if module.is_string(base.get()))
+                    && module.is_string(dest) =>
+            {
+                args[0].clone()
+            }
+            (Some("alloc"), Some("vec"), "pop", [receiver])
+                if matches!(module.owned_type(dest), Ok(OwnedType::Option(item))
+                    if module.vector_element(receiver.ty(), true).is_some_and(|element| *item == element)) =>
+            {
+                format!(
+                    "({0}.length === 0 ? {NONE_VALUE} : {SOME_PREFIX}{0}.pop(){SOME_SUFFIX})",
+                    args[0]
+                )
+            }
             // `String + &str` consumes the left string, so concatenation is exact.
             (Some("alloc"), Some("string"), "add", [left, right])
                 if module.is_string(left.ty())
@@ -460,6 +521,21 @@ impl FunctionEmitter<'_> {
             {
                 self.emission.helpers.insert(Helper::Text);
                 format!("$utf8.encode({}).length", args[0])
+            }
+            // A `&str` pattern: both strings are well formed, so the UTF-16
+            // search finds a match exactly when the UTF-8 one does.
+            (
+                Some("core"),
+                Some("str"),
+                "contains" | "starts_with" | "ends_with",
+                [text, pattern],
+            ) if borrowed_str(text.ty()) && borrowed_str(pattern.ty()) && dest.boolean() => {
+                let method = match name {
+                    "contains" => "includes",
+                    "starts_with" => "startsWith",
+                    _ => "endsWith",
+                };
+                format!("{}.{method}({})", args[0], args[1])
             }
             (Some("core"), Some("str"), "is_empty", [text])
                 if borrowed_str(text.ty()) && dest.boolean() =>
