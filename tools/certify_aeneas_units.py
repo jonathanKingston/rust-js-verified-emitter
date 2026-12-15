@@ -20,7 +20,7 @@ import sys
 # name, Rust source, crate, Aeneas namespace, exports that must certify
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
-     ["rotate", "flip", "classify", "record", "calls"]),
+     ["rotate", "flip", "classify", "record", "calls", "captured", "nested"]),
     ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
@@ -44,6 +44,7 @@ MUTATIONS = {
     "payload field renamed": (r'\["value"\]:', '["other"]:'),
     "none made some": (r"(const \$\w+ = )null;", r'\1{ ["value"]: 0 };'),
     "u8 guard widened": (r"> 255\b", "> 256"),
+    "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
 }
 
 
