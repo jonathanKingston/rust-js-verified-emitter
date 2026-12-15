@@ -161,6 +161,10 @@ proof after AES. Use public vector nonces, AAD, ciphertext and tags, including
 empty and partial blocks. Require failure with no plaintext returned for
 changed tags, AAD or ciphertext. Neither mode was implemented in this spike.
 
-## DuckDuckGo compatibility
+## Standard HMAC example
 
-See the [content-scope-scripts experiment](CONTENT-SCOPE.md) for the synchronous string and numeric data key adapter.
+[The byte-only adapter](adapters/hmac-example.mjs) wraps the complete emitted
+SHA-256 digest. It is a synchronous interoperability example, not a production
+cryptography API. After building `out/llbc.mjs`, run
+`node check-hmac-example.mjs` from this directory for two standard vectors,
+padding-boundary comparisons against Node, and invalid input checks.
