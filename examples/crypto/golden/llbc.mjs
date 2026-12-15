@@ -118,9 +118,28 @@ function $next(it) {
   const x = it.next();
   return x.done ? {tag: 0} : {tag: 1, 0: x.value};
 }
+function $loadBE(bytes, j) {
+  return ((bytes[j] << 24) | (bytes[j+1] << 16) | (bytes[j+2] << 8) | bytes[j+3]) >>> 0;
+}
+// Drain complete pairs from a zip whose only Some action is a checked
+// big-endian load and store. Let normal next() handle exhaustion (including
+// a final left advance when the right side runs out) and all other shapes.
+function $drainBE(it) {
+  if (!(it instanceof $Zip) || it.done) return;
+  const left = it.left, right = it.right;
+  if (!(left instanceof $Slots) || !(right instanceof $Chunks) || right.n !== 4) return;
+  const words = left.a, bytes = right.bytes;
+  let i = left.i, j = right.i;
+  while (i < words.length && j + 4 <= bytes.length) {
+    words[i++] = $loadBE(bytes, j);
+    j += 4;
+  }
+  left.i = i;
+  right.i = j;
+}
 function $readBE(bytes) {
   if (bytes.length !== 4) $panic();
-  return ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+  return $loadBE(bytes, 0);
 }
 function $tryArray(a, n) {
   return a.length === n ? {tag: 0, 0: a.slice()} : {tag: 1};
@@ -969,6 +988,7 @@ function $f106(v1, v2) {
     v13 = $zip(v14, v17);
     v12 = v13;
     v20 = v12;
+    $drainBE(v20);
     while (true) {
       v23 = v20;
       v22 = v23;
