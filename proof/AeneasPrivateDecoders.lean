@@ -93,8 +93,8 @@ theorem decodeFlag_sound (v : Value) (x : Option Bool)
 -- payloads and non-Result values have no decoding.
 def decodeDataResult {α β : Type} (ok : Value → Option α) (err : Value → Option β) :
     Value → Option (core.result.Result α β)
-  | .dataOk raw => Option.map core.result.Result.Ok (ok raw)
-  | .dataErr raw => Option.map core.result.Result.Err (err raw)
+  | .resOk raw => Option.map core.result.Result.Ok (ok raw)
+  | .resErr raw => Option.map core.result.Result.Err (err raw)
   | _ => none
 
 theorem decodeDataResult_roundtrip {α β : Type}
@@ -102,8 +102,8 @@ theorem decodeDataResult_roundtrip {α β : Type}
     (getOk : Value → Option α) (getErr : Value → Option β)
     (hOk : ∀ x, getOk (putOk x) = some x) (hErr : ∀ y, getErr (putErr y) = some y)
     (x : core.result.Result α β) :
-    decodeDataResult getOk getErr (encodeDataResult putOk putErr x) = some x := by
-  cases x <;> simp [decodeDataResult, encodeDataResult, hOk, hErr]
+    decodeDataResult getOk getErr (encodeResult putOk putErr x) = some x := by
+  cases x <;> simp [decodeDataResult, encodeResult, hOk, hErr]
 
 theorem decodeDataResult_sound {α β : Type}
     (putOk : α → Value) (putErr : β → Value)
@@ -111,12 +111,12 @@ theorem decodeDataResult_sound {α β : Type}
     (hOk : ∀ v x, getOk v = some x → putOk x = v)
     (hErr : ∀ v y, getErr v = some y → putErr y = v)
     (v : Value) (x : core.result.Result α β)
-    (h : decodeDataResult getOk getErr v = some x) : encodeDataResult putOk putErr x = v := by
+    (h : decodeDataResult getOk getErr v = some x) : encodeResult putOk putErr x = v := by
   cases v <;> simp [decodeDataResult] at h
   · obtain ⟨a, ha, rfl⟩ := h
-    simp [encodeDataResult, hOk _ _ ha]
+    simp [encodeResult, hOk _ _ ha]
   · obtain ⟨b, hb, rfl⟩ := h
-    simp [encodeDataResult, hErr _ _ hb]
+    simp [encodeResult, hErr _ _ hb]
 
 #print axioms decodeDataResult_roundtrip
 #print axioms decodeDataResult_sound

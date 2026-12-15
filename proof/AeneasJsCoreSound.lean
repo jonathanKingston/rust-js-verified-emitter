@@ -244,7 +244,7 @@ theorem expr_sound (henv : Env ctx P) (hL : ∀ v ∈ L, Good v) :
   | .optionalU32Some _, _, hs, _, _ | .vectorLength _ _, _, hs, _, _ | .enumResultOk _ _, _, hs, _, _
   | .enumResultErr _, _, hs, _, _ | .strLiteral _ _, _, hs, _, _ | .optionalRecordNone _, _, hs, _, _
   | .optionalRecordSome _ _ _, _, hs, _, _ | .enumTag _ _, _, hs, _, _ | .none _, _, hs, _, _
-  | .dataOk .., _, hs, _, _ | .dataErr .., _, hs, _, _
+  | .resultOk .., _, hs, _, _ | .resultErr .., _, hs, _, _
   | .signedLiteral .., _, hs, _, _
   | .some _, _, hs, _, _ => by simp [toExpr] at hs
 
@@ -515,8 +515,8 @@ theorem tree_sound (ctx : Ctx) (P : List AeneasScalar.Value) (henv : Env ctx P) 
   | .vectorAppend .., _, _, h, _ => by simp [toTree] at h
   | .text .., _, _, h, _ => by simp [toTree] at h
   | .loop .., _, _, h, _ => by simp [toTree] at h
-  | .matchDataResult .., _, _, h, _ => by simp [toTree] at h
   | .matchOption .., _, _, h, _ => by simp [toTree] at h
+  | .matchResult .., _, _, h, _ => by simp [toTree] at h
 
 /-! ## Exports -/
 

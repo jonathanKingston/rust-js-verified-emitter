@@ -64,8 +64,11 @@ assert.deepEqual(load(outcomes),[
     suite==='result_records'?
     'unsupported functional type: Aeneas.Std.core.result.Result Optional.Point Bool':
     suite==='signed_results'?
-    'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.I32 Aeneas.Std.U32':
-    'unsupported functional type: Aeneas.Std.core.result.Result Aeneas.Std.U32 Bool'},
+    'unsupported or erased nominal functional type: Aeneas.Std.I32':
+    // Ordinary extraction now understands scalar Result helpers. An input
+    // parameter still requires the separate, source-bound live decoder.
+    option?'Aeneas option parameters are outside current admission':
+    'Aeneas result parameters are outside current admission'},
   {exit_code:0,error:''},
 ]);
 absent([file('Plain.json'),file('Plain.lean')]);
