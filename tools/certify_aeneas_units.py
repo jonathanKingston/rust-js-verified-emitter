@@ -20,7 +20,7 @@ import sys
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
-     ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded"]),
+     ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded", "snapshot"]),
     ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
