@@ -356,6 +356,21 @@ def verify_quickstart(bundle, rust_env, temp):
     run([*compile_crate, quickstart], env=rust_env)
     run(["node", "examples/quickstart/check.mjs", quickstart])
 
+    # Exercise the opt-in dependency and byte wrapper paths through the same
+    # public command. Test the actual linked kernel against the native crate.
+    vectors = ROOT / "examples/byte-vectors"
+    module = temp / "bytes" / "bytes.mjs"
+    run(["bash", "tools/compile_crate.sh", bundle, vectors, vectors / "bindings.json", module],
+        env=rust_env)
+    run(["node", vectors / "check.mjs", module])
+
+    example = ROOT / "examples/rustcrypto-sha256"
+    digest = temp / "crypto" / "sha256.mjs"
+    run(["bash", "tools/compile_crate.sh", bundle, example, example / "digest.json", digest],
+        env=rust_env)
+    run(["node", example / "check.mjs", digest.with_suffix(".blocks.mjs")], env=rust_env)
+    run(["node", example / "check-digest.mjs", digest])
+
 
 def verify_shared_numeric(output, native, temp):
     run = partial(subprocess.run, cwd=ROOT, check=True)
