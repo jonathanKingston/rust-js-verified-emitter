@@ -58,7 +58,7 @@ first five examples use the retained `payload_enum` extraction.
 
 ## Implementation and limits
 
-The [frontend](emitter/src/compilation/payloads/live.rs) preserves owned
+The [frontend](../emitter/src/compilation/payloads/live.rs) preserves owned
 source validation, declarations and export signatures. It specializes the
 same checked LLBC flow for reachable functions with borrowed arguments.
 Private Core `WireRecord` parameters carry nominal identities across edges,
@@ -66,7 +66,7 @@ loans and calls. A tuple can group them privately. Explicit Core host
 operations select a tag, read a field, group a tuple or recheck a forwarded
 argument. Their contracts include the operation index, layout and role so
 equal-typed fields cannot be interchanged by changing just the binding.
-The [backend](crates/backend-js/src/payloads/live.rs) validates the private
+The [backend](../crates/backend-js/src/payloads/live.rs) validates the private
 signatures and roles and binds them to module-local AST functions. It
 lowers every checked body before omitting unreachable owned witnesses.
 No additional JS imports or external host bindings are needed.
@@ -118,7 +118,7 @@ lean -j1 -M2048 -DElab.async=false -DwarningAsError=true --root=proof proof/Llbc
 
 For a fresh extraction omit the final pinned receipt argument. The
 additive mode retains the owned receipt and writes `live-receipt.json`
-and `live-observations.json`. The [separate saved byte checks](tools/observable_views/live_payload_bytes.json)
+and `live-observations.json`. The [separate saved byte checks](../tools/observable_views/live_payload_bytes.json)
 cover the changed live module and two source mutations. Reversing the
 two Rect projections changes the trace from `wwwhhhwh` to `wwwhhhhw`
 and the result from 3 to 19. A direct move into the return slot is
@@ -143,7 +143,7 @@ and timing remain separate integration gates.
 Keep the [standalone Todo and JSON replay](LLBC-OBSERVABLE-VIEWS.md)
 and browser TodoMVC gates separate.
 
-[Lean](proof/LlbcLivePayloads.lean) proves equations for abstract stateful
+[Lean](../proof/LlbcLivePayloads.lean) proves equations for abstract stateful
 reads, including stronger pure tests on admitted values, short circuiting
 after an invalid second read, forwarding across a selected entry, and
 fresh or throwing child projections. It evaluates the Circle, cross-argument

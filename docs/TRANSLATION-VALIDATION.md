@@ -50,7 +50,7 @@ construction. The Aeneas extractor emits a typed, indexed functional tree with a
 kernel-checked source-equivalence and exact-JSON certificate. The counter unit
 is checked, like the other counter builds, by the symbolic executor below. The
 compiler interfaces do not assume counter names or parameter positions. See
-[shared units and remaining proof obligations](emitter/SHARED-UNITS.md) for the
+[shared units and remaining proof obligations](../emitter/SHARED-UNITS.md) for the
 precise scope.
 
 ## Scanner JavaScript translation validation
@@ -153,7 +153,7 @@ node tools/js_core_mutants.mjs --cases 3000 --scalar dist/scalar.mjs \
 Each differential detection needs a completed batch and a concrete pair
 of different answers. A signal, runner failure or incomplete report fails
 the check. A run that only exceeds the stuck or fuel budget is inconclusive.
-The separate [scope check](tools/fixtures/JsCoreScopeProbe.lean) compares
+The separate [scope check](../tools/fixtures/JsCoreScopeProbe.lean) compares
 the locals visible after a block with Node. It also requires the outer write
 to survive. The report distinguishes a detection by this check from a
 difference in the ordinary function results. The normal build tests
@@ -271,7 +271,7 @@ certificate per build, checked entirely by Lean's kernel:
 | Aeneas scalar unit | `AeneasCounterArtifact.lean` | `counter-aeneas.mjs` |
 | Shared LLBC unit | `SharedLlbcCounterArtifact.lean` | `counter-shared-llbc.mjs` |
 
-The [two-root manifest](shared-llbc-counter.json) selects `update_count` and
+The [two-root manifest](../shared-llbc-counter.json) selects `update_count` and
 `update_mut` independently. The build emits the module twice. The full gate
 compares both JavaScript and declarations with the native differential replay.
 The earlier one-root alias fixture stays separate.

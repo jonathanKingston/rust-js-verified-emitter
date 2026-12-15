@@ -76,7 +76,7 @@ If `scalar.mjs` is already loaded for another module, set `checked_add_only: fal
 the shared application costs 1,700 bytes versus 1,910 with both runtimes. The
 206-byte helper is a standalone saving, not a saving when the runtime is shared.
 
-See [the handwritten reference](tools/scanner_reference.mjs) for natural JavaScript.
+See [the handwritten reference](../tools/scanner_reference.mjs) for natural JavaScript.
 The full suite measures both variants, checks scanner parity, verifies the
 recovered guard/direct condition, and caps the standalone scanner at 2 KiB raw.
 

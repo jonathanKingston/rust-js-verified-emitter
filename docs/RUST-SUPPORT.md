@@ -1,7 +1,7 @@
 # Rust support
 
 Start with the [quickstart](QUICKSTART.md). Support varies by compiler profile:
-see [the roadmap](ROADMAP.md) and [shared-backend conformance](emitter/SHARED-CONFORMANCE.md).
+see [the roadmap](ROADMAP.md) and [shared-backend conformance](../emitter/SHARED-CONFORMANCE.md).
 
 ## What compiles
 

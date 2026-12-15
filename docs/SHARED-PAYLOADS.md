@@ -130,7 +130,7 @@ every diagnostic. An independent collision control checks cleanup without
 overwriting a pre-existing file. A timeout, signal, missing
 binary or resource failure fails the check.
 
-[The Lean model](proof/SharedPayloads.lean) proves selection of the constructed
+[The Lean model](../proof/SharedPayloads.lean) proves selection of the constructed
 variant, field order, rejection of wrong tags, Result packing, conversion panic
 propagation and control equations for question mark and remapped conversions.
 It assumes validated schemas, immutable values and typed edges. The byte

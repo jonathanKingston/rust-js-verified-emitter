@@ -10,7 +10,7 @@
 
 These theorems quantify over arbitrary expressions in the defined grammar. The expression parser reads the actual emitted strings using the rules for the JavaScript forms this emitter prints.
 
-`tools/build.sh` checks the theorems and uses `proof/ScalarEmitMain.lean` to generate `dist/scalar.mjs`. The Rust compiler imports the module for checked addition, checked subtraction, and unsigned less-than and greater-than. The generator aliases the checked primitives directly when lowering selects a call on the two original inputs. `boolean_comparison_agrees` equates the conditional's Boolean result with the direct comparison emitted by the module. To check the core theorems on their own, run `lean -DwarningAsError=true --root=proof proof/ScalarEmitter.lean` from the project directory. Use the verification command in [README.md](README.md) to rebuild and exercise the actual outputs.
+`tools/build.sh` checks the theorems and uses `proof/ScalarEmitMain.lean` to generate `dist/scalar.mjs`. The Rust compiler imports the module for checked addition, checked subtraction, and unsigned less-than and greater-than. The generator aliases the checked primitives directly when lowering selects a call on the two original inputs. `boolean_comparison_agrees` equates the conditional's Boolean result with the direct comparison emitted by the module. To check the core theorems on their own, run `lean -DwarningAsError=true --root=proof proof/ScalarEmitter.lean` from the project directory. Use the verification command in [README.md](../README.md) to rebuild and exercise the actual outputs.
 
 ## Checked LLBC addition
 

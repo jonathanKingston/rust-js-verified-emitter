@@ -28,7 +28,7 @@ to compile a crate. You only need them for the full verification suite.
 
 ### 2. Compile the example
 
-[`examples/quickstart`](examples/quickstart) is a small crate with a record, an
+[`examples/quickstart`](../examples/quickstart) is a small crate with a record, an
 enum with a payload, a `&mut self` method, a loop and `checked_add`:
 
 ```sh
@@ -76,12 +76,12 @@ clampAdd(0xffffffff, 1, 7); // 7: checked_add returned None
 Use `"export_only": ["play"]` to expose just that function. `imports` maps Rust
 functions declared in an `unsafe extern "Rust" { safe fn … }` block to a module
 and export. The emitter trusts imported JS to honour the Rust signature. See
-[`src/host.rs`](src/host.rs) and [`bindings.json`](bindings.json) for a working
+[`src/host.rs`](../src/host.rs) and [`bindings.json`](../bindings.json) for a working
 host import.
 
 ### Using an agent
 
-[`.claude/skills/compile-rust-to-js/SKILL.md`](.claude/skills/compile-rust-to-js/SKILL.md)
+[`.claude/skills/compile-rust-to-js/SKILL.md`](../.claude/skills/compile-rust-to-js/SKILL.md)
 teaches a coding agent the same workflow: the build command, the subset, how
 to rewrite rejected code and what the guarantees are. Claude Code loads it
 automatically in this repository. To use it elsewhere, copy the folder to

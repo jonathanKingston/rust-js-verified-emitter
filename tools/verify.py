@@ -226,7 +226,7 @@ def verify_revised_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
 @timed("backend size and speed comparison")
 def benchmark_backends(chrome, no_sandbox, revised, retirement):
     """Informational: compare the shipped default-emitter modules with the
-    shared backend's checked equivalents. See BENCHMARKS.md. No thresholds."""
+    shared backend's checked equivalents. See docs/BENCHMARKS.md. No thresholds."""
     dist = ROOT / "dist"
     if (dist / "default").is_dir():
         raise SystemExit("Benchmark the default JS_BACKEND build")

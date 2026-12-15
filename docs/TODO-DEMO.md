@@ -1,7 +1,7 @@
 # Rust TodoMVC
 
 Open [the local demo](http://127.0.0.1:8000/browser/todo/) after running the
-[pinned build](README.md) and serving the repository over HTTP. It follows the
+[pinned build](../README.md) and serving the repository over HTTP. It follows the
 [TodoMVC behavior specification](https://github.com/tastejs/todomvc/blob/master/app-spec.md)
 and uses the pinned TodoMVC CSS packages.
 
@@ -116,7 +116,7 @@ a `boolean` branch and converts the native value with Web IDL's boolean
 conversion (ECMAScript ToBoolean), so `"until-found"` reads as `true`. js-dom has one
 `Element` handle, so `HTMLInputElement` members such as `select` sit on it
 without the `dyn_into` cast web-sys needs. Compatibility overrides in
-[`policy.rs`](emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
+[`policy.rs`](../emitter/src/bin/webidl-dom-bindgen/policy.rs) preserve existing Rust
 and ABI names, use web-sys names where the default differs, and narrow the
 native signatures. For example, `set_text_content(&str)` accepts a string for
 nullable `textContent`, variadic `append` becomes `append_with_node_1(&Element)`,
@@ -154,13 +154,13 @@ removal and cleanup match on the capture flag, as the DOM does.
 
 The generator also writes `core-dom-hosts.json`, which lists every policy
 member's host contract as the shared Core/Oxc backend sees it, and the build
-diffs it against [`emitter/CORE-DOM-HOSTS.json`](emitter/CORE-DOM-HOSTS.json).
+diffs it against [`emitter/CORE-DOM-HOSTS.json`](../emitter/CORE-DOM-HOSTS.json).
 Members whose wire contract is only `u32`, `bool` and `unit` (handles, flags and
 tree edits) are admitted as typed Core host imports from `./dom-checked.mjs`.
 The others name what Core still needs: `strings` for text, `numbers` for
 `i32`/`f64`, `option` for `?text` and `result` for `Result<T, DomError>`.
 
-TodoMVC's typed storage adapter uses [the snapshot schema](schemas/todo_snapshot.json).
+TodoMVC's typed storage adapter uses [the snapshot schema](../schemas/todo_snapshot.json).
 The schema generates the Rust records, Lean decoder and ABI shape, and
 JavaScript structural guard. Rust's restore logic handles version checks, task
 ID ordering, and title normalization.
