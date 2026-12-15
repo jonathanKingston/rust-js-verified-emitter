@@ -849,9 +849,15 @@ impl Module {
                 Type::Ref(_, base, Mutability::Shared) => {
                     record(base.get()) || scalars(base.get()) || self.owned_type(base.get()).is_ok()
                 }
-                Type::Ref(_, base, Mutability::Mut) => record(base.get()),
+                Type::Ref(_, base, Mutability::Mut) => record(base.get()) || Self::scalar_cell(ty),
                 _ => false,
             }
+    }
+
+    /// `&mut T` for a scalar `T`: a JS `{ get, set }` cell over the place.
+    fn scalar_cell(ty: &Type) -> bool {
+        matches!(ty, Type::Ref(_, base, Mutability::Mut)
+            if !matches!(base.get(), Type::Ref(..)) && Self::copy_scalar(base.get()))
     }
 
     /// `&[T]` for a scalar `T`.
@@ -1017,7 +1023,7 @@ impl Module {
                     || (closure && self.closure_capture(ty)))
                 {
                     return Err(if closure {
-                        "closures may capture scalars, records, arrays, slices and text, or borrow them (not `&mut` of a scalar)"
+                        "closures may capture scalars, records, arrays, slices and text, or borrow them"
                     } else {
                         "record fields must be u32, i32, f64, bool or enums"
                     }
@@ -1361,6 +1367,11 @@ impl<'a> FunctionEmitter<'a> {
                 } else {
                     Err("only literal string globals and scalar const items are supported".into())
                 }
+            }
+            PlaceKind::Projection(base, Projection::Deref)
+                if !writing && Module::scalar_cell(base.ty.get()) =>
+            {
+                Ok(format!("{}.get()", self.place(base, false)?))
             }
             PlaceKind::Projection(base, Projection::Deref)
                 if !writing && matches!(base.ty.get(), Type::Ref(..)) =>
@@ -1794,10 +1805,22 @@ impl<'a> FunctionEmitter<'a> {
                         module.fields(adt)?;
                         return self.place(&borrow.place, false);
                     }
+                    // `&mut x` of a scalar is a cell over the place. Rust keeps
+                    // the borrow exclusive, so reads and writes through the
+                    // cell are the only accesses to `x` while it lives.
                     if matches!(borrow.kind, BorrowKind::Mut | BorrowKind::TwoPhaseMut)
-                        && Module::copy_scalar(ty)
+                        && Module::scalar_cell(target)
                     {
-                        return Err("`&mut` of a scalar is outside the subset (a closure that mutates a captured local takes one; capture a `&mut` record with `move` instead)".into());
+                        if let PlaceKind::Projection(base, Projection::Deref) = &borrow.place.kind
+                            && Module::scalar_cell(base.ty.get())
+                        {
+                            return self.place(base, false);
+                        }
+                        let read = self.place(&borrow.place, false)?;
+                        let write = self.place(&borrow.place, true)?;
+                        return Ok(format!(
+                            "{{ get: () => {read}, set: ($value) => {{ {write} = $value; }} }}"
+                        ));
                     }
                 }
                 Err("unsupported rvalue: Ref".into())
@@ -3105,6 +3128,14 @@ impl<'a> FunctionEmitter<'a> {
                     let current = self.place(&borrow.place, false)?;
                     let target = self.place(&borrow.place, true)?;
                     self.text_targets.insert(temp, (current, target));
+                }
+                // `*r = v` through a `&mut` scalar cell.
+                StatementKind::Assign(dest, value)
+                    if let PlaceKind::Projection(base, Projection::Deref) = &dest.kind
+                        && Module::scalar_cell(base.ty.get()) =>
+                {
+                    let rhs = self.value(value, dest.ty.get())?;
+                    lines.push(format!("{indent}{}.set({rhs});", self.place(base, false)?));
                 }
                 StatementKind::Assign(dest, value) => {
                     let rhs = self.value(value, dest.ty.get())?;

@@ -25,7 +25,7 @@ import re
 import subprocess
 import sys
 
-# name, Rust source, crate, Aeneas namespace, exports that must certify
+# name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
      ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded"]),
@@ -42,6 +42,16 @@ FIXTURES = [
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
     ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u32", "ge_u32", "not", "outside", "clamp"]),
+    ("Enums", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
+     ["zero", "empty_filter", "owned_zero", "refuse_drop"]),
+    ("Unsigned", "tools/aeneas_unsigned_fixture.rs", "aeneas_unsigned_fixture", "UnsignedSource",
+     ["byte_identity", "byte_constant", "widen", "narrow", "byte_equal", "byte_different", "byte_less",
+      "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
+    ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
+     ["pair", "choose"]),
+    # Field-less enum matches are exported only on request (--scalar-enum-match).
+    ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
+     ["dispatch"], ["--scalar-enum-match"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -71,6 +81,16 @@ MUTATIONS = {
     "unit made a number": (r"(const \$\w+ = )void 0;(\s*return)", r"\g<1>0;\2"),
     "join break dropped": (r"\n\s*break \$\w+_join;", ""),
     "u8 cast narrowed": (r"% 256;", "% 255;"),
+    "nested field renamed": (r'\["before"\]:', '["first"]:'),
+    "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
+    "enum arm result": (r"= 71;", "= 72;"),
+}
+
+
+# Edits that keep the module's meaning, so the kernel rightly accepts them.
+EQUIVALENT = {
+    # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
+    ("Unsigned", "snapshot", "result order"),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
@@ -109,7 +129,7 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
-def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports):
+def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=()):
     """Compile `source` with Charon and Aeneas and export each listed function's tree.
     Returns the LLBC and the Lean environment that sees the artifacts."""
     out.mkdir(parents=True, exist_ok=True)
@@ -123,7 +143,7 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
     for fn in exports:
         unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
         run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls"], env)
+             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
         run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
              "-o", out / f"{fn}Artifact.olean", artifact], env)
         (out / f"{fn}.manifest.json").write_text(json.dumps({
@@ -162,11 +182,11 @@ def main():
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
-    for name, source, crate, namespace, exports in FIXTURES:
+    for name, source, crate, namespace, exports, *flags in FIXTURES:
         if name in DEFAULT_EMITTER:
             continue
         out = out_root / name
-        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
+        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, *flags)
         for fn in exports:
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js])
@@ -175,11 +195,11 @@ def main():
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0:
+                if count == 0 or (name, fn, label) in EQUIVALENT:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated)
                 refused += 1
-    for name, source, crate, namespace, exports in FIXTURES:
+    for name, source, crate, namespace, exports, *_ in FIXTURES:
         if name not in DEFAULT_EMITTER:
             continue
         out = out_root / name
