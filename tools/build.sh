@@ -1262,6 +1262,10 @@ time (
         check python3 "$2/tools/test_compact_scanner_certificate.py" "$1/scanner-generic/scanner-compact.mjs" \
             "$2/proof/ValidateAeneasJsMain.lean" ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" \
             "$1/scanner-generic/unit.json" "$1/scanner-generic/compact-manifest.json"
+        # Aeneas fixture units through the compact-control emitter: each listed export
+        # must get a kernel-checked certificate, and edited modules must be refused.
+        check python3 "$2/tools/certify_aeneas_units.py" "$2" "$3" "$1/aeneas-units" \
+            "$2/target/compact-scanner/debug/scalar-unit-emit"
         check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
         check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
