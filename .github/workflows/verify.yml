@@ -34,8 +34,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Test change classification
-        run: bash tools/test_ci_classify.sh
+      - name: Test classification and merge verdict
+        run: |
+          bash tools/test_ci_classify.sh
+          bash tools/test_ci_merge_gate.sh
 
       - name: Decide which tiers run
         id: classify
@@ -113,10 +115,8 @@ jobs:
   verify:
     name: Pinned Linux verification
     needs: [changes, quick]
-    # Keep this job's name: it is the merge gate. It is skipped (which counts as
-    # passing) only for docs-only changes. If the
-    # classification or quick checks fail it still starts, then fails at once, so
-    # a broken earlier job can never show this check as passed.
+    # Docs-only changes skip this expensive job. The separate merge verdict
+    # checks the classification and both job conclusions explicitly.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
     runs-on: ubuntu-24.04
     # Allow for fresh proof generation plus the new retirement checks.
@@ -131,7 +131,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Require change classification and quick checks to pass first
-        if: needs.changes.result != 'success' || (needs.quick.result != 'success' && needs.quick.result != 'skipped')
+        if: needs.changes.result != 'success' || needs.quick.result != 'success'
         env:
           CHANGES: ${{ needs.changes.result }}
           QUICK: ${{ needs.quick.result }}
@@ -325,3 +325,24 @@ jobs:
             target/browser-fixtures/todo-shared-aeneas/run-*/browser/chromium/*/result.json
           if-no-files-found: ignore
           retention-days: 7
+
+  merge-gate:
+    name: Vetch merge gate
+    needs: [changes, quick, verify]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the verified tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Evaluate the required merge verdict
+        shell: bash
+        env:
+          CLASSIFIED: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          FULL: ${{ needs.changes.outputs.full }}
+          QUICK: ${{ needs.quick.result }}
+          PINNED: ${{ needs.verify.result }}
+        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED"
