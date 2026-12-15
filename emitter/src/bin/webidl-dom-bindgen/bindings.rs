@@ -37,6 +37,8 @@ pub enum Rust {
     CssStyleDeclaration,
     /// `Option<CanvasRenderingContext2d>`: a canvas's 2D context, if it has one.
     MaybeContext2d,
+    /// `Option<Performance>`: the window's `performance`, as web-sys returns it.
+    MaybePerformance,
 }
 
 impl Rust {
@@ -69,6 +71,7 @@ impl Rust {
             Self::DomRect => "DomRect",
             Self::CssStyleDeclaration => "CssStyleDeclaration",
             Self::MaybeContext2d => "Option<CanvasRenderingContext2d>",
+            Self::MaybePerformance => "Option<Performance>",
         }
         .into()
     }
@@ -88,7 +91,8 @@ impl Rust {
             | Self::MaybeMouseEvent
             | Self::DomRect
             | Self::CssStyleDeclaration
-            | Self::MaybeContext2d => Self::U32,
+            | Self::MaybeContext2d
+            | Self::MaybePerformance => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -128,6 +132,9 @@ pub enum Scope {
     DomRect,
     CssStyleDeclaration,
     Context2d,
+    Performance,
+    /// A function in js-dom's `console` module, as web-sys's `console`.
+    Console,
 }
 
 impl Scope {
@@ -171,6 +178,8 @@ pub enum Receiver {
     Canvas,
     /// A `CanvasRenderingContext2D` handle from a canvas's `getContext("2d")`.
     Context2d,
+    /// A `Performance` handle such as `Window.performance`.
+    Performance,
 }
 
 impl Receiver {
@@ -193,6 +202,7 @@ impl Receiver {
             Self::CssStyleDeclaration => "CSSStyleDeclaration",
             Self::Canvas => "HTMLCanvasElement",
             Self::Context2d => "CanvasRenderingContext2D",
+            Self::Performance => "Performance",
         }
     }
 }
@@ -299,6 +309,8 @@ pub enum Plan {
         text: &'static str,
     },
     TextEq,
+    /// Call a `console` namespace operation with one string.
+    Console(&'static str),
 }
 
 pub struct Binding {
@@ -335,6 +347,12 @@ impl Binding {
             idl: None,
             throws: false,
         }
+    }
+
+    /// Replace the default wrapper, for a member js-dom exposes only on one receiver.
+    pub fn set_wrapper(&mut self, name: &str, scope: Scope) {
+        self.wrappers.clear();
+        self.add_wrapper(name, scope);
     }
 
     pub fn add_wrapper(&mut self, name: &str, scope: Scope) {
@@ -389,7 +407,9 @@ impl Binding {
             | Scope::HtmlCollection
             | Scope::DomRect
             | Scope::CssStyleDeclaration
-            | Scope::Context2d => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::Context2d
+            | Scope::Performance => ("    ", Some("&self"), Some("self.raw")),
+            Scope::Console => ("    ", None, None),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
             Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
@@ -439,6 +459,7 @@ impl Binding {
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::CssStyleDeclaration => Some(format!("CssStyleDeclaration {{ {field} }}")),
                 Rust::MaybeContext2d => Some(format!("optional_context_2d({raw})")),
+                Rust::MaybePerformance => Some(format!("optional_performance({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 Rust::MaybeMouseEvent => Some(format!("optional_mouse_event({raw})")),
@@ -529,12 +550,17 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("DomRect", Scope::DomRect),
         ("CssStyleDeclaration", Scope::CssStyleDeclaration),
         ("CanvasRenderingContext2d", Scope::Context2d),
+        ("Performance", Scope::Performance),
     ]
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
     .join("\n\n");
+    let console = format!(
+        "/// The console namespace, as web-sys's `console` module.\npub mod console {{\n    use super::*;\n\n{}\n}}",
+        wrappers(Scope::Console)
+    );
     let dictionaries = dictionary::rust(dictionaries);
     format!(
-        "{HEADER}\nunsafe extern \"Rust\" {{\n{declarations}\n}}\n\n{functions}\n\n{methods}\n\n{dictionaries}\n"
+        "{HEADER}\nunsafe extern \"Rust\" {{\n{declarations}\n}}\n\n{functions}\n\n{methods}\n\n{console}\n\n{dictionaries}\n"
     )
 }
 
@@ -559,6 +585,8 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::DomRect => json!("DomRect"),
                     Scope::CssStyleDeclaration => json!("CssStyleDeclaration"),
                     Scope::Context2d => json!("CanvasRenderingContext2d"),
+                    Scope::Performance => json!("Performance"),
+                    Scope::Console => json!("console"),
                 };
                 let (interface, member) = binding
                     .idl

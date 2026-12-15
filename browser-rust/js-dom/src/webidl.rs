@@ -167,6 +167,7 @@ unsafe extern "Rust" {
     safe fn dom_context_set_font(context: u32, value: &str);
     safe fn dom_context_global_alpha(context: u32) -> f64;
     safe fn dom_context_set_global_alpha(context: u32, value: f64);
+    safe fn dom_performance_now(performance: u32) -> f64;
     safe fn dom_local_storage() -> Result<u32, DomError>;
     safe fn dom_storage_get_item(storage: u32, key: &str) -> Result<Option<String>, DomError>;
     safe fn dom_storage_set_item(storage: u32, key: &str, value: &str) -> Result<(), DomError>;
@@ -183,6 +184,12 @@ unsafe extern "Rust" {
     safe fn dom_request_animation_frame(callback: u32) -> Result<i32, DomError>;
     safe fn dom_cancel_animation_frame(handle: i32) -> Result<(), DomError>;
     safe fn dom_fetch_text(input: &str, callback: u32);
+    safe fn dom_performance() -> u32;
+    safe fn dom_console_log(data_1: &str);
+    safe fn dom_console_info(data_1: &str);
+    safe fn dom_console_warn(data_1: &str);
+    safe fn dom_console_error(data_1: &str);
+    safe fn dom_console_debug(data_1: &str);
 }
 
 pub fn query_selector(selector: &str) -> Result<Option<Element>, DomError> {
@@ -672,6 +679,10 @@ impl Window {
     pub fn fetch_text_with_str(&self, input: &str, callback: &Function) {
         dom_fetch_text(input, callback.raw);
     }
+
+    pub fn performance(&self) -> Option<Performance> {
+        optional_performance(dom_performance())
+    }
 }
 
 impl KeyboardEvent {
@@ -1005,6 +1016,37 @@ impl CanvasRenderingContext2d {
 
     pub fn set_global_alpha(&self, value: f64) {
         dom_context_set_global_alpha(self.raw, value);
+    }
+}
+
+impl Performance {
+    pub fn now(&self) -> f64 {
+        dom_performance_now(self.raw)
+    }
+}
+
+/// The console namespace, as web-sys's `console` module.
+pub mod console {
+    use super::*;
+
+    pub fn log_1(data_1: &str) {
+        dom_console_log(data_1);
+    }
+
+    pub fn info_1(data_1: &str) {
+        dom_console_info(data_1);
+    }
+
+    pub fn warn_1(data_1: &str) {
+        dom_console_warn(data_1);
+    }
+
+    pub fn error_1(data_1: &str) {
+        dom_console_error(data_1);
+    }
+
+    pub fn debug_1(data_1: &str) {
+        dom_console_debug(data_1);
     }
 }
 

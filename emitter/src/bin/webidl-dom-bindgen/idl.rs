@@ -3,6 +3,7 @@ use weedle::{
     argument::{Argument, ArgumentList},
     interface::{InterfaceMember, Special, StringifierOrInheritOrStatic},
     mixin::MixinMember,
+    namespace::NamespaceMember,
     types::{
         FloatingPointType, IntegerType, NonAnyType, ReturnType, SingleType, Type, UnionMemberType,
         UnionType,
@@ -130,6 +131,43 @@ impl<'a> Idl<'a> {
             all.extend(definitions);
         }
         Ok(Self(all))
+    }
+
+    /// An operation of a namespace such as `console`.
+    pub fn namespace_operation(&self, namespace: &str, member: &str) -> Result<Member<'a>, String> {
+        let qualified = format!("{namespace}.{member}");
+        let found = exactly_one(
+            self.0
+                .iter()
+                .filter_map(|definition| match definition {
+                    Definition::Namespace(ns) if ns.identifier.0 == namespace => {
+                        Some(&ns.members.body)
+                    }
+                    Definition::PartialNamespace(ns) if ns.identifier.0 == namespace => {
+                        Some(&ns.members.body)
+                    }
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|item| match item {
+                    NamespaceMember::Operation(op)
+                        if op.identifier.as_ref().is_some_and(|id| id.0 == member) =>
+                    {
+                        Some(op)
+                    }
+                    _ => None,
+                }),
+            &qualified,
+        )?;
+        let name = found
+            .identifier
+            .as_ref()
+            .map(|id| id.0)
+            .ok_or_else(|| format!("{qualified}: unnamed operation"))?;
+        Ok(Member {
+            name,
+            signature: method(&found.args.body, &found.return_type),
+        })
     }
 
     /// The one overload of operation `receiver.member` that a call with
@@ -541,6 +579,10 @@ fn single<'a>(ty: &NonAnyType<'a>) -> Value<'a> {
             ),
             FloatingPointType::Float(_) => Value::Other,
         },
+        // HR Time declares `typedef double DOMHighResTimeStamp`.
+        NonAnyType::Identifier(ty) if ty.type_.0 == "DOMHighResTimeStamp" => {
+            optional(Value::Double, ty.q_mark.is_some())
+        }
         // CSSOM declares `typedef DOMString CSSOMString`.
         NonAnyType::Identifier(ty) if ty.type_.0 == "CSSOMString" => {
             optional(Value::Text, ty.q_mark.is_some())
