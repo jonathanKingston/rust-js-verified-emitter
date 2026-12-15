@@ -1052,6 +1052,15 @@ theorem den_u8 {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base l
   cases w <;> simp [hasTy] at h2
   exact ⟨_, rfl, h1⟩
 
+/-- A literal condition evaluates to its literal, in any context. -/
+theorem litBool_eval {s : SExpr} {b : Bool} (h : litBool s = some b) {ps} {lv : List Value} :
+    evalE ps lv s = some (.bool b) := by
+  unfold litBool at h
+  split at h
+  · cases h; rfl
+  · cases h; rfl
+  · cases h
+
 theorem den_bool {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .bool) w) :
     ∃ b, w = .bool b ∧ evalE ps lv s = some (.bool b) := by
   obtain ⟨h1, h2⟩ := h
@@ -2466,13 +2475,12 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
     rcases v0 with ⟨s, _ | _⟩ | _ | _ <;> simp only [hcs] at hs <;> try cases hs
     · cases hl : litBool s with
       | some lb =>
-        have hsl : s = .boolean lb := by cases s <;> simp_all [litBool]
-        subst hsl
         obtain ⟨w, hw, fc, hfc⟩ := pureE_sound he hh p path c _ hcs
         obtain ⟨b, rfl, hb⟩ := den_bool hw
-        simp only [evalE, Option.some.injEq, Value.bool.injEq] at hb; subst hb
+        rw [litBool_eval hl] at hb
+        simp only [Option.some.injEq, Value.bool.injEq] at hb; subst hb
         have step := branch_step (yes := yes) (no := no) hfc
-        simp only [litBool] at hs
+        simp only [hl] at hs
         cases lb with
         | true =>
           have hY := ih.2.2.2.1 path st yes T hs lv ls h ⟨he, hh, hn⟩

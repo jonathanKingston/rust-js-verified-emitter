@@ -1,6 +1,6 @@
 """Certify Aeneas fixture units emitted by the compact-control emitter with the generic checker.
 
-usage: certify_aeneas_units.py ROOT BUNDLE OUT EMITTER
+usage: certify_aeneas_units.py ROOT BUNDLE OUT EMITTER [--only NAME[,NAME...]]
 
 For each fixture below, compiles the Rust source with Charon and Aeneas,
 exports each listed function with proof/RunAeneasScalar.lean, emits it with
@@ -8,6 +8,7 @@ EMITTER (the compact-control scalar-unit-emit) and runs
 proof/ValidateAeneasJsMain.lean. Every listed export must be certified and its
 certificate must pass Lean's kernel. Then each applicable edit in MUTATIONS is
 applied to each module, and the kernel must refute the edited certificate.
+--only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
 import json
@@ -35,6 +36,8 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
+    ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
+     ["or_zero", "code", "either"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -60,6 +63,9 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    "result arm flipped": (r"\[true, ", "[false, "),
+    "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
+    "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
 }
 
 
@@ -67,6 +73,8 @@ MUTATIONS = {
 EQUIVALENT = {
     # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
     ("Unsigned", "snapshot", "result order"),
+    # `flag` returns Ok(true) or Err(false): each payload equals its tag.
+    ("Results", "either", "result payload slot"),
 }
 
 
@@ -92,10 +100,20 @@ def kernel(env, out, certificate):
 
 def main():
     root, bundle, out_root, emitter = map(Path, sys.argv[1:5])
+    only = None
+    if sys.argv[5:6] == ["--only"] and len(sys.argv) == 7:
+        only = set(sys.argv[6].split(","))
+        unknown = only - {fixture[0] for fixture in FIXTURES}
+        if unknown:
+            raise SystemExit(f"unknown fixtures: {', '.join(sorted(unknown))}")
+    elif len(sys.argv) != 5:
+        raise SystemExit(__doc__)
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
     for name, source, crate, namespace, exports, *flags in FIXTURES:
+        if only is not None and name not in only:
+            continue
         flags = flags[0] if flags else []
         out = out_root / name
         out.mkdir(parents=True, exist_ok=True)
