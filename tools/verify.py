@@ -364,6 +364,12 @@ def verify_quickstart(bundle, rust_env, temp):
         env=rust_env)
     run(["node", vectors / "check.mjs", module])
 
+    copies = ROOT / "examples/fixed-array-copies"
+    copy_module = temp / "copies" / "copy.mjs"
+    run(["bash", "tools/compile_crate.sh", bundle, copies, copies / "bindings.json", copy_module],
+        env=rust_env)
+    run(["node", copies / "check.mjs", copy_module])
+
     example = ROOT / "examples/rustcrypto-sha256"
     digest = temp / "crypto" / "sha256.mjs"
     run(["bash", "tools/compile_crate.sh", bundle, example, example / "digest.json", digest],
