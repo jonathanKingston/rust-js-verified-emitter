@@ -40,6 +40,8 @@ FIXTURES = [
      ["or_zero", "code", "either"]),
     ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
      ["sum_or", "sum_code", "is_zero"]),
+    ("Unwrap", "tools/unwrap.rs", "unwrap", "UnwrapSource",
+     ["parse_unwrap", "parse_expect", "parse_or"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -78,6 +80,8 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # The first payload read is the unused Err payload before the panic.
+    ("Unwrap", "parse_expect", "result payload slot"),
 }
 
 
