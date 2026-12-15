@@ -502,6 +502,11 @@ const REJECTED = [
   ['top-level statement', 'let x = 1;\nfunction $f() {\n}\nexport { $f as entry };\n'],
   ['trailing comma', wrap('  return { a: 1, };')],
   ['bare expression statement', wrap('  a;\n  return 1;')],
+  ['continue to a block label', wrap('  $b: {\n    while (true) {\n      continue $b;\n    }\n  }')],
+  ['duplicate block label', wrap('  $b: {\n    $b: {\n      break $b;\n    }\n  }')],
+  ['block label reused by a loop', wrap('  $b: {\n    $b: while (true) {\n      break $b;\n    }\n  }')],
+  ['break to a closed block label', wrap('  $b: {\n  }\n  while (true) {\n    break $b;\n  }')],
+  ['labelled return', wrap('  $b: return 1;')],
 ];
 
 // ---------------------------------------------------------------- running
@@ -576,6 +581,15 @@ const dense = [
   'let b = [3]; const r = { count: 4 }; const c = b; b[0] = r; b = r; c[0].count = 5; return b.count;',
   'const b = { ["count"]: [9] }; return [b.count[0], void 0, typeof void 0];',
   'return [a[0x1], a[2], a.length];',
+  'const b = { ["value"]: a["length"] }; b["value"] = b["value"] + 1; return [b.value, b["value"]];',
+  'const b = null; const c = { ["value"]: 3 }; return [b === null, c !== null, c === null, b !== null];',
+  'let r = 0; $b: { if (a[0] === 5) { r = 1; break $b; } r = 2; } return r;',
+  'let r = 0; $b: { if (a[0] === 6) { r = 1; break $b; } r = 2; } return r;',
+  'let r = 0; $o: { while (true) { $b: { r = r + 1; if (r === 3) { break $o; } break $b; } } } return r;',
+  'let r = 0; $l: while (r < 3) { $b: { r = r + 1; continue $l; } } return r;',
+  'let r = 0; while (r < 4) { $b: { r = r + 1; if (r === 2) { break; } } } return r;',
+  '$b: { const x = 1; break $b; } const x = 2; return x;',
+  'let r = 0; $b: { $c: { r = 1; break $b; } r = 2; } return r;',
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,

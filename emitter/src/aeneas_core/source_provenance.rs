@@ -2,10 +2,10 @@
 //! and the reported Lean width does not discharge a kernel numBits hypothesis.
 use super::{Document, Primitive, Scalar};
 use crate::llbc;
+use crate::sha256_hex;
 use core_ir::PointerWidth;
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,7 +70,7 @@ fn binding(bytes: &[u8], expected_bytes: u64, expected_sha: &str) -> bool {
         && expected_sha
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        && format!("{:x}", Sha256::digest(bytes)) == expected_sha
+        && sha256_hex(bytes) == expected_sha
 }
 
 pub(crate) fn source_profile(
@@ -223,8 +223,8 @@ mod tests {
         }}).to_string();
         let lean_module = "-- synthetic profile-binding fixture\nimport Aeneas\n".to_owned();
         let header = json!({"version":1,"module_name":"Scanner","target_key":"recorded-target",
-            "pointer_bytes":8,"lean_pointer_bits":64,"llbc_sha256":format!("{:x}",Sha256::digest(llbc.as_bytes())),
-            "llbc_bytes":llbc.len(),"lean_sha256":format!("{:x}",Sha256::digest(lean_module.as_bytes())),"lean_bytes":lean_module.len()});
+            "pointer_bytes":8,"lean_pointer_bits":64,"llbc_sha256":sha256_hex(llbc.as_bytes()),
+            "llbc_bytes":llbc.len(),"lean_sha256":sha256_hex(lean_module.as_bytes()),"lean_bytes":lean_module.len()});
         (
             json!({"version":1,"functions":[{"name":"Source.scan","parameters":["byte_slice"],"result":"u32","body":["ret",["literal",0]]}],"source_target":header}),
             SourceArtifacts {
@@ -321,8 +321,7 @@ mod tests {
             }
             artifacts.llbc = llbc.to_string();
             doc["source_target"]["llbc_bytes"] = json!(artifacts.llbc.len());
-            doc["source_target"]["llbc_sha256"] =
-                json!(format!("{:x}", Sha256::digest(artifacts.llbc.as_bytes())));
+            doc["source_target"]["llbc_sha256"] = json!(sha256_hex(artifacts.llbc.as_bytes()));
             assert_eq!(
                 profile(&doc, Some(&artifacts)).unwrap_err(),
                 "unexpected Aeneas source artifact Charon format"
@@ -342,8 +341,7 @@ mod tests {
             llbc["translated"]["target_information"] = targets;
             artifacts.llbc = llbc.to_string();
             doc["source_target"]["llbc_bytes"] = json!(artifacts.llbc.len());
-            doc["source_target"]["llbc_sha256"] =
-                json!(format!("{:x}", Sha256::digest(artifacts.llbc.as_bytes())));
+            doc["source_target"]["llbc_sha256"] = json!(sha256_hex(artifacts.llbc.as_bytes()));
             assert!(profile(&doc, Some(&artifacts)).is_err());
         }
     }
