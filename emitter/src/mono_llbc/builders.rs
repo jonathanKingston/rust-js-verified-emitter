@@ -165,6 +165,9 @@ impl<'a> Module<'a> {
             self.pending.insert(init);
             self.constants.insert(init);
             let cache = format!("($c{init} ??= $f{init}())");
+            if self.share_words && word_arrays::shareable(&g["ty"]) {
+                return Ok(cache);
+            }
             if let Some(array) = g["ty"]["Untagged"].get("Array") {
                 if array[0]["Untagged"].get("Array").is_some() {
                     return Ok(format!("{cache}.map(row => row.slice())"));
