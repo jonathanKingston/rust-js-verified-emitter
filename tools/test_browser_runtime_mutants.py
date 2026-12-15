@@ -54,6 +54,9 @@ def main():
                                     capture_output=True, text=True)
             if result.returncode == 0:
                 survivors.append(description)
+            elif result.returncode != 1 or "RUNTIME_MODEL_MISMATCH" not in result.stderr.splitlines():
+                raise SystemExit(f"{description}: expected a runtime/model difference, "
+                                 f"got exit {result.returncode}\n{result.stdout}{result.stderr}")
     if survivors:
         raise SystemExit("runtime mutants not caught: " + "; ".join(survivors))
     print(f"All {len(MUTANTS)} runtime mutants caught.")

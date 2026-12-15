@@ -303,6 +303,7 @@ const lean = spawnSync("lean", ["--run", "proof/BrowserRuntime.lean"], {
   encoding: "utf8",
   maxBuffer: 1 << 28,
 });
+if (lean.error) throw lean.error;
 if (lean.status !== 0) throw new Error(`lean failed: ${lean.stderr}`);
 const answers = lean.stdout.trim().split("\n").map(line => JSON.parse(line));
 assert.equal(answers.length, cases.length);
@@ -319,6 +320,7 @@ for (const [i, testCase] of cases.entries()) {
     console.error(`Case ${i}: ${JSON.stringify(testCase)}`);
     console.error(`Node: ${JSON.stringify(got)}`);
     console.error(`Lean: ${JSON.stringify(want)}`);
+    if (error instanceof assert.AssertionError) console.error("RUNTIME_MODEL_MISMATCH");
     throw error;
   }
   runs += got.log.filter(e => e[0] === "run").length;
