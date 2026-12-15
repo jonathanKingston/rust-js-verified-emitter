@@ -21,7 +21,8 @@ included), every push to `main` and manual dispatch.
 | --- | --- |
 | `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
 | `Quick checks` (~7 min) | `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
-| `Pinned Linux verification` (~85 min) | Everything below |
+| `Proof area (<name>)` (minutes) | Pull requests only: the proofs a change touches, instead of the full gate (see "Proof areas") |
+| `Pinned Linux verification` (~2 h) | Everything below |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
   minutes and does not hold a runner for 85. If quick checks or classification
@@ -32,6 +33,34 @@ included), every push to `main` and manual dispatch.
   READMEs are compiled into rustdoc, so they run doctests). Pull requests are
   classified on their whole diff against the base, not the last push.
 - A newer push to the same branch or PR cancels the older run.
+
+## Proof areas
+
+A pull request whose every non-documentation change belongs to a proof area
+runs just those areas (`Proof area (<name>)`, in parallel with quick checks)
+and skips the full gate. Anything else, including the emitter, crates,
+`tools/build.sh`, CI files and any file no area claims, runs the full gate as
+before. **Every push to `main` and every manual run still runs the full gate**,
+so nothing goes unchecked for longer than one merge. If quick checks or an
+area fail, `Pinned Linux verification` starts and fails at once, so the check
+never shows as passed.
+
+`tools/ci_areas.py` lists the areas. A file belongs to an area only if every
+Lean proof importing it (directly or not) is in the same area, and no other
+file uses it; `tools/test_validation_tooling.py` (`ProofAreaTests`) checks both,
+so adding a consumer elsewhere fails quick checks until the area is updated.
+Each area has one script, `tools/proof_areas/<name>.sh`: `tools/build.sh` runs
+`check DIR` inside the full gate and CI runs `standalone`, which builds only
+the prerequisites, so the two cannot drift.
+
+| Area | Files | Checks (standalone time) |
+| --- | --- | --- |
+| `browser-proofs` | `proof/BrowserRuntime*.lean`, `BrowserGuardsSound.lean`, `BrowserStorage.lean` and their Node differential tests and mutants | Lean proofs, guard/storage/runtime differential tests against the Lean models, 15 guard and 17 runtime mutants (~3 min after setup) |
+
+To add an area: move its checks from `tools/build.sh` into
+`tools/proof_areas/<name>.sh check`, add a `standalone` mode that builds only
+what those checks read, and list its files in `tools/ci_areas.py`. Run the
+area locally with `bash tools/proof_areas/<name>.sh standalone`.
 
 ## Pinned inputs
 

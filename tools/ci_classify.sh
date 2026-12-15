@@ -2,7 +2,9 @@
 # Decide which CI tiers run for this event; see CI.md, "CI tiers".
 # Writes code=true|false and full=true|false to $GITHUB_OUTPUT (stdout otherwise).
 #   code: anything other than documentation changed, so the quick tier runs.
-#   full: the ~85-minute pinned gate runs (currently whenever code is true).
+#   full: the pinned full gate runs. Pushes, dispatches and any pull request
+#         that changes something no proof area owns (tools/ci_areas.py).
+#   areas: JSON list of proof areas a pull request runs instead of the full gate.
 set -euo pipefail
 
 out=${GITHUB_OUTPUT:-/dev/stdout}
@@ -65,9 +67,25 @@ if [[ $code == false ]]; then
 fi
 
 full=$code
+areas='[]'
+# Pull requests that only touch proof areas run those areas, not the full gate.
+# Pushes to main and manual runs always run the full gate. Any failure here
+# falls back to the full gate.
+if [[ $code == true && ${EVENT-} == pull_request && ${changed[0]} != unknown-history ]]; then
+    app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+    if selection=$(python3 "$app/tools/ci_areas.py" "${changed[@]}"); then
+        selected_full=$(sed -n 's/^full=\(true\|false\)$/\1/p' <<<"$selection")
+        selected_areas=$(sed -n 's/^areas=\(\[.*\]\)$/\1/p' <<<"$selection")
+        if [[ -n $selected_full && -n $selected_areas ]]; then
+            full=$selected_full
+            areas=$selected_areas
+        fi
+    fi
+fi
 
-echo "code=$code full=$full"
+echo "code=$code full=$full areas=$areas"
 {
     echo "code=$code"
     echo "full=$full"
+    echo "areas=$areas"
 } >> "$out"

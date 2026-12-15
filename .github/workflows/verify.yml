@@ -4,8 +4,11 @@ name: Verify compiler
 # stacked PRs and drafts too), every push to main and manual dispatch:
 # - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
 #   tooling unit tests, for fast feedback.
-# - "Pinned Linux verification" (~85 min full gate): starts once quick checks
+# - "Pinned Linux verification" (~2 h full gate): starts once quick checks
 #   pass. Docs-only changes skip both tiers.
+# - "Proof area (...)": a pull request whose changes all belong to proof areas
+#   (tools/ci_areas.py) runs just those areas, in minutes, instead of the full
+#   gate. Pushes to main and manual runs always run the full gate.
 on:
   pull_request:
   push:
@@ -27,6 +30,7 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       full: ${{ steps.classify.outputs.full }}
+      areas: ${{ steps.classify.outputs.areas }}
     steps:
       - name: Check out history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,14 +114,79 @@ jobs:
       - name: Run tooling unit tests
         run: node --test tools/*.test.mjs
 
+  areas:
+    name: Proof area (${{ matrix.area }})
+    needs: changes
+    if: needs.changes.outputs.full == 'false' && needs.changes.outputs.areas != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        area: ${{ fromJSON(needs.changes.outputs.areas) }}
+    env:
+      CI: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Check out a clean source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.12
+
+      - name: Restore pinned toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler-toolchains/downloads
+          key: toolchain-downloads-quick-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup_ci.sh', 'rust-toolchain.toml', 'lean-toolchain') }}
+
+      - name: Restore Cargo dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Install pinned Rust and Lean toolchains
+        run: bash tools/setup_ci.sh --quick "$RUNNER_TEMP/compiler-toolchains"
+
+      - name: Install locked npm dependencies
+        run: npm ci --include=dev
+
+      - name: Check the proof area
+        env:
+          AREA: ${{ matrix.area }}
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          bash "tools/proof_areas/$AREA.sh" standalone
+
   verify:
     name: Pinned Linux verification
-    needs: [changes, quick]
+    needs: [changes, quick, areas]
     # Keep this job's name: it is the merge gate. It is skipped (which counts as
-    # passing) only for docs-only changes. If the
-    # classification or quick checks fail it still starts, then fails at once, so
-    # a broken earlier job can never show this check as passed.
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
+    # passing) for docs-only changes and for pull requests that only run proof
+    # areas. If classification, quick checks or a proof area fail it still
+    # starts, then fails at once, so a broken earlier job can never show this
+    # check as passed.
+    if: >-
+      ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true' ||
+      (needs.quick.result != 'success' && needs.quick.result != 'skipped') ||
+      (needs.areas.result != 'success' && needs.areas.result != 'skipped')) }}
     runs-on: ubuntu-24.04
     # Allow for fresh proof generation plus the new retirement checks.
     # Individual proof budgets and process timeouts remain fixed.
@@ -130,13 +199,16 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - name: Require change classification and quick checks to pass first
-        if: needs.changes.result != 'success' || (needs.quick.result != 'success' && needs.quick.result != 'skipped')
+      - name: Require change classification, quick checks and proof areas to pass first
+        if: >-
+          needs.changes.result != 'success' || needs.changes.outputs.full != 'true' ||
+          (needs.quick.result != 'success' && needs.quick.result != 'skipped')
         env:
           CHANGES: ${{ needs.changes.result }}
           QUICK: ${{ needs.quick.result }}
+          AREAS: ${{ needs.areas.result }}
         run: |
-          echo "::error::Classification '$CHANGES', quick checks '$QUICK'; the full gate was not run."
+          echo "::error::Classification '$CHANGES', quick checks '$QUICK', proof areas '$AREAS'; the full gate was not run."
           exit 1
 
       # The full gate now fills the runner's ~14 GB of free disk; drop

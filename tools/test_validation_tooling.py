@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ci_areas
 import test_counter_validation as counter
 import validate
 import verify
@@ -546,3 +547,57 @@ class U8SwitchPublicationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProofAreaTests(unittest.TestCase):
+    """Pull requests run proof areas instead of the full gate only when that is safe."""
+
+    def tracked(self):
+        return subprocess.run(["git", "ls-files", "-z"], cwd=ci_areas.ROOT, check=True,
+                              capture_output=True).stdout.decode().split("\0")
+
+    def test_area_files_exist_and_lean_dependents_stay_inside(self):
+        importers = ci_areas.lean_importers()
+        for name, area in ci_areas.AREAS.items():
+            # verify.yml runs tools/proof_areas/<area>.sh for each selected area.
+            self.assertEqual(area["script"], f"tools/proof_areas/{name}.sh")
+            self.assertTrue((ci_areas.ROOT / area["script"]).is_file(), name)
+            for path in area["files"]:
+                self.assertTrue((ci_areas.ROOT / path).is_file(), path)
+                self.assertEqual(ci_areas.area_of(path, importers), name, path)
+
+    def test_no_other_file_uses_an_area_file(self):
+        # A consumer outside the area (say tools/build.sh running a proof) would make a
+        # change to it reach checks the area does not run.
+        tracked = [path for path in self.tracked() if path and not ci_areas.is_docs(path)]
+        for name, area in ci_areas.AREAS.items():
+            # The selector and its tests name area files as data.
+            allowed = {*area["files"], area["script"], *area["comments"], "tools/ci_areas.py",
+                       "tools/test_validation_tooling.py", "tools/test_ci_classify.sh"}
+            for path in area["files"]:
+                stem = Path(path).stem
+                users = sorted(other for other in tracked if other not in allowed and
+                               stem in (ci_areas.ROOT / other).read_text(encoding="utf-8", errors="ignore"))
+                self.assertEqual(users, [], f"{path} ({name}) is used outside its area")
+
+    def test_selection(self):
+        self.assertEqual(ci_areas.select(["proof/BrowserRuntime.lean", "EMISSION-PROOF.md"]),
+                         (False, ["browser-proofs"]))
+        self.assertEqual(ci_areas.select(["README.md"]), (False, []))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(ci_areas.select(["proof/BrowserRuntime.lean", "emitter/src/lib.rs"]), (True, []))
+            # BrowserBoundary prints dom-checked.mjs, which the apps use: full gate.
+            self.assertEqual(ci_areas.select(["proof/BrowserBoundary.lean"]), (True, []))
+            self.assertEqual(ci_areas.select(["tools/ci_areas.py"]), (True, []))
+
+    def test_a_new_importer_outside_the_area_needs_the_full_gate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "proof").mkdir()
+            (root / "proof/Owned.lean").write_text("def x := 1\n")
+            (root / "proof/Other.lean").write_text("import Owned\n")
+            areas = {"a": {"script": "a.sh", "files": ["proof/Owned.lean"], "comments": []}}
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(ci_areas.select(["proof/Owned.lean"], root, areas), (True, []))
+            (root / "proof/Other.lean").write_text("def y := 2\n")
+            self.assertEqual(ci_areas.select(["proof/Owned.lean"], root, areas), (False, ["a"]))
