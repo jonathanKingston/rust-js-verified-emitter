@@ -80,7 +80,6 @@ Rewrite these before compiling. They are rejected today:
 | `total += x` where `x: &u32` | `total += *x` |
 | `Option<T>` for a record, `String` or `Vec` `T` | A local enum such as `enum Found { Yes(Item), No }` |
 | Other std methods (`unwrap_err`, …) | An explicit `match` |
-| A closure that mutates a captured scalar (`\|x\| total += x`) | `let s = &mut state; move \|x\| s.total += x` with a local struct |
 | `opt.map(named_fn)` | `opt.map(\|v\| named_fn(v))` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | Tuples | A named struct |
