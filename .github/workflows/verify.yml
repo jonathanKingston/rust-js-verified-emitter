@@ -210,8 +210,9 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.full == 'true' && needs.quick.outputs.route != 'browser-proofs')) }}
     runs-on: ubuntu-24.04
     # Allow for fresh proof generation plus the new retirement checks.
-    # Individual proof budgets and process timeouts remain fixed.
-    timeout-minutes: 180
+    # Individual proof budgets and process timeouts remain fixed. The suite
+    # passed 3 h on 16 Dec 2026, so the job allows 4 h.
+    timeout-minutes: 240
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
