@@ -37,6 +37,20 @@ theorem decodeMaybe_refuses {α : Type} (decode : Value → Option α)
 #print axioms decodeMaybe_sound
 #print axioms decodeMaybe_refuses
 
+def decodeUnit : Value → Option Unit
+  | .unit x => some x
+  | _ => none
+
+theorem decodeUnit_roundtrip (x : Unit) : decodeUnit (.unit x) = some x := rfl
+
+theorem decodeUnit_sound (v : Value) (x : Unit)
+    (h : decodeUnit v = some x) : Value.unit x = v := by
+  cases v <;> simp [decodeUnit] at h
+  rfl
+
+#print axioms decodeUnit_roundtrip
+#print axioms decodeUnit_sound
+
 def decodeWord : Value → Option U32
   | .uint x => some x
   | _ => none

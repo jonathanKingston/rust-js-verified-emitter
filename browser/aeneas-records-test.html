@@ -39,12 +39,16 @@ import * as originalUpdates from '../target/browser-fixtures/aeneas-records/upda
 import * as llbcUpdates from '../target/browser-fixtures/aeneas-records/updates/llbc.mjs';
 import * as aeneasUpdates from '../target/browser-fixtures/aeneas-records/updates/aeneas.mjs';
 import {checkInputs} from '../tools/aeneas_result_input_checks.mjs';
+import {malformedWords} from '../tools/aeneas_unit_result_checks.mjs';
 import * as oldMatch from '../target/browser-fixtures/aeneas-records/result_inputs/reference.mjs';
 import * as llbcMatch from '../target/browser-fixtures/aeneas-records/result_inputs/packaged.mjs';
 import * as functionalMatch from '../target/browser-fixtures/aeneas-records/result_inputs/aeneas.mjs';
 import * as oldFlip from '../target/browser-fixtures/aeneas-records/returned_results/reference.mjs';
 import * as llbcFlip from '../target/browser-fixtures/aeneas-records/returned_results/packaged.mjs';
 import * as functionalFlip from '../target/browser-fixtures/aeneas-records/returned_results/aeneas.mjs';
+import * as oldUnitArms from '../target/browser-fixtures/aeneas-records/unit_results/reference.mjs';
+import * as llbcUnitArms from '../target/browser-fixtures/aeneas-records/unit_results/packaged.mjs';
+import * as functionalUnitArms from '../target/browser-fixtures/aeneas-records/unit_results/aeneas.mjs';
 import * as oldSignedArms from '../target/browser-fixtures/aeneas-records/signed_results/reference.mjs';
 import * as llbcSignedArms from '../target/browser-fixtures/aeneas-records/signed_results/packaged.mjs';
 import * as functionalSignedArms from '../target/browser-fixtures/aeneas-records/signed_results/aeneas.mjs';
@@ -84,6 +88,9 @@ try {
   checkTextStore(originalTextStore,llbcTextStore,aeneasTextStore);
   for(const role of pairRoles)checkPair(role,pairReference,pairLLBC,{transfer,advance}[role.name]);
   for(const api of [originalFields,packagedFields,aeneasFields])checkOptionFields(api);
+  for(const api of [llbcUnitArms,functionalUnitArms])checkInputs('unit_results',oldUnitArms,api);
+  malformedWords(oldUnitArms, 'reference');
+  for (const api of [llbcUnitArms, functionalUnitArms]) malformedWords(api, 'shared');
   for(const api of [llbcSignedArms,functionalSignedArms])checkInputs('signed_results',oldSignedArms,api);
   for(const api of [llbcTextResults,functionalTextResults])checkInputs('text_result_flow',oldTextResults,api);
   for(const api of [llbcRecordArms,functionalRecordArms])checkInputs('result_records',oldRecordArms,api);
