@@ -139,12 +139,12 @@ export function lateInvalid(api, legacy) {
   }
 }
 
-// Fresh construction and an untouched by-value receiver never write back.
+// A by-value pass-through, fresh construction and an unused receiver never write back.
 // Check every short prefix, including the late reads that build the new row.
 export function byValue(api, name) {
   const keys = ['?x','x','x','x','?y','y','y','y'];
   if (name === 'fresh') keys.push('y','x');
-  else expect(name, 'ignore');
+  else if (name !== 'identity') expect(name, 'ignore');
   for (let cut = 0; cut <= keys.length; cut++) {
     const log = [], token = {}, data = {x: 3, y: 7};
     function observe(key) {
@@ -156,14 +156,15 @@ export function byValue(api, name) {
       get(o, k) { observe(k); return o[k] + log.length; },
       set() { throw Error('unexpected write through a by-value return'); },
     });
-    const actual = invoke(() => name === 'fresh' ? api.fresh(value) : api.ignore(value, 42), token);
+    const actual = invoke(() => name === 'ignore' ? api.ignore(value, 42) : api[name](value), token);
     expect(log.join(','), keys.slice(0, cut || keys.length).join(','));
     if (cut) expect(actual, 'stopped');
     else if (name === 'fresh') {
       expect(actual === value, false);
       expect(actual.x, 16);
       expect(actual.y, 13);
-    } else expect(actual, 42);
+    } else if (name === 'identity') expect(actual, value);
+    else expect(actual, 42);
     expect(data.x, 3);
     expect(data.y, 7);
   }

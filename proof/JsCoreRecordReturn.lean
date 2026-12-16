@@ -1,17 +1,17 @@
 import JsCoreStoreStable
 
-/-! A pure return can reconstruct a two-word record or discard its receiver.
+/-! A pure return can transfer, rebuild or discard a two-word record.
     Check the no-write workers independently of the live store ABI. -/
 namespace JsCore.RecordReturn
 open RecordGuard RecordSyntax RecordWorker Scalar Sym
 open RecordEntry (first second first_ok second_ok boundTo Pair GuardNames)
 
 inductive Kind where
-  | fresh | argument
+  | fresh | argument | transfer
   deriving DecidableEq, Repr
 
 def Kind.form : Kind → Form
-  | .fresh => .same
+  | .fresh | .transfer => .same
   | .argument => .scalar
 
 structure Build where
@@ -42,16 +42,19 @@ structure Code where
   y : Name
   result : Option Build
 
-def Code.body (c : Code) : List Stmt :=
+def Code.body (c : Code) (kind : Kind) : List Stmt :=
   let start := save c.u c.decoder.name [c.a]
   match c.result with
-  | none => [start,RecordEntry.guardWord c.b,.ret (some (.call c.worker [.var c.u,.var c.b]))]
+  | none => match kind with
+    | .transfer => [start,.ret (some (.call c.worker [.var c.u]))]
+    | _ => [start,RecordEntry.guardWord c.b,.ret (some (.call c.worker [.var c.u,.var c.b]))]
   | some r => [start,.ret (some (.call r.encode [.call c.worker [.var c.u]]))]
 
 def Code.check (c : Code) (p : Program) (path name : String) (s : Layout) (kind : Kind) : Bool :=
   boundTo p path name c.name && decide [c.a,c.b,c.u].Nodup &&
-  resolves p path c.name (Store.params c.a c.b kind.form) c.body && c.decoder.ok p path s &&
+  resolves p path c.name (Store.params c.a c.b kind.form) (c.body kind) && c.decoder.ok p path s &&
   match kind,c.result with
+  | .transfer,none => resolves p path c.worker [c.x] [.ret (some (.var c.x))]
   | .argument,none => decide (c.x ≠ c.y) &&
     resolves p path c.worker [c.x,c.y] [.ret (some (.var c.y))]
   | .fresh,some r => decide [c.x,r.u,r.v,r.out].Nodup &&
@@ -83,6 +86,10 @@ def suggest (p : Program) (path publicName : String) (kind : Kind) : Option Code
   let decoder : GuardNames := ⟨decode,arg,g,v⟩
   let .ret (some (.call target args)) ← e.body.getLast? | none
   match kind with
+  | .transfer =>
+    let w ← get p path target
+    let [x] := w.params | none
+    return ⟨name,a,"",u,decoder,target,x,"",none⟩
   | .argument =>
     let w ← get p path target
     let [x,y] := w.params | none
@@ -113,10 +120,12 @@ private theorem valid_code (pass : validates p path name s kind = true) :
   · contradiction
   · exact ⟨_,pass⟩
 
-def evaluate (p : Program) (path : String) (c : Code) (a b : Value) (h : Heap) :
+def evaluate (p : Program) (path : String) (c : Code) (kind : Kind) (a b : Value) (h : Heap) :
     Except Fault (Value × Heap) :=
   match c.result with
-  | none => callFunction 36 p path c.worker [a,b] h
+  | none => match kind with
+    | .transfer => callFunction 37 p path c.worker [a] h
+    | _ => callFunction 36 p path c.worker [a,b] h
   | some r => do
       let (value,heap) ← callFunction 35 p path c.worker [a] h
       callFunction 37 p path r.encode [value] heap
@@ -124,7 +133,7 @@ def evaluate (p : Program) (path : String) (c : Code) (a b : Value) (h : Heap) :
 theorem wrapper (pass : c.check p path name s kind = true)
     (h : Heap) (a b : Value) (ha : supported h a) :
     callFunction 42 p path c.name (inputs kind.form a b) h =
-      if RecordEntry.permits s h kind.form a b then evaluate p path c a b h
+      if RecordEntry.permits s h kind.form a b then evaluate p path c kind a b h
       else .error .thrown := by
   simp only [Code.check, Bool.and_eq_true, decide_eq_true_eq] at pass
   obtain ⟨⟨⟨⟨_,fresh⟩,shape⟩,good⟩,work⟩ := pass
@@ -134,6 +143,17 @@ theorem wrapper (pass : c.check p path name s kind = true)
   obtain ⟨⟨hab,hau⟩,hbu⟩ := fresh
   have fst := decode_call decode h a ha 9
   cases kind with
+  | transfer =>
+    cases hr : c.result with
+    | some _ => simp [hr] at work
+    | none =>
+      simp only [Kind.form, inputs, RecordEntry.permits, Bool.and_true]
+      rw [callFunction, entry]
+      cases hv : valid s h a <;>
+        simp [Code.body, Store.params, save, Kind.form, hr, evaluate, execList.eq_3, execStmt.eq_2,
+          execStmt.eq_13, execDecl.eq_3, execDecl.eq_2, evalExpr.eq_10, evalExpr.eq_6, evalList,
+          lookup, bindParams, hau, fst, hv, bind, Except.bind, pure, Except.pure]
+      cases callFunction 37 p path c.worker [a] h <;> rfl
   | argument =>
     cases hr : c.result with
     | some _ => simp [hr] at work
@@ -170,7 +190,7 @@ theorem dispatch (pass : c.check p path name s kind = true) (args : List Input)
     {vs : List Value} {h : Heap} (allocated : allocateAll [] args = (vs,h)) :
     callExport 42 p path name args =
       if RecordEntry.permits s h kind.form (first vs) (second vs) then
-        evaluate p path c (first vs) (second vs) h
+        evaluate p path c kind (first vs) (second vs) h
       else .error .thrown := by
   have normalize : callFunction 42 p path c.name vs h =
       callFunction 42 p path c.name (inputs kind.form (first vs) (second vs)) h := by
@@ -201,6 +221,27 @@ theorem denies (pass : validates p path name s kind = true)
   rw [dispatch ok args rfl]
   simp only [RecordEntry.accepted] at bad
   simp [bad]
+
+/-- A direct move returns the original reference with the heap unchanged. -/
+theorem stable_transfer (pass : validates p path name s .transfer = true) (a : Pair) :
+    callExport 42 p path name [a.input s] = .ok (.ref 0,[a.obj s]) := by
+  obtain ⟨c,ok⟩ := valid_code pass
+  rw [dispatch ok _ (vs := [.ref 0]) (h := [a.obj s]) rfl]
+  have good := RecordEntry.both s a a .same
+  change RecordEntry.permits s [a.obj s] .same (first [.ref 0]) (second [.ref 0]) = true at good
+  simp only [Kind.form, good, ↓reduceIte]
+  simp only [Code.check, Bool.and_eq_true] at ok
+  have work := ok.2
+  cases hr : c.result with
+  | some _ => simp [hr] at work
+  | none =>
+    simp only [hr] at work
+    unfold evaluate
+    rw [hr]
+    simp only
+    rw [callFunction, resolved work]
+    simp [execList.eq_3, execStmt.eq_13, evalExpr.eq_6, first, lookup,
+      bindParams, bind, Except.bind, pure, Except.pure]
 
 theorem stable_argument (pass : validates p path name s .argument = true) (a b : Pair) :
     callExport 42 p path name [a.input s,.num b.x] = .ok (.num b.x,[a.obj s]) := by

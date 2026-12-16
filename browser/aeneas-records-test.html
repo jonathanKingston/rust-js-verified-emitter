@@ -156,7 +156,7 @@ try {
     if (counts.valid !== 132 || counts.invalid !== 39 || counts.histories !== 7 || counts.cuts !== 79)
       throw Error('incomplete live field store replay');
     stores.lateInvalid(api, name === 'reference');
-    for (const fn of ['fresh', 'ignore']) {
+    for (const fn of ['fresh', 'ignore', 'identity']) {
       const pure = await import(new URL(fn + '-' + name + '.mjs', writes));
       if (stores.byValue(pure, fn) !== (fn === 'fresh' ? 10 : 8)) throw Error('by-value trace ' + fn);
     }

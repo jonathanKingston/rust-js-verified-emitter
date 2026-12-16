@@ -38,6 +38,12 @@ pub fn fresh(value: Pixel) -> Pixel {
     }
 }
 
+// Rust passes this value through unchanged. The JavaScript caller observes
+// the same object, even if all its field values happen to be equal.
+pub fn identity(value: Pixel) -> Pixel {
+    value
+}
+
 pub fn reload(mut value: Pixel, input: u32) -> u32 {
     value.x = input;
     value.x

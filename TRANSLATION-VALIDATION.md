@@ -656,7 +656,7 @@ source theorem and have separate runtime checks.
 
 The [store fixture](tools/aeneas_field_stores.mjs) checks the seven-export
 module used by the browser and a separate series of single-export modules.
-The latter also include the two by-value controls. The driver reads the
+The latter also include three by-value controls. The driver reads the
 actual source document and emitted module and generates claims checked by
 Lean. A trailing space in the module invalidates the byte claim even if
 the token stream is unchanged. The [parser](proof/JsCoreParse.lean) builds
@@ -672,6 +672,10 @@ the final JsCore heap and return value on ordinary records. The generated
 claims connect the extracted pure result to that run. The copy worker
 also has a same-reference case. There are separate theorems for invalid
 JsCore inputs and [read-only returns](proof/JsCoreRecordReturn.lean).
+A direct record transfer returns the original heap reference and leaves
+the heap unchanged. The fresh construction theorem checks allocation of
+a distinct returned record. An extra read observed through a proxy can
+distinguish these operations even if their stable field values agree.
 
 The original Rust loan and effect order come from a separately checked
 Charon witness. The Aeneas result alone loses that information. The

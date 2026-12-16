@@ -206,7 +206,10 @@ private def storesFor? (art entry exported callee : String) (index : Nat)
   let flagged := fun (p : String) =>
     s!"(⟨{p}.{x}.val, {p}.{y}, AeneasJsCoreSound.u32_bounds {p}.{x}⟩ : Store.Flagged)"
   let (edit,argument,encoded,rcv,res,inputs,output,extra) ←
-    if ps == #[row] && tail == "u32" && result == row && expr == pair (field 0 1) (field 0 0) then do
+    if ps == #[row] && tail == "u32" && result == row && expr == param 0 && writes.isEmpty then
+      some ("transfer","",s!".record {i} [.uint p0.{x},.uint p0.{y}]",words,"",
+        s!"[{words}.input {layout}]",s!"(.ref 0,[{words}.obj {layout}])","")
+    else if ps == #[row] && tail == "u32" && result == row && expr == pair (field 0 1) (field 0 0) then do
       let val := s!".record {i} [.uint p0.{y},.uint p0.{x}]"
       let dst := s!"(Store.swap {words}).obj {layout}"
       match writes with
@@ -243,7 +246,7 @@ private def storesFor? (art entry exported callee : String) (index : Nat)
           s!"(.undef,[(Store.copy {a} {b}).obj {layout},{b}.obj {layout}])","")
       else none
     else none
-  let model := if edit == "fresh" || edit == "argument" then "RecordReturn" else "Store"
+  let model := if edit == "fresh" || edit == "argument" || edit == "transfer" then "RecordReturn" else "Store"
   let kind := if extra.isEmpty then "." ++ edit else "(." ++ edit ++ extra ++ ")"
   let fuel := if model == "Store" then 44 else 42
   let form := if edit == "copy" then "across" else if res.isEmpty then "same" else "scalar"

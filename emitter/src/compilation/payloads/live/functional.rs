@@ -70,6 +70,12 @@ fn finish(
             // The checker already validated this independent scalar export.
             continue;
         }
+        // A checked direct move passes the validated JS receiver through.
+        // Constructing an equal product or reading through a loan has no such authority.
+        if family == Family::Arithmetic && arithmetic::transfer(&functions[public.0]) {
+            plan.transfers.insert(public.0);
+            continue;
+        }
         let kernel = plan.register(public)?;
         if plan.roots.insert(public.0, kernel).is_none() {
             let mut body = functions[public.0].clone();
@@ -82,7 +88,9 @@ fn finish(
     }
     // Arithmetic checked one export per root before splitting off the
     // scalar-only roots. Decisions require one live kernel per root.
-    if plan.roots.is_empty() || (family == Family::Decision && plan.roots.len() != plan.offset) {
+    if (plan.roots.is_empty() && plan.transfers.is_empty())
+        || (family == Family::Decision && plan.roots.len() != plan.offset)
+    {
         return Err(REFUSE.into());
     }
     let sums = BTreeMap::new();

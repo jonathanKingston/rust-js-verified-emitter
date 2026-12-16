@@ -903,6 +903,11 @@ return the same extracted fields. Likewise, ignoring the receiver and
 returning the argument gives the same pure value as assignment followed
 by a reload. Only the original by-value construction and unused receiver
 qualify for the corresponding read-only `--live-products` paths.
+A direct move uses the same read-only CLI option. The original argument
+must be moved directly to the return place and retired. Both Core bodies
+must return that argument without another operation. This path reuses the
+validated receiver. Reconstruction produces a fresh object
+even when the fields happen to be equal.
 The pure result cannot authorize a write or decide its position.
 
 [Translation validation](../TRANSLATION-VALIDATION.md#live-record-stores)

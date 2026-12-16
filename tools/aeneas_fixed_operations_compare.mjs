@@ -42,7 +42,7 @@ async function replay(directory, module, {check, names, lateInvalid}) {
     }
   }
   if (check === stores.check) {
-    for (const name of ['fresh', 'ignore']) {
+    for (const name of ['fresh', 'ignore', 'identity']) {
       const bindings = file(name + '-bindings.json');
       for (const [route, binary] of [['reference', reference], ['llbc', llbc]]) {
         const js = file(name + '-' + route + '.mjs');

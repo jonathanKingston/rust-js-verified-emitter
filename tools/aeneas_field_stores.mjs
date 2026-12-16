@@ -119,9 +119,20 @@ const noEdit = file('ignored.mjs');
 absent(pair(noEdit));
 refusal(f.invoke('ignored-as-reload', emit, ['aeneas', file('ignored.json'), ignoredSpec, noEdit, mode]),
   'ignored-as-reload', 'scalar unit refused: ' + loan, pair(noEdit));
+const transfer = ['StoresSource.identity'];
+f.run('export-transfer', 'lean', f.exportArgs('Stores', transfer, 'transfer', flags));
+const transferProof = file('transfer.lean');
+requireClosedCompletion(f.invoke('transfer-proof', 'lean', [...f.kernel, transferProof]),
+  read(transferProof), 'direct record transfer', 1);
+const pass = load(file('transfer.json'));
+assert.deepEqual(pass.source_target, header);
+assert.deepEqual(pass.functions[0].body, ['ret', ['param', 0]]);
+const transferSpec = save(file('transfer-spec.json'), {...selection, roots: transfer,
+  exports: [{name: 'identity', function: 0}]});
 // Only the original by-value bodies can take the read-only path. The
 // certified per-function bytes come from a separate fresh extraction.
-for (const [name, body, spec] of [['fresh', 'owned', ownedSpec], ['ignore', 'ignored', ignoredSpec]]) {
+for (const [name, body, spec] of [['fresh', 'owned', ownedSpec], ['ignore', 'ignored', ignoredSpec],
+  ['identity', 'transfer', transferSpec]]) {
   const js = file(name + '-aeneas.mjs');
   absent(pair(js));
   f.run(name + '-read', emit, ['aeneas', file(body + '.json'), spec, js, '--live-products']);
@@ -151,6 +162,31 @@ function forged(change) {
     u.source_target.llbc_bytes = Buffer.byteLength(bytes);
     u.source_target.llbc_sha256 = createHash('sha256').update(bytes).digest('hex');
   };
+}
+// Equal field values do not grant the right to return the caller's object.
+// Rebind any changed LLBC bytes. A Copy on a non-Copy type and a
+// malformed lifetime must fail even before comparing the return roles.
+const differentRole = 'expected matching checked u32 operands and live record reads';
+for (const [label, body, spec, change, diagnostic = differentRole] of [
+  ['copy-as-move', pass, transferSpec, forged(get => {
+    const operand = get('identity').body.Structured.body.statements[1].kind.Assign[1].Use;
+    assert.equal(operand[0].Move.kind.Local, 1);
+    operand[0] = {Copy: [operand[0].Move, null]};
+  }), 'copy of non-Copy payload'],
+  ['wrong-end', pass, transferSpec, forged(get => {
+    const dead = get('identity').body.Structured.body.statements[2].kind;
+    assert.equal(dead.StorageDead, 1);
+    dead.StorageDead = 0;
+  }), 'unsupported payload effect, lifetime or cleanup'],
+  ['rebuild-as-move', owned, ownedSpec, u => { u.functions[0].body = ['ret', ['param', 0]]; }],
+  ['move-as-rebuild', pass, transferSpec, u => { u.functions[0].body = owned.functions[0].body; }],
+]) {
+  const input = structuredClone(body), selection = load(spec), js = file(label + '.mjs');
+  change(input, selection);
+  absent(pair(js));
+  refusal(f.invoke(label, emit, ['aeneas', save(file(label + '.json'), JSON.stringify(input)),
+    save(file(label + '-spec.json'), selection), js, '--live-products']), label,
+    'scalar unit refused: ' + diagnostic, pair(js));
 }
 for (const [name, edit, message = bad] of [
   ['omitted', (_, s) => s.exports.pop(), 'expected one scalar-boundary export per mutable product root'],
@@ -210,13 +246,14 @@ assert.deepEqual(check(await moduleAt(legacy), results), f.receipt.result);
 lateInvalid(await moduleAt(js), false);
 lateInvalid(await moduleAt(legacy), true);
 f.receipt.stricterLateRefusals = 3;
-for (const name of ['fresh', 'ignore']) {
+for (const name of ['fresh', 'ignore', 'identity']) {
   const count = byValue(await moduleAt(file(name + '-aeneas.mjs')), name);
   assert.equal(count, byValue(await moduleAt(file(name + '-legacy.mjs')), name));
 }
 f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'Combined.lean', 'owned.json', 'owned.lean', 'ignored.json', 'ignored.lean', 'Stores.llbc', 'Stores.lean',
   'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'scalar.mjs', 'rows.stdout',
-  ...['fresh', 'ignore'].flatMap(name => [name + '-bindings.json',
+  'transfer.json', 'transfer.lean',
+  ...['fresh', 'ignore', 'identity'].flatMap(name => [name + '-bindings.json',
     ...['legacy', 'aeneas'].flatMap(kind => [name + '-' + kind + '.mjs', name + '-' + kind + '.d.mts'])])]
   .map(name => [name, hash(file(name))]));
 f.receipt.complete = true;

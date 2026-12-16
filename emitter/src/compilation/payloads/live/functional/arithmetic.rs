@@ -25,6 +25,7 @@ struct Role {
 #[derive(Debug, PartialEq, Eq)]
 enum ResultPlan {
     Arithmetic(Role),
+    Transfer,
     Fresh(usize, usize),
     Argument,
 }
@@ -50,6 +51,9 @@ fn plan_for(body: &c::Function) -> Result<ResultPlan> {
     let [(receiver, ROW)] = *block.parameters.as_slice() else {
         return Err(BAD.into());
     };
+    if body.parameters == [ROW] && block.instructions.is_empty() && receiver == result {
+        return Ok(ResultPlan::Transfer);
+    }
     let [a, b, out] = block.instructions.as_slice() else {
         return Err(BAD.into());
     };
@@ -205,6 +209,7 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
         if f.parameters != flow.parameters
             || f.result != flow.result
             || plan != plan_for(&flow)?
+            || (plan == ResultPlan::Transfer && !direct_move(d))
             || (!matches!(plan, ResultPlan::Arithmetic(_))
                 && !d.signature["inputs"][0]["Untagged"]["Adt"].is_object())
         {
@@ -234,8 +239,14 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
     finish(program, spec, Family::Arithmetic)
 }
 
+pub(super) fn transfer(body: &c::Function) -> bool {
+    matches!(plan_for(body), Ok(ResultPlan::Transfer))
+}
+
 pub(super) fn specialize(body: &mut c::Function, plan: &mut Plan) -> Result<()> {
-    plan_for(body)?;
+    if plan_for(body)? == ResultPlan::Transfer {
+        return Err(BAD.into());
+    }
     let block = &mut body.blocks[0];
     let parent = c::RecordId(0);
     for (parameter, (_, ty)) in body.parameters.iter_mut().zip(&mut block.parameters) {

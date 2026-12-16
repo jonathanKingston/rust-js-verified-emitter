@@ -36,7 +36,7 @@ from test_validation import require_rejection
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
     ("Stores", "tools/aeneas_field_stores.rs", "stores", "StoresSource",
-     ["put", "reload", "exchange", "reverse", "flip", "copy_tag", "fresh", "ignore", "plus"]),
+     ["put", "reload", "exchange", "reverse", "flip", "copy_tag", "fresh", "ignore", "identity", "plus"]),
     ("Fields", "tools/aeneas_field_arithmetic.rs", "fields", "FieldsSource",
      ["difference", "plus", "across", "offset", "sum"]),
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
@@ -181,7 +181,7 @@ TWO_READ_MUTATIONS = {
 # separates writes from the two functions that return the same pure terms.
 STORE_SOURCE = "tools/aeneas_field_stores.rs"
 STORES = {(STORE_SOURCE, fn) for fn in ("put", "reload", "exchange", "reverse", "flip", "copy_tag")}
-RETURNS = {(STORE_SOURCE, fn) for fn in ("fresh", "ignore")}
+RETURNS = {(STORE_SOURCE, fn) for fn in ("fresh", "ignore", "identity")}
 RECORDS = FIELD_READS | STORES | RETURNS
 TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | RECORDS}
 
@@ -207,12 +207,17 @@ def record_edits(source, fn):
             edits["unit made a number"] = MUTATIONS["unit made a number"]
     elif fn == "fresh":
         edits["fresh fields swapped"] = (r'(\["x"\]: \$\w+\[)0(\])', r'\g<1>1\2')
+    elif fn == "identity":
+        edits["lost receiver"] = (
+            r'(function \$\w+_kernel\(\$\w+\) \{\s*return )\$\w+;', r'\g<1>null;')
     elif fn == "ignore":
         edits["returned receiver"] = (
             r'(function \$\w+_kernel\()(\$\w+)(, \$\w+\) \{\s*return )\$\w+;', r'\1\2\3\2;')
     else:
         raise AssertionError(f"no record mutation inventory for {source}/{fn}")
     return edits
+
+
 PRIVATE_TABLES = {("tools/aeneas_literal_bytes.rs", fn) for fn in ("table_const", "table_arg")}
 
 

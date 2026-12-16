@@ -1,7 +1,7 @@
 mod aeneas_field_stores;
 
 use aeneas_field_stores::{
-    Pixel, Sample, copy_tag, exchange, flip, fresh, ignore, plus, put, reload, reverse,
+    Pixel, Sample, copy_tag, exchange, flip, fresh, identity, ignore, plus, put, reload, reverse,
 };
 use std::panic;
 
@@ -14,7 +14,8 @@ fn main() {
         }
         for y in [0, 1, 63, u32::MAX] {
             let original = fresh(Pixel { x, y });
-            let mut p = Pixel { x, y };
+            let mut p = identity(Pixel { x, y });
+            assert_eq!((p.x, p.y), (x, y));
             exchange(&mut p);
             assert_eq!((p.x, p.y), (original.x, original.y));
             println!("{},{}", p.x, p.y);
