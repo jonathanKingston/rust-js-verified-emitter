@@ -3,7 +3,7 @@
 //! wrapper may pass a checked argument identity to these kernels.
 use super::*;
 mod functional;
-pub use functional::compile_live_aeneas;
+pub use functional::{compile_live_aeneas, emit_mixed_products};
 
 #[cfg(test)]
 mod tests;

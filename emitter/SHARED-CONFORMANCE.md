@@ -1132,6 +1132,25 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Mixed reads and edits of the same record
+
+The explicit `--mixed-products` mode accepts a closed module with one
+flat record layout, u32 arithmetic readers and mutable record updates.
+It requires the complete ordered root set and the same checked source
+binding as the separate modes. It classifies each root once. Both the
+arithmetic reader and the update reader must accept their section and
+agree on the layout. The backend links them in one Oxc AST and uses the
+original export order. There is no call across the two sections.
+
+The [mixed fixture](../tools/aeneas_sections.mjs) regenerates all source,
+callee and document claims together. A coherent change to an operand
+must fail the source theorem. Refusals include a changed receiver, a
+shared loan in place of the writable one, a missing role, a changed
+operator, conflicting exports and stale source bytes. [Browser replay](../tools/aeneas_sections_cases.mjs)
+reenters the setter through a getter with both separate and aliased
+receivers. The source proofs cover the pure functions. They do not
+establish general module linking or live heap preservation.
+
 ### Optional records and live field reads
 
 The explicit `--record-options` mode requires the original target binding

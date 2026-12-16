@@ -289,6 +289,9 @@ def readNames (p : Program) (path name : String) : Option Read := do
 
 def helperName : Expr → Option Name
   | .and _ (.call n _) => some n
+  -- A Boolean field has two trailing checks after the word guard.
+  -- The candidate still has to resolve to the exact guard and decoder.
+  | .and (.and (.and _ (.call n _)) _) _ => some n
   | _ => none
 
 def suggest (p : Program) (path publicName : String) (form : Form) : Option Entry := do

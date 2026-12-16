@@ -188,13 +188,13 @@ impl Scalar {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Field<T = Scalar> {
     name: String,
     ty: T,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Record<T = Scalar> {
     name: String,

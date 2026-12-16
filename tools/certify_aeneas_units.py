@@ -35,6 +35,8 @@ from test_validation import require_rejection
 
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
+    ("Sections", "tools/aeneas_sections.rs", "sections", "SectionsSource",
+     ["flip", "one", "put", "difference"]),
     ("Stores", "tools/aeneas_field_stores.rs", "stores", "StoresSource",
      ["put", "reload", "exchange", "reverse", "flip", "copy_tag", "fresh", "ignore", "identity", "plus"]),
     ("Paths", "tools/aeneas_field_paths.rs", "paths", "PathsSource",
@@ -185,11 +187,21 @@ STORE_SOURCE = "tools/aeneas_field_stores.rs"
 STORES = {(STORE_SOURCE, fn) for fn in ("put", "reload", "exchange", "reverse", "flip", "copy_tag")}
 RETURNS = {(STORE_SOURCE, fn) for fn in ("fresh", "ignore", "identity")}
 PATHS = {("tools/aeneas_field_paths.rs", fn) for fn in ("choose", "nested", "from_right")}
-RECORDS = FIELD_READS | STORES | RETURNS | PATHS
+SECTION_SOURCE = "tools/aeneas_sections.rs"
+SECTION_READS = {(SECTION_SOURCE, fn) for fn in ("one", "difference")}
+STORES |= {(SECTION_SOURCE, fn) for fn in ("flip", "put")}
+SHARED_RECORDS = SECTION_READS | {(STORE_SOURCE, "copy_tag"), ("tools/aeneas_field_arithmetic.rs", "across")}
+RECORDS = FIELD_READS | SECTION_READS | STORES | RETURNS | PATHS
 TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | RECORDS}
 
 
 def record_edits(source, fn):
+    if (source, fn) in SECTION_READS:
+        return {
+            **TWO_READ_MUTATIONS,
+            "wrong field": (r'(_observed = \$\w+_receiver\[")tag("\];)', r'\1active\2'),
+            "Boolean guard changed": (r'(typeof \$\w+_product\["active"\] === )"boolean"', r'\1"number"'),
+        }
     if (source, fn) in PATHS:
         edits = {key: FIELD_MUTATIONS[key] for key in ("wrong field", "rejects zero")}
         if fn == "choose":
@@ -205,6 +217,8 @@ def record_edits(source, fn):
         return FIELD_MUTATIONS if fn == "offset" else TWO_READ_MUTATIONS
     edits = {"null test flipped": MUTATIONS["null test flipped"]}
     if (source, fn) in STORES:
+        if source == SECTION_SOURCE:
+            edits["Boolean guard changed"] = (r'(typeof \$\w+_argument\["active"\] === )"boolean"', r'\1"number"')
         edits["wrong store destination"] = (
             r'(\$\w+_argument\[")(\w+)("\] = )', r'\1other\3')
         if fn == "reload":
@@ -398,7 +412,7 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
     return llbc, env
 
 
-def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=False, field=False):
+def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=False, field=False, shared=False):
     certificate = driver(root, env, out, fn, js, extra)
     checked = kernel(env, out, certificate)
     if checked.returncode != 0:
@@ -406,7 +420,7 @@ def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=Fals
                              f"{checked.stdout}{checked.stderr}")
     if (move or field) and (checked.stderr or "sorryAx" in checked.stdout or any(
             f"'G{fn}.e0_{fn}_{claim}' depends on axioms:" not in checked.stdout
-            for claim in (("agrees", "rejects", "shared") if field and fn in ("across", "copy_tag") else ("agrees", "rejects")))):
+            for claim in (("agrees", "rejects", "shared") if shared else ("agrees", "rejects")))):
         raise AssertionError(f"{label}: incomplete source-bound boundary proof")
     if literal and f"'G{fn}.e0_{fn}_short' depends on axioms:" not in checked.stdout:
         raise AssertionError(f"{label}: short-slice proof missing")
@@ -450,7 +464,8 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js,
                  *(["--text-values"] if move else []), *(["--live-record-updates" if store else "--live-products"] if field else [])])
-            certify(root, env, out, f"{name}.{fn}", fn, js, literal=literal, move=move, field=field)
+            certify(root, env, out, f"{name}.{fn}", fn, js, literal=literal, move=move,
+                    field=field, shared=(source, fn) in SHARED_RECORDS)
             certified.append(fn)
             text = js.read_text()
             mutations = {**MUTATIONS, **BYTE_MUTATIONS} if literal else MUTATIONS

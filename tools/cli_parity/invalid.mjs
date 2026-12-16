@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--option-values|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--option-values|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -29,6 +29,7 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
       invoke('direct/'+id,unit,['aeneas',host,policy,output,...flags],[output],unitUsage);
     }
   }
+  direct('mixed-products-llbc',host,roots.host,{flags:['--mixed-products'],reason:unitUsage});
   direct('checked-words-llbc',host,roots.host,{flags:['--checked-words'],reason:unitUsage});
   direct('text-values-llbc',host,roots.host,{flags:['--text-values'],reason:unitUsage});
   direct('signed-remainder-llbc',host,roots.host,{flags:['--signed-remainder'],reason:unitUsage});
@@ -36,6 +37,9 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
   direct('fresh-wrong-frontend',host,roots.host,{flags:['--fresh-vectors'],reason:unitUsage});
   direct('live-wrong-frontend',host,roots.host,{flags:['--live-products'],reason:unitUsage});
   for (const [id,flags] of [
+    ['mixed-repeated',['--mixed-products','--mixed-products']],
+    ['mixed-product-host',['--mixed-products','--host-bindings',policy]],
+    ['mixed-product-edit',['--mixed-products','--live-record-updates']],
     ['checked-words-mixed',['--checked-words','--word-bits']],
     ['checked-words-host',['--checked-words','--host-bindings',policy]],
     ['text-values-host',['--text-values','--host-bindings',policy]],
