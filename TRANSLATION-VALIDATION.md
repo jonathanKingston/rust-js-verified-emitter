@@ -590,3 +590,18 @@ operator chosen by a hash of their text. `tools/aeneas_bit_ops_fixture.rs`
 certifies six exports; the edits for this fixture swap one operator for
 another, drop the `>>> 0`, and change a hexadecimal constant.
 
+
+### Wrapping arithmetic and `!` on `u32`
+
+`x.wrapping_add(y)` and `x.wrapping_sub(y)` export as `ScalarExpr.wrap`, and
+the compact-control emitter prints them as `x + y >>> 0` and `x - y >>> 0`.
+The symbolic executor reads `+` and `-` on 32-bit operands as the exact
+`SExpr.sum`, typed `Ty.wide` (magnitude below `2^34`, well inside the exact
+range), and `>>> 0` of a wide value as `u32`. The checker reads `wrap op a b`
+as `toU32 (sum op a b)`; `wrap_add_js` and `wrap_sub_js` prove that equal to
+Aeneas's `wrapping_add` and `wrapping_sub`. `!x` exports as
+`ScalarExpr.complement`, is emitted as `(x ^ 0xffffffff) >>> 0`, and the
+checker reads it that way (`complement_js`). Certified from the existing
+fixtures: `not_u32` and `low_byte` in `tools/bit_ops.rs`, and
+`wrapping_add_u32` and `wrapping_sub_u32` in `tools/wrapping_checked.rs`. The
+edits swap `+` for `-`, swap the operands of `-`, and drop the `>>> 0`.

@@ -25,6 +25,8 @@ inductive Ty where
   | u8
   /-- A signed 32-bit integer: what JavaScript's `&`, `|` and `^` return. -/
   | i32
+  /-- An integer of magnitude below `2^34`: a sum or difference of 32-bit integers. -/
+  | wide
   deriving DecidableEq, Repr
 
 /-- The JavaScript bitwise operators on numbers. -/
@@ -49,6 +51,10 @@ structure Ctx where
   args : List Value
   heap : Heap := []
   fuel : Nat := 0
+
+inductive Op where
+  | add | sub
+  deriving DecidableEq, Repr
 
 inductive SExpr where
   | param (index : Nat)
@@ -78,6 +84,8 @@ inductive SExpr where
   | bit (op : BitOp) (left right : SExpr)
   /-- JavaScript `value >>> 0`: the unsigned 32-bit pattern of `value`. -/
   | toU32 (value : SExpr)
+  /-- JavaScript `left + right` or `left - right` on 32-bit integers (exact). -/
+  | sum (op : Op) (left right : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -90,10 +98,6 @@ def Cond.expr : Cond → SExpr
   | .atom e => e
   | .less a b => .less a b
   | .greater a b => .greater a b
-
-inductive Op where
-  | add | sub
-  deriving DecidableEq, Repr
 
 mutual
 /-- A returned record field: a scalar, or a fresh record (nested records). -/
@@ -136,6 +140,7 @@ def hasTy : Value → Ty → Prop
   | .bool _, .bool => True
   | .num n, .u8 => 0 ≤ n ∧ n ≤ 255
   | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
+  | .num n, .wide => -17179869184 < n ∧ n < 17179869184
   | _, _ => False
 
 /-- The contents of the byte array passed as argument `i`. -/
@@ -192,6 +197,9 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
   | .toU32 a => match evalE params locals a with
     | some (.num x) => some (.num (toUint32 x))
     | _ => none
+  | .sum op a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (.num (match op with | .add => x + y | .sub => x - y))
+    | _, _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []

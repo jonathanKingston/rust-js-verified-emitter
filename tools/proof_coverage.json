@@ -1,5 +1,5 @@
 {
-  "certified_percent": 18.0,
+  "certified_percent": 19.6,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -19,10 +19,8 @@
       "and_i32",
       "div_u32",
       "even",
-      "low_byte",
       "mul_u32",
       "not_i32",
-      "not_u32",
       "or_i32",
       "pack",
       "rem_u32",
@@ -234,7 +232,6 @@
       "checked_sub_i32",
       "checked_sub_u32",
       "wrapping_add_i32",
-      "wrapping_add_u32",
       "wrapping_mul_i32",
       "wrapping_mul_u32",
       "wrapping_neg_i32",
@@ -243,8 +240,7 @@
       "wrapping_shl_u32",
       "wrapping_shr_i32",
       "wrapping_shr_u32",
-      "wrapping_sub_i32",
-      "wrapping_sub_u32"
+      "wrapping_sub_i32"
     ]
   }
 }

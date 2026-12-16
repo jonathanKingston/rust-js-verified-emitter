@@ -94,6 +94,31 @@ theorem word_js (op : AeneasScalar.WordOp) (x y : U32) :
   simp only [bitwise, toUint32_nat _ hx, toUint32_nat _ hy, Nat.mod_eq_of_lt hb, toUint32_ofInt32Bits _ hb]
   cases op <;> simp [wordBit, BitOp.bits, AeneasScalar.WordOp.apply]
 
+def wrapOp : AeneasScalar.WrapOp → Op
+  | .add => .add
+  | .sub => .sub
+
+theorem wrap_add_js (x y : U32) : toUint32 ((x.val : Int) + y.val) = (core.num.U32.wrapping_add x y).val := by
+  rw [core.num.U32.wrapping_add_val_eq]; simp only [toUint32, UScalar.size]; simp; omega
+
+theorem wrap_sub_js (x y : U32) : toUint32 ((x.val : Int) - y.val) = (core.num.U32.wrapping_sub x y).val := by
+  have hy : y.val < 4294967296 := by have := y.hBounds; simpa using this
+  rw [core.num.U32.wrapping_sub_val_eq]; simp only [toUint32, UScalar.size]; simp; omega
+
+/-- `!x` on a u32 is `(x ^ 0xffffffff) >>> 0`. -/
+theorem complement_js (x : U32) :
+    (match bitwise BitOp.xor.bits (x.val : Int) (4294967295 : Nat) with
+      | .num n => some (Value.num (toUint32 n)) | _ => none) = some (.num (~~~x).val) := by
+  have hx : x.val < 4294967296 := by have := x.hBounds; simpa using this
+  have hn : (~~~x).val = x.val ^^^ 4294967295 := by
+    have h1 : (~~~x).val = (~~~x.bv).toNat := rfl
+    have h2 : x.val = x.bv.toNat := rfl
+    rw [h1, h2, ← BitVec.xor_allOnes, BitVec.toNat_xor, BitVec.toNat_allOnes]
+  have hb : Nat.xor x.val 4294967295 < 4294967296 := Nat.xor_lt_two_pow (n := 32) hx (by decide)
+  simp only [bitwise, BitOp.bits, toUint32_nat _ hx, toUint32_nat _ (by decide : (4294967295 : Nat) < 4294967296),
+    Nat.mod_eq_of_lt hb, toUint32_ofInt32Bits _ hb, hn]
+  rfl
+
 /-- Read an Aeneas expression. Parameter `i` is `penv[i]`, local `i` is `env[i]`. -/
 def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
   | .param i => penv[i]?
@@ -123,6 +148,10 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
     | _ => none
   -- `(a op b) >>> 0`: JavaScript's signed bitwise result read back as a u32.
   | .word op a b => return .toU32 (.bit (wordBit op) (← readE penv env a) (← readE penv env b))
+  -- `(a ± b) >>> 0`: the exact JavaScript sum read back as a u32.
+  | .wrap op a b => return .toU32 (.sum (wrapOp op) (← readE penv env a) (← readE penv env b))
+  -- `!a` is `(a ^ 0xffffffff) >>> 0`.
+  | .complement a => return .toU32 (.bit .xor (← readE penv env a) (.lit 4294967295))
   | _ => none
 
 def readEs (penv : List SExpr) (env : List Ent) (es : List AExpr) : Option (List SExpr) :=
@@ -224,6 +253,38 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     subst hv
     simp only [Enc] at ea eb; subst ea eb
     exact ⟨_, by simp only [evalE, ewa, ewb]; exact word_js op _ _, rfl⟩
+  | .wrap op a b, s, hs, v, hv => by
+    cases ha : readE penv env a <;> cases hb : readE penv env b <;> simp [readE, ha, hb] at hs
+    subst hs; rename_i sa sb
+    simp only [AeneasScalar.evalExpr] at hv
+    cases hva : AeneasScalar.evalExpr P L a with
+    | none => simp [hva] at hv
+    | some va =>
+    cases hvb : AeneasScalar.evalExpr P L b with
+    | none => cases va <;> simp [hva, hvb] at hv
+    | some vb =>
+    obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
+    obtain ⟨wb, ewb, eb⟩ := readE_sound hP hL b sb hb vb hvb
+    cases va <;> cases vb <;> simp [hva, hvb] at hv
+    subst hv
+    simp only [Enc] at ea eb; subst ea eb
+    refine ⟨_, ?_, rfl⟩
+    cases op <;> simp only [evalE, ewa, ewb, wrapOp, AeneasScalar.WrapOp.apply, wrap_add_js, wrap_sub_js]
+  | .complement a, s, hs, v, hv => by
+    cases ha : readE penv env a <;> simp [readE, ha] at hs
+    subst hs; rename_i sa
+    simp only [AeneasScalar.evalExpr] at hv
+    cases hva : AeneasScalar.evalExpr P L a with
+    | none => simp [hva] at hv
+    | some va =>
+    obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
+    cases va <;> simp [hva] at hv
+    subst hv
+    simp only [Enc] at ea; subst ea
+    refine ⟨_, ?_, rfl⟩
+    have hl : evalE ctx JL (.lit 4294967295) = some (.num ((4294967295 : Nat) : Int)) := by
+      simp [evalE, u32Max]
+    simp only [evalE, ewa, hl]; exact complement_js _
   | .not a, s, hs, v, hv => by
     cases ha : readE penv env a <;> simp [readE, ha] at hs
     subst hs
@@ -495,7 +556,7 @@ def below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y | .bit _ x y =>
+  | .rem x y | .bit _ x y | .sum _ x y =>
     below b x && below b y
   | .not x | .toU32 x => below b x
   | .byteLen _ => true
@@ -523,7 +584,7 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | boolean b => intro _; rfl
   | less a b iha ihb | greater a b iha ihb | lessEq a b iha ihb | greaterEq a b iha ihb
   | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb
-  | bit _ a b iha ihb =>
+  | bit _ a b iha ihb | sum _ a b iha ihb =>
     intro h
     simp only [below, Bool.and_eq_true] at h
     simp only [evalE, iha h.1, ihb h.2]

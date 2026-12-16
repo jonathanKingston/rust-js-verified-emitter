@@ -566,6 +566,58 @@ impl Lower<'_> {
                     u32,
                 ))
             }
+            (tag @ ("wrapping_add" | "wrapping_sub"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("wrapping operands must be u32".into());
+                }
+                let op = if tag == "wrapping_add" {
+                    c::Arithmetic::Add
+                } else {
+                    c::Arithmetic::Sub
+                };
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Binary {
+                            ty: c::UInt::U32,
+                            op,
+                            overflow: c::Overflow::Wrapping,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
+            }
+            ("bit_not", [a]) => {
+                // !x is x ^ u32::MAX.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 {
+                    return Err("bitwise not operand must be u32".into());
+                }
+                let right = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u32::MAX.into(),
+                    }),
+                );
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Word32 {
+                            op: c::WordOp::Xor,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
+            }
             (
                 tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
                 [a, b],
