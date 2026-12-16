@@ -263,19 +263,9 @@ fn schedule(decl: &Declaration) -> Result<(Item, Action)> {
     // operand and its single use in the widening cast.
     let (action, tail, operand, slot) = match parts(&decl.body)? {
         ("bind", [ty, offset, next]) if ty == "u32" => {
-            let (operation, [arg, constant]) = parts(offset)? else {
-                return Err(READ.into());
-            };
-            if *arg != json!(["param", 1]) {
-                return Err(READ.into());
-            }
-            let ("literal", [k]) = parts(constant)? else {
-                return Err(READ.into());
-            };
-            let k = k.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or(READ)?;
-            let offset = match operation {
-                "add" => Offset::Add(k),
-                "sub" => Offset::Sub(k),
+            let offset = match offset::literal(offset, 1)? {
+                Some((c::Arithmetic::Add, k)) => Offset::Add(k),
+                Some((c::Arithmetic::Sub, k)) => Offset::Sub(k),
                 _ => return Err(READ.into()),
             };
             (Action::ReadOffset(offset), next, json!(["local", 0]), 1)

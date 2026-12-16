@@ -4,6 +4,40 @@
 use core_ir::{Arithmetic, Function, Operation, Overflow, Terminator, Type, UInt, Value};
 const WORD: Type = Type::UInt(UInt::U32);
 
+/// Decode a checked step on the selected parameter. In a standalone
+/// scalar function that parameter is zero. A vector selector can use a
+/// later position, so its reader must supply the index.
+pub(super) fn literal(
+    body: &serde_json::Value,
+    parameter: usize,
+) -> super::Result<Option<(Arithmetic, u32)>> {
+    let (op, [a, b]) = super::parts(body)? else {
+        return Ok(None);
+    };
+    if *a != serde_json::json!(["param", parameter]) {
+        return Ok(None);
+    }
+    let ("literal", [n]) = super::parts(b)? else {
+        return Ok(None);
+    };
+    let Some(k) = n.as_u64().and_then(|i| u32::try_from(i).ok()) else {
+        return Ok(None);
+    };
+    Ok(match op {
+        "add" => Some((Arithmetic::Add, k)),
+        "sub" => Some((Arithmetic::Sub, k)),
+        _ => None,
+    })
+}
+
+pub(super) fn companion(f: &super::Declaration) -> bool {
+    matches!(
+        f.parameters.as_slice(),
+        [super::Scalar::Named(super::Primitive::U32)]
+    ) && matches!(f.result, super::Scalar::Named(super::Primitive::U32))
+        && matches!(literal(&f.body, 0), Ok(Some(_)))
+}
+
 pub(crate) fn role(body: &Function) -> Option<(Arithmetic, u32)> {
     let [block] = body.blocks.as_slice() else {
         return None;

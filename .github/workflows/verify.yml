@@ -360,6 +360,16 @@ jobs:
             target/browser-fixtures/aeneas-wrapping-neg/comparison.json
             target/browser-fixtures/aeneas-checked-neg/report.json
             target/browser-fixtures/aeneas-checked-neg/comparison.json
+            target/browser-fixtures/aeneas-companion-shift/report.json
+            target/browser-fixtures/aeneas-companion-shift/comparison.json
+            target/browser-fixtures/aeneas-companion-uns/report.json
+            target/browser-fixtures/aeneas-companion-uns/comparison.json
+            target/browser-fixtures/aeneas-companion-neg/report.json
+            target/browser-fixtures/aeneas-companion-neg/comparison.json
+            target/browser-fixtures/aeneas-companion-is_empty/report.json
+            target/browser-fixtures/aeneas-companion-is_empty/comparison.json
+            target/browser-fixtures/aeneas-companion-source/report.json
+            target/browser-fixtures/aeneas-companion-source/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json
             target/browser-fixtures/aeneas-field-stores/comparison.json
             target/browser-fixtures/aeneas-records/unit_results/report.json

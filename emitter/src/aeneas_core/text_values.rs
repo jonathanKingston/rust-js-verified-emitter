@@ -83,6 +83,28 @@ pub(crate) fn lower(bytes: &[u8], roots: &[String]) -> Result<Program> {
         return Ok(program);
     }
 
+    // A mixed scalar module must be entirely direct. In particular the
+    // presence of a text operation cannot authorize a private offset helper.
+    if doc.functions.iter().any(super::offset::companion) {
+        let direct = |f: &super::Declaration| {
+            matches!(
+                f.parameters.as_slice(),
+                [super::Scalar::Named(super::Primitive::Str)]
+            ) && matches!(f.result, super::Scalar::Named(super::Primitive::Bool))
+                && matches!(parts(&f.body), Ok(("str_is_empty", [arg])) if parameter(arg).ok() == Some(0))
+        };
+        if doc.functions.iter().map(|f| &f.name).eq(roots)
+            && doc.functions.iter().any(direct)
+            && doc
+                .functions
+                .iter()
+                .all(|f| direct(f) || super::offset::companion(f))
+        {
+            return Ok(program);
+        }
+        return Err(BAD.into());
+    }
+
     // Borrowed public results cannot have private callers. The entire
     // document must be direct choices between the original arguments.
     if roots.len() != doc.functions.len() {
@@ -116,6 +138,39 @@ mod tests {
     use serde_json::json;
 
     const POLICY: &[u8] = br#"{"roots":["right","left"],"exports":[{"name":"r","function":0},{"name":"l","function":1}],"boundary":"checked_rust_text"}"#;
+
+    #[test]
+    fn checked_offset_can_precede_a_direct_text_predicate() {
+        use core_ir::{UInt, Value};
+        let offset = json!({"name":"right","parameters":["u32"],"result":"u32",
+            "body":["sub",["param",0],["literal",2]]});
+        let empty = json!({"name":"left","parameters":["str"],"result":"bool",
+            "body":["str_is_empty",["param",0]]});
+        let compile = |fs| {
+            let bytes = serde_json::to_vec(&json!({"version":1,"functions":fs})).unwrap();
+            compile_text_values(&bytes, POLICY)
+        };
+        let word = |value| Value::UInt {
+            ty: UInt::U32,
+            value,
+        };
+        let unit = compile([offset.clone(), empty.clone()]).unwrap();
+        assert_eq!(
+            unit.execute(FunctionId(0), &[word(7)], 100).unwrap(),
+            word(5)
+        );
+        assert!(unit.execute(FunctionId(0), &[word(1)], 100).is_err());
+        assert_eq!(
+            unit.execute(FunctionId(1), &[Str("".into())], 100).unwrap(),
+            Bool(true)
+        );
+        let mut changed = empty.clone();
+        changed["body"] = json!(["call", "right", [["literal", 2]]]);
+        assert!(compile([offset.clone(), changed]).is_err());
+        let mut second = offset.clone();
+        second["name"] = json!("left");
+        assert!(compile([offset, second]).is_err());
+    }
 
     #[test]
     fn unary_returns_need_the_original_shared_loan() {

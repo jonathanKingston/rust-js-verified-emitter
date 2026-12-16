@@ -262,7 +262,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(linkedNeg.generatedSourceSha256,signedMatch.generatedSourceSha256);
  assert.equal(linkedNeg.constSha256,signedMatch.constSha256);
  assert.deepEqual(linkedNeg.cases,signedMatch.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),linkedNeg.exporterSha256);
+ const mixedScalars=JSON.parse(fs.readFileSync(new URL('./fixtures/mixed-scalars-enum-replay.json',import.meta.url)));
+ assert.equal(mixedScalars.previousSha256,'ea29d006bc62c6b9acf1a7d78a8cf46bfaf7f923f740169e690e5f628b64b282');
+ assert.equal(hash(new URL('./fixtures/linked-negation-enum-replay.json',import.meta.url)),mixedScalars.previousSha256);
+ assert.equal(mixedScalars.generatedSourceSha256,linkedNeg.generatedSourceSha256);
+ assert.equal(mixedScalars.constSha256,linkedNeg.constSha256);
+ assert.deepEqual(mixedScalars.cases,linkedNeg.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),mixedScalars.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

@@ -3424,11 +3424,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   if wordBits then
     let refuse := IO.userError "expected direct bitwise operations on i32 or u32 parameters"
     unless entries.length == roots.length && hosted.isEmpty &&
-        records.isEmpty && enums.isEmpty do throw refuse
+        records.isEmpty && enums.isEmpty && entries.any (fun e => !scalarOffset e) do throw refuse
     for entry in entries do
       let ty := entry.result
       unless entry.loopInfo.isNone do throw refuse
-      if entry.choiceEquation.isSome || wordPipeline entry then continue
+      if scalarOffset entry || entry.choiceEquation.isSome || wordPipeline entry then continue
       if entry.parameters == [.i32] && ty == .i32 && signedMatch entry.tree then continue
       unless ty == .u32 || ty == .i32 do throw refuse
       match entry.tree with

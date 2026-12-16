@@ -248,6 +248,19 @@ actual consumer and exact document. An unbound declaration, an altered
 link or a different operand order still refuses. This does not address
 the independent signed remainder mismatch.
 
+A word module may also export independent checked additions or
+subtractions of a literal from one `u32` parameter. Both readers require
+at least one word operation and all roots in the declared order. A
+module containing only these offsets uses the ordinary scalar path.
+The same offset check supports a direct borrowed string emptiness test
+and a fresh vector constructor. Each profile requires a genuine root of
+its own kind. An offset cannot call, alias or return that root.
+The [mixed module tests](../tools/aeneas_companions.mjs) compile the
+original shift, wrapping shift, linked negation, text and vector modules.
+The second export still panics at `u32::MAX + 1` even beside a wrapping
+operation. The tests change its literal in both the document and the byte
+proof and require the original source equation to reject the change.
+
 ### Checked methods with private Option values
 
 `--checked-words` accepts `checked_add`, `checked_sub`, `checked_mul` and

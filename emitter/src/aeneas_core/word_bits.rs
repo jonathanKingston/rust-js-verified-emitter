@@ -226,8 +226,17 @@ fn direct(f: &Declaration) -> Result<()> {
 
 pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
     let doc = signed_signature::direct(input, roots, SHAPE)?;
+    // Independent checked offsets may accompany word operations. A
+    // document consisting only of offsets still uses ordinary lowering.
+    let mut has_word = false;
     for f in &doc.functions {
-        direct(f)?;
+        if !offset::companion(f) {
+            direct(f)?;
+            has_word = true;
+        }
+    }
+    if !has_word {
+        return Err(SHAPE.into());
     }
     lower_scalar_document(doc, roots, Features::WordBits)
 }
@@ -327,6 +336,58 @@ impl Lower<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn independent_offsets_require_a_word_root_and_keep_their_own_checked_arithmetic() {
+        let roots = ["Math.adjust".to_string(), "Math.flip".to_string()];
+        let word = |value| c::Value::UInt {
+            ty: c::UInt::U32,
+            value,
+        };
+        for (tag, edge, expected, trap) in [
+            ("add", u64::from(u32::MAX), 3, c::Trap::Overflow),
+            ("sub", 0, 1, c::Trap::Underflow),
+        ] {
+            let offset = json!({"name":roots[0],"parameters":["u32"],"result":"u32",
+                "body":[tag,["param",0],["literal",1]]});
+            let flip = json!({"name":roots[1],"parameters":["i32"],"result":"i32",
+                "body":["ret",["bit_not",["param",0]]]});
+            let input = |functions: Value| {
+                serde_json::to_vec(&json!({
+                    "version":1,"functions":functions
+                }))
+                .unwrap()
+            };
+            let both = input(json!([offset, flip]));
+            assert!(lower(&input(json!([offset])), &roots[..1]).is_err());
+            assert!(lower(&both, &roots[1..]).is_err());
+            assert!(lower(&input(json!([flip, offset])), &roots).is_err());
+            for width in [c::PointerWidth::Bits32, c::PointerWidth::Bits64] {
+                let mut functions = lower(&both, &roots).unwrap().functions.into_iter();
+                let first = functions.next().unwrap().validate(width).unwrap();
+                assert_eq!(first.execute(&[word(2)]), Ok(word(expected)));
+                assert_eq!(
+                    first.execute(&[word(edge)]),
+                    Err(c::ExecutionError::Trap(trap))
+                );
+                let second = functions.next().unwrap().validate(width).unwrap();
+                assert_eq!(second.execute(&[c::Value::I32(0)]), Ok(c::Value::I32(-1)));
+            }
+            for (path, wrong) in [
+                ("/parameters/0", json!("i32")),
+                ("/result", json!("bool")),
+                ("/body/1", json!(["local", 0])),
+                ("/body/2", json!(["signed_literal", 1])),
+                ("/body/2/1", json!(-1)),
+                ("/body/2/1", json!(1u64 << 32)),
+                ("/body/0", json!("wrapping_add")),
+            ] {
+                let mut bad = offset.clone();
+                *bad.pointer_mut(path).unwrap() = wrong;
+                assert!(lower(&input(json!([bad, flip])), &roots).is_err(), "{path}");
+            }
+        }
+    }
 
     #[test]
     fn signed_dispatch_preserves_distinct_tags_and_one_immutable_subject() {

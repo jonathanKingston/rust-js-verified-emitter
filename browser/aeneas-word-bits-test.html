@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Fixed-width bitwise operators</title>
 <p id="result">Checking signed and unsigned bit patterns…</p>
 <script type="module">
+import {companions} from '../tools/aeneas_companion_cases.mjs';
 import * as optionResults from '../tools/aeneas_checked_returns_cases.mjs';
 import * as copyChoices from '../tools/aeneas_copy_choices_cases.mjs';
 import * as signedMatches from '../tools/aeneas_signed_matches_cases.mjs';
@@ -25,5 +26,6 @@ await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, si
 await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
 await replay('aeneas-wrapping-neg', words.wrappingNeg, {valid: 22, panics: 0, invalid: 22, signedZero: 1, negativeResults: 0});
 await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, invalid: 11, signedZero: 1, negativeResults: 0});
+for (const cases of companions) await replay(cases.directory, cases, cases.expected);
 document.querySelector('#result').textContent = 'WORD BITS PASS';
 </script>
