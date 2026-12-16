@@ -1,5 +1,5 @@
 {
-  "certified_percent": 24.4,
+  "certified_percent": 25.6,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -84,13 +84,10 @@
       "gt_usize"
     ],
     "tools/const_items.rs": [
-      "capped",
       "doubled",
-      "enabled",
       "masked",
       "scaled",
-      "shifted",
-      "tier"
+      "shifted"
     ],
     "tools/generics.rs": [
       "chosen_total",
