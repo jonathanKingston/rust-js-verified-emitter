@@ -4,7 +4,7 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod text_values;
-pub(crate) use text_values::lower as lower_text_values;
+pub(crate) use text_values::{lower as lower_text_values, moves as bound_text_values};
 mod fresh_records;
 pub(crate) use fresh_records::lower as lower_fresh_records;
 mod fresh_vectors;

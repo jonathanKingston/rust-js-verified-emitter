@@ -42,6 +42,7 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("Moves", "tools/aeneas_text_moves.rs", "moves", "MoveSource", ["keep", "plus", "minus"]),
     ("Bytes", "tools/aeneas_literal_bytes.rs", "bytes", "ByteSource",
      ["bytes_head", "second", "large", "at_max", "table_const", "table_arg"]),
 ]
@@ -88,7 +89,9 @@ EQUIVALENT = {
 
 # These fixtures require the original target header as well as the exact
 # LLBC and Lean text. RunAeneasScalar checks the platform width itself.
-TARGET64_SOURCES = {"tools/aeneas_literal_bytes.rs"}
+BYTE_SOURCES = {"tools/aeneas_literal_bytes.rs"}
+TEXT_MOVES = {("tools/aeneas_text_moves.rs", "keep")}
+TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES}
 PRIVATE_TABLES = {("tools/aeneas_literal_bytes.rs", fn) for fn in ("table_const", "table_arg")}
 
 
@@ -97,7 +100,7 @@ def target64(out, name, llbc):
     raw, source = llbc.read_bytes(), module.read_bytes()
     target, = json.loads(raw)["translated"]["target_information"]
     if target["value"]["target_pointer_size"] != 8:
-        raise AssertionError("literal byte reads require a 64-bit Charon target")
+        raise AssertionError("bound fixture requires a 64-bit Charon target")
     header = out / "target.json"
     header.write_text(json.dumps({
         "version": 1, "module_name": name, "target_key": target["key"],
@@ -132,6 +135,18 @@ TABLE_MUTATIONS = {
 }
 
 
+# These edits keep the input parseable. A refusal must be at the
+# resolved wrapper/worker claim, never a stale byte or syntax error.
+TEXT_MUTATIONS = {
+    "well-formedness skipped": (r"[\w$]+\.isWellFormed\(\)", "true"),
+    "wrong type guard": (r'=== "string"', '=== "boolean"'),
+    "wrong argument": (r"(return [\w$]+\()[\w$]+(\);)", r'\1""\2'),
+    "wrong return": (r"return [\w$]+;", 'return "";'),
+    "recursive redirect": (r"(function ([\w$]+)\([\w$]+\) \{\s*if \(!\(typeof [^}]+\} else \{\}\s*return )[\w$]+\(",
+                           r"\1\2("),
+}
+
+
 def run(cmd, env=None, check=True):
     result = subprocess.run([str(c) for c in cmd], env=env, capture_output=True, text=True)
     if check and result.returncode != 0:
@@ -159,7 +174,7 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
-def require_kernel_refusal(checked, certificate, label, *, guard=None, require_guard=False):
+def require_kernel_refusal(checked, certificate, label, *, guard=None, require_guard=False, move=None):
     diagnostic = require_rejection(checked, label)
     # Require the exact symbolic execution, translation or byte guard proof.
     # A parser, import or exact-byte error is not a refuted translation.
@@ -176,7 +191,14 @@ def require_kernel_refusal(checked, certificate, label, *, guard=None, require_g
             raise AssertionError(f"{label}: unexpected proof failure site\n{diagnostic}")
         theorem = lines[number - 3]
         message = diagnostic[failure.end():end]
-        if (guard is not None
+        if move is not None:
+            prop = f'(TextMove.check program "{move}.mjs" "{move}").isSome = true'
+            if (theorem != f"theorem e0_{move}_move : (JsCore.TextMove.check"
+                    or lines[number - 2] != f'    program "{move}.mjs" "{move}").isSome = true := by'
+                    or not " ".join(message.split()).startswith(
+                        f"Tactic `decide` proved that the proposition {prop} is false")):
+                raise AssertionError(f"{label}: expected a refuted String move claim\n{diagnostic}")
+        elif (guard is not None
                 and theorem == f"theorem e0_{guard}_guard : AeneasJsCoreCheck.guardedLiteral"
                 and GUARD_REJECTION.search(message)):
             guard_refused = True
@@ -216,17 +238,22 @@ def main():
         target_flags, bindings = target64(out, name, llbc) if source in TARGET64_SOURCES else ([], {})
         for fn in exports:
             table = (source, fn) in PRIVATE_TABLES
-            literal = source in TARGET64_SOURCES and not table
+            literal = source in BYTE_SOURCES and not table
+            move = (source, fn) in TEXT_MOVES
+            bound = source in BYTE_SOURCES or move
             unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
             run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags, *target_flags], env)
+                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags,
+                 *(target_flags if bound else [])], env)
             run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
                  "-o", out / f"{fn}Artifact.olean", artifact], env)
             (out / f"{fn}.manifest.json").write_text(json.dumps({
                 "roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
-                "boundary": "checked_rust_scalars", **bindings}))
+                "boundary": "checked_rust_text" if move else "checked_rust_scalars",
+                **(bindings if bound else {})}))
             js = out / f"{fn}.mjs"
-            run([emitter, "aeneas", unit, out / f"{fn}.manifest.json", js])
+            run([emitter, "aeneas", unit, out / f"{fn}.manifest.json", js,
+                 *(["--text-values"] if move else [])])
             certificate = driver(root, env, out, fn, js)
             checked = kernel(env, out, certificate)
             if checked.returncode != 0:
@@ -234,16 +261,22 @@ def main():
                                      f"{checked.stdout}{checked.stderr}")
             if literal and f"'G{fn}.e0_{fn}_short' depends on axioms:" not in checked.stdout:
                 raise AssertionError(f"{name}.{fn}: short-slice proof missing")
+            if move and ("sorryAx" in checked.stdout or any(
+                    f"'G{fn}.e0_{fn}_{claim}' depends on axioms:" not in checked.stdout
+                    for claim in ("agrees", "rejects"))):
+                raise AssertionError(f"{name}.{fn}: incomplete String movement proof")
             certified += 1
             print(f"{name}.{fn}: certified", flush=True)
             text = js.read_text()
             mutations = {**MUTATIONS, **BYTE_MUTATIONS} if literal else MUTATIONS
             if table:
                 mutations = TABLE_MUTATIONS
+            if move:
+                mutations = TEXT_MUTATIONS
             for label, (pattern, replacement) in mutations.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
-                    if table or label in BYTE_MUTATIONS:
+                    if table or move or label in BYTE_MUTATIONS:
                         raise AssertionError(f"{name}.{fn}: missing mutation target for {label}")
                     continue
                 if (name, fn, label) in EQUIVALENT:
@@ -257,7 +290,8 @@ def main():
                     certificate = driver(root, env, out, fn, edited)
                     checked = kernel(env, edited.parent, certificate)
                     require_kernel_refusal(checked, certificate, f"{name}.{fn} mutation {label}",
-                                           guard=fn if literal else None, require_guard=label in BYTE_MUTATIONS)
+                                           guard=fn if literal else None, require_guard=label in BYTE_MUTATIONS,
+                                           move=fn if move else None)
                 refused += 1
                 print(f"  {label}: refused", flush=True)
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)

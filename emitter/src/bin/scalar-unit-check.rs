@@ -131,6 +131,15 @@ fn parse_argument(ty: &Type, text: &str) -> Result<Value, Box<dyn std::error::Er
         _ => return Err("unsupported diagnostic argument".into()),
     })
 }
+fn parse_owned_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let hex = text
+        .strip_prefix("owned:")
+        .ok_or("owned string argument requires owned: prefix")?;
+    let bytes = parse_hex(hex, "malformed owned string hexadecimal argument")?;
+    u32::try_from(bytes.len())?;
+    Ok(Value::String(String::from_utf8(bytes)?.into()))
+}
+
 fn parse_borrowed_text(text: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let hex = text
         .strip_prefix("str:")
@@ -203,6 +212,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     )
                 {
                     parse_borrowed_text(text)
+                } else if *ty == Type::String
+                    && unit.boundary() == core_ir::Boundary::CheckedRustStrings
+                {
+                    parse_owned_text(text)
                 } else if let Type::Option(payload) = *ty
                     && unit.boundary() == core_ir::Boundary::CheckedRustOptions
                 {
@@ -320,6 +333,27 @@ mod tests {
             for text in ["-1", "1.5", "18446744073709551616", "bigint", ""] {
                 assert!(parse_argument(&Type::UInt(ty), text).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn owned_text_is_distinct_from_borrowed_and_preserves_utf8() {
+        for (raw, expected) in [("owned:", ""), ("owned:00f09f9982", "\0🙂")] {
+            assert_eq!(
+                parse_owned_text(raw).unwrap(),
+                Value::String(expected.into())
+            );
+            assert!(parse_borrowed_text(raw).is_err());
+        }
+        for invalid in [
+            "str:61",
+            "61",
+            "owned:c080",
+            "owned:0",
+            "owned:eda080",
+            "owned:gg",
+        ] {
+            assert!(parse_owned_text(invalid).is_err());
         }
     }
 

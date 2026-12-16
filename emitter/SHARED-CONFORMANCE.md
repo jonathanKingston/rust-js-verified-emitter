@@ -247,6 +247,34 @@ The [replay](../tools/aeneas_text_values.mjs) checks source, callee and
 exact document claims separately from the Rust decoder and Oxc. The
 [model](../proof/AeneasBorrowedText.lean) proves content and byte agreement
 for valid decoded strings. These claims do not certify the JS printer.
+
+### Owned String moves in the Aeneas text profile
+
+An owned `String` identity and a no-op `&mut String` loan can produce
+the same functional return. The [negative fixture](../tools/fixtures/aeneas-text-move-loan.rs)
+includes the three [native exports](../tools/aeneas_text_moves.rs) and adds the loan. Only the owned return may cross the public boundary.
+
+For this case select `--closed-calls --source-target64 HEADER SOURCE.llbc MODULE.lean`,
+attach both exact source artifacts and use `checked_rust_text` with
+`--text-values`. The [validator](src/compilation/string_arguments/moves.rs)
+checks the public Rust signature, the move and conditional cleanup. It also
+checks the operands, operation and overflow policy for independent checked
+u32 offsets. Every selected root must be exported once. The functional
+program supplies the emitted operations. Charon supplies the ownership
+witness and the [source replay](../tools/aeneas_text_moves.mjs) checks
+the Lean equations and document bytes separately.
+
+The [JsCore witness](../proof/JsCoreText.lean) resolves the export and the
+worker in the parsed JavaScript, checks the guard and proves the returned
+string and refusal of missing or non-string arguments. The suite checks the
+three single exports and the mixed browser module. The model assumes the
+unmodified well-formedness intrinsic and represents Unicode scalar sequences.
+Lone surrogates remain a browser and Node test. The witness does not prove
+Rust ownership or permit a mutable borrow to cross this boundary.
+
+The reference interpreter accepts owned UTF-8 as hex after `owned:`.
+The browser checks Unicode preservation, malformed surrogates and
+arithmetic errors using the same native rows as the interpreter.
 The linked tests cover the three string programs in their own fixture.
 Extraction of the larger `returned_views.rs` with replacement operations
 still stops at the upstream Rust Pattern interface.

@@ -1100,6 +1100,7 @@ time (
         # One JavaScript specification for every validator, checked against Node
         # on random programs and on the shipped counter and scanner modules.
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCore.olean" "$2/proof/JsCore.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreText.olean" "$2/proof/JsCoreText.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreParse.olean" "$2/proof/JsCoreParse.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRun.olean" "$2/proof/JsCoreRun.lean"
         check lean -j1 -DwarningAsError=true --root="$2/tools/fixtures" "$2/tools/fixtures/JsCoreScopeProbe.lean"
@@ -1286,6 +1287,8 @@ time (
         check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
         check node "$2/tools/aeneas_live_index.mjs" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-records/live-index"
         check node "$2/tools/aeneas_vector_append.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug" --fresh-vectors
+        check node "$2/tools/aeneas_text_moves.mjs" "$1" "$3" "$2/target/emitter/debug" \
+            "$2/target/browser-fixtures/aeneas-text-moves" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_text_values.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug"
         check node "$2/tools/aeneas_options.mjs" "$1" "$2" "$3"
         check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"

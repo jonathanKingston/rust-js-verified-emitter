@@ -15,7 +15,11 @@ is rechecked by Lean's kernel:
 * the export agrees with the Rust function (`AeneasJsCoreCheck.export_agrees`,
   proved once for every tree the checker accepts), and refuses other inputs.
 
-Exports outside that subset are listed, not certified. No proof in the
+For a unary String identity, the executable TextMove witness checks the
+guard and exact return path directly. It proves agreement for Unicode scalar
+sequences and rejection of missing or non-string inputs in JsCore.
+
+Other exports are listed as uncertified. No proof in the
 certificate is specific to the program.
 
 With `--lax`, JavaScript `+` may stand for any checked Rust addition, and the
@@ -175,6 +179,30 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   s!"    ∃ fuel, callExport fuel program {e} {x} inputs = .error .thrown :=\n" ++
   s!"  rejects_of {id}_computes inputs bad\n\n"
 
+/-- A checked identity has a narrower domain than a symbolic text language.
+    Tie both the exact parsed wrapper and its resolved worker to the original
+    source equation. The returned value of a mutable loan cannot grant ABI
+    authority here. The emitter checks that separately in Charon. -/
+def textMoveFor (art entry exported callee : String) (index : Nat) : String :=
+  let e := reprStr entry
+  let x := reprStr exported
+  let id := ident index exported
+  let proof := s!"((JsCore.TextMove.check program {e} {x}).get {id}_move)"
+  s!"theorem {id}_move : (JsCore.TextMove.check\n" ++
+  s!"    program {e} {x}).isSome = true := by\n" ++
+  "  decide +kernel\n\n" ++
+  s!"theorem {id}_agrees (s : _root_.String) :\n" ++
+  s!"    ((do return AeneasScalar.Value.string (← _root_.{callee} s)) : Aeneas.Std.Result AeneasScalar.Value) =\n" ++
+  s!"      .ok (.string s) ∧ callExport 24 program {e} {x} [.str s] = .ok (.str s, []) := by\n" ++
+  "  constructor\n" ++
+  s!"  · rw [← {art}.source_eq{index} s]\n" ++
+  s!"    simp [{art}.program{index}, AeneasScalar.evalCalls, AeneasScalar.evalExpr]\n" ++
+  s!"  · exact JsCore.TextMove.agrees {proof} s\n\n" ++
+  s!"theorem {id}_rejects (inputs : List Input)\n" ++
+  "    (bad : JsCore.TextMove.hasString (allocateAll [] inputs).1 = false) :\n" ++
+  s!"    callExport 24 program {e} {x} inputs = .error .thrown :=\n" ++
+  s!"  JsCore.TextMove.rejects {proof} inputs bad\n\n"
+
 /-- The table of record field names, inlined callees and whether unchecked `+` is accepted. -/
 def tableFor (art : String) (multi : Bool) (records : List (List String)) (functions : List (String × Nat))
     (lax : Bool) : String :=
@@ -264,6 +292,7 @@ def main (args : List String) : IO UInt32 := do
   let mut certified : List String := []
   let mut skipped : List String := []
   let mut axioms : List String := []
+  let mut needsText := false
   for ex in exports do
     let exported ← IO.ofExcept (ex.getObjValAs? String "name")
     let index ← IO.ofExcept (ex.getObjValAs? Nat "function")
@@ -273,7 +302,14 @@ def main (args : List String) : IO UInt32 := do
     let result ← IO.ofExcept (fn.getObjVal? "result")
     let tree ← IO.ofExcept (fn.getObjVal? "body")
     let params := ps.toList.filterMap param?
-    if params.length != ps.size then
+    if multi && ps == #[.str "string"] && result == .str "string" &&
+        tree == Json.arr #[.str "ret", .arr #[.str "param", toJson (0 : Nat)]] then
+      needsText := true
+      body := body ++ textMoveFor art entry exported callee index
+      certified := certified ++ [exported]
+      let id := ident index exported
+      axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
+    else if params.length != ps.size then
       skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, bool or a byte slice"]
     else if let some enc := encoder? art multi result then
       if !treeOk tree then
@@ -304,6 +340,7 @@ def main (args : List String) : IO UInt32 := do
   let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax
   let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees else ""
   let certificate :=
+    (if needsText then "import JsCoreText\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 100000\n" ++

@@ -53,6 +53,28 @@ class AeneasUnitTests(unittest.TestCase):
                 with self.subTest(code=code, message=message), self.assertRaises(AssertionError):
                     check(code, message)
 
+    def test_text_move_requires_refutation_of_the_selected_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Gkeep.lean"
+            cert.write_text("theorem e0_keep_move : (JsCore.TextMove.check\n"
+                            '    program "keep.mjs" "keep").isSome = true := by\n  decide +kernel\n')
+            error = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
+                     '  (TextMove.check program "keep.mjs" "keep").isSome = true\nis false\n')
+
+            def check(status, text, name="keep"):
+                result = subprocess.CompletedProcess([], status, text, "")
+                units.require_kernel_refusal(result, cert, "missing guard", move=name)
+
+            check(1, error)
+            for status, text, name in [(0, error, "keep"), (-9, error, "keep"), (124, error, "keep"),
+                                       (1, error, "other"), (1, error, None),
+                                       (1, error.replace("keep.mjs", "other.mjs"), "keep"),
+                                       (1, error.replace("is false", "is true"), "keep"),
+                                       (1, error + "(kernel) excessive memory consumption detected", "keep"),
+                                       (1, error + f"{cert}:1:2: error: unrelated", "keep")]:
+                with self.subTest(status=status, text=text, name=name), self.assertRaises(AssertionError):
+                    check(status, text, name)
+
     def test_missing_slice_guard_requires_the_guard_claim(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / "Ghead.lean"
