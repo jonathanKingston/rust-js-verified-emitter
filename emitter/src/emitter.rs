@@ -137,7 +137,7 @@ impl Type {
     }
 
     fn public_type(&self) -> Option<&'static str> {
-        if self.unsigned("U32") || self.i32() || self.f64() {
+        if self.unsigned("U32") || self.unsigned("U8") || self.i32() || self.f64() {
             Some("number")
         } else if self.boolean() {
             Some("boolean")
@@ -276,8 +276,11 @@ fn const_literal(decl: &Declaration) -> Result<Option<String>> {
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
 fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
-    if target.unsigned("U8") && (source.word() || source.i32() || source.char_()) {
-        // `&` reads the 32-bit pattern, so this keeps the low byte of either.
+    if target.unsigned("U8") && (source.word() || source.char_()) {
+        // A non-negative value: `% 256` keeps its low byte.
+        Some((format!("({value} % 256)"), None))
+    } else if target.unsigned("U8") && source.i32() {
+        // `&` reads the 32-bit pattern, so this keeps the low byte of a negative value too.
         Some((format!("({value} & 255)"), None))
     } else if target.word() && source.i32() {
         Some((format!("({value} >>> 0)"), None))
@@ -389,6 +392,7 @@ enum Helper {
     I32Ops,
     U32Ops,
     Shift,
+    U8,
     Range,
     RangeInclusive,
     RangeBack,
@@ -437,6 +441,18 @@ impl Helper {
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     throw new RangeError("Expected a Rust u32");
   }
+}"#
+            }
+            // Returns its argument, in the shape `proof/JsCoreSym.lean`'s `u8Guard?` reads.
+            Self::U8 => {
+                r#"function $u8(value) {
+  if (Number.isInteger(value)) {
+    if (value < 0) throw new RangeError("Expected a Rust u8");
+    if (value > 255) throw new RangeError("Expected a Rust u8");
+  } else {
+    throw new RangeError("Expected a Rust u8");
+  }
+  return value;
 }"#
             }
             Self::I32 => {
@@ -3365,6 +3381,16 @@ impl<'a> FunctionEmitter<'a> {
                     continue;
                 }
                 let ty = local.ty.get();
+                if ty.unsigned("U8") {
+                    // The guard returns the byte; reads keep using the parameter.
+                    self.emission.helpers.insert(Helper::U8);
+                    lines.push(format!("  const {arg}_u8 = $u8({arg});"));
+                    params.push(format!(
+                        "{}: number",
+                        identifier(local.name.as_deref().unwrap_or(arg))?
+                    ));
+                    continue;
+                }
                 let (ty, validator, helper) = match (ty.public_type(), ty.scalar_guard()) {
                     (Some(public), Some((validator, helper))) => (public, validator, helper),
                     _ if ty.borrowed_bytes() => ("Uint8Array", "$bytes", Helper::Bytes),
