@@ -27,6 +27,13 @@ They can also return local records and `Result`. Inside the crate you can use:
 - Local structs, `&mut` borrows of locals and fields, methods, direct calls, and
   `?` on `Result` with a local error type.
 - Generic functions and traits with static dispatch (monomorphised).
+- `#[derive(Clone, Copy, PartialEq, Eq, Default)]` on structs of scalars and
+  enums, and `PartialEq` on enums with payloads. `#[derive(Debug)]` and
+  `Display`/`Debug` impls are accepted but dropped, since nothing in the
+  subset can format. `min`, `max` and `clamp` on integers, and `pow`, `abs`,
+  `unsigned_abs`, `abs_diff`, `signum`, `saturating_add`/`saturating_sub`,
+  `count_ones`, `leading_zeros`, `trailing_zeros`, `is_power_of_two` and
+  `rotate_left`/`rotate_right` on `u32`/`i32`, panicking where Rust does.
 - Closures, capturing or not, called directly or passed to a generic `F: Fn*`
   parameter, and `map`, `and_then`, `filter`, `is_some_and`, `is_none_or`,
   `map_or`, `unwrap_or_else` and `or_else` on a supported `Option` with a
@@ -42,7 +49,8 @@ collection subset automatically (the same as `"owned_collections": true` in
 `push_str`, `+=` and `clear` on a local or field `String`, `+ &str`,
 `to_string`/`to_owned`/`clone`, `==`/`!=`, `len`, `is_empty`, `contains`,
 `starts_with`/`ends_with`, `replace`, `strip_prefix`/`strip_suffix`,
-`split_once`, `trim`, and `Vec::new`, `push`, `pop`, `len`, indexing, `remove`
+`split_once`, `trim`, `for piece in text.split(sep)` with a `&str`
+separator, `for b in text.bytes()`, `String::len`, and `Vec::new`, `push`, `pop`, `len`, indexing, `remove`
 and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
@@ -68,7 +76,7 @@ most likely to hit:
 | `total += x` with `x: &u32` | `unsupported rvalue: Ref` | `total += *x` |
 | `Option` of a record, `String` or `Vec` | `only local fieldless #[repr(u32)] enums are supported` | Return a local enum |
 | `u8`/`u64`/`usize` public parameters | `public inputs must be u32, i32, f64 or bool` | Pass `u32` |
-| `chars()`, `char`, `format!`, `split`, `Vec<String>` methods beyond the list above | `unknown variant \`Char\``, `foreign Rust call …` | Work on `&str` with the listed methods |
+| `format!`, `to_string` on numbers, `parse`, `split` with a `char` or closure pattern, `Vec<String>` methods beyond the list above | `unknown variant \`Char\``, `foreign Rust call …` | Work on `&str` with the listed methods |
 | A `&mut String` parameter | `unsupported write place` | Return the new `String` |
 | Other std methods (`unwrap_err`, …), or a named `fn` passed to `Option::map` | `foreign Rust call "NAME"`, `function pointers need a checked callback state` | `match` explicitly, or wrap the `fn` in a closure |
 | Unsupported non-scalar `const` items or tuple shapes | `const items must be u8, u32, usize, i32, f64 or bool`, `only non-generic named records…` | Inline the value, use a struct |

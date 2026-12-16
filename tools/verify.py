@@ -470,6 +470,26 @@ def verify_iterators(bundle, rust_env, temp):
     run(["node", "tools/iterators.mjs", native, output])
 
 
+@timed("derives and integer std methods")
+def verify_std_methods(bundle, rust_env, temp):
+    output = emit_fixture("std_methods", bundle, rust_env, temp)
+    native = temp / "std-methods-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/std_methods_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/std_methods.mjs", native, output])
+
+
+@timed("str split, bytes and String::len")
+def verify_text_iterators(bundle, rust_env, temp):
+    output = emit_fixture("text_iterators", bundle, rust_env, temp)
+    native = temp / "text-iterators-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/text_iterators_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/text_iterators.mjs", native, output])
+
+
 @timed("String and Vec at the boundary")
 def verify_collections(bundle, rust_env, temp):
     output = emit_fixture("collections", bundle, rust_env, temp)
@@ -1031,6 +1051,8 @@ def verify_all(args):
         verify_iterators(bundle, native_env, temp)
         verify_closures(bundle, native_env, temp)
         verify_collections(bundle, native_env, temp)
+        verify_std_methods(bundle, native_env, temp)
+        verify_text_iterators(bundle, native_env, temp)
         verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)
@@ -1049,7 +1071,7 @@ def verify_all(args):
         verify_try_from_enum(bundle, native_env, temp)
         verify_dom_rust_types(native_env, temp)
         verify_todo(bundle, native_env, temp)
-        verify_rejection("unsupported", 'rotate: unsupported integer method "rotate_left"',
+        verify_rejection("unsupported", 'reverse: unsupported integer method "reverse_bits"',
                          bundle, native_env, temp)
         verify_rejection("closure_callback",
                          "mount: closures are outside the subset; pass a named fn as a host callback",
