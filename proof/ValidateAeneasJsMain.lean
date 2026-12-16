@@ -236,7 +236,10 @@ private def storesFor? (art entry exported callee : String) (index : Nat)
     else if tail == "bool" && result == row then do
       let a := flagged "p0"
       let b := flagged "p1"
-      if ps == #[row] && writes == [1] &&
+      if ps == #[row,.str "u32"] && writes == [0] && expr == pair (param 1) (field 0 1) then
+        some ("putFlag"," (p1 : U32)",s!".record {i} [.uint p1,.boolean p0.{y}]",a,scalar,
+          s!"[{a}.input {layout},.num p1.val]",s!"(.undef,[(Flagged.replace {a} {scalar}).obj {layout}])","")
+      else if ps == #[row] && writes == [1] &&
           expr == pair (field 0 0) (.arr #[.str "not",field 0 1]) then
         some ("toggle","",s!".record {i} [.uint p0.{x},.boolean (!p0.{y})]",a,"",
           s!"[{a}.input {layout}]",s!"(.undef,[(Store.toggle {a}).obj {layout}])","")
@@ -250,6 +253,11 @@ private def storesFor? (art entry exported callee : String) (index : Nat)
   let kind := if extra.isEmpty then "." ++ edit else "(." ++ edit ++ extra ++ ")"
   let fuel := if model == "Store" then 44 else 42
   let form := if edit == "copy" then "across" else if res.isEmpty then "same" else "scalar"
+  let validation := if edit == "putFlag" then s!"Flagged.validatesPut program {path} {key} {layout}"
+    else s!"{model}.validates program {path} {key} {layout} {kind}"
+  let agreement := if edit == "putFlag" then "Flagged.stablePut" else s!"{model}.stable_{edit}"
+  let denial := if edit == "putFlag" then s!"Flagged.deniesPut (s := {layout})"
+    else s!"{model}.denies (s := {layout}) ({if model == "Store" then "edit" else "kind"} := {kind})"
   let guardName := if model == "Store" then
       s!"Store.accepted {layout} .{if tail == "bool" then "flag" else "word"}"
     else s!"RecordEntry.accepted {layout}"
@@ -258,17 +266,17 @@ private def storesFor? (art entry exported callee : String) (index : Nat)
   let tactic := if direct then "decide_closed_kernel" else "decide +kernel"
   let proof :=
     s!"def {layout} : RecordGuard.Layout := ⟨{reprStr x},{reprStr y},by decide +kernel,by decide +kernel⟩\n\n" ++
-    s!"def {id}_valid : Bool := {model}.validates program {path} {key} {layout} {kind}\n\n" ++
+    s!"def {id}_valid : Bool := {validation}\n\n" ++
     s!"theorem {id}_record :\n    {id}_valid = true := by\n  {tactic}\n\n" ++
     s!"theorem {id}_agrees (p0 : _root_.{ty}){argument} :\n" ++
     s!"    ((do return {encoder} (← _root_.{callee} p0{arg})) : Result AeneasScalar.Value) = .ok ({encoded}) ∧\n" ++
     s!"    callExport {fuel} program {path} {key} {inputs} = .ok {output} := by\n" ++
     s!"  refine ⟨({art}.source_eq{index} p0{arg}).symm.trans ?_, ?_⟩\n" ++
     s!"  · simp [{art}.program{index}, AeneasScalar.evalCalls, AeneasScalar.evalExpr, {art}.encodeRecord{i}]\n" ++
-    s!"  · exact {model}.stable_{edit} (s := {layout}) {id}_record {rcv}{if res.isEmpty then "" else " " ++ res}\n\n" ++
+    s!"  · exact {agreement} (s := {layout}) {id}_record {rcv}{if res.isEmpty then "" else " " ++ res}\n\n" ++
     s!"theorem {id}_rejects (inputs : List Input) (bad : {guardName} .{form} inputs = false) :\n" ++
     s!"    callExport {fuel} program {path} {key} inputs = .error .thrown :=\n" ++
-    s!"  {model}.denies (s := {layout}) ({if model == "Store" then "edit" else "kind"} := {kind}) {id}_record inputs bad\n\n"
+    s!"  {denial} {id}_record inputs bad\n\n"
   let claims := [s!"{id}_agrees",s!"{id}_rejects"]
   if edit != "copy" then return (proof,claims)
   let shared :=
@@ -380,8 +388,9 @@ def recordFor? (art entry exported callee : String) (index : Nat) (unit : Json)
   let #[fst,snd] ← (row.getObjValAs? (Array Json) "fields").toOption | none
   let x ← (fst.getObjValAs? String "name").toOption
   let y ← (snd.getObjValAs? String "name").toOption
+  let tail ← (snd.getObjValAs? String "ty").toOption
   guard (simpleIdentifier x && simpleIdentifier y && x != y &&
-    #[fst,snd].all (fun f => (f.getObjValAs? String "ty").toOption == some "u32"))
+    (fst.getObjValAs? String "ty").toOption == some "u32" && (tail == "u32" || tail == "bool"))
   let .arr #[.str op,a,b] := tree | none
   guard (op == "add" || op == "sub")
   let record := Json.mkObj [("record",toJson (0 : Nat))]
@@ -406,6 +415,37 @@ def recordFor? (art entry exported callee : String) (index : Nat) (unit : Json)
   let key := reprStr exported
   let layout := id ++ "_layout"
   let tactic := if direct then "decide_closed_kernel" else "decide +kernel"
+  if tail == "bool" then
+    guard (kind == "across" && !l && !r)
+    let flag := fun (v : String) =>
+      s!"(⟨{v}.{x}.val, {v}.{y}, AeneasJsCoreSound.u32_bounds {v}.{x}⟩ : Store.Flagged)"
+    let first := flag "p0"
+    let second := flag "p1"
+    let relate := fun (v heap : String) =>
+      s!"  apply AeneasJsCoreFields.agrees_answer .{op} p0.{x} {v}.{x} {heap}\n" ++
+      s!"  refine Eq.trans ?_ ({art}.source_eq{index} p0 {v})\n" ++
+      s!"  simp [{art}.program{index}, AeneasScalar.evalCalls, AeneasScalar.evalExpr, {art}.encodeRecord0,\n" ++
+      "    AeneasJsCoreFields.operation]\n\n"
+    let proof :=
+      s!"def {layout} : RecordGuard.Layout := ⟨{reprStr x},{reprStr y},by decide +kernel,by decide +kernel⟩\n\n" ++
+      s!"def {id}_valid : Bool := Flagged.validates program {path} {key} {layout} .{op}\n\n" ++
+      s!"theorem {id}_record :\n    {id}_valid = true := by\n  {tactic}\n\n" ++
+      s!"theorem {id}_agrees (p0 p1 : _root_.{ty}) :\n" ++
+      s!"    AeneasJsCoreFields.Agrees (_root_.{callee} p0 p1)\n" ++
+      s!"      (callExport 43 program {path} {key} [{first}.input {layout},{second}.input {layout}]) := by\n" ++
+      s!"  rw [Flagged.stable (s := {layout}) (op := .{op}) {id}_record {first} {second}]\n" ++
+      relate "p1" s!"[{first}.obj {layout},{second}.obj {layout}]" ++
+      s!"theorem {id}_rejects (inputs : List Input) (bad : Store.accepted {layout} .flag .across inputs = false) :\n" ++
+      s!"    callExport 43 program {path} {key} inputs = .error .thrown :=\n" ++
+      s!"  Flagged.denies (s := {layout}) (op := .{op}) {id}_record inputs bad\n\n" ++
+      s!"theorem {id}_shared (p0 : _root_.{ty}) :\n" ++
+      s!"    ∃ n, RecordEntry.boundTo program {path} {key} n = true ∧\n" ++
+      s!"      AeneasJsCoreFields.Agrees (_root_.{callee} p0 p0)\n" ++
+      s!"        (callFunction 43 program {path} n [.ref 0,.ref 0] [{first}.obj {layout}]) := by\n" ++
+      s!"  obtain ⟨n,found,run⟩ := Flagged.shared (s := {layout}) (op := .{op}) {id}_record {first}\n" ++
+      "  refine ⟨n,found,?_⟩\n  rw [run]\n" ++
+      relate "p0" s!"[{first}.obj {layout}]"
+    return (proof,[s!"{id}_agrees",s!"{id}_rejects",s!"{id}_shared"])
   let first := s!"(AeneasJsCoreFields.row p0.{x} p0.{y})"
   let last := s!"(AeneasJsCoreFields.row {values})"
   let proof := s!"def {layout} : RecordGuard.Layout := ⟨{reprStr x},{reprStr y},by decide +kernel,by decide +kernel⟩\n\n" ++
@@ -669,7 +709,7 @@ def main (args : List String) : IO UInt32 := do
     (if direct then "import JsCoreDecide\n" else "") ++
     (if needsStore then "import JsCoreRecordReturn\n" else "") ++
     (if needsPaths then "import AeneasJsCorePaths\n" else "") ++
-    (if needsRecord then "import AeneasJsCoreFields\n" else "") ++
+    (if needsRecord then "import AeneasJsCoreFields\nimport JsCoreFlagged\n" else "") ++
     (if needsText then "import JsCoreText\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++

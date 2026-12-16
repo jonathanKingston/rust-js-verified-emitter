@@ -220,7 +220,7 @@ fn role(body: &c::Function) -> Result<Role> {
     Ok(Role { op, left, right })
 }
 
-pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> Result<LiveUnit> {
+pub(super) fn compile(input: &[u8], spec: crate::compilation::Manifest) -> Result<LiveUnit> {
     let n = spec.roots.len();
     let mut selected = BTreeSet::new();
     if !matches!(spec.boundary, crate::compilation::BoundarySpec::Scalars)
@@ -239,6 +239,16 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
         &spec.roots,
         spec.source_artifacts.as_ref(),
     )?;
+    bound(program, source, names, spec)
+}
+
+pub(super) fn bound(
+    program: crate::compilation::Program,
+    source: l::Source,
+    names: Vec<String>,
+    mut spec: crate::compilation::Manifest,
+) -> Result<LiveUnit> {
+    let n = spec.roots.len();
     let namespace = spec.roots[0].split_once('.').ok_or(BAD)?.0.to_owned();
     spec.roots = result_roots(&spec.roots)?;
     let mut ctx = prepare(&source, &spec, true)?;

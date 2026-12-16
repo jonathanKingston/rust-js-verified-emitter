@@ -15,7 +15,7 @@ pub(crate) struct SourceArtifacts {
     pub(crate) lean_module: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SourceTarget {
     version: u32,

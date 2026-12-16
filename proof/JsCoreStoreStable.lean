@@ -35,7 +35,7 @@ private theorem permits_pair (s : Layout) (a : Pair) :
   have ne : (s.y == s.x) = false := by simpa using Ne.symm s.different
   simp [accepts, Pair.obj, checkedField, List.lookup, ne, word_ok _ a.bx, word_ok _ a.by']
 
-private theorem permits_flag (s : Layout) (a : Flagged) (h : Heap) (i : Nat)
+theorem permits_flag (s : Layout) (a : Flagged) (h : Heap) (i : Nat)
     (atIndex : h[i]? = some (a.obj s)) :
     accepts s .flag h (.ref i) = true := by
   have ne : (s.y == s.x) = false := by simpa using Ne.symm s.different

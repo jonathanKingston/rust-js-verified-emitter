@@ -5,7 +5,9 @@ mod boundary;
 mod conversion;
 mod flow;
 mod live;
-pub use live::{LiveUnit, compile_live, compile_live_aeneas, compile_live_products};
+pub use live::{
+    LiveUnit, compile_live, compile_live_aeneas, compile_live_products, emit_mixed_products,
+};
 pub mod option_results;
 mod question;
 pub mod result_inputs;

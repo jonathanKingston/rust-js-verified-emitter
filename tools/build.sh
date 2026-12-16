@@ -1121,6 +1121,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreEntry.olean" "$2/proof/JsCoreStoreEntry.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreWorker.olean" "$2/proof/JsCoreStoreWorker.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreStable.olean" "$2/proof/JsCoreStoreStable.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreFlagged.olean" "$2/proof/JsCoreFlagged.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordReturn.olean" "$2/proof/JsCoreRecordReturn.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreFields.olean" "$2/proof/AeneasJsCoreFields.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCorePathGuard.olean" "$2/proof/JsCorePathGuard.lean"
@@ -1311,6 +1312,7 @@ time (
         check node "$2/tools/aeneas_enum_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-enum-results" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_scalar_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-direct-results" "$1/dist/scalar.mjs" --direct
         check node "$2/tools/aeneas_scalar_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-scalar-results" "$1/dist/scalar.mjs"
+        check node "$2/tools/aeneas_sections.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-sections" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_mixed_reads.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-mixed-reads" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_companions.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_companions.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures" "$1/dist/scalar.mjs" --live

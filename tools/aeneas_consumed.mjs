@@ -4,9 +4,8 @@ import {join, resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {target64} from './aeneas_target64_fixture.mjs';
 import {functionalFixture} from './aeneas_functional_fixture.mjs';
-import {absent, hash, load, matchPair, moduleAt, pair, read, refusal, root, save} from './cli_parity/checks.mjs';
-import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
-import {requireClosedCompletion} from './aeneas_completion.mjs';
+import {absent, hash, load, matchPair, moduleAt, pair, refusal, root, save} from './cli_parity/checks.mjs';
+import {checkProductClaim} from './aeneas_product_claim.mjs';
 import {check, names} from './aeneas_consumed_cases.mjs';
 
 assert.equal(process.argv.length, 6);
@@ -19,24 +18,12 @@ const {artifacts, header, llbc, flags} = target64(f, file, 'Consumed');
 const roots = names.map(n => 'ConsumedSource.' + n);
 const mode = '--live-record-updates';
 f.run('export', 'lean', f.exportArgs('Consumed', roots, 'unit', flags));
-const doc = file('unit.json'), cert = file('unit.lean'), proof = read(cert);
+const doc = file('unit.json');
 assert.deepEqual(load(doc).source_target, header);
-const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
-requireClosedCompletion(kernel('positive', cert), proof, 'owned product consumption', 1);
-const wrong = file('changed');
-mkdirSync(wrong);
-const changed = load(doc);
-assert.deepEqual(changed.functions[0].body, ['ret', ['unit']]);
-changed.functions[0].body[1] = ['param', 0];
-save(join(wrong, 'unit.json'), JSON.stringify(changed));
-const forged = mutateProgramCertificate(proof, 0, '.unit', '(.param 0)', '["unit"]', '["param",0]');
-const coherent = withoutSourceProofs(forged);
-requireClosedCompletion(kernel('coherent', save(join(wrong, 'Coherent.lean'), coherent)),
-  coherent, 'coherent return mutation', 1, 'callee-only');
-for (const [name, body, claim] of [['Forged', forged, 'source_eq0'], ['Stale', proof, 'json_matches']]) {
-  const path = save(join(wrong, name + '.lean'), body);
-  falseClaim(kernel(name, path), name, path, claim);
-}
+checkProductClaim(f, file, names.length, 'owned product consumption', 0, fn => {
+  assert.deepEqual(fn.body, ['ret', ['unit']]);
+  fn.body[1] = ['param', 0];
+}, ['.unit', '(.param 0)', '["unit"]', '["param",0]']);
 const selection = {roots, exports: [{name: names[0], function: 0}],
   boundary: 'checked_rust_text', source_artifacts: artifacts};
 const manifest = save(file('selection.json'), selection);

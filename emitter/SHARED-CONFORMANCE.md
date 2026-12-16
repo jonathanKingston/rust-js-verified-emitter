@@ -1214,6 +1214,33 @@ The proof runs separately. Neither that certificate nor the runtime
 comparisons establish general preservation through Oxc. This mode
 refuses Result parameters, nested data, host calls and custom residual conversions.
 
+### Mixed reads and edits of the same record
+
+The explicit `--mixed-products` mode accepts a closed module with one
+flat record layout, u32 arithmetic readers and mutable record updates.
+It requires the complete ordered root set and the same checked source
+binding as the separate modes. It classifies each root once. Both the
+arithmetic reader and the update reader must accept their section and
+agree on the layout. The backend links them in one Oxc AST and uses the
+original export order. There is no call across the two sections.
+
+The [mixed fixture](../tools/aeneas_sections.mjs) regenerates all source,
+callee and document claims together. A coherent change to an operand
+must fail the source theorem. Refusals include a changed receiver, a
+shared loan in place of the writable one, a missing role, a changed
+operator, conflicting exports and stale source bytes. [Browser replay](../tools/aeneas_sections_cases.mjs)
+reenters the setter through a getter with both separate and aliased
+receivers.
+
+[The JavaScript checker](../proof/JsCoreFlagged.lean) checks the numeric
+tag and Boolean field in both the decoder and the writable entry point.
+The fixture proves each export separately and checks the exact combined
+browser module. It covers ordinary records, rejected arguments, arithmetic
+failure, the returned heap after a store and both arguments referring to
+one record for the two readers. Eighteen JavaScript mutations must fail
+the kernel checks. The stable heap model excludes live getters and
+reentry. The browser checks cover those effects separately.
+
 ### Optional records and live field reads
 
 The explicit `--record-options` mode requires the original target binding

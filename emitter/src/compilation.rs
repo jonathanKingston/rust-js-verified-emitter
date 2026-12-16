@@ -648,13 +648,21 @@ fn record_updates(
     {
         return Err("expected one scalar-boundary export per mutable product root".into());
     }
-    let (program, capabilities, abi) = aeneas_core::record_updates::lower(
+    let updates = aeneas_core::record_updates::lower(
         input,
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
         text,
         paired,
     )?;
+    close_updates(updates, manifest, text)
+}
+
+fn close_updates(
+    (program, capabilities, abi): aeneas_core::record_updates::CheckedUpdates,
+    manifest: Manifest,
+    text: bool,
+) -> Result<(CompilationUnit, HostTargets), String> {
     let unit = close_at_boundary(
         program,
         core_ir::PointerWidth::Bits64,

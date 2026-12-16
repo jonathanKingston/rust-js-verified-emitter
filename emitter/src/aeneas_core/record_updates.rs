@@ -265,13 +265,15 @@ fn store_document(input: &[u8]) -> Result<Document> {
     })
 }
 
+pub(crate) type CheckedUpdates = (Program, Vec<c::HostCapability>, c::ExternalAbi);
+
 pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
     text: bool,
     paired: bool,
-) -> Result<(Program, Vec<c::HostCapability>, c::ExternalAbi)> {
+) -> Result<CheckedUpdates> {
     let doc = if paired {
         if text {
             return Err("state pairs require a scalar boundary".into());
@@ -290,6 +292,16 @@ pub(crate) fn lower(
         return Err(ROOT.into());
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    bound_updates(doc, roots, &source, text, paired)
+}
+
+pub(super) fn bound_updates(
+    doc: Document,
+    roots: &[String],
+    source: &l::Source,
+    text: bool,
+    paired: bool,
+) -> Result<CheckedUpdates> {
     if source
         .translated
         .fun_decls
@@ -312,7 +324,7 @@ pub(crate) fn lower(
         .ok_or(ROOT)?;
     let text_context = if text {
         Some(crate::scalar_core::RecordContext {
-            owned_text: crate::scalar_core::owned_text::Intrinsics::identify(&source)?,
+            owned_text: crate::scalar_core::owned_text::Intrinsics::identify(source)?,
             ..Default::default()
         })
     } else {
@@ -329,7 +341,7 @@ pub(crate) fn lower(
     let mut schemas = Layouts {
         flat: flat || paired,
         consume,
-        source: &source,
+        source,
         namespace,
         records: &doc.records,
         linked: BTreeMap::new(),
@@ -346,7 +358,7 @@ pub(crate) fn lower(
             .fun_decls
             .iter()
             .flatten()
-            .filter(|d| local_name(&source, &d.item_meta) == Some(name));
+            .filter(|d| local_name(source, &d.item_meta) == Some(name));
         let d = matches.next().ok_or(ROOT)?;
         if matches.next().is_some()
             || !std::ptr::eq(
@@ -451,7 +463,7 @@ pub(crate) fn lower(
     };
     for ((decl, entry), functional) in selected.into_iter().zip(checked.functions()) {
         let Some((root, update)) = entry else {
-            flat::offset(&source, decl, functional.ir())?;
+            flat::offset(source, decl, functional.ir())?;
             functions.push(functional.ir().clone());
             continue;
         };
@@ -463,7 +475,7 @@ pub(crate) fn lower(
             abi: &mut abi,
         };
         functions.push(crate::llbc_unit::witness_record_update(
-            &source,
+            source,
             decl,
             root,
             &records,
