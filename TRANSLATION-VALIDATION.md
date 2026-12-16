@@ -544,6 +544,16 @@ arm taken. The edits for these modules make an `Ok` an `Err`, invert the
 `r[0]` test, and read the tag where the payload is. Results do not cross the
 export boundary yet.
 
+`tools/try_from_enum.rs` gives `classify`, which matches the
+`Result<Mode, ()>` from `Mode::try_from` and then the field-less enum inside
+it. Result arms may also carry a field-less enum or unit: the exporter admits
+those payloads, the emitter lowers them as Core `Enum` and `Unit` result
+payloads (the enum is its discriminant, unit is `void 0`), and the checker
+needs nothing new. A function whose whole body is an `assert!` now exports as
+a branch to `assertFail`. `remapped` in the same fixture is still refused: its
+`try_from` calls a second helper before it returns, and the checker inlines
+only one level of non-loop helpers.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a

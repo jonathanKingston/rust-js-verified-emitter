@@ -38,6 +38,9 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    # `TryFrom<u32>` for a field-less enum: a `Result<Enum, ()>` matched in the caller.
+    ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
+     ["classify"], ["--scalar-enum-match"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -75,6 +78,8 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # `classify` never reads the `Err` payload (a unit), so which slot it copies changes nothing.
+    ("TryFrom", "classify", "result payload slot"),
 }
 
 
