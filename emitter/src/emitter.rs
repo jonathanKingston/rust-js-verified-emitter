@@ -701,34 +701,6 @@ impl Emission {
     }
 }
 
-#[cfg(test)]
-mod host_import_names {
-    use super::Emission;
-
-    #[test]
-    fn stable_imports_ignore_declaration_ids_and_discovery_order() {
-        let mut a = Emission::default();
-        let mut b = Emission::default();
-        let add = |e: &mut Emission, id, symbol| {
-            e.import_host(id, true, symbol, "./host.mjs", symbol)
-                .unwrap()
-        };
-        assert_eq!(add(&mut a, 19, "read"), "$host_read");
-        assert_eq!(add(&mut a, 92, "load"), "$host_load");
-        add(&mut b, 3, "load");
-        add(&mut b, 8, "read");
-        add(&mut b, 9, "read");
-        assert_eq!(a.stable_imports, b.stable_imports);
-        let names: Vec<_> = a.stable_imports.keys().map(String::as_str).collect();
-        assert_eq!(names, ["$host_load", "$host_read"]);
-        assert_eq!(
-            a.import_host(19, false, "read", "./host.mjs", "read")
-                .unwrap(),
-            "$host19"
-        );
-    }
-}
-
 pub struct EmittedModule {
     pub js: String,
     pub declarations: String,
@@ -3494,5 +3466,33 @@ impl<'a> FunctionEmitter<'a> {
         }
         lines.push("}".into());
         Ok((lines.join("\n"), typing))
+    }
+}
+
+#[cfg(test)]
+mod host_import_names {
+    use super::Emission;
+
+    #[test]
+    fn stable_imports_ignore_declaration_ids_and_discovery_order() {
+        let mut a = Emission::default();
+        let mut b = Emission::default();
+        let add = |e: &mut Emission, id, symbol| {
+            e.import_host(id, true, symbol, "./host.mjs", symbol)
+                .unwrap()
+        };
+        assert_eq!(add(&mut a, 19, "read"), "$host_read");
+        assert_eq!(add(&mut a, 92, "load"), "$host_load");
+        add(&mut b, 3, "load");
+        add(&mut b, 8, "read");
+        add(&mut b, 9, "read");
+        assert_eq!(a.stable_imports, b.stable_imports);
+        let names: Vec<_> = a.stable_imports.keys().map(String::as_str).collect();
+        assert_eq!(names, ["$host_load", "$host_read"]);
+        assert_eq!(
+            a.import_host(19, false, "read", "./host.mjs", "read")
+                .unwrap(),
+            "$host19"
+        );
     }
 }
