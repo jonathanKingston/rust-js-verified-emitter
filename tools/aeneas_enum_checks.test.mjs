@@ -128,6 +128,11 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(hash(new URL('./fixtures/combined-const-enum-replay.json',import.meta.url)),genericsProof.previousSha256);
  assert.equal(genericsProof.generatedSourceSha256,constProof.generatedSourceSha256);
  assert.deepEqual(genericsProof.cases,constProof.cases);
+ const linkedProof=JSON.parse(fs.readFileSync(new URL('./fixtures/linked-vector-check-enum-replay.json',import.meta.url)));
+ assert.equal(linkedProof.previousSha256,'43e43ed9b91264287da0ab1708a3c433ff1bd8a5251a86099f73b419ca0f2fc3');
+ assert.equal(hash(new URL('./fixtures/combined-generics-enum-replay.json',import.meta.url)),linkedProof.previousSha256);
+ assert.equal(linkedProof.generatedSourceSha256,genericsProof.generatedSourceSha256);
+ assert.deepEqual(linkedProof.cases,genericsProof.cases);
  const bounded=JSON.parse(fs.readFileSync(new URL('./fixtures/bounded-views-enum-replay.json',import.meta.url)));
  assert.equal(bounded.previousSha256,'b6725d09313640f5eccafc4481e64184badf43147f0b1085be9b5d42057b3f93');
  assert.equal(hash(new URL('./fixtures/combined-match-enum-replay.json',import.meta.url)),bounded.previousSha256);
@@ -336,7 +341,16 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(genericObservers.generatedSourceSha256,combinedObservers.generatedSourceSha256);
  assert.equal(genericObservers.constSha256,combinedObservers.constSha256);
  assert.deepEqual(genericObservers.cases,combinedObservers.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),genericObservers.exporterSha256);
+ const linkedObservers=JSON.parse(fs.readFileSync(new URL('./fixtures/linked-observers-enum-replay.json',import.meta.url)));
+ assert.equal(linkedObservers.previousSha256,'7cb52febf8763bce6c213582e0b5a5be0ee4e45b53bfc715c039f9836b147cc8');
+ assert.equal(hash(new URL('./fixtures/bound-generic-observers-enum-replay.json',import.meta.url)),linkedObservers.previousSha256);
+ assert.equal(linkedObservers.linkedSha256,'5c731207a41a6f2a8a00c6b83fe4ab71261bb915fc1d4d7f05a44f33ac1853d7');
+ assert.equal(hash(new URL('./fixtures/linked-vector-check-enum-replay.json',import.meta.url)),linkedObservers.linkedSha256);
+ for(const prior of [genericObservers,linkedProof]){
+  assert.equal(linkedObservers.generatedSourceSha256,prior.generatedSourceSha256);
+  assert.deepEqual(linkedObservers.cases,prior.cases);
+ }
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),linkedObservers.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);
