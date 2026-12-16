@@ -58,7 +58,7 @@ def maxLiteral : Nat := 9007199254740992
 
 def puncts3 : List String := ["===", "!=="]
 def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-="]
-def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%']
+def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '?']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
   | [] => ([], [])
@@ -210,7 +210,15 @@ def expr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
       let (l, ts) ← andExpr f ts
-      orTail f l ts
+      let (c, ts) ← orTail f l ts
+      -- `c ? y : n`, right-associative; `?.` and `??` lex as `?` and fail here.
+      match punct "?" ts with
+      | some ts => do
+          let (y, ts) ← expr f ts
+          let ts ← punct ":" ts
+          let (n, ts) ← expr f ts
+          return (.cond c y n, ts)
+      | none => some (c, ts)
 
 def orTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
