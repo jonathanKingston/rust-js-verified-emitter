@@ -69,6 +69,11 @@ FIXTURES = [
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u8", "lt_u8"]),
+    ("Generics", "tools/generics.rs", "generics", "GenericsModel",
+     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total"],
+     ["--inline-record-calls"]),
+    ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
+     ["sizes", "padded"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -121,6 +126,11 @@ MUTATIONS = {
     "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
+    "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
+                            r"return \4;\n\2} else {\n\3return \1;"),
+    "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
+                                r"\4(\2);\n\3\1(\5);"),
+    "sum operand repeated": (r"checkedAddU32\((\$\w+), (\$\w+)\)", r"checkedAddU32(\1, \1)"),
 }
 
 
@@ -232,7 +242,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0 or (name, fn, label) in EQUIVALENT:
+                if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated)
                 refused.append([fn, label])
