@@ -27,6 +27,11 @@ They can also return local records and `Result`. Inside the crate you can use:
 - Local structs, `&mut` borrows of locals and fields, methods, direct calls, and
   `?` on `Result` with a local error type.
 - Generic functions and traits with static dispatch (monomorphised).
+- Closures, capturing or not, called directly or passed to a generic `F: Fn*`
+  parameter, and `map`, `and_then`, `filter`, `is_some_and`, `is_none_or`,
+  `map_or`, `unwrap_or_else` and `or_else` on a supported `Option` with a
+  closure argument. Closures may mutate captured locals, and `&mut u32`-style
+  borrows of scalar locals and fields work.
 
 **Strings and vectors.** A crate whose functions use `String` or `Vec`, or
 export a `&str` or non-byte slice parameter, is compiled with the owned
@@ -42,6 +47,15 @@ and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
 
+For [byte vectors](examples/byte-vectors), `Vec<u8>` crosses as an ordinary
+array of integers from 0 through 255. A borrowed `&[u8]` still takes a
+`Uint8Array`. Run the example with the same bundle as the quickstart.
+
+```sh
+bash tools/compile_crate.sh ../aeneas-bundle examples/byte-vectors examples/byte-vectors/bindings.json out/bytes.mjs
+node examples/byte-vectors/check.mjs out/bytes.mjs
+```
+
 The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
 
@@ -56,9 +70,9 @@ most likely to hit:
 | `u8`/`u64`/`usize` public parameters | `public inputs must be u32, i32, f64 or bool` | Pass `u32` |
 | `chars()`, `char`, `format!`, `split`, `Vec<String>` methods beyond the list above | `unknown variant \`Char\``, `foreign Rust call …` | Work on `&str` with the listed methods |
 | A `&mut String` parameter | `unsupported write place` | Return the new `String` |
-| Other std methods (`map`, `unwrap_err`, …) | `foreign Rust call "NAME"` | `match` explicitly |
+| Other std methods (`unwrap_err`, …), or a named `fn` passed to `Option::map` | `foreign Rust call "NAME"`, `function pointers need a checked callback state` | `match` explicitly, or wrap the `fn` in a closure |
 | Unsupported non-scalar `const` items or tuple shapes | `const items must be u8, u32, usize, i32, f64 or bool`, `only non-generic named records…` | Inline the value, use a struct |
-| Unsupported closure shapes, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
+| Closures stored or returned, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
 
 Rust type and borrow errors come from `rustc` during the Charon step, as usual.
 On `LLBC emission failed:`, the runtime and LLBC may already exist.

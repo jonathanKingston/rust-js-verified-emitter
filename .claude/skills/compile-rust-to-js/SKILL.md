@@ -21,7 +21,7 @@ Check the active versions and installed components.
 rustup show active-toolchain                 # nightly-2026-11-25
 rustup component list --installed            # rustc-dev, rust-src, llvm-tools
 lean --version                               # 4.36.0
-node --version                               # 20 or later
+node --version                               # 24 (repository CI pin: 24.22.1)
 ../aeneas-bundle/charon toolchain-version     # nightly-2026-11-25
 ```
 
@@ -74,7 +74,9 @@ Export monomorphic wrappers. Common arguments are `u32`, `i32`, `f64` and
 types. Read the generated `.d.mts` for the exact JS shapes and test them.
 
 - `&[u8]` takes a `Uint8Array`. A byte slice alone does not turn on owned
-  collections. It does not imply support for `Vec<u8>` or public `u8` scalars.
+  collections. This is different from an owned `Vec<u8>` or a public `u8` scalar.
+  The default emitter also accepts supported `Vec<u8>` and byte-option
+  exports; check the generated declaration for the exact boundary.
 - Functions using `String` or `Vec`, or public inputs such as `&str` or
   `&[u32]`, can switch the crate to the owned collection subset automatically.
   `&str` takes a well-formed JS string. `&[u32]` takes a plain array of u32
@@ -100,7 +102,9 @@ or call `.unwrap()`, `.expect()` or `.unwrap_or()` on it), private
 `Option` of scalars or scalar tuples and functions returning them (matched
 with `if let`, `_` arms and guards),
 `.unwrap()`/`.expect()`/`.unwrap_or()` on `Result`, `f64`, `Result` with
-`?` and a local error type, and generic functions and traits (static dispatch).
+`?` and a local error type, generic functions and traits (static dispatch), and closures called directly,
+passed to `F: Fn*` parameters or to `Option::map`/`and_then`/`filter`/
+`is_some_and`/`is_none_or`/`map_or`/`unwrap_or_else`/`or_else`.
 
 A directly called non-capturing closure can compile. Test captures and
 combinators separately. A generic helper that needs unwind cleanup can
@@ -114,7 +118,8 @@ working collection and `Option` signatures intact.
 | Consuming `for x in v` on a vector, or iterator `.map()`/`.filter()`/`.zip()` | `let mut i = 0; while i < n { …; i += 1; }` |
 | `total += x` where `x: &u32` | `total += *x` |
 | `Option<T>` for a record, `String` or `Vec` `T` | A local enum such as `enum Found { Yes(Item), No }` |
-| Other std methods (`map`, `unwrap_err`, …) | An explicit `match` |
+| Other std methods (`unwrap_err`, …) | An explicit `match` |
+| `opt.map(named_fn)` | `opt.map(\|v\| named_fn(v))` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | A tuple return on an export | A named struct |
 | `u8`/`u64`/`usize` parameters on exports | Use `u32` only if the range fits. Check narrower bounds, or redesign the boundary. |
@@ -150,21 +155,22 @@ The quickstart checks fixed expectations only. Compare with native Rust
 on the same inputs with overflow checks on. Account for 32-bit `usize`
 when the native target is 64-bit. Exercise invalid JS inputs separately.
 
-For an optional declaration check after the quickstart, install the locked
-dev dependencies and pass an explicit consumer file to TypeScript.
+For a declaration check after the quickstart, install the locked dev
+dependencies and pass a consumer file to the installed TypeScript CLI.
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
 echo 'import { play } from "./quickstart.mjs"; const n: number = play(3, 10);' > out/check.mts
-node_modules/typescript/bin/tsc --strict --noEmit --module nodenext out/check.mts
+node_modules/.bin/tsc --strict --noEmit --module nodenext out/check.mts
 ```
 
-Lean proves properties of the scalar expression language in
-`proof/ScalarEmitter.lean`. The project checks certificates for specific
-counter and scanner artifacts. **Compiling your crate with this script
-produces no proof or certificate.** Report the emitter, actual tests and
-remaining limitations. Do not call arbitrary output verified.
+A plain compile produces no certificate. To ask Lean to check the generated
+exports, run `compile_crate.sh --certify`. Read the per-export decisions in
+`OUTPUT.certified/report.json`; only the exports marked certified were checked.
+Use `--certify=require` when every export needs a certificate, and discard the
+outputs of any failed invocation. The compiler and arbitrary emitted code are
+not generally verified. Report which exports were certified and which were
+only tested.
 
-The shared backend (`llbc-emit-js --shared`, `scalar-unit-emit`) is opt-in
-and accepts a different subset. Plain `--shared` rejects the quickstart
-LLBC at `7f086235`. Use the default emitter unless asked otherwise.
+The shared backend (`llbc-emit-js --shared`, `scalar-unit-emit`) is opt-in and
+admits a different subset. Use the default emitter unless asked otherwise.

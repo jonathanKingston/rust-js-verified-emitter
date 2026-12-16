@@ -24,6 +24,11 @@ const CAPABILITIES: &[&str] = &[
     "canvas",
     "context2d",
     "putContext2d",
+    "performance",
+    "consoleCall",
+    "stringMap",
+    "eventHandleRead",
+    "stringMapCall",
     "invoke",
     "read",
     "write",
@@ -125,6 +130,7 @@ fn receiver(kind: Receiver, params: &[Symbol], caps: &Capabilities) -> Expr {
         Receiver::CssStyleDeclaration => "styleDeclaration",
         Receiver::Canvas => "canvas",
         Receiver::Context2d => "context2d",
+        Receiver::Performance => "performance",
     };
     call(caps, name, vec![Expr::local(&params[0])])
 }
@@ -325,6 +331,9 @@ fn lower(
             let handle = match interface {
                 "KeyboardEvent" => Rust::MaybeKeyboardEvent,
                 "MouseEvent" => Rust::MaybeMouseEvent,
+                name if crate::bindings::EVENT_HANDLES.contains(&name) => {
+                    Rust::MaybeEvent(interface)
+                }
                 _ => return Err(format!("{interface} has no js-dom handle type")),
             };
             if binding.result != handle || binding.throws {
@@ -340,6 +349,36 @@ fn lower(
                 "keyboardRead",
                 vec![local(0), Expr::string(member)],
                 None,
+            )
+        }
+        Plan::EventHandleRead(interface, name) => {
+            let (member, lift) = if binding.result == Rust::MaybeElement {
+                // relatedTarget is an EventTarget, submitter an HTMLElement.
+                let member = read(
+                    idl,
+                    interface,
+                    name,
+                    &optional(Value::Object("EventTarget")),
+                )
+                .or_else(|_| {
+                    read(
+                        idl,
+                        interface,
+                        name,
+                        &optional(Value::Object("HTMLElement")),
+                    )
+                })?;
+                (member, Some("putElement"))
+            } else {
+                let member = read(idl, interface, name, &result_type(binding.result)?)?;
+                (member, lifter(binding.result))
+            };
+            emit(
+                caps,
+                binding,
+                "eventHandleRead",
+                vec![local(0), Expr::string(interface), Expr::string(member)],
+                lift,
             )
         }
         Plan::MouseRead(name, truncate) => {
@@ -460,6 +499,37 @@ fn lower(
             vec![local(0), local(1), Expr::string(fetch), Expr::string(text)],
             None,
         ),
+        Plan::Console(name) => {
+            let Signature::Method { inputs, output } =
+                idl.namespace_operation("console", name)?.signature
+            else {
+                return Err("console members are operations".into());
+            };
+            if output != Value::Unit || !matches!(inputs.as_slice(), [data] if data.variadic) {
+                return Err(format!("console.{name} must take variadic data"));
+            }
+            emit(
+                caps,
+                binding,
+                "consoleCall",
+                vec![Expr::string(name), local(0)],
+                None,
+            )
+        }
+        Plan::StringMap(special) => {
+            // The table checked the signature; check the IDL still has it.
+            idl.special_operation("DOMStringMap", special)?;
+            let mut args = vec![
+                Expr::string(special),
+                call(caps, "stringMap", vec![local(0)]),
+                local(1),
+            ];
+            if special == "setter" {
+                args.push(local(2));
+            }
+            let lift = (special == "getter").then_some("optional");
+            emit(caps, binding, "stringMapCall", args, lift)
+        }
         Plan::TextEq => Expr::binary(Binary::Equal, local(0), local(1)),
     };
     Ok(native)
@@ -504,6 +574,9 @@ fn result_type(ty: Rust) -> Result<Value<'static>, String> {
         Rust::NodeList => Ok(Value::Object("NodeList")),
         Rust::HtmlCollection => Ok(Value::Object("HTMLCollection")),
         Rust::DomRect => Ok(Value::Object("DOMRect")),
+        // The standard attribute is non-null; `None` mirrors web-sys.
+        Rust::MaybePerformance => Ok(Value::Object("Performance")),
+        Rust::DomStringMap => Ok(Value::Object("DOMStringMap")),
         // `style` is a CSSStyleProperties, which inherits CSSStyleDeclaration.
         Rust::CssStyleDeclaration => Ok(Value::Object("CSSStyleProperties")),
         Rust::MaybeElement => Ok(optional(Value::Object("Element"))),
@@ -522,7 +595,9 @@ fn lifter(result: Rust) -> Option<&'static str> {
         | Rust::NodeList
         | Rust::HtmlCollection
         | Rust::DomRect
-        | Rust::CssStyleDeclaration => Some("put"),
+        | Rust::CssStyleDeclaration
+        | Rust::MaybePerformance
+        | Rust::DomStringMap => Some("put"),
         // Rust receives `Option<String>` as the emitter's `null` or `{ value }` form.
         Rust::MaybeString => Some("optional"),
         _ => None,
@@ -571,7 +646,10 @@ fn method<'a>(
                 .or(variadic)
                 .is_some_and(|input| input.value.admits(arg))
         });
-        if output == expected && admitted && omitted.all(|arg| arg.optional || arg.variadic) {
+        // Every `double` result is also an unrestricted one.
+        let output_ok = output == expected
+            || (*expected == Value::UnrestrictedDouble && *output == Value::Double);
+        if output_ok && admitted && omitted.all(|arg| arg.optional || arg.variadic) {
             return Ok(member.name);
         }
     }

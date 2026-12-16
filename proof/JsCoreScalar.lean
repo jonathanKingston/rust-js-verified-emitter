@@ -54,6 +54,8 @@ inductive SExpr where
   | null
   /-- JavaScript `undefined` (Rust's `()`). -/
   | undef
+  /-- `%` of a `u32` by a positive `u32`. -/
+  | rem (left right : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -70,6 +72,18 @@ def Cond.expr : Cond → SExpr
 inductive Op where
   | add | sub
   deriving DecidableEq, Repr
+
+mutual
+/-- A returned record field: a scalar, or a fresh record (nested records). -/
+inductive RExpr where
+  | val (e : SExpr)
+  | obj (fields : RFields)
+inductive RFields where
+  | nil
+  | cons (key : Name) (value : RExpr) (rest : RFields)
+end
+deriving instance DecidableEq for RExpr, RFields
+deriving instance Repr for RExpr, RFields
 
 inductive Tree where
   | ret (value : SExpr)
@@ -89,6 +103,8 @@ inductive Tree where
   | record (fields : List (Name × SExpr))
   /-- Bind the value of `e` as the next local; stuck where it is undefined. -/
   | let_ (e : SExpr) (body : Tree)
+  /-- Return a fresh record whose fields may be fresh records. -/
+  | obj (fields : RFields)
   deriving DecidableEq, Repr
 
 /-! ## Tree semantics -/
@@ -144,6 +160,9 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | _, _ => none
   | .null => some .null
   | .undef => some .undef
+  | .rem a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => if 0 ≤ x ∧ 0 < y then some (.num (x % y)) else none
+    | _, _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
@@ -153,6 +172,26 @@ def evalFieldsE (params : Ctx) (locals : List Value) : List (Name × SExpr) → 
   | [] => some []
   | (k, e) :: es => do return (k, ← evalE params locals e) :: (← evalFieldsE params locals es)
 
+mutual
+/-- A returned record field's value. -/
+inductive RVal where
+  | val (v : Value)
+  | obj (fields : RVals)
+inductive RVals where
+  | nil
+  | cons (key : Name) (value : RVal) (rest : RVals)
+end
+deriving instance Repr for RVal, RVals
+
+mutual
+def evalRE (params : Ctx) (locals : List Value) : RExpr → Option RVal
+  | .val e => (evalE params locals e).map .val
+  | .obj fs => (evalRF params locals fs).map .obj
+def evalRF (params : Ctx) (locals : List Value) : RFields → Option RVals
+  | .nil => some .nil
+  | .cons k e rest => do return .cons k (← evalRE params locals e) (← evalRF params locals rest)
+end
+
 inductive Outcome where
   | ok (value : Value)
   | panic
@@ -160,6 +199,7 @@ inductive Outcome where
   | next (state : List Value)
   | exit (state : List Value)
   | record (fields : List (Name × Value))
+  | obj (fields : RVals)
   deriving Repr
 
 /-- Iterate a loop body at most `fuel` times. -/
@@ -212,6 +252,9 @@ def evalT (params : Ctx) : List Value → Tree → Outcome
     | none => .stuck
   | locals, .let_ e body => match evalE params locals e with
     | some v => evalT params (locals ++ [v]) body
+    | none => .stuck
+  | locals, .obj fs => match evalRF params locals fs with
+    | some v => .obj v
     | none => .stuck
 
 end JsCore.Scalar

@@ -179,6 +179,27 @@ web-sys's `clear_rect`, `fill_rect`, `stroke_rect`, `begin_path`,
 plain forms leave out. [`examples/canvas-dom`](examples/canvas-dom) draws
 with it, and its browser page reads the pixels back.
 
+`js_dom::console` has web-sys's `log_1`, `info_1`, `warn_1`, `error_1` and
+`debug_1`. Each takes a `&str`, since js-dom has no `JsValue`.
+`Window::performance()` returns `Option<Performance>` as web-sys does, and
+`Performance::now()` returns `f64` milliseconds. Neither throws.
+[`examples/console-dom`](examples/console-dom) logs at each level and times a
+click, and its browser page checks the console lines.
+
+`Element::dataset()` returns a `DomStringMap` with web-sys's `get` (an
+`Option<String>`), `set` (a `Result`, since a name such as `a-b` is a
+SyntaxError) and `delete`. `get` sees only the element's `data-*` attributes,
+never names on the map's prototype such as `constructor`.
+[`examples/dataset-dom`](examples/dataset-dom) reads, sets and deletes them.
+
+`Event` narrows to `InputEvent`, `FocusEvent` and `SubmitEvent` with web-sys's
+`dyn_ref_input_event`, `dyn_ref_focus_event` and `dyn_ref_submit_event`, which
+share the event's handle like `dyn_ref_keyboard_event`. `InputEvent` has
+`data` (`Option<String>`), `input_type` and `is_composing`. `FocusEvent::related_target`
+and `SubmitEvent::submitter` return `Option<Element>`, keeping only an Element
+as `Event::target` does (web-sys returns `EventTarget` and `HtmlElement`).
+[`examples/events-dom`](examples/events-dom) reads each from a listener.
+
 Options dictionaries and their enums are generated from Web IDL with web-sys's
 names: `AddEventListenerOptions` (`capture`, `once`, `passive`),
 `EventListenerOptions` and `ScrollIntoViewOptions` with `ScrollBehavior`,
