@@ -662,6 +662,14 @@ private partial def branchPredicate {α : Type} (branch : Condition → α → �
     return ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion true
   throwError "unsupported compound functional predicate: {e}"
 
+/-- `Result::unwrap`/`expect` (a match whose Err arm panics) and `unwrap_or` (a
+match whose Err arm returns the default), with the Ok payload as local `locals`. -/
+private def resultUnwrapSubject? (e : Expr) : Option (Expr × Expr × Expr) :=
+  let a := e.getAppArgs
+  if head e ``Aeneas.Std.core.result.Result.unwrap 4 then some (a[0]!, a[1]!, a[3]!)
+  else if head e ``Aeneas.Std.core.result.Result.expect 5 then some (a[0]!, a[1]!, a[3]!)
+  else none
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -857,6 +865,18 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
+  if let some (okT, errT, r) := resultUnwrapSubject? e then
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+    let subject ← expression ctx fuel r (some resTy)
+    return .matchResult subject (.ret (.local locals)) .panic
+  if head e ``Aeneas.Std.Result.ok 2 && head a[1]! ``Aeneas.Std.core.result.Result.unwrap_or 4 then
+    let ua := a[1]!.getAppArgs
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) ua[0]! ua[1]!)
+    let .result okTy _ := resTy | throwError "unsupported unwrap_or operand type"
+    let subject ← expression ctx fuel ua[2]! (some resTy)
+    let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
+    return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
@@ -914,6 +934,14 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         rest := next
       let (some okBranch, some errBranch) := (okArm, errArm) | throwError "? match requires both alternatives"
       return .matchResult subject okBranch errBranch
+    -- `let x ← r.unwrap()` (or `expect`): the Ok arm runs the rest with the
+    -- payload as `x`; the Err arm panics.
+    if let some (okT, errT, r) := resultUnwrapSubject? value then
+      let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+      let .result okTy _ := resTy | throwError "unsupported unwrap operand type"
+      let subject ← expression ctx fuel r (some resTy)
+      return .matchResult subject
+        (← reify (some (.local locals, okTy) :: ctx) (locals+1) (fuel-1) body returning calls expected) .panic
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
@@ -2323,7 +2351,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
       (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else []) ++
       (if entries.any (fun e => isResult e.result || hasResultMatch e.tree) then
-        ["AeneasScalar.encodeResult", "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
+        ["AeneasScalar.encodeResult", "Aeneas.Std.core.result.Result.unwrap",
+         "Aeneas.Std.core.result.Result.expect", "Aeneas.Std.core.result.Result.unwrap_or",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
          "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual",
          "Aeneas.Std.core.convert.FromSame", "Aeneas.Std.core.convert.FromSame.from"] else [])
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++

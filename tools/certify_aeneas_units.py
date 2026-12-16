@@ -40,6 +40,10 @@ FIXTURES = [
      ["or_zero", "code", "either"]),
     ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
      ["sum_or", "sum_code", "is_zero"]),
+    ("Unwrap", "tools/unwrap.rs", "unwrap", "UnwrapSource",
+     ["parse_unwrap", "parse_expect", "parse_or"]),
+    ("ResultTry", "tools/result_try.rs", "result_try", "ResultTrySource",
+     ["recover"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -68,6 +72,7 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
     "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
 }
 
@@ -78,6 +83,8 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # The first payload read is the unused Err payload before the panic.
+    ("Unwrap", "parse_expect", "result payload slot"),
 }
 
 
