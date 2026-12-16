@@ -9,6 +9,11 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32. -/
+private def ordNames : List Name :=
+  [``Aeneas.Std.core.cmp.impls.OrdU32.min, ``Aeneas.Std.core.cmp.impls.OrdU32.max,
+   ``Aeneas.Std.core.cmp.impls.OrdU32.clamp, ``Aeneas.Std.UScalar.clamp]
+
 /-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
 literal. The exporter reads it as that literal and the source proof unfolds it. -/
 private def literalConst? (declName : Name) : MetaM (Option Expr) := do
@@ -1372,6 +1377,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
     if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+    if ordNames.contains used then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -1989,13 +1995,10 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   return definitions ++ stepProof ++ proof
 
 -- Proof construction only; unclosed goals restore state before the original fallback.
-/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32, unfolded by every source proof. -/
-private def ordRules : List String :=
-  ["Aeneas.Std.core.cmp.impls.OrdU32.min", "Aeneas.Std.core.cmp.impls.OrdU32.max",
-   "Aeneas.Std.core.cmp.impls.OrdU32.clamp", "Aeneas.Std.UScalar.clamp"]
-
-private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) (ordered := false) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  -- `Ord::min`/`max`/`clamp` test the same order as the tree with other operands.
+  if ordered then "  scalar_order_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on options are split under the shared source bind.
   if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on results are split the same way.
@@ -2104,6 +2107,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+        if ordNames.contains used then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2270,11 +2274,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
+    let ordered := textCalls.any ordNames.contains
+    let textCalls := if textCalls.contains ``Aeneas.Std.core.cmp.impls.OrdU32.clamp
+      then textCalls ++ [``Aeneas.Std.UScalar.clamp] else textCalls
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
-      ordRules ++ codecNames ++ observationRules ++
+      codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
       (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++
@@ -2322,7 +2329,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ sourceProofTactic entry.tree program simps ++
+        unfold ++ sourceProofTactic entry.tree program simps ordered ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.

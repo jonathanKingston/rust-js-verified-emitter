@@ -595,7 +595,7 @@ constants, so this fixture is translated one export at a time
 The exporter also reads `Ord::min`, `max` and `clamp` on `u32`. `min` and
 `max` become a branch on `a <= b` (or `a >= b`) returning `a` or `b`, the
 shape the default emitter prints as `(a <= b ? a : b)`; Aeneas defines them as
-`if b < a then b else a`, so `scalar_finish` now splits both sides and closes
+`if b < a then b else a`, so such sources are proved by `scalar_order_finish`, which splits both sides and closes
 each case by `omega` when plain simplification leaves the two tests apart.
 `clamp` becomes the assertion `low <= high` (a failed assertion, which the
 checker relates to the emitter's `throw`) followed by the two comparisons in
