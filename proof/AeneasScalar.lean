@@ -77,6 +77,17 @@ def encodeVector {α : Type} (element : VectorElement) (encode : α → Value)
   rfl
 #print axioms encodeVector_new
 
+/-- Checked products and quotients are computations, including when a
+    divisor is a literal. Failure must stop the remaining binds. -/
+inductive U32Op where
+  | mul | div | rem
+  deriving Repr
+
+def U32Op.tag : U32Op → String
+  | .mul => "mul"
+  | .div => "div"
+  | .rem => "rem"
+
 inductive ShiftOp where
   | shl | shr
   deriving Repr
@@ -183,6 +194,7 @@ inductive Tree where
   | ret (value : ScalarExpr)
   | add (left right : ScalarExpr)
   | sub (left right : ScalarExpr)
+  | arithmetic (op : U32Op) (left right : ScalarExpr)
   | shift (op : ShiftOp) (left right : ScalarExpr)
   | branch (condition : Condition) (yes no : Tree)
   | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
@@ -555,6 +567,15 @@ noncomputable def evalTryRem (a b : Option Value) : Result Value :=
       | some z => .optSome (.signed z))
   | _, _ => .fail .undef
 
+def evalArithmetic (op : U32Op) (left right : Option Value) : Result Value :=
+  match left, right with
+  | some (.uint x), some (.uint y) =>
+    match op with
+    | .mul => do return .uint (← x * y)
+    | .div => do return .uint (← x / y)
+    | .rem => do return .uint (← x % y)
+  | _, _ => .fail .undef
+
 /-- Checked shifts are computations. A bad count must fail before JS
     can mask it. Interpret both count types using the pinned operations. -/
 def evalShift (op : ShiftOp) (left right : Option Value) : Result Value :=
@@ -586,6 +607,7 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .signedRem a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
       | _, _ => .fail .undef
+  | .arithmetic op a b => evalArithmetic op (evalExpr params locals a) (evalExpr params locals b)
   | .shift op a b => evalShift op (evalExpr params locals a) (evalExpr params locals b)
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
@@ -821,6 +843,7 @@ def encode : Tree → String
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .signedRem a b => "[\"signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .trySignedRem a b => "[\"try_signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .arithmetic op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .sub a b => "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"

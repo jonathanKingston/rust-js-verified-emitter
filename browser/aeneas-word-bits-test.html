@@ -12,7 +12,7 @@ async function replay(dir, {check}, counts) {
     }
   }
 }
-await replay('aeneas-word-bits', words, {valid: 1518, panics: 396, invalid: 264, signedZero: 103});
-await replay('aeneas-wrapping-words', words.wrapping, {valid: 1342, panics: 0, invalid: 220, signedZero: 91});
+await replay('aeneas-word-bits', words, {valid: 2029, panics: 500, invalid: 374, signedZero: 103, negativeResults: 38});
+await replay('aeneas-wrapping-words', words.wrapping, {valid: 1342, panics: 0, invalid: 220, signedZero: 91, negativeResults: 0});
 document.querySelector('#result').textContent = 'WORD BITS PASS';
 </script>

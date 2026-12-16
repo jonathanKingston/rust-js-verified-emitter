@@ -495,7 +495,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
-  if ((← read).resultInputs || (← read).signedRem) && head e ``Aeneas.Std.I32.ofInt 2 then
+  if ((← read).resultInputs || (← read).signedRem || (← read).wordBits) && head e ``Aeneas.Std.I32.ofInt 2 then
     let raw := e.getAppArgs[0]!
     let some n ← Lean.Meta.getIntValue? raw | throwError "expected i32 literal"
     unless expected.all (· == .i32) && (← isDefEq raw (Lean.toExpr n)) do
@@ -554,7 +554,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let width := mkConst (if signed then ``Aeneas.Std.IScalarTy.I32 else ``Aeneas.Std.UScalarTy.U32)
     let family := mkConst (if signed then ``Aeneas.Std.IScalar else ``Aeneas.Std.UScalar)
     unless (ty == .u32 || signed) && expected == some ty &&
-        (unary || (args[1]! == args[0]! && args[2]! == mkApp family width)) do
+        (unary || ((args[1]! == args[0]! || args[1]! == mkApp family width) && args[2]! == mkApp family width)) do
       throwError "expected a homogeneous i32 or u32 bitwise expression"
     let inst := if unary then
         if signed then ``Aeneas.Std.instComplementIScalar else ``Aeneas.Std.instComplementUScalar
@@ -1091,16 +1091,37 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         a[3]! == mkApp (mkConst ``Aeneas.Std.instHModIScalarResult) width do
       throwError "expected the pinned signed i32 remainder instance"
     return .signedRem (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  if (← read).wordBits && (head e ``HMul.hMul 6 || head e ``HDiv.hDiv 6 ||
+      head e ``HMod.hMod 6) then
+    let width := mkConst ``Aeneas.Std.UScalarTy.U32
+    let u32 := mkConst ``Aeneas.Std.U32
+    let expanded := mkApp (mkConst ``Aeneas.Std.UScalar) width
+    let (op, inst) : U32Op × Name :=
+      if head e ``HMul.hMul 6 then (.mul, ``Aeneas.Std.instHMulUScalarResult)
+      else if head e ``HDiv.hDiv 6 then (.div, ``Aeneas.Std.instHDivUScalarResult)
+      else (.rem, ``Aeneas.Std.instHModUScalarResult)
+    unless expected == some .u32 && a[0]! == u32 && (a[1]! == u32 || a[1]! == expanded) &&
+        a[2]! == mkApp (mkConst ``Aeneas.Std.Result [.zero]) expanded &&
+        a[3]! == mkApp (mkConst inst) width do
+      throwError "expected an Aeneas checked u32 arithmetic instance"
+    let left ← expression ctx fuel a[4]! (some .u32)
+    let right ← expression ctx fuel a[5]! (some .u32)
+    unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
+      throwError "wrong checked u32 arithmetic operand type"
+    return .arithmetic op left right
   if (← read).wordBits && (head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6) then
     let ty ← scalar a[0]!
-    let count ← scalar a[1]!
+    let i32Count := mkApp (mkConst ``Aeneas.Std.IScalar) (mkConst ``Aeneas.Std.IScalarTy.I32)
+    let count ← if a[1]! == i32Count then pure Scalar.i32 else scalar a[1]!
     let signed := ty == .i32
     let signedCount := count == .i32
     let operandAlias := fun s : Bool => mkConst (if s then ``Aeneas.Std.I32 else ``Aeneas.Std.U32)
     let width := fun s : Bool => mkConst (if s then ``Aeneas.Std.IScalarTy.I32 else ``Aeneas.Std.UScalarTy.U32)
     let family := mkConst (if signed then ``Aeneas.Std.IScalar else ``Aeneas.Std.UScalar)
     unless expected == some ty && (signed || ty == .u32) && (signedCount || count == .u32) &&
-        a[0]! == operandAlias signed && a[1]! == operandAlias signedCount &&
+        a[0]! == operandAlias signed &&
+        (a[1]! == operandAlias signedCount || a[1]! == i32Count ||
+          a[1]! == mkApp (mkConst ``Aeneas.Std.UScalar) (width false)) &&
         a[2]! == mkApp (mkConst ``Aeneas.Std.Result [.zero]) (mkApp family (width signed)) do
       throwError "expected a checked i32 or u32 shift with a 32-bit count"
     let shl := head e ``HShiftLeft.hShiftLeft 6
@@ -1295,6 +1316,8 @@ private def termCondition : Condition → String
 mutual
 private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
+  | .arithmetic op a b =>
+    s!"(.arithmetic .{op.tag} {termExpr a} {termExpr b})"
   | .shift op a b =>
     let tag := match op with | .shl => "shl" | .shr => "shr"
     s!"(.shift .{tag} {termExpr a} {termExpr b})"
@@ -2646,6 +2669,7 @@ mutual
 private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
   let (rule,children) ← match tree with
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
+    | .arithmetic _ a b => pure ("encode_arithmetic_bytes", [← bytesExpr a, ← bytesExpr b])
     | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .signedRem a b => pure ("encode_signedRem_bytes", [← bytesExpr a, ← bytesExpr b])
@@ -2853,6 +2877,33 @@ private def callDispatch (definition : String) (names : List String) : String :=
     String.join (names.zipIdx.map fun (calleeName, index) =>
       s!"theorem calls_lookup{index} (args : List Value) : calls " ++ reprStr calleeName ++
       s!" args = callDecoder{index} " ++ reprStr calleeName ++ " args := by rfl\n")
+
+-- A single operation may consume the original parameter pair in order,
+-- or use a literal on the right of the parameter in the current slot.
+private def wordStep (arity slot : Nat) (t : Tree) : Bool :=
+  let binary := fun (a b : ScalarExpr) (shift : Bool) =>
+    match a, b with
+    | .param 0, .param 1 => arity == 2
+    | .param i, .literal _ => i == slot && i < arity
+    | .param i, .signedLiteral .. => shift && i == slot && i < arity
+    | _, _ => false
+  match t with
+  | .shift _ a b => binary a b true
+  | .arithmetic _ a b | .ret (.word _ a b) => binary a b false
+  | _ => false
+
+-- The order in the binds is observable if an earlier computation fails.
+-- Only u32 locals can cross these steps. Both slots are consumed in order.
+private def wordPipeline (entry : ClosedDeclaration) : Bool :=
+  match entry.parameters, entry.result, entry.tree with
+  | [.u32], .bool, .bind .u32 step (.ret (.equal (.local 0) (.literal _))) =>
+    wordStep 1 0 step
+  | [.u32, .u32], .u32, .bind .u32 first (.bind .u32 second
+      (.ret (.word _ (.local 0) (.local 1)))) =>
+    wordStep 2 0 first && wordStep 2 1 second
+  | [.u32], .u32, tree => wordStep 1 0 tree
+  | [.u32, .u32], .u32, .arithmetic _ (.param 0) (.param 1) => true
+  | _, _, _ => false
 
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
@@ -3127,7 +3178,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         records.isEmpty && enums.isEmpty do throw refuse
     for entry in entries do
       let ty := entry.result
-      unless (ty == .u32 || ty == .i32) && entry.loopInfo.isNone do throw refuse
+      unless entry.loopInfo.isNone do throw refuse
+      if wordPipeline entry then continue
+      unless ty == .u32 || ty == .i32 do throw refuse
       match entry.tree with
       | .shift _ (.param 0) (.param 1) =>
         unless entry.parameters == [ty, .u32] || entry.parameters == [ty, .i32] do throw refuse
@@ -3318,6 +3371,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       (match entry.tree with
        | .shift .. => ["evalShift"]
+       | .arithmetic .. => ["evalArithmetic"]
+       | .bind .. => if wordBits then ["evalShift", "evalArithmetic"] else []
        | .ret (.wrap ..) => ["evalWrapping"]
        | _ => []) ++
       codecNames ++ observationRules ++

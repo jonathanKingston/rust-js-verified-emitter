@@ -159,7 +159,7 @@ properties and thrown identities. A functional value does not certify the
 source borrowing mode or any writeback. This path supplies no mutable
 reference, returned alias, host or callback authority.
 
-### Direct bitwise functions from Aeneas
+### Checked and bitwise word operations from Aeneas
 
 The opt-in `--word-bits` profile checks AND, OR, XOR and complement on
 homogeneous `u32` or `i32` parameters. It also accepts direct checked left
@@ -168,19 +168,33 @@ operand determines the result width, signedness and right-shift behavior.
 A count outside 0–31 takes the panic path before JavaScript can mask it.
 The source interpreter uses the pinned Aeneas shift instance. The Core
 reader uses the existing checked word operations. Both require the original
-parameter order. Nested expressions remain outside this profile.
+parameter order.
 
-The [thirteen functions](../tools/bit_ops.rs) retain source, callee and exact
+The same profile supports checked `u32` multiplication, division and
+remainder. A zero divisor or an overflowing product fails before the next
+operation. The [functional evaluator](../proof/AeneasScalar.lean) uses the
+pinned Aeneas operations, and [Core](src/aeneas_core/word_bits.rs) uses
+checked arithmetic. A step can use two parameters in order or a parameter
+with a literal right operand. Only shifts accept signed counts. A single
+unsigned step can feed equality against a literal. Two unsigned steps
+can feed a bitwise combination of their results in binding order. No
+general nested expressions, calls or storage are admitted by this profile.
+
+All [nineteen functions](../tools/bit_ops.rs) retain source, callee and exact
 document checks. The [controls](../tools/aeneas_word_bits.mjs) reject changed
-typeclass instances, reordered arguments, altered operand widths, wrapping a
-fallible shift in a total return, and byte-coherent AND-to-OR, signed XOR-to-OR and left-to-right
-forgeries. The certificate covers the functional source and document. It
-does not verify the JS printer.
+typeclass instances, reordered operands, invalid constants and local slots,
+and total returns around fallible operations. The tests forge unsigned AND and signed XOR as OR,
+a left shift as a right shift and division as remainder, with matching
+document bytes. The certificate covers the functional source and document.
+It does not verify the JS printer.
 
 The [browser replay](../browser/aeneas-word-bits-test.html) compares
-all three outputs with Rust for the original 748 rows plus 770 shift rows
-(including 396 panics), 264 malformed arguments and 103 signed negative-zero
-cases per output. Unsigned inputs accept negative zero. Signed inputs reject it.
+all three outputs against Rust over 2,029 inputs, including 500 panics.
+It also checks 374 malformed arguments and 103 signed negative-zero
+cases per output. Unsigned inputs accept negative zero. Signed inputs
+reject it. The native integer oracle cannot observe the sign of zero.
+The JS checks use `Object.is` for all results, including 38 negative zeros
+from multiplication, division and remainder.
 
 The same opt-in profile admits the ten direct `u32` and `i32` wrapping
 add, subtract, multiply and shift definitions from the pinned library.

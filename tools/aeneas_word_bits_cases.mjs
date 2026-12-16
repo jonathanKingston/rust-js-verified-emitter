@@ -5,7 +5,8 @@ const checkedShifts = {
   shr_by_i32: ['u32', 'i32'],
 };
 const checkedNames = ['u32', 'i32'].flatMap(ty =>
-  ['and', 'or', 'xor', 'not'].map(op => op + '_' + ty)).concat(Object.keys(checkedShifts));
+  ['and', 'or', 'xor', 'not'].map(op => op + '_' + ty)).concat(Object.keys(checkedShifts),
+    ['mul_u32', 'div_u32', 'rem_u32', 'low_byte', 'pack', 'even']);
 const wrappingNames = ['u32', 'i32'].flatMap(ty =>
   ['add', 'sub', 'mul', 'shl', 'shr'].map(op => 'wrapping_' + op + '_' + ty));
 const wrappingShifts = Object.fromEntries(wrappingNames.filter(n => n.startsWith('wrapping_sh'))
@@ -13,6 +14,8 @@ const wrappingShifts = Object.fromEntries(wrappingNames.filter(n => n.startsWith
 
 function wordCases(names, shifts, checkedCounts) {
   function types(name) {
+    if (name === 'low_byte' || name === 'even') return ['u32'];
+    if (name === 'pack') return ['u32', 'u32'];
     return shifts[name] ?? Array(name.startsWith('not_') ? 1 : 2).fill(name.slice(-3));
   }
 
@@ -32,27 +35,49 @@ function wordCases(names, shifts, checkedCounts) {
         else for (const b of as(shifts[name] ? counts : words, count)) rows.push([name, a, b]);
       }
     }
+    if (names.includes('mul_u32')) {
+      // Exactly u32::MAX, the first failing product, quotient and remainder
+      // near the limit, and both halves of a packed word.
+      rows.push(['mul_u32', 65535, 65537], ['mul_u32', 65536, 65536],
+        ['div_u32', 0xffffffff, 65536], ['rem_u32', 0xffffffff, 65536],
+        ['pack', 0x12345678, 0xabcdef01]);
+    }
     return rows;
   }
 
   function check(api, native) {
     const rows = samples();
     const results = native.trim().split('\n');
-    if (results.length !== rows.length || !results.every(r => /^(?:-?\d+|panic)$/.test(r)))
+    if (results.length !== rows.length || !results.every(r => /^(?:-?\d+|panic|true|false)$/.test(r)))
       throw Error('incomplete native word inventory');
-    let panics = 0;
+    let panics = 0, negativeResults = 0;
     for (const [i, [name, ...args]] of rows.entries()) {
       const badCount = checkedCounts && Boolean(shifts[name]) && (args[1] < 0 || args[1] >= 32);
-      if ((results[i] === 'panic') !== badCount) throw Error('unexpected native result ' + i);
-      if (badCount) {
+      const overflow = name === 'mul_u32' && BigInt(args[0]) * BigInt(args[1]) > 0xffffffffn;
+      const zero = (name === 'div_u32' || name === 'rem_u32') && args[1] === 0;
+      const failed = badCount || overflow || zero;
+      if ((results[i] === 'panic') !== failed) throw Error('unexpected native result ' + i);
+      if (failed) {
         try { api[name](...args); } catch (e) {
           if (e.constructor !== Error || e.message !== 'Rust panic') throw e;
           panics++;
           continue;
         }
-        throw Error('masked invalid shift count ' + i);
+        throw Error('missed checked failure ' + i);
       }
-      if (!Object.is(api[name](...args), Number(results[i]))) throw Error('word mismatch ' + i);
+      const bool = results[i] === 'true' || results[i] === 'false';
+      if (bool !== (name === 'even')) throw Error('wrong native result type ' + i);
+      const expected = bool ? results[i] === 'true' : Number(results[i]);
+      // The integer oracle cannot encode the sign of a JS zero. The
+      // established u32 ABI preserves a negative zero dividend, and
+      // products have the sign of the operands' exclusive-or.
+      const leftNegative = Object.is(args[0], -0);
+      const negative = name === 'mul_u32' ? leftNegative !== Object.is(args[1], -0)
+        : (name === 'div_u32' || name === 'rem_u32') && leftNegative;
+      const actual = api[name](...args);
+      if (actual !== expected) throw Error('native word mismatch ' + i);
+      if (!Object.is(actual, negative ? -0 : expected)) throw Error('word result sign mismatch ' + i);
+      if (negative) negativeResults++;
     }
     let invalid = 0;
     for (const name of names) {
@@ -83,7 +108,7 @@ function wordCases(names, shifts, checkedCounts) {
       }
       throw Error('accepted signed negative zero ' + name);
     }
-    return {valid: rows.length, panics, invalid, signedZero};
+    return {valid: rows.length, panics, invalid, signedZero, negativeResults};
   }
   return {names, samples, check};
 }

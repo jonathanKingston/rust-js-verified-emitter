@@ -76,6 +76,8 @@ if (wrapping) {
   changeOperation('SignedBits', 'xor_i32', 'bit_xor', 'bit_or', '.word .xor', '.word .or', false);
   changeOperation('Shift', 'shl_u32', 'shift_left', 'shift_right', '.shift .shl', '.shift .shr', true);
 
+  changeOperation('Divide', 'div_u32', 'div', 'rem', '.arithmetic .div', '.arithmetic .rem', true);
+
   // Neither an instance with different semantics nor a different argument
   // schedule is authority for this direct-parameter profile.
   const controls = save(file('Controls.lean'), `import WordBits
@@ -88,11 +90,22 @@ abbrev wrongShift : HShiftLeft U32 U32 (Result U32) where hShiftLeft a _ := .ok 
 def substitutedShift (a b : U32) : Result U32 :=
   @HShiftLeft.hShiftLeft U32 U32 (Result (UScalar .U32)) wrongShift a b
 def reversedShift (a b : U32) : Result U32 := b <<< a
+abbrev wrongDivide : HDiv U32 U32 (Result U32) where hDiv a _ := .ok a
+def substitutedDivide (a b : U32) : Result U32 :=
+  @HDiv.hDiv U32 U32 (Result (UScalar .U32)) wrongDivide a b
+def reversedDivide (a b : U32) : Result U32 := b / a
+def stale (a b : U32) : Result U32 := do
+  let i ← a / b
+  let _ ← a % b
+  .ok (i ||| i)
 `);
   f.run('controls', 'lean', [...f.kernel, '-o', file('Controls.olean'), controls]);
   for (const [name, reason] of [
     ['substituted', 'expected an Aeneas bitwise instance'],
     ['substitutedShift', 'expected an Aeneas checked shift instance'],
+    ['substitutedDivide', 'expected an Aeneas checked u32 arithmetic instance'],
+    ['reversedDivide', 'expected direct bitwise operations on i32 or u32 parameters'],
+    ['stale', 'expected direct bitwise operations on i32 or u32 parameters'],
     ['reversedShift', 'expected direct bitwise operations on i32 or u32 parameters'],
     ['reversed', 'expected direct bitwise operations on i32 or u32 parameters'],
   ]) {
@@ -119,6 +132,12 @@ const badShifts = wrapping ? [
   ['wrap-checked', fn => { fn.body[1][0] = 'shift_left'; }, shiftIndex],
   ['wrap-neg', fn => { fn.body[1][0] = 'wrapping_neg'; }],
 ] : [
+  ['divide-reversed', fn => { fn.body = ['div', ['param', 1], ['param', 0]]; }, names.indexOf('div_u32')],
+  ['mul-total', fn => { fn.body = ['ret', fn.body]; }, names.indexOf('mul_u32')],
+  ['mask-width', fn => { fn.body[1][2][1] = 4294967296; }, names.indexOf('low_byte')],
+  ['count-width', fn => { fn.body[2][2] = ['signed_literal', 2147483648]; }, names.indexOf('pack')],
+  ['local-order', fn => { fn.body[3][3][1][2] = ['local', 0]; }, names.indexOf('pack')],
+  ['compare-local', fn => { fn.body[3][1][1] = ['param', 0]; }, names.indexOf('even')],
   ['shift-width', fn => { fn.parameters[1] = 'u8'; }, shiftIndex],
   ['shift-result', fn => { fn.result = 'i32'; }, shiftIndex],
   ['shift-order', fn => { fn.body = ['shift_left', ['param', 1], ['param', 0]]; }, shiftIndex],
@@ -133,6 +152,7 @@ for (const [name, edit, index = 0] of [
   ...badShifts,
   ['ordinary', null],
 ]) {
+  assert(index >= 0 && index < names.length);
   const unit = load(doc), failed = file(name + '.mjs');
   if (edit) edit(unit.functions[index]);
   absent(pair(failed));

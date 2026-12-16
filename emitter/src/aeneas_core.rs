@@ -477,6 +477,16 @@ impl Lower<'_> {
                     c::Type::I32,
                 ))
             }
+            ("signed_literal", [n]) if matches!(self.features, Features::WordBits) => {
+                let value = n
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or("expected i32 word literal")?;
+                Ok((
+                    self.push(out, c::Operation::Literal(c::Value::I32(value))),
+                    c::Type::I32,
+                ))
+            }
             ("literal", [n]) => {
                 let value = u32::try_from(n.as_u64().ok_or("expected u32 literal")?)
                     .map_err(|_| "u32 literal out of range")?;
@@ -1182,7 +1192,9 @@ impl Lower<'_> {
                 let result = self.push(&mut out, word_bits::shift(tag, left, ty, right, count)?);
                 self.finish_value(index, result, &frame, exit)
             }
-            (tag @ ("add" | "sub"), [a, b]) => {
+            (tag @ ("add" | "sub" | "mul" | "div" | "rem"), [a, b])
+                if matches!(tag, "add" | "sub") || matches!(self.features, Features::WordBits) =>
+            {
                 let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
                 let (right, _) = self.expression(b, &frame, &mut out)?;
@@ -1190,10 +1202,13 @@ impl Lower<'_> {
                     &mut out,
                     c::Operation::Binary {
                         ty: c::UInt::U32,
-                        op: if tag == "add" {
-                            c::Arithmetic::Add
-                        } else {
-                            c::Arithmetic::Sub
+                        op: match tag {
+                            "add" => c::Arithmetic::Add,
+                            "sub" => c::Arithmetic::Sub,
+                            "mul" => c::Arithmetic::Mul,
+                            "div" => c::Arithmetic::Div,
+                            "rem" => c::Arithmetic::Rem,
+                            _ => return Err("unknown scalar arithmetic operator".into()),
                         },
                         overflow: c::Overflow::Checked,
                         left,
@@ -2040,7 +2055,8 @@ fn lower_document(
                     render_replay::check_operand(value, remaining)?;
                 }
             }
-            ("shift_left" | "shift_right", [_, _]) if matches!(features, Features::WordBits) => {}
+            ("shift_left" | "shift_right" | "mul" | "div" | "rem", [_, _])
+                if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
                 if matches!(features, Features::Scalar)

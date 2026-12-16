@@ -226,7 +226,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(wrappingWord.generatedSourceSha256,directShift.generatedSourceSha256);
  assert.equal(wrappingWord.constSha256,directShift.constSha256);
  assert.deepEqual(wrappingWord.cases,directShift.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),wrappingWord.exporterSha256);
+ const arithmeticWord=JSON.parse(fs.readFileSync(new URL('./fixtures/direct-arithmetic-enum-replay.json',import.meta.url)));
+ assert.equal(arithmeticWord.previousSha256,'4a560b14be0a7adfc2eac4b89de3e7e1d79b21d2507185c43f83359e983500de');
+ assert.equal(hash(new URL('./fixtures/direct-wrapping-enum-replay.json',import.meta.url)),arithmeticWord.previousSha256);
+ assert.equal(arithmeticWord.generatedSourceSha256,wrappingWord.generatedSourceSha256);
+ assert.equal(arithmeticWord.constSha256,wrappingWord.constSha256);
+ assert.deepEqual(arithmeticWord.cases,wrappingWord.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),arithmeticWord.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

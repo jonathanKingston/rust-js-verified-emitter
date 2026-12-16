@@ -1,4 +1,4 @@
-//! Direct bitwise expressions use the existing 32-bit Core operations.
+//! Checked computations, bitwise and wrapping expressions use the existing 32-bit Core operations.
 //! No target width, external storage, hosts or auxiliary declarations.
 use super::*;
 use crate::scalar_core::word_methods::Method;
@@ -6,7 +6,76 @@ use crate::scalar_core::word_methods::Method;
 const SHAPE: &str = "expected direct bitwise operations on i32 or u32 parameters";
 const U32: c::Type = c::Type::UInt(c::UInt::U32);
 
+// Mirrors wordStep and wordPipeline in the closed exporter. A literal can
+// only occupy the right-hand slot. No calls, nested operands or free locals.
+fn step(node: &Value, arity: usize, slot: usize) -> Result<bool> {
+    let (a, b, shift) = match parts(node)? {
+        ("shift_left" | "shift_right", [a, b]) => (a, b, true),
+        ("mul" | "div" | "rem", [a, b]) => (a, b, false),
+        ("ret", [expr]) => match parts(expr)? {
+            ("bit_and" | "bit_or" | "bit_xor", [a, b]) => (a, b, false),
+            _ => return Ok(false),
+        },
+        _ => return Ok(false),
+    };
+    Ok(match parts(b)? {
+        ("param", [i]) => arity == 2 && *i == 1 && *a == serde_json::json!(["param", 0]),
+        ("literal", [n]) => {
+            n.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+                && *a == serde_json::json!(["param", slot])
+        }
+        ("signed_literal", [n]) => {
+            shift
+                && n.as_i64().is_some_and(|n| i32::try_from(n).is_ok())
+                && *a == serde_json::json!(["param", slot])
+        }
+        _ => false,
+    })
+}
+
+fn pipeline(f: &Declaration) -> Result<bool> {
+    if f.parameters.iter().any(|p| p.core() != U32) {
+        return Ok(false);
+    }
+    Ok(
+        match (f.parameters.len(), f.result.core(), parts(&f.body)?) {
+            (1, U32, _) => step(&f.body, 1, 0)?,
+            (2, U32, ("mul" | "div" | "rem", [a, b])) => {
+                *a == serde_json::json!(["param", 0]) && *b == serde_json::json!(["param", 1])
+            }
+            (1, c::Type::Bool, ("bind", [ty, value, tail])) if ty == "u32" => {
+                let ("ret", [expr]) = parts(tail)? else {
+                    return Ok(false);
+                };
+                let ("equal", [left, literal]) = parts(expr)? else {
+                    return Ok(false);
+                };
+                *left == serde_json::json!(["local", 0])
+                    && matches!(parts(literal)?, ("literal", [n]) if n.as_u64().is_some_and(|n| u32::try_from(n).is_ok()))
+                    && step(value, 1, 0)?
+            }
+            (2, U32, ("bind", [ty, first, rest])) if ty == "u32" => {
+                let ("bind", [next, second, tail]) = parts(rest)? else {
+                    return Ok(false);
+                };
+                let ("ret", [expr]) = parts(tail)? else {
+                    return Ok(false);
+                };
+                next == "u32"
+                    && matches!(parts(expr)?, ("bit_and" | "bit_or" | "bit_xor", [a,b])
+                    if *a == serde_json::json!(["local", 0]) && *b == serde_json::json!(["local", 1]))
+                    && step(first, 2, 0)?
+                    && step(second, 2, 1)?
+            }
+            _ => false,
+        },
+    )
+}
+
 fn direct(f: &Declaration) -> Result<()> {
+    if pipeline(f)? {
+        return Ok(());
+    }
     if let ("shift_left" | "shift_right", [value, count]) = parts(&f.body)? {
         // Shift counts may have a different signedness from the value.
         // This is a checked result node, never a total bitwise expression.
@@ -165,6 +234,73 @@ impl Lower<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn checked_word_steps_preserve_failure_order_and_unsigned_results() {
+        let roots = ["Test.compute".to_string()];
+        let checked = |body: Value| {
+            let raw = json!({"version":1,"functions":[{"name":"Test.compute",
+                "parameters":["u32","u32"],"result":"u32","body":body}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            assert!(super::super::lower(&bytes, &roots).is_err());
+            lower(&bytes, &roots)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap()
+        };
+        let word = |n: u32| c::Value::UInt {
+            ty: c::UInt::U32,
+            value: n.into(),
+        };
+        let trap = |kind| Err(c::ExecutionError::Trap(kind));
+        for (op, ok, bad, error) in [
+            (
+                "mul",
+                (65535, 65537, u32::MAX),
+                (65536, 65536),
+                c::Trap::Overflow,
+            ),
+            (
+                "div",
+                (u32::MAX, 2, 2147483647),
+                (1, 0),
+                c::Trap::DivisionByZero,
+            ),
+            ("rem", (u32::MAX, 2, 1), (0, 0), c::Trap::DivisionByZero),
+        ] {
+            let f = checked(json!([op, ["param", 0], ["param", 1]]));
+            assert_eq!(f.execute(&[word(ok.0), word(ok.1)]), Ok(word(ok.2)));
+            assert_eq!(f.execute(&[word(bad.0), word(bad.1)]), trap(error));
+        }
+        for (first, second, expected) in [
+            ("div", "shift_left", c::Trap::DivisionByZero),
+            ("shift_left", "rem", c::Trap::Overflow),
+        ] {
+            let step = |op: &str, slot| {
+                if op == "shift_left" {
+                    json!([op, ["param", slot], ["signed_literal", -1]])
+                } else {
+                    json!([op, ["param", slot], ["literal", 0]])
+                }
+            };
+            let f = checked(json!([
+                "bind",
+                "u32",
+                step(first, 0),
+                [
+                    "bind",
+                    "u32",
+                    step(second, 1),
+                    ["ret", ["bit_xor", ["local", 0], ["local", 1]]]
+                ]
+            ]));
+            assert_eq!(f.execute(&[word(1), word(2)]), trap(expected));
+        }
+    }
 
     #[test]
     fn wrapping_only_masks_shift_counts_and_rejects_wrong_domains() {
