@@ -14,12 +14,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      parallel_aeneas_fixtures:
+        description: Use two fixture workers (off runs the serial reference)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.workflow }}-${{ github.ref }}
+  group: verify-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && (inputs.parallel_aeneas_fixtures && '-fixture-shadow' || '-manual-reference') || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -144,6 +149,9 @@ jobs:
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
 
+      - name: Test the Aeneas fixture scheduler
+        run: python3 -m unittest discover -s tools -p 'test_certify_fixture_parallel.py' -v
+
       - name: Run tooling unit tests
         run: node --test tools/*.test.mjs
 
@@ -209,9 +217,9 @@ jobs:
     # checks the classification and both job conclusions explicitly.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.full == 'true' && needs.quick.outputs.route != 'browser-proofs')) }}
     runs-on: ubuntu-24.04
-    # Allow for fresh proof generation plus the new retirement checks.
-    # Individual proof budgets and process timeouts remain fixed. The suite
-    # passed 3 h on 16 Dec 2026, so the job allows 4 h.
+    # Main run 49659454926 reached the 180-minute limit while tests were
+    # still passing. Leave headroom for the full suite; individual proof and
+    # subprocess budgets remain fixed.
     timeout-minutes: 240
     env:
       CI: "true"
@@ -322,9 +330,12 @@ jobs:
 
       - name: Run the complete verification suite
         shell: bash
+        env:
+          VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
+          export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
           export VALIDATION_PROFILE_JSONL="$RUNNER_TEMP/certificate-timings.jsonl"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
             --chrome "$CHROME" --chrome-no-sandbox --aeneas-todo \
@@ -342,6 +353,7 @@ jobs:
         with:
           name: compiler-verification-log
           path: |
+            ${{ runner.temp }}/aeneas-fixture-manifest.json
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
