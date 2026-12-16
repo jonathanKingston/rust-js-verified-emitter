@@ -65,7 +65,7 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
                 ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
                 ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
                 ("browser/aeneas-word-bits-test.html", "WORD BITS PASS",
-                 "Chromium checked word operations, wrapping, checked methods and chained Option handling against native Rust, the frozen emitter, LLBC and Aeneas."),
+                 "Chromium checked word operations, wrapping, checked methods, chained Option handling and public Option results against native Rust, the frozen emitter, LLBC and Aeneas."),
                 ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS", "Chromium passed freshly extracted Aeneas records, original promoted UTF-8 choices and fresh owned strings, nested updates, private calls, signed casts, scalar Option results and live record updates."),
                 ("browser/export-names-test.html", "EXPORT NAMES PASS", "Chromium passed reserved module exports for both shared frontends."),
                 ("browser/llbc-records-test.html", "LLBC RECORDS PASS", "Chromium passed 48 freshly extracted LLBC record/nested-update cases."),
@@ -1101,6 +1101,9 @@ def verify_all(args):
         run(["node", "tools/aeneas_word_bits_compare.mjs",
              call_fixtures / "aeneas-checked-chain", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js", "--chain"])
+        run(["node", "tools/aeneas_word_bits_compare.mjs",
+             call_fixtures / "aeneas-checked-returns", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", "--returns"])
         run(["node", "tools/aeneas_fixed_operations_compare.mjs",
              call_fixtures, retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js"])

@@ -1,4 +1,4 @@
-//! Closed checked methods with immediate consumption of their Option.
+//! Checked methods with either private consumption or a direct Option return.
 //! No external source, target width, callback or public Option arguments.
 use super::*;
 use crate::scalar_core::word_methods::Method;
@@ -137,7 +137,61 @@ fn root(f: &Declaration, helpers: &[Declaration], used: &mut Vec<String>) -> Res
     Ok(())
 }
 
+const RETURN: &str = "expected direct checked word results";
+
+fn check_return(f: &Declaration) -> Result<bool> {
+    let Some(x) = f.parameters.first() else {
+        return Err(RETURN.into());
+    };
+    let word = x.core();
+    if !matches!(word, U32 | c::Type::I32) {
+        return Err(RETURN.into());
+    }
+    if let ("add", [left, right]) = parts(&f.body)? {
+        if word == U32
+            && f.result.core() == word
+            && f.parameters.len() == 1
+            && *left == json!(["param", 0])
+            && fallback(right, word)
+        {
+            return Ok(false);
+        }
+        return Err(RETURN.into());
+    }
+    let ("ret", [value]) = parts(&f.body)? else {
+        return Err(RETURN.into());
+    };
+    let (name, [left, right]) = parts(value)? else {
+        return Err(RETURN.into());
+    };
+    let rhs = match f.parameters.as_slice() {
+        [_] => fallback(right, word),
+        [_, y] => word == y.core() && *right == json!(["param", 1]),
+        _ => false,
+    };
+    if !rhs
+        || *left != json!(["param", 0])
+        || f.result.core() != c::Type::Option(c::OptionPayload::of(word).ok_or(RETURN)?)
+    {
+        return Err(RETURN.into());
+    }
+    method(name, word)?;
+    Ok(true)
+}
+
 pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
+    read(input, roots, false)
+}
+
+pub(crate) fn lower_returns(input: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
+    read(input, roots, true)
+}
+
+fn read(
+    input: &[u8],
+    roots: &[String],
+    public_options: bool,
+) -> Result<crate::compilation::Program> {
     let d: Document<Declaration<Value, Value>> = serde_json::from_slice(input).map_err(|_| BAD)?;
     if d.version != 1
         || roots.is_empty()
@@ -170,15 +224,28 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<crate::compilation
         })
         .collect::<Result<Vec<_>>>()?;
     let (public, private) = functions.split_at(roots.len());
-    if !private.iter().all(handler) {
-        return Err(BAD.into());
-    }
-    let mut used = Vec::new();
-    for f in public {
-        root(f, private, &mut used)?;
-    }
-    if private.iter().map(|f| &f.name).ne(&used) {
-        return Err(BAD.into());
+    if public_options {
+        if !private.is_empty() {
+            return Err(RETURN.into());
+        }
+        let mut found = false;
+        for f in public {
+            found |= check_return(f)?;
+        }
+        if !found {
+            return Err(RETURN.into());
+        }
+    } else {
+        if !private.iter().all(handler) {
+            return Err(BAD.into());
+        }
+        let mut used = Vec::new();
+        for f in public {
+            root(f, private, &mut used)?;
+        }
+        if private.iter().map(|f| &f.name).ne(&used) {
+            return Err(BAD.into());
+        }
     }
     lower_scalar_document(
         Document {
@@ -271,6 +338,47 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn public_options_require_a_matching_checked_method_and_explicit_boundary() {
+        let mut doc = json!({"version":1, "functions":[
+          {"name":"Test.scale","parameters":["i32"],"result":{"option":"i32"},
+           "body":["ret",["checked_mul",["param",0],["signed_literal",-7]]]},
+          {"name":"Test.step","parameters":["u32"],"result":"u32",
+           "body":["add",["param",0],["literal",1]]},
+          {"name":"Test.div","parameters":["i32","i32"],"result":{"option":"i32"},
+           "body":["ret",["checked_div",["param",0],["param",1]]]}
+        ]});
+        let roots = [
+            "Test.scale".to_owned(),
+            "Test.step".to_owned(),
+            "Test.div".to_owned(),
+        ];
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        assert!(lower_returns(&bytes, &roots).is_ok());
+        assert!(lower(&bytes, &roots).is_err());
+        assert!(lower_returns(&bytes, &roots[..2]).is_err());
+        for (path, wrong) in [
+            ("/0/result/option", json!("u32")),
+            ("/0/body/1/2", json!(["literal", 7])),
+            ("/0/body/1/2", json!(["signed_literal", -2147483649_i64])),
+            ("/1/body/2", json!(["literal", 4294967296_u64])),
+            ("/1/body/0", json!("sub")),
+            ("/2/body/1/0", json!("checked_rem")),
+            ("/2/body/1/2", json!(["param", 0])),
+            ("/2/parameters/1", json!("u32")),
+            ("/2/body/1/1", json!(["local", 0])),
+        ] {
+            let mut bad = doc.clone();
+            *bad["functions"].pointer_mut(path).unwrap() = wrong;
+            assert!(
+                lower_returns(&serde_json::to_vec(&bad).unwrap(), &roots).is_err(),
+                "{path}"
+            );
+        }
+        doc["functions"] = json!([doc["functions"][1].clone()]);
+        assert!(lower_returns(&serde_json::to_vec(&doc).unwrap(), &roots[1..2]).is_err());
     }
 
     #[test]

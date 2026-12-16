@@ -244,6 +244,25 @@ misuse. These certificates cover the extracted functional equations
 and serialized document. Native, emitted JavaScript and browser behavior
 are checked separately.
 
+### Public checked arithmetic results
+
+The `--checked-words` path also accepts direct `Option<u32>` and
+`Option<i32>` results under `checked_rust_options`. The result payload
+and both operands must agree in width and signedness. The left operand
+is the first argument. The right operand is the second argument or a
+literal in range for the same word type. Signed remainder remains
+excluded. A module can include a plain fallible `u32` addition with
+a constant right operand. The public result profile requires at least
+one checked result and rejects private callees and Option parameters.
+
+The [comparison](../tools/aeneas_checked_returns_cases.mjs) combines
+the retained `opt_plus`, `checked_signed`, `div` and `plus` declarations.
+A failed method returns null. Each success produces a fresh object with
+one own `value` property, including when that value is zero. Overflow in
+ordinary addition still panics. The tests exercise both manifest choices,
+malformed operands, signed minimum divided by minus one, a forged method
+with consistent document bytes, and mutation of returned objects.
+
 ### Checked arithmetic on live record fields
 
 Supply the original Charon and Lean files with the checked 64-bit source

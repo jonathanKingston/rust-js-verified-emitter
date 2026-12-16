@@ -190,13 +190,23 @@ pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<Compil
     )
 }
 
-/// Pinned checked methods with private Option handling and scalar exports.
+/// The selected boundary determines whether checked results can escape.
 pub fn compile_checked_words(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
-    direct_scalars(
-        input,
+    let manifest = checked_manifest(manifest)?;
+    if !ordered_direct(&manifest) {
+        return Err("checked word operations require ordered roots".into());
+    }
+    let program = match manifest.boundary {
+        BoundarySpec::Scalars => aeneas_core::checked_words::lower(input, &manifest.roots)?,
+        BoundarySpec::Options => aeneas_core::checked_words::lower_returns(input, &manifest.roots)?,
+        BoundarySpec::Text => return Err("expected a scalar or Option word boundary".into()),
+    };
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
         manifest,
-        "checked word operations",
-        aeneas_core::checked_words::lower,
+        vec![],
+        None,
     )
 }
 
@@ -220,6 +230,16 @@ pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<Compilation
     )
 }
 
+fn ordered_direct(manifest: &Manifest) -> bool {
+    manifest.source_artifacts.is_none()
+        && manifest.exports.len() == manifest.roots.len()
+        && manifest
+            .exports
+            .iter()
+            .enumerate()
+            .all(|(i, export)| export.function == i)
+}
+
 fn direct_scalars(
     input: &[u8],
     manifest: &[u8],
@@ -227,15 +247,7 @@ fn direct_scalars(
     lower: impl FnOnce(&[u8], &[String]) -> Result<Program, String>,
 ) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
-    if manifest.source_artifacts.is_some()
-        || !matches!(manifest.boundary, BoundarySpec::Scalars)
-        || manifest.exports.len() != manifest.roots.len()
-        || manifest
-            .exports
-            .iter()
-            .enumerate()
-            .any(|(i, export)| export.function != i)
-    {
+    if !ordered_direct(&manifest) || !matches!(manifest.boundary, BoundarySpec::Scalars) {
         return Err(format!(
             "{label} require ordered roots with a checked scalar boundary"
         ));

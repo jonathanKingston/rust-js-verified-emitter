@@ -238,7 +238,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(checkedWord.generatedSourceSha256,arithmeticWord.generatedSourceSha256);
  assert.equal(checkedWord.constSha256,arithmeticWord.constSha256);
  assert.deepEqual(checkedWord.cases,arithmeticWord.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),checkedWord.exporterSha256);
+ const checkedReturn=JSON.parse(fs.readFileSync(new URL('./fixtures/checked-return-enum-replay.json',import.meta.url)));
+ assert.equal(checkedReturn.previousSha256,'3526161dcdc3cc7a6fdd5d1bdffd29e0b289e12c6ad7e841844dc872f9d68c98');
+ assert.equal(hash(new URL('./fixtures/checked-method-enum-replay.json',import.meta.url)),checkedReturn.previousSha256);
+ assert.equal(checkedReturn.generatedSourceSha256,checkedWord.generatedSourceSha256);
+ assert.equal(checkedReturn.constSha256,checkedWord.constSha256);
+ assert.deepEqual(checkedReturn.cases,checkedWord.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),checkedReturn.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

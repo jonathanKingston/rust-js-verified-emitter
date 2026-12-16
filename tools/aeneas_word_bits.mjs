@@ -1,7 +1,7 @@
 // The exact closed source and byte claims cover the same module exercised by
 // the runtime comparison. Negative controls must finish with their own errors.
 import assert from 'node:assert/strict';
-import {mkdirSync} from 'node:fs';
+import {copyFileSync, mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
@@ -9,13 +9,16 @@ import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {requireKernelFalseClaim, requireLeanRejection} from './lean_rejection.mjs';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, root, save} from './cli_parity/checks.mjs';
 import * as words from './aeneas_word_bits_cases.mjs';
+import * as optionResults from './aeneas_checked_returns_cases.mjs';
 
 const wrapping = process.argv[6] === '--wrapping';
 const methods = process.argv[6] === '--checked';
 const chain = process.argv[6] === '--chain';
-assert.equal(process.argv.length, wrapping || methods || chain ? 7 : 6);
+const returns = process.argv[6] === '--returns';
+assert.equal(process.argv.length, returns ? 8 : wrapping || methods || chain ? 7 : 6);
 const [stage, bundle, bin, out] = process.argv.slice(2, 6).map(v => resolve(v));
-const {check, names, samples} = chain ? words.chain : methods ? words.checked : wrapping ? words.wrapping : words;
+const {check, names, samples} = returns ? optionResults
+  : chain ? words.chain : methods ? words.checked : wrapping ? words.wrapping : words;
 const source = wrapping || methods ? 'wrapping_checked' : 'bit_ops';
 const file = name => join(out, name);
 mkdirSync(out);
@@ -23,12 +26,51 @@ const f = functionalFixture({root, stage, bundle, out, lean: 'lean', integrated:
 const roots = names.map(name => 'BitSource.' + name);
 let rust = join(root, 'tools/' + source + '.rs');
 let driver = join(root, 'tools/' + source + '_native.rs');
-if (chain) {
-  // Keep the extracted crate identical to the retained public CLI case.
-  const entries = read(join(root, 'tools/cli_equivalence/inventory/audit.jsonl')).trim().split('\n')
-    .map(line => JSON.parse(line)).filter(row => row.name === 'checked_twice');
+function retained(group, name) {
+  const entries = read(join(root, 'tools/cli_equivalence/inventory/' + group + '.jsonl')).trim().split('\n')
+    .map(line => JSON.parse(line)).filter(row => row.name === name);
   assert.equal(entries.length, 1);
-  rust = save(file('chain.rs'), entries[0].rust);
+  return entries[0].rust;
+}
+if (returns) {
+  // Exercise the unmodified declarations together. The inventory also
+  // selects each independent crate and the mixed module separately.
+  rust = save(file('operations.rs'), [retained('isolated', 'numbers_8'), retained('isolated', 'numbers_11'),
+    retained('modules', 'with_signed_div')].join('\n'));
+  driver = save(file('returns_native.rs'), `mod operations;
+use std::io;
+use std::panic;
+fn main() {
+    panic::set_hook(Box::new(|_| {}));
+    for line in io::stdin().lines() {
+        let line = line.unwrap();
+        let args: Vec<_> = line.split_whitespace().collect();
+        let value = match &args[..] {
+            ["opt_plus", x] => operations::opt_plus(x.parse().unwrap()).map(i64::from),
+            ["checked_signed", x] => operations::checked_signed(x.parse().unwrap()).map(i64::from),
+            ["div", x, y] => operations::div(x.parse().unwrap(), y.parse().unwrap()).map(i64::from),
+            ["plus", x] => {
+                let x = x.parse().unwrap();
+                match panic::catch_unwind(|| operations::plus(x)) {
+                    Ok(n) => Some(i64::from(n)),
+                    Err(_) => {
+                        println!("panic");
+                        continue;
+                    }
+                }
+            }
+            _ => panic!("unexpected native input"),
+        };
+        match value {
+            Some(n) => println!("{n}"),
+            None => println!("none"),
+        }
+    }
+}
+`);
+} else if (chain) {
+  // Keep the extracted crate identical to the retained public CLI case.
+  rust = save(file('chain.rs'), retained('audit', 'checked_twice'));
   driver = save(file('chain_native.rs'), `mod chain;
 fn main() {
     for line in std::io::stdin().lines() {
@@ -44,7 +86,7 @@ fn main() {
 `);
 }
 f.receipt.extraction = f.extract('WordBits', 'BitSource', rust);
-const flag = methods || chain ? '--checked-words' : '--word-bits';
+const flag = methods || chain || returns ? '--checked-words' : '--word-bits';
 const declarations = methods ? [...roots, 'BitSource.or_zero', 'BitSource.found'] : roots;
 const doc = file('unit.json'), cert = file('unit.lean');
 f.run('export', 'lean', f.exportArgs('WordBits', roots, 'unit', [flag]));
@@ -106,7 +148,10 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
 }
 
 const signedRemainder = 'signed checked remainder has no Rust agreement at the minimum value';
-if (chain) {
+if (returns) {
+  changeOperation('OptionResult', 'div', 'checked_div', 'checked_add',
+    '.checked .div', '.checked .add', false);
+} else if (chain) {
   changeOperation('Chain', 'checked_twice', 'checked_add', 'checked_sub',
     '.checked .add', '.checked .sub', false);
   const outer = load(doc).functions[0].body;
@@ -209,7 +254,7 @@ def stale (a b : U32) : Result U32 := do
   }
 }
 
-const selection = {roots, exports: names.map((name, i) => ({name, function: i})), boundary: 'checked_rust_scalars'};
+const selection = {roots, exports: names.map((name, i) => ({name, function: i})), boundary: returns ? 'checked_rust_options' : 'checked_rust_scalars'};
 const spec = save(file('selection.json'), selection);
 const emit = join(bin, 'scalar-unit-emit');
 const js = file('aeneas.mjs');
@@ -218,9 +263,28 @@ for (const dest of [js, file('repeat.mjs')]) {
   f.run('emit-' + dest.split('/').at(-1), emit, ['aeneas', doc, spec, dest, flag]);
 }
 matchPair(js, file('repeat.mjs'));
-const shape = methods || chain ? 'expected checked word roots with immediate Option consumption'
+if (returns || methods) {
+  const other = returns ? 'checked_rust_scalars' : 'checked_rust_options';
+  const mismatch = save(file('wrong-boundary.json'), {...selection, boundary: other});
+  const failed = file('wrong-boundary.mjs');
+  absent(pair(failed));
+  const r = f.invoke('wrong-boundary', emit, ['aeneas', doc, mismatch, failed, flag]);
+  requireLeanRejection(r, 'wrong-boundary', 'scalar unit refused: ' +
+    (returns ? 'expected checked word roots with immediate Option consumption' : 'expected direct checked word results'));
+  assert.equal(r.stdout, '');
+  absent(pair(failed));
+}
+const shape = returns ? 'expected direct checked word results' : methods || chain ? 'expected checked word roots with immediate Option consumption'
   : 'expected direct bitwise operations on i32 or u32 parameters';
 function mutations() {
+  if (returns) return [
+    ['wrong-payload', fn => { fn.result.option = 'i32'; }],
+    ['wide-addend', fn => { fn.body[1][2] = ['literal', 4294967296]; }],
+    ['wide-factor', fn => { fn.body[1][2] = ['signed_literal', -2147483649]; }, 1],
+    ['div-argument', fn => { fn.body[1][2] = ['param', 0]; }, 2],
+    ['signed-rem', fn => { fn.body[1][0] = 'checked_rem'; }, 2, signedRemainder],
+    ['other-companion', fn => { fn.body[0] = 'sub'; }, 3],
+  ];
   if (chain) return [
     ['outer-option', fn => { fn.body[3][3][2][1][1] = ['local', 0]; }],
     ['input-swap', fn => { fn.body[3][3][2][1][2] = ['param', 1]; }],
@@ -274,7 +338,9 @@ for (const [name, edit, index = 0, reason = shape] of [...mutations(), ['ordinar
   if (edit) edit(unit.functions[index]);
   absent(pair(failed));
   const r = f.invoke(name, emit, ['aeneas', save(file(name + '.json'), unit), spec, failed, ...(edit ? [flag] : [])]);
-  requireLeanRejection(r, name, 'scalar unit refused: ' + (edit ? reason : 'Aeneas scalar JSON:'));
+  const ordinary = returns ? 'checked Option inputs require LLBC' : 'Aeneas scalar JSON:';
+  requireLeanRejection(r, name, 'scalar unit refused: ' + (edit ? reason : ordinary));
+  if (!edit && returns) assert.equal(r.stderr, 'scalar unit refused: ' + ordinary + '\n');
   assert.equal(r.stdout, '');
   assert.match(r.stderr, /^scalar unit refused: [^\n]+\n$/);
   absent(pair(failed));
@@ -287,13 +353,19 @@ const dest = file('reordered.mjs');
 absent(pair(dest));
 const reordered = f.invoke('reordered', emit, ['aeneas', doc, save(file('reordered.json'), swapped), dest, flag]);
 requireLeanRejection(reordered, 'reordered',
-  'scalar unit refused: ' + (methods || chain ? 'checked word operations' : 'word bit operations') +
-  ' require ordered roots with a checked scalar boundary');
+  'scalar unit refused: ' + (methods || chain || returns
+    ? 'checked word operations require ordered roots'
+    : 'word bit operations require ordered roots with a checked scalar boundary'));
 assert.equal(reordered.stdout, '');
 absent(pair(dest));
 const bindings = save(file('bindings.json'), {owned_collections: true, export_only: names});
 const legacy = file('legacy.mjs');
 f.run('legacy', join(bin, 'llbc-emit-js'), [file('WordBits.llbc'), legacy, bindings]);
+if (returns) {
+  // The reference emitter imports its verified u32 addition helper.
+  copyFileSync(process.argv[7], file('scalar.mjs'));
+  assert.equal(hash(process.argv[7]), hash(file('scalar.mjs')));
+}
 const contracts = new Contracts(out);
 const map = Object.fromEntries(names.map(name => [name, name]));
 contracts.compare(await contracts.surface(legacy, names), await contracts.surface(js, names), map);
@@ -310,7 +382,7 @@ const observations = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), observations);
 f.receipt.result = observations;
 f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'WordBits.llbc', 'WordBits.lean',
-  'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'rows.stdout']
+  'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'rows.stdout', ...(returns ? ['scalar.mjs'] : [])]
   .map(name => [name, hash(file(name))]));
 f.receipt.complete = true;
 f.save();

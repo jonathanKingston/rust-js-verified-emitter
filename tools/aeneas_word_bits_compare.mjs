@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, save, success} from './cli_parity/checks.mjs';
+import * as optionResults from './aeneas_checked_returns_cases.mjs';
 import * as words from './aeneas_word_bits_cases.mjs';
 
 const profile = process.argv[5];
 const suite = new Map([[undefined, words], ['--wrapping', words.wrapping],
-  ['--checked', words.checked], ['--chain', words.chain]]).get(profile);
+  ['--checked', words.checked], ['--chain', words.chain], ['--returns', optionResults]]).get(profile);
 assert(suite && process.argv.length === (profile ? 6 : 5));
 const {check, names} = suite;
 const [out, pkg, reference] = process.argv.slice(2, 5).map(p => resolve(p));

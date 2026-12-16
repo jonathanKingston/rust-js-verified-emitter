@@ -2949,12 +2949,24 @@ private def checkedRoot (entry : ClosedDeclaration) (helpers : List ClosedDeclar
     | _ => return false
   | _ => return false
 
+-- An exported checked result must use its own payload width. A plain
+-- companion may add a u32 constant using the normal fallible operation.
+private def checkedReturn (entry : ClosedDeclaration) : Bool := Id.run do
+  match entry.result, entry.parameters, entry.tree with
+  | .option ty, [x, y], .ret (.checked _ (.param 0) (.param 1)) =>
+    return (ty == .u32 || ty == .i32) && x == ty && y == ty
+  | .option .u32, [.u32], .ret (.checked _ (.param 0) (.literal _))
+  | .option .i32, [.i32], .ret (.checked _ (.param 0) (.signedLiteral ..))
+  | .u32, [.u32], .add (.param 0) (.literal _) => return true
+  | _, _, _ => return false
+
 -- Use the decoder roundtrip for a forwarded Option. For a local match,
 -- split the library return after unfolding the original declaration.
 private def checkedProof (entry : ClosedDeclaration) (simps : List String) : String :=
   let finish := fun facts : List String => "scalar_finish [" ++
     String.intercalate "," (facts ++ ["evalChecked", "AeneasScalar.encodeOption"] ++ simps) ++ "]\n"
   match entry.tree with
+  | .ret (.checked ..) | .add .. => "  " ++ finish []
   | .bind (.option ty) (.ret (.checked op ..)) tail =>
     let family := if ty == .u32 then "U32." else "I32."
     let split := "  cases first : " ++ family ++ op.tag ++ " p0 p1"
@@ -3269,9 +3281,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let helpers := entries.drop roots.length
     unless (entries.take roots.length).map (·.callee) == roots &&
         records.isEmpty && enums.isEmpty && hosted.isEmpty &&
-        entries.all (fun e => e.loopInfo.isNone) && helpers.all checkedHandler &&
-        (entries.take roots.length).all (fun e => checkedRoot e helpers) do
-      throw (IO.userError "expected checked word roots with immediate Option consumption")
+        entries.all (fun e => e.loopInfo.isNone) do
+      throw (IO.userError "expected ordered checked word declarations")
+    if entries.any (fun e => match e.result with | .option _ => true | _ => false) then
+      unless helpers.isEmpty && entries.all checkedReturn do
+        throw (IO.userError "expected direct checked word results")
+    else
+      unless helpers.all checkedHandler &&
+          (entries.take roots.length).all (fun e => checkedRoot e helpers) do
+        throw (IO.userError "expected checked word roots with immediate Option consumption")
   if wordBits then
     let refuse := IO.userError "expected direct bitwise operations on i32 or u32 parameters"
     unless entries.length == roots.length && hosted.isEmpty &&
