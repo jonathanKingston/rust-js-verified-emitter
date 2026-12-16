@@ -3,16 +3,33 @@
 //! This opt-in ABI additionally defines when JS observes a caller's properties.
 use super::*;
 
+mod arithmetic;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Decision,
+    Arithmetic,
+}
+
 const REFUSE: &str = "expected a read-only functional record decision tree";
 
 pub fn compile_live_aeneas(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
     let manifest = checked_manifest(manifest)?;
-    if manifest.source_artifacts.is_some()
-        || !matches!(manifest.boundary, crate::compilation::BoundarySpec::Scalars)
-    {
+    if manifest.source_artifacts.is_some() {
+        return arithmetic::compile(input, manifest);
+    }
+    if !matches!(manifest.boundary, crate::compilation::BoundarySpec::Scalars) {
         return Err(REFUSE.into());
     }
     let program = crate::aeneas_core::products::lower(input, &manifest.roots)?;
+    finish(program, manifest, Family::Decision)
+}
+
+fn finish(
+    program: crate::compilation::Program,
+    manifest: crate::compilation::Manifest,
+    family: Family,
+) -> Result<LiveUnit> {
     // Only fixed-width scalar leaves and direct fields reach specialization.
     let original = crate::compilation::close_program(
         program,
@@ -49,15 +66,23 @@ pub fn compile_live_aeneas(input: &[u8], manifest: &[u8]) -> Result<LiveUnit> {
     for export in original.exports() {
         backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
         let public = export.function;
+        if family == Family::Arithmetic && functions[public.0].parameters == [WORD] {
+            // The checker already validated this independent scalar export.
+            continue;
+        }
         let kernel = plan.register(public)?;
         if plan.roots.insert(public.0, kernel).is_none() {
             let mut body = functions[public.0].clone();
-            specialize(&mut body, &mut plan, records)?;
+            match family {
+                Family::Decision => specialize(&mut body, &mut plan, records)?,
+                Family::Arithmetic => arithmetic::specialize(&mut body, &mut plan)?,
+            }
             functions.push(body);
         }
     }
-    // Each selected functional definition must have a public entry.
-    if plan.roots.is_empty() || plan.roots.len() != plan.offset {
+    // Arithmetic checked one export per root before splitting off the
+    // scalar-only roots. Decisions require one live kernel per root.
+    if plan.roots.is_empty() || (family == Family::Decision && plan.roots.len() != plan.offset) {
         return Err(REFUSE.into());
     }
     let sums = BTreeMap::new();

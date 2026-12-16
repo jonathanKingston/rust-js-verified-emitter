@@ -6,6 +6,7 @@
 <script type="importmap">{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}</script>
 <script type="module">
 import {check as checkTextMove} from '../tools/aeneas_text_moves_cases.mjs';
+import * as fields from '../tools/aeneas_field_arithmetic_cases.mjs';
 import {check as checkTextView, checkOffset as checkViewOffset} from '../tools/aeneas_text_projections_cases.mjs';
 import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
 import {checkFreshRecord} from '../tools/aeneas_fresh_record_checks.mjs';
@@ -122,6 +123,15 @@ try {
   for (const name of ['reference', 'llbc', 'aeneas'])
     for (const root of ['pass', 'norm'])
       checkViewOffset(await import(new URL(root + '/' + name + '.mjs', views)), root, viewRows);
+  const arithmetic = new URL('../target/browser-fixtures/aeneas-field-arithmetic/', import.meta.url);
+  const arithmeticRows = await (await fetch(new URL('rows.stdout', arithmetic))).text();
+  for (const name of ['reference', 'llbc', 'aeneas']) {
+    const api = await import(new URL(name + '.mjs', arithmetic));
+    const counts = fields.check(api, arithmeticRows);
+    if (counts.valid !== 105 || counts.invalid !== 34 || counts.histories !== 5 || counts.cuts !== 65)
+      throw Error('incomplete live field arithmetic replay');
+    fields.lateInvalid(api, name === 'reference');
+  }
   const moves = new URL('../target/browser-fixtures/aeneas-text-moves/', import.meta.url);
   const textRows = await (await fetch(new URL('rows.stdout', moves))).text();
   for (const name of ['reference', 'llbc', 'aeneas'])

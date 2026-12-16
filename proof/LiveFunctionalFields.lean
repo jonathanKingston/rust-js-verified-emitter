@@ -47,4 +47,40 @@ theorem short_circuit (read : Nat → σ → Except ε Bool × σ) (a b : Nat) (
       if x then ([a, b], read b t) else ([a], .ok false, t) := by
   cases x <;> simp [live, h]
 
+/- Checked binary operations after both public argument guards. The key
+   names a formal parameter and field. Distinct keys can observe the same
+   mutable receiver through σ. The checked operation can itself fail. -/
+namespace Arithmetic
+
+abbrev Key := Nat × Nat
+
+variable (read : Key → σ → Except ε α × σ) (op : α → α → Except ε α)
+
+def two (a b : Key) (s : σ) : List Key × Except ε α × σ :=
+  match read a s with
+  | (.error e, t) => ([a], .error e, t)
+  | (.ok x, t) =>
+    match read b t with
+    | (.error e, u) => ([a, b], .error e, u)
+    | (.ok y, u) => ([a, b], op x y, u)
+
+theorem stable_pair (f : Key → α) (a b : Key) (s : σ) :
+    two (fun k t => (.ok (f k), t)) op a b s = ([a, b], op (f a) (f b), s) := rfl
+
+theorem first_failed (a b : Key) (s t : σ) (e : ε) (h : read a s = (.error e, t)) :
+    two read op a b s = ([a], .error e, t) := by
+  simp [two, h]
+
+theorem second_failed (a b : Key) (s t u : σ) (x : α) (e : ε)
+    (h : read a s = (.ok x, t)) (k : read b t = (.error e, u)) :
+    two read op a b s = ([a, b], .error e, u) := by
+  simp [two, h, k]
+
+theorem ordered_pair (a b : Key) (s t u : σ) (x y : α)
+    (h : read a s = (.ok x, t)) (k : read b t = (.ok y, u)) :
+    two read op a b s = ([a, b], op x y, u) := by
+  simp [two, h, k]
+
+end Arithmetic
+
 end LiveFunctionalFields

@@ -33,6 +33,8 @@ from test_validation import require_rejection
 
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
+    ("Fields", "tools/aeneas_field_arithmetic.rs", "fields", "FieldsSource",
+     ["difference", "plus", "across", "offset", "sum"]),
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
      ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded"]),
     ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
@@ -150,7 +152,28 @@ def default_edits(name, fn, text):
 # LLBC and Lean text. RunAeneasScalar checks the platform width itself.
 BYTE_SOURCES = {"tools/aeneas_literal_bytes.rs"}
 TEXT_MOVES = {("tools/aeneas_text_moves.rs", "keep")}
-TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES}
+
+# The scalar-only companion uses the general symbolic executor. Every
+# record export additionally needs matching original field order and access.
+FIELD_READS = {("tools/aeneas_field_arithmetic.rs", fn)
+               for fn in ("difference", "sum", "offset", "across")}
+FIELD_MUTATIONS = {
+    "rejects zero": (r"(\$\w+_number >= )0\b", r"\g<1>1"),
+    "wrong field": (r'(\$\w+_observed = \$\w+_receiver\[")([xy])("\];)',
+                    lambda m: m[1] + ("y" if m[2] == "x" else "x") + m[3]),
+    "wrong operator": (r"(\$\w+_left )([+-])( \$\w+_right;)",
+                       lambda m: m[1] + ("-" if m[2] == "+" else "+") + m[3]),
+}
+
+# Swapping the reads in sum preserves ordinary integer addition but changes
+# the order in which an aliased input, an accessor or a throw is observed.
+TWO_READ_MUTATIONS = {
+    **FIELD_MUTATIONS,
+    "operands read in reverse": (
+        r"(const \$\w+_value = )(\$\w+_observe\(\$\w+_argument\))"
+        r"(;\s*const \$\w+_value = )(\$\w+_observe\(\$\w+_argument\));", r"\1\4\3\2;"),
+}
+TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | FIELD_READS}
 PRIVATE_TABLES = {("tools/aeneas_literal_bytes.rs", fn) for fn in ("table_const", "table_arg")}
 
 
@@ -238,7 +261,7 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
-def require_kernel_refusal(checked, certificate, label, *, guard=None, require_guard=False, move=None):
+def require_kernel_refusal(checked, certificate, label, *, guard=None, require_guard=False, move=None, field=None):
     diagnostic = require_rejection(checked, label)
     # Require the exact symbolic execution, translation or byte guard proof.
     # A parser, import or exact-byte error is not a refuted translation.
@@ -255,6 +278,16 @@ def require_kernel_refusal(checked, certificate, label, *, guard=None, require_g
         tactic = lines[number - 1].strip()
         theorem = lines[number - 3]
         message = diagnostic[failure.end():end]
+        if field is not None:
+            prop = f"e0_{field}_valid = true"
+            expected = ("(kernel) application type mismatch id (Eq.refl true) "
+                        "argument has type true = true but function has type "
+                        f"decide ({prop}) = true → decide ({prop}) = true")
+            if (tactic != "decide_closed_kernel" or theorem != f"theorem e0_{field}_record :"
+                    or lines[number - 2] != f"    {prop} := by"
+                    or not " ".join(message.split()).startswith(expected)):
+                raise AssertionError(f"{label}: expected a refuted record boundary check\n{diagnostic}")
+            continue
         if move is not None:
             prop = f'(TextMove.check program "{move}.mjs" "{move}").isSome = true'
             if (tactic != "decide +kernel" or theorem != f"theorem e0_{move}_move : (JsCore.TextMove.check"
@@ -293,7 +326,7 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
     target_flags, bindings = target64(out, name, llbc) if source in TARGET64_SOURCES else ([], {})
     for fn in exports:
         move = (source, fn) in TEXT_MOVES
-        bound = source in BYTE_SOURCES or move
+        bound = source in BYTE_SOURCES or move or (source, fn) in FIELD_READS
         unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
         run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
              f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags,
@@ -307,22 +340,22 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
     return llbc, env
 
 
-def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=False):
+def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=False, field=False):
     certificate = driver(root, env, out, fn, js, extra)
     checked = kernel(env, out, certificate)
     if checked.returncode != 0:
         raise AssertionError(f"{label} certificate failed (exit {checked.returncode})\n"
                              f"{checked.stdout}{checked.stderr}")
-    if move and ("sorryAx" in checked.stdout or any(
+    if (move or field) and (checked.stderr or "sorryAx" in checked.stdout or any(
             f"'G{fn}.e0_{fn}_{claim}' depends on axioms:" not in checked.stdout
-            for claim in ("agrees", "rejects"))):
-        raise AssertionError(f"{label}: incomplete String movement proof")
+            for claim in (("agrees", "rejects", "shared") if field and fn == "across" else ("agrees", "rejects")))):
+        raise AssertionError(f"{label}: incomplete source-bound boundary proof")
     if literal and f"'G{fn}.e0_{fn}_short' depends on axioms:" not in checked.stdout:
         raise AssertionError(f"{label}: short-slice proof missing")
     print(f"{label}: certified", flush=True)
 
 
-def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=False, move=False):
+def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=False, move=False, field=False):
     """The kernel must refute the certificate of the edited module."""
     if mutated == text:
         raise AssertionError(f"{fn} mutation {label} left the bytes unchanged")
@@ -340,7 +373,7 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=F
         checked = kernel(env, edited.parent, certificate)
         require_kernel_refusal(checked, certificate, f"{fn} mutation {label}",
                                guard=fn if literal else None, require_guard=label in BYTE_MUTATIONS,
-                               move=fn if move else None)
+                               move=fn if move else None, field=fn if field else None)
     print(f"  {label}: refused", flush=True)
 
 
@@ -366,10 +399,11 @@ def main():
             table = (source, fn) in PRIVATE_TABLES
             literal = source in BYTE_SOURCES and not table
             move = (source, fn) in TEXT_MOVES
+            field = (source, fn) in FIELD_READS
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js,
-                 *(["--text-values"] if move else [])])
-            certify(root, env, out, f"{name}.{fn}", fn, js, literal=literal, move=move)
+                 *(["--text-values"] if move else []), *(["--live-products"] if field else [])])
+            certify(root, env, out, f"{name}.{fn}", fn, js, literal=literal, move=move, field=field)
             certified += 1
             text = js.read_text()
             mutations = {**MUTATIONS, **BYTE_MUTATIONS} if literal else MUTATIONS
@@ -377,15 +411,17 @@ def main():
                 mutations = TABLE_MUTATIONS
             if move:
                 mutations = TEXT_MUTATIONS
+            if field:
+                mutations = FIELD_MUTATIONS if fn == "offset" else TWO_READ_MUTATIONS
             for label, (pattern, replacement) in mutations.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
-                    if table or move or label in BYTE_MUTATIONS:
+                    if table or move or field or label in BYTE_MUTATIONS:
                         raise AssertionError(f"{name}.{fn}: missing mutation target for {label}")
                     continue
                 if (name, fn, label) in EQUIVALENT:
                     continue
-                refuted(root, env, out, label, fn, js, text, mutated, literal=literal, move=move)
+                refuted(root, env, out, label, fn, js, text, mutated, literal=literal, move=move, field=field)
                 refused += 1
     for name, source, crate, namespace, exports, *_ in FIXTURES:
         if name not in DEFAULT_EMITTER or (only is not None and name not in only):

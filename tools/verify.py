@@ -1087,6 +1087,9 @@ def verify_all(args):
         with TIMINGS.stage("packaged CLI, production reference and scanner certificates"):
             run(["bash", "tools/cli_equivalence/verify.sh", bundle, ROOT / "target/cli-package",
                  retirement / "cli", retirement / "compact/replay"])
+        run(["node", "tools/aeneas_fixed_operations_compare.mjs",
+             call_fixtures, retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js"])
         run(["node", "tools/aeneas_record_updates_compare.mjs",
              call_fixtures / "aeneas-records/updates", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js"])

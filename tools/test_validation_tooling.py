@@ -113,6 +113,30 @@ class AeneasUnitTests(unittest.TestCase):
                 with self.subTest(code=code, message=message), self.assertRaises(AssertionError):
                     check(code, message)
 
+    def test_only_the_selected_record_claim_can_reject_a_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Gsum.lean"
+            cert.write_text("theorem e0_sum_record :\n    e0_sum_valid = true := by\n  decide_closed_kernel\n")
+            error = (f"{cert}:3:2: error: (kernel) application type mismatch\n"
+                     "  id (Eq.refl true)\nargument has type\n  true = true\nbut function has type\n"
+                     "  decide (e0_sum_valid = true) = true → decide (e0_sum_valid = true) = true\n")
+
+            def check(status, text, name="sum"):
+                result = subprocess.CompletedProcess([], status, text, "")
+                units.require_kernel_refusal(result, cert, "wrong field", field=name)
+
+            check(1, error)
+            for status, text, name in [
+                    (1, error.replace("e0_sum_valid", "e0_other_valid", 1), "sum"),
+                    (1, error.replace("true = true", "false = true"), "sum"),
+                    (0, error, "sum"), (-9, error, "sum"), (124, error, "sum"),
+                    (1, error, "offset"), (1, error + "out of memory", "sum"),
+                    (1, error.replace("e0_sum_valid", "e0_offset_valid"), "sum"),
+                    (1, error.replace(":3:2:", ":2:2:"), "sum"),
+                    (1, error + f"{cert}:6:2: error: unknown constant\n", "sum")]:
+                with self.subTest(status=status, text=text, name=name), self.assertRaises(AssertionError):
+                    check(status, text, name)
+
     def test_text_move_requires_refutation_of_the_selected_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / "Gkeep.lean"

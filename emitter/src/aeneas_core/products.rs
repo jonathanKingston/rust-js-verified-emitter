@@ -28,6 +28,38 @@ struct Products {
     records: Vec<Record<Leaf>>,
 }
 
+/// A field computation needs the original evaluation order, even when
+/// the result has a scalar type. Authenticate the whole document before
+/// either frontend is used for the live access check.
+pub(crate) fn arithmetic(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::compilation::Program, crate::llbc::Source, String)> {
+    let doc = document(bytes)?;
+    let [record] = doc.records.as_slice() else {
+        return Err("expected one source-bound arithmetic record".into());
+    };
+    if !doc.hosts.is_empty()
+        || !doc.enums.is_empty()
+        || doc.functions.iter().map(|d| &d.name).ne(roots)
+        || record.fields.is_empty()
+        || !record
+            .fields
+            .iter()
+            .all(|f| matches!(f.ty, Scalar::Named(Primitive::Bool | Primitive::U32)))
+    {
+        return Err("expected closed source-bound record arithmetic".into());
+    }
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let name = record.name.clone();
+    Ok((
+        lower_scalar_document(doc, roots, Features::Scalar)?,
+        source,
+        name,
+    ))
+}
+
 pub(crate) fn lower(bytes: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
     let input: Products = serde_json::from_slice(bytes)
         .map_err(|_| "expected a read-only functional record decision tree")?;

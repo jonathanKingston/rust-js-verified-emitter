@@ -19,7 +19,7 @@ result as a claim about browser execution assumes:
 - Standard JavaScript behaviour for function calls, lexical locals, branches,
   returns, fresh objects, ordinary data properties, and the unmodified built-ins
   the input guards use (`Number.isInteger`, `typeof`, `instanceof Uint8Array`,
-  the error constructors).
+  `Array.isArray`, `Object.hasOwn`, the error constructors).
 - Rust, Charon and Aeneas faithfully produce the checked source model. The
   validators compare against the model generated in the current build, not a
   handwritten replacement for it.
@@ -113,7 +113,8 @@ calls, object literals, fixed dense literals, `void 0`,
 dividend and a positive divisor; anything else is stuck, since it may be
 `-0` or `NaN`),
 comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
-`instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
+`Array.isArray`, `Object.hasOwn` with a literal key, `instanceof Uint8Array`
+and `new Error(...)`. Unlike the existing validators,
 the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
 not a byte-checked preamble and modeled helper contracts.
 
@@ -628,6 +629,28 @@ Lean source, callee and document proofs for these modes do not establish
 equivalence for arbitrary JavaScript getters.
 
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
+
+For a flat record with two `u32` fields, `--only Fields` checks the
+[arithmetic fixture](tools/aeneas_field_arithmetic.rs) one export at a time.
+The [browser fixture](tools/aeneas_field_arithmetic.mjs) separately certifies
+the module with all five exports, including its scalar companion. Its export
+list deliberately reverses the source order. Each theorem uses the source
+index selected by the public name. A trailing space in a copy must fail
+`bytes_match0` even though the parsed program would behave identically.
+
+[RecordEntry](proof/JsCoreRecordEntry.lean) follows calls from the public
+wrapper. It checks the exact decoder, operand reads, arithmetic helper and
+return path. The guard tests both own properties and checks each observed
+word. Reversing the operands must fail even for addition, where testing
+only the sum of two stable numbers would miss the change.
+[AeneasJsCoreFields](proof/AeneasJsCoreFields.lean) connects execution to
+the extracted function's source equation, including overflow and underflow.
+The positive theorem uses ordinary records built from the two source fields.
+A separate theorem checks the resolved two-argument wrapper when both
+arguments refer to the very same heap object. Another theorem covers
+rejected JsCore inputs. An accessor can change a
+value between reads or throw. Those effects remain outside the stable
+source theorem and have separate runtime checks.
 
 #### The default emitter
 
