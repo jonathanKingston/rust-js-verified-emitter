@@ -916,10 +916,17 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
   -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
   if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
-    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
-      throwError "shifts are currently limited to u32 by a u32 count"
+    unless ← isDefEq a[0]! (mkConst ``Aeneas.Std.U32) do
+      throwError "shifts are currently limited to u32"
     let left ← expression ctx fuel a[4]!
-    let right ← expression ctx fuel a[5]!
+    -- A count is a `u32`, or a non-negative `i32` literal (`x << 16` is `x <<< 16#i32`).
+    let right ← if ← isDefEq a[1]! (mkConst ``Aeneas.Std.U32) then expression ctx fuel a[5]!
+      else if (← isDefEq a[1]! (mkConst ``Aeneas.Std.I32)) && head a[5]! ``Aeneas.Std.I32.ofInt 2 then do
+        let n := a[5]!.getAppArgs[0]!
+        let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+        let .lit (.natVal n) := n | throwError "expected a non-negative i32 shift count literal"
+        if h : n < 32 then pure (.literal ⟨n, by omega⟩) else throwError "i32 shift count literal out of range"
+      else throwError "shifts are currently limited to a u32 count or an i32 literal"
     return .shift (if head e ``HShiftLeft.hShiftLeft 6 then .left else .right) left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   if (← read).privateVectorIndex && head e ``Aeneas.Std.alloc.vec.Vec.index 6 then
