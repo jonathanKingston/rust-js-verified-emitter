@@ -41,6 +41,9 @@ included), every push to `main` and manual dispatch.
   READMEs are compiled into rustdoc, so they run doctests). Pull requests are
   classified on their whole diff against the base, not the last push.
 - A newer push to the same branch or PR cancels the older run.
+- The TodoMVC demo app's Aeneas proof and browser run (`verify.py --aeneas-todo`,
+  ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
+  It checks a demo, not the compiler, so a break surfaces one merge later.
 
 ## Proof areas
 
