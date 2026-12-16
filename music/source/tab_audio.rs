@@ -1,42 +1,7 @@
+#![deny(unsafe_code)]
+
 // App policy is Rust; platform operations are generated from the binding manifest.
-unsafe extern "Rust" {
-    safe fn load(slot: u32) -> u32;
-    safe fn store(slot: u32, value: u32);
-    safe fn release(handle: u32);
-    safe fn find(selector: &str) -> u32;
-    safe fn text(node: u32, value: &str);
-    safe fn disabled(node: u32, value: bool);
-    safe fn hidden(node: u32, value: bool);
-    safe fn click(node: u32) -> u32;
-    safe fn pagehide() -> u32;
-    safe fn create_stage(canvas: u32) -> u32;
-    safe fn stage_update(stage: u32, analyser: u32, live: bool);
-    safe fn request_frame(session: u32);
-    safe fn supports_picker() -> bool;
-    safe fn supports_audio() -> bool;
-    safe fn choose(session: u32);
-    safe fn video_tracks(stream: u32) -> u32;
-    safe fn audio_tracks(stream: u32) -> u32;
-    safe fn all_tracks(stream: u32) -> u32;
-    safe fn length(list: u32) -> u32;
-    safe fn item(list: u32, index: u32) -> u32;
-    safe fn settings(track: u32) -> u32;
-    safe fn is_tab(settings: u32) -> bool;
-    safe fn is_live(track: u32) -> bool;
-    safe fn stop_track(track: u32);
-    safe fn new_context() -> u32;
-    safe fn new_source(context: u32, stream: u32) -> u32;
-    safe fn new_analyser(context: u32) -> u32;
-    safe fn analyser_fft(analyser: u32, size: u32);
-    safe fn analyser_smoothing(analyser: u32, value: f64);
-    safe fn connect(source: u32, analyser: u32) -> u32;
-    safe fn disconnected(node: u32);
-    safe fn close_context(context: u32);
-    safe fn listen_ended(track: u32, session: u32) -> u32;
-    safe fn remove_listener(listener: u32);
-    safe fn resume(context: u32, session: u32);
-    safe fn error_named(error: u32, name: &str) -> bool;
-}
+include!("tab_audio_bindings.rs");
 
 // Local scalar slots: session state, DOM handles, and one audio graph.
 const STATE: u32 = 0;
