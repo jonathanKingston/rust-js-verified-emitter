@@ -6,19 +6,19 @@ check its files without tools/build.sh. Imports outside proof/ (Std, Lean) come
 from the Lean toolchain; a proof needing Aeneas or Mathlib cannot be in an area.
 """
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PROOF = ROOT / "proof"
+sys.path.insert(0, str(ROOT / "tools"))
+from ci_areas import read_imports
 
 
 def imports(module):
-    text = (PROOF / f"{module}.lean").read_text(encoding="utf-8")
-    return [name for name in re.findall(r"^import\s+(\S+)", text, re.M)
-            if (PROOF / f"{name}.lean").is_file()]
+    return [leaf for leaf, qualified in read_imports([PROOF / f"{module}.lean"])[0]
+            if leaf == qualified and (PROOF / f"{leaf}.lean").is_file()]
 
 
 def order(modules):

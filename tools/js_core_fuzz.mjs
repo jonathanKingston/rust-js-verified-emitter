@@ -507,6 +507,8 @@ const REJECTED = [
   ['block label reused by a loop', wrap('  $b: {\n    $b: while (true) {\n      break $b;\n    }\n  }')],
   ['break to a closed block label', wrap('  $b: {\n  }\n  while (true) {\n    break $b;\n  }')],
   ['labelled return', wrap('  $b: return 1;')],
+  ['remainder assignment', wrap('  let x = 7;\n  x %= 2;\n  return x;')],
+  ['multiplication', wrap('  return a.length * 2;')],
 ];
 
 // ---------------------------------------------------------------- running
@@ -590,6 +592,8 @@ const dense = [
   'let r = 0; while (r < 4) { $b: { r = r + 1; if (r === 2) { break; } } } return r;',
   '$b: { const x = 1; break $b; } const x = 2; return x;',
   'let r = 0; $b: { $c: { r = 1; break $b; } r = 2; } return r;',
+  'return [a[0] % 4, a[1] % 6, 7 % 7, 0 % 3, 4294967295 % 256, 1 + 9 % 4, 9 % 4 + 1, 17 % 9 % 5];',
+  'return [a.length % 2 === 0, a[0] % 256 === a[0]];',
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,

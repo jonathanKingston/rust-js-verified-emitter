@@ -272,7 +272,7 @@ class FocusedTests(unittest.TestCase):
         events = []
         helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_compare_not", "verify_const_items", "verify_ranges", "verify_iterators", "verify_closures", "verify_collections", "verify_unwrap", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner", "verify_compact_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
-                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_quickstart", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
+                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_quickstart", "verify_certify_crate", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
                    "verify_dom_examples", "verify_shared_todo_browser",
                    "verify_revised_todo_browser", "benchmark_backends"]
         with ExitStack() as stack:
@@ -591,13 +591,26 @@ class ProofAreaTests(unittest.TestCase):
             self.assertEqual(ci_areas.select(["tools/ci_areas.py"]), (True, []))
 
     def test_a_new_importer_outside_the_area_needs_the_full_gate(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, redirect_stderr(io.StringIO()):
             root = Path(folder)
             (root / "proof").mkdir()
+            (root / "unlisted/nested").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             (root / "proof/Owned.lean").write_text("def x := 1\n")
-            (root / "proof/Other.lean").write_text("import Owned\n")
+            other = root / "unlisted/nested/Other.lean"
+            other.write_text("def y := 2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
             areas = {"a": {"script": "a.sh", "files": ["proof/Owned.lean"], "comments": []}}
-            with redirect_stderr(io.StringIO()):
-                self.assertEqual(ci_areas.select(["proof/Owned.lean"], root, areas), (True, []))
-            (root / "proof/Other.lean").write_text("def y := 2\n")
-            self.assertEqual(ci_areas.select(["proof/Owned.lean"], root, areas), (False, ["a"]))
+            paths = ["proof/Owned.lean"]
+            self.assertEqual(ci_areas.select(paths, root, areas), (False, ["a"]))
+            for header in ("  import Owned\n", "module\npublic import Owned\n",
+                           "module\nmeta import Owned\n", "module\nimport all Owned\n",
+                           "/- outer /- inner -/ -/\nimport Owned\n"):
+                other.write_text(header + "def y := 2\n")
+                self.assertEqual(ci_areas.select(paths, root, areas), (True, []), header)
+            other.write_text("import\n")
+            self.assertEqual(ci_areas.select(paths, root, areas), (True, []))
+            with patch.object(ci_areas, "read_imports", side_effect=FileNotFoundError):
+                self.assertEqual(ci_areas.select(paths, root, areas), (True, []))
+            (root / paths[0]).unlink()
+            self.assertEqual(ci_areas.select(paths, root, areas), (True, []))

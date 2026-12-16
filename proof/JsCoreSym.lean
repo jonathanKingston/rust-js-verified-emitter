@@ -194,6 +194,8 @@ def setFieldS : SRecord → Name → SVal → SRecord
 answer is known on this path). -/
 def litBool : SExpr → Option Bool
   | .boolean b => some b
+  -- `!r[0]` on a result whose arm is known on this path.
+  | .not (.boolean b) => some (!b)
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
@@ -203,9 +205,10 @@ def nullTest : SVal → Option Bool
   | _ => none
 
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
-  | .var x => match lookupS env x with
-    | some .havoc => none
-    | v => v
+  | .var x => lookupS env x
+  -- A string is never read as a scalar: it may stand for anything (such as a
+  -- panic message the emitter stores before a throw).
+  | .lit (.str _) => some .havoc
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
@@ -228,6 +231,10 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .gt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greater sa sb) .bool) else none
       | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
       | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
+      -- Only by a positive literal, so the remainder is defined.
+      | .rem => match sb with
+        | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
+        | _ => none
       | _ => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
@@ -391,7 +398,8 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .local i => decide (i < b)
   | .lit _ => true
   | .boolean _ => true
-  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y =>
+  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
+  | .rem x y =>
     SExpr.below b x && SExpr.below b y
   | .not x => SExpr.below b x
   | .byteLen _ => true
@@ -468,9 +476,9 @@ def pinned (body : Stmt) : List Name :=
   keepCopies es (es.length + 1) (es.map (·.1))
 
 /-- A loop whose body `sym` reads, from state `st`, with the locals `pin` pinned. -/
-def symLoop (sym : St → Option (STree Out)) (st : St) (label : Option Name) (c : Expr) (body : Stmt)
+def symLoop (sym : St → Option (STree Out)) (st : St) (label : Option Name) (c : Expr) (as : List Name)
     (pin : List Name) : Option (STree Out) := do
-  let g := generalizeEnv (assignedIn body) pin st.n st.env
+  let g := generalizeEnv as pin st.n st.env
   let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
   let .scalar cs .bool ← pureE head.env head.heap c | none
   let b ← sym head
@@ -526,9 +534,14 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
       | none => do
         let t ← symArgs (symRhs k p path) st.env st.heap st.n args
         t.graft fun (vs, sh, n) => symCall k p path sh n g vs
-    | .object kind fields => do
-      let r ← pureFields st.env st.heap fields
-      return .leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n)
+    | .object kind fields =>
+      match pureFields st.env st.heap fields with
+      | some r => some (.leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n))
+      | none => do
+        -- Fields that call functions (a nested record's conversion), left to right.
+        let t ← symArgs (symRhs k p path) st.env st.heap st.n (fields.map (·.2))
+        t.graft fun (vs, sh, n) =>
+          some (.leaf (.ref sh.length, sh ++ [⟨kind, (fields.map (·.1)).zip vs⟩], n))
     | .index o i => do
       let .bytes j ← pureE st.env st.heap o | none
       let .scalar s .u32 ← pureE st.env st.heap i | none
@@ -618,9 +631,14 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       let t ← symStmt k p path st body
       t.graft fun o => some (.leaf (endLabel l o))
     | .loop label c body =>
-      -- First with the copied locals pinned, then with none.
+      -- First with the copied locals pinned, then with none. Locals the body
+      -- never assigns are pinned too (not made constant), so code after the
+      -- loop, such as an enclosing loop's next step, may still assign them.
       let sym := fun st' => symStmt k p path st' body
-      (symLoop sym st label c body (pinned body)).or (symLoop sym st label c body [])
+      let as := assignedIn body
+      let kept := (st.env.map (·.name)).filter fun x => !as.contains x
+      (symLoop sym st label c (as ++ kept) (pinned body ++ kept)).or
+        (symLoop sym st label c (as ++ kept) kept)
     | _ => none
 
 def symList : Nat → Program → String → St → List Stmt → Option (STree Out)
@@ -668,13 +686,27 @@ def scalarFields : SRecord → Option (List (Name × SExpr))
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
   | _ => none
 
-/-- A finished body returns a scalar, `null` or a fresh record of scalars. -/
+/-- A record's fields as returned values: scalars, or records of such. The
+fuel `d` bounds the fields read. -/
+def objFields (sh : SHeap) : Nat → SRecord → Option RFields
+  | 0, _ => none
+  | _ + 1, [] => some .nil
+  | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  | d + 1, (k, .ref b) :: rest => match sh[b]? with
+    | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
+    | _ => none
+  | _, _ => none
+
+/-- A finished body returns a scalar, `null` or a fresh record of scalars
+(or of records). -/
 def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
   | .ret .null _ _ => some (.ret .null)
   | .ret .undef _ _ => some (.ret .undef)
   | .ret (.ref a) sh _ => match sh[a]? with
-    | some ⟨.record, fs⟩ => .record <$> scalarFields fs
+    | some ⟨.record, fs⟩ => match scalarFields fs with
+      | some sf => some (.record sf)
+      | none => .obj <$> objFields sh 1000 fs
     | _ => none
   | _ => none
 
@@ -705,6 +737,7 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .different a b => .different a.canon b.canon
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
+  | .rem a b => .rem a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 

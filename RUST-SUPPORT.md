@@ -30,8 +30,8 @@ They can also return local records and `Result`. Inside the crate you can use:
 - Closures, capturing or not, called directly or passed to a generic `F: Fn*`
   parameter, and `map`, `and_then`, `filter`, `is_some_and`, `is_none_or`,
   `map_or`, `unwrap_or_else` and `or_else` on a supported `Option` with a
-  closure argument. A closure may not mutate a captured scalar (that needs
-  `&mut u32`); capture a `&mut` struct with `move` instead.
+  closure argument. Closures may mutate captured locals, and `&mut u32`-style
+  borrows of scalar locals and fields work.
 
 **Strings and vectors.** A crate whose functions use `String` or `Vec`, or
 export a `&str` or non-byte slice parameter, is compiled with the owned
@@ -46,6 +46,15 @@ collection subset automatically (the same as `"owned_collections": true` in
 and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
+
+For [byte vectors](examples/byte-vectors), `Vec<u8>` crosses as an ordinary
+array of integers from 0 through 255. A borrowed `&[u8]` still takes a
+`Uint8Array`. Run the example with the same bundle as the quickstart.
+
+```sh
+bash tools/compile_crate.sh ../aeneas-bundle examples/byte-vectors examples/byte-vectors/bindings.json out/bytes.mjs
+node examples/byte-vectors/check.mjs out/bytes.mjs
+```
 
 The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
@@ -62,7 +71,6 @@ most likely to hit:
 | `chars()`, `char`, `format!`, `split`, `Vec<String>` methods beyond the list above | `unknown variant \`Char\``, `foreign Rust call …` | Work on `&str` with the listed methods |
 | A `&mut String` parameter | `unsupported write place` | Return the new `String` |
 | Other std methods (`unwrap_err`, …), or a named `fn` passed to `Option::map` | `foreign Rust call "NAME"`, `function pointers need a checked callback state` | `match` explicitly, or wrap the `fn` in a closure |
-| A closure that mutates a captured local scalar (`\|x\| total += x`) | `` `&mut` of a scalar is outside the subset`` | Capture a `&mut` struct with `move` |
 | Unsupported non-scalar `const` items or tuple shapes | `const items must be u8, u32, usize, i32, f64 or bool`, `only non-generic named records…` | Inline the value, use a struct |
 | Closures stored or returned, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
 

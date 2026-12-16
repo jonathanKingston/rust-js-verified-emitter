@@ -22,6 +22,7 @@ Prints `full=true|false` and `areas=<JSON list>`.
 """
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -52,10 +53,6 @@ AREAS = {
     },
 }
 
-# Folders whose Lean files can import proof modules.
-LEAN_DIRS = ("proof", "proof/generated", "tools/fixtures")
-
-
 def is_docs(path):
     """Mirror of is_docs in tools/ci_classify.sh."""
     if path.startswith("crates/"):
@@ -63,14 +60,40 @@ def is_docs(path):
     return path.endswith((".md", ".png", ".jpg", ".svg"))
 
 
+def read_imports(files):
+    """Use the pinned Lean parser, not a regex over the import grammar."""
+    paths = [str(path.resolve()) for path in files]
+    if not paths:
+        return []
+    result = subprocess.run(
+        ["lean", "-DwarningAsError=true", "--run",
+         str(ROOT / "tools/proof_areas/read_imports.lean"), *paths],
+        cwd=ROOT, check=True, capture_output=True, text=True, timeout=60,
+    )
+    rows = json.loads(result.stdout)
+    if not isinstance(rows, list) or len(rows) != len(paths) or not all(
+        isinstance(row, list) and all(
+            isinstance(pair, list) and len(pair) == 2 and
+            all(isinstance(name, str) and name for name in pair) for pair in row
+        )
+        for row in rows
+    ):
+        raise ValueError("unexpected Lean import output")
+    return rows
+
+
 def lean_importers(root=ROOT):
-    """Map each proof module name to the Lean files (repo paths) importing it."""
+    """Index all tracked Lean files, including nested and generated sources."""
+    files = subprocess.run(
+        ["git", "ls-files", "-z", "--", "*.lean"], cwd=root, check=True, capture_output=True,
+    ).stdout.decode("utf-8").strip("\0").split("\0")
+    files = [path for path in files if path]
     importers = {}
-    for folder in LEAN_DIRS:
-        for lean in sorted((root / folder).glob("*.lean")):
-            text = lean.read_text(encoding="utf-8")
-            for module in re.findall(r"^import\s+(\S+)", text, re.M):
-                importers.setdefault(module, set()).add(lean.relative_to(root).as_posix())
+    for path, modules in zip(files, read_imports([root / path for path in files]), strict=True):
+        for module, _ in modules:
+            # Match by final module component. Name collisions are conservative:
+            # all candidates gain the importer, which can only force full CI.
+            importers.setdefault(module, set()).add(path)
     return importers
 
 
@@ -98,27 +121,37 @@ def area_of(path, importers, areas=AREAS):
 
 
 def select(paths, root=ROOT, areas=AREAS):
-    """Return (full, sorted area names) for the changed `paths`."""
-    importers = lean_importers(root)
-    chosen = set()
-    for path in paths:
-        if is_docs(path):
-            continue
-        name = area_of(path, importers, areas)
-        if name is None:
-            print(f"Full gate required for: {path}", file=sys.stderr)
-            return True, []
-        chosen.add(name)
-    return False, sorted(chosen)
+    """Return (full, sorted area names) for the changed paths."""
+    paths = [path for path in paths if not is_docs(path)]
+    if not paths:
+        return False, []
+    empty_graph = {}
+    if any(not (root / path).is_file() or area_of(path, empty_graph, areas) is None
+           for path in paths):
+        return True, []
+    try:
+        importers = lean_importers(root)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"Cannot establish complete Lean dependencies; running the full gate: {error}",
+              file=sys.stderr)
+        return True, []
+    chosen = {area_of(path, importers, areas) for path in paths}
+    return (True, []) if None in chosen else (False, sorted(chosen))
 
 
-def main(argv):
-    full, areas = select(argv)
-    if not full:
-        print(f"Proof areas only: {', '.join(areas) or 'none'}", file=sys.stderr)
-    print(f"full={'true' if full else 'false'}")
-    print(f"areas={json.dumps(areas, separators=(',', ':'))}")
+def workflow_plan(event, base, head):
+    if event != "pull_request" or not all(re.fullmatch(r"[0-9a-f]{40}", x) for x in (base, head)):
+        return "full"
+    try:
+        changed = subprocess.run(
+            ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}", "--"],
+            cwd=ROOT, check=True, capture_output=True,
+        ).stdout.decode("utf-8").strip("\0").split("\0")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "full"
+    full, areas = select(changed)
+    return "browser-proofs" if not full and areas == ["browser-proofs"] else "full"
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    print(workflow_plan(*sys.argv[1:]))
