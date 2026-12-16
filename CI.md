@@ -29,7 +29,8 @@ included), every push to `main` and manual dispatch.
 | --- | --- |
 | `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
 | `Quick checks` (~7 min) | The Lean proof-coverage ratchet (`tools/proof_coverage.py`, see below), `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
-| `Pinned Linux verification` (~85 min) | Everything below |
+| `Proof area (browser-proofs)` | Narrow PR-only path described below |
+| `Pinned Linux verification` | Everything below |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
   minutes and does not hold a runner for 85. If quick checks or classification
@@ -41,6 +42,29 @@ included), every push to `main` and manual dispatch.
   classified on their whole diff against the base, not the last push.
 - A newer push to the same branch or PR cancels the older run.
 
+## Proof areas
+
+A pull request whose every non-documentation change belongs to the browser
+proof area can use its standalone checks instead of the full gate. The quick
+tier runs first and uses the pinned Lean parser to read the headers of all
+tracked Lean sources, including nested and generated files. An outside
+importer, an unowned or removed path, an unreadable dependency graph, or a
+mixed/compiler change selects full verification. The fast path does not
+apply to pushes or manual runs; their existing routing stays unchanged.
+
+The named merge verdict requires successful quick checks and the exact
+selected job to succeed. A failed, cancelled or unexpectedly skipped area
+cannot be counted as green. The area runs the same script used by the full
+gate, with its own prerequisite build.
+
+| Area | Files | Checks (standalone time) |
+| --- | --- | --- |
+| `browser-proofs` | `proof/BrowserRuntime*.lean`, `BrowserGuardsSound.lean`, `BrowserStorage.lean` and their Node differential tests and mutants | Lean proofs, guard/storage/runtime differential tests against the Lean models, 15 guard and 17 runtime mutants (~3 min after setup) |
+
+To add an area: move its checks from `tools/build.sh` into
+`tools/proof_areas/<name>.sh check`, add a `standalone` mode that builds only
+what those checks read, and list its files in `tools/ci_areas.py`. Run the
+area locally with `bash tools/proof_areas/<name>.sh standalone`.
 ## Lean proof coverage
 
 New compiler features must ship with a Lean certificate, not only a native
