@@ -1,6 +1,6 @@
 // Read the same native rows in Node and Chromium. Rust integers have a
 // single zero, so exercise JavaScript's two signs separately at the ABI.
-export const names = ['checked_sub', 'recover', 'chain'];
+export const names = ['checked_sub', 'recover', 'chain', 'nested'];
 export function check(api, native) {
   if (Object.keys(api).sort().join() !== [...names].sort().join()) throw Error('unexpected exports');
   const seen = new Set();
@@ -22,6 +22,17 @@ export function check(api, native) {
         Reflect.ownKeys(v).join() !== tag || !Object.is(v[tag], n)) throw Error('wrong chained Result');
   }
   let panics = 0;
+  function nested(a, b, outer, inner, payload) {
+    const v = api.nested(a, b);
+    function unpack(result, tag) {
+      if (Object.getPrototypeOf(result) !== Object.prototype || Reflect.ownKeys(result).join() !== tag)
+        throw Error('wrong nested Result tag for ' + a + ', ' + b);
+      return result[tag];
+    }
+    const value = unpack(v, outer);
+    if (!Object.is(inner ? unpack(value, inner) : value, payload)) throw Error('wrong nested Result value');
+    return v;
+  }
   function recover(a, b) {
     try { return api.recover(a, b); } catch (e) {
       if (e.constructor !== Error || e.message !== 'Rust panic') throw e;
@@ -46,12 +57,15 @@ export function check(api, native) {
       else if (arm === 'panic') overflow++;
       continue;
     }
-    const [a, b, tag, n, recovered] = row;
+    const [a, b, tag, n, recovered, outer, inner, payload] = row;
+    if (row.length !== 8 || outer !== tag || inner !== (a < b ? '' : a === b ? 'err' : 'ok') ||
+        payload !== (a === b ? true : n)) throw Error('invalid native nested row');
     const key = a + '/' + b;
     if (!inputs.includes(a) || !inputs.includes(b) || seen.has(key) ||
         tag !== (a < b ? 'err' : 'ok') || n !== Math.abs(a - b)) throw Error('invalid native row');
     seen.add(key);
     observe(a, b, tag, n);
+    nested(a, b, outer, inner, payload);
     const value = tag === 'err' ? n + 1000 : n === 0 ? 100 : n;
     if (recovered !== (value > 0xffffffff ? 'panic' : value) ||
         !Object.is(recover(a, b), recovered)) throw Error('wrong Result match for ' + key);
@@ -64,6 +78,13 @@ export function check(api, native) {
   chain(0, -0, -0, 'ok', 0);
   chain(-0, -0, 1, 'err', 1);
   chain(-0, 1, 0, 'err', 1);
+  nested(-0, 0, 'ok', 'err', true);
+  nested(0, -0, 'ok', 'err', true);
+  nested(-0, 1, 'err', '', 1);
+  nested(1, -0, 'ok', 'ok', 1);
+  const firstResult = nested(5, 3, 'ok', 'ok', 2);
+  firstResult.ok.ok = 42;
+  nested(5, 3, 'ok', 'ok', 2);
   observe(-0, 0, 'ok', -0);
   observe(0, -0, 'ok', 0);
   observe(-0, -0, 'ok', 0);
@@ -83,7 +104,7 @@ export function check(api, native) {
       throw Error('accepted invalid u32');
     }
   }
-  return {valid: seen.size * 2 + triples.size, panics: panics + overflow, first, second, signedZero: 13, invalid};
+  return {valid: seen.size * 3 + triples.size, panics: panics + overflow, first, second, signedZero: 17, invalid};
 }
 
 // Paired direct returns exercise different Result layouts in the same module.

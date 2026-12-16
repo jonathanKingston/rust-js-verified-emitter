@@ -1200,6 +1200,16 @@ error returns immediately. For example, `chain(8, 3, 2)` returns
 `{ ok: 8 }`, `chain(8, 3, 7)` returns `{ err: 2 }` and
 `chain(u32::MAX, 0, 0)` panics on the final addition.
 
+A single two-word producer can also feed a
+`Result<Result<u32, bool>, u32>`. The caller propagates the original
+error and compares a successful payload with a literal. Equality
+constructs the inner Boolean error. Otherwise the inner success carries
+the payload. The unchanged `nested` function returns `{ err: 3 }` for
+`(4, 7)`, `{ ok: { err: true } }` for `(4, 4)` and
+`{ ok: { ok: 3 } }` for `(7, 4)`. The success branch alone invokes the
+inner packing helper. The helper follows all source functions, including
+a private producer when the consumer is the only selected export.
+
 The [direct examples](../tools/aeneas_scalar_results_fixture.rs) exercise
 two layouts in one module, including `{ ok: undefined }`. The emitter
 uses Core's checked Result and the same two-slot elimination and typed
@@ -1212,7 +1222,7 @@ checks stale bytes and coherent changes to a constructor, literal or second call
 The public emitter validates the typed document and ordered selection.
 The proof runs separately. Neither that certificate nor the runtime
 comparisons establish general preservation through Oxc. This mode
-refuses Result parameters, nested data, host calls and custom residual conversions.
+refuses Result parameters, other nested layouts, host calls and custom residual conversions.
 
 ### Mixed reads and edits of the same record
 

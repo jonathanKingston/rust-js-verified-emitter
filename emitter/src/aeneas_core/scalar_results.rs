@@ -22,7 +22,32 @@ struct Arithmetic {
 #[serde(untagged, deny_unknown_fields)]
 enum Output {
     Data { result: [String; 2] },
+    Nested { result: (Inner, String) },
     Scalar(String),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inner {
+    result: [String; 2],
+}
+
+// No source records are admitted in this profile. Only an inner
+// Result crossing into another payload uses the first packed record.
+pub(crate) const INNER: c::RecordId = c::RecordId(0);
+
+pub(crate) fn inner_layout() -> c::ResultType {
+    c::ResultType::new(
+        c::ResultPayload::Value(c::OptionPayload::UInt(c::UInt::U32)),
+        c::ResultPayload::Value(c::OptionPayload::Bool),
+    )
+}
+
+fn nested_layout() -> c::ResultType {
+    c::ResultType::new(
+        c::ResultPayload::Value(c::OptionPayload::Record(INNER)),
+        c::ResultPayload::Value(c::OptionPayload::UInt(c::UInt::U32)),
+    )
 }
 
 fn leaf(ty: &str) -> Result<Primitive> {
@@ -46,12 +71,29 @@ pub(super) fn constructor(
     tag: &str,
     other: &Value,
     ty: c::Type,
-) -> Result<(c::ResultType, c::ResultArm)> {
+    pack: Option<c::FunctionId>,
+) -> Result<(c::ResultType, c::ResultArm, Option<c::FunctionId>)> {
+    if let c::Type::Result(inner) = ty {
+        if tag != "result_ok" || other != "u32" || inner != inner_layout() {
+            return Err(INVALID.into());
+        }
+        return Ok((
+            nested_layout(),
+            c::ResultArm::Ok,
+            Some(pack.ok_or(INVALID)?),
+        ));
+    }
+    if tag == "result_err" && *other == json!({"result":["u32","bool"]}) {
+        if pack.is_none() || ty != c::Type::UInt(c::UInt::U32) {
+            return Err(INVALID.into());
+        }
+        return Ok((nested_layout(), c::ResultArm::Err, None));
+    }
     let opposite = payload(leaf(other.as_str().ok_or(INVALID)?)?.core())?;
     let value = payload(ty)?;
     match tag {
-        "result_ok" => Ok((c::ResultType::new(value, opposite), c::ResultArm::Ok)),
-        "result_err" => Ok((c::ResultType::new(opposite, value), c::ResultArm::Err)),
+        "result_ok" => Ok((c::ResultType::new(value, opposite), c::ResultArm::Ok, None)),
+        "result_err" => Ok((c::ResultType::new(opposite, value), c::ResultArm::Err, None)),
         _ => Err(INVALID.into()),
     }
 }
@@ -231,7 +273,50 @@ fn observer(f: &Declaration) -> Result<&str> {
     Ok(callee)
 }
 
+// The outer Err carries the *original* word. Only the Continue
+// branch may wrap a comparison result in the second Result.
+fn nested(tree: &Value) -> Result<&str> {
+    let ResultStep {
+        callee,
+        args,
+        ok,
+        err,
+    } = step(tree, 0)?;
+    let ("branch", [test, yes, no]) = parts(ok)? else {
+        return Err(INVALID.into());
+    };
+    let ("equal", [value, tag]) = parts(test)? else {
+        return Err(INVALID.into());
+    };
+    let ("ret", [outer]) = parts(yes)? else {
+        return Err(INVALID.into());
+    };
+    let ("result_ok", [error, inner]) = parts(outer)? else {
+        return Err(INVALID.into());
+    };
+    let ("result_err", [success, flag]) = parts(inner)? else {
+        return Err(INVALID.into());
+    };
+    if args != [json!(["param", 0]), json!(["param", 1])]
+        || *value != json!(["local", 1])
+        || !literal(tag)
+        || error != "u32"
+        || success != "u32"
+        || !matches!(parts(flag)?, ("boolean", [b]) if b.is_boolean())
+        || *no
+            != json!([
+                "ret",
+                ["result_ok", "u32", ["result_ok", "bool", ["local", 1]]]
+            ])
+        || *err != json!(["ret",["result_err",{"result":["u32","bool"]},["local",1]]])
+    {
+        return Err(INVALID.into());
+    }
+    Ok(callee)
+}
+
 pub(crate) struct Lowered {
+    pub(crate) inner_pack: Option<c::FunctionId>,
     pub(crate) functions: Vec<c::Function>,
     pub(crate) observers: BTreeSet<usize>,
 }
@@ -255,6 +340,8 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
     }
     let mut functions = vec![];
     let mut has_result = false;
+    let mut inner_pack = None;
+    let after_source = c::FunctionId(doc.functions.len());
     let mut observers = BTreeSet::new();
     // Match the resolver's root-first traversal. A trailing declaration
     // must be a producer reached from a checked observer.
@@ -276,6 +363,24 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
             .collect::<Result<_>>()?;
         let output = match f.result {
             Output::Data { ref result } => result,
+            Output::Nested { result: (ok, err) } => {
+                if functions.len() >= roots.len()
+                    || f.parameters != ["u32", "u32"]
+                    || ok.result != ["u32", "bool"]
+                    || err != "u32"
+                {
+                    return Err(INVALID.into());
+                }
+                register(nested(&f.body)?);
+                inner_pack = Some(after_source);
+                functions.push(Declaration {
+                    name: f.name,
+                    parameters,
+                    result: Scalar::DataResult(nested_layout()),
+                    body: f.body,
+                });
+                continue;
+            }
             Output::Scalar(ref ty) => {
                 let scalar = Declaration {
                     name: f.name,
@@ -375,8 +480,10 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
         hosts: vec![],
         source_target: None,
     };
-    let functions = lower_scalar_document(doc, roots, Features::ScalarResults)?.functions;
+    let functions =
+        lower_scalar_document(doc, roots, Features::ScalarResults(inner_pack))?.functions;
     Ok(Lowered {
+        inner_pack,
         functions,
         observers,
     })

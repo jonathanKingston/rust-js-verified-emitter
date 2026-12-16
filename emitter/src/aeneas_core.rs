@@ -324,7 +324,7 @@ enum Features<'a> {
     WordBits,
     CheckedWords,
     EnumResults,
-    ScalarResults,
+    ScalarResults(Option<c::FunctionId>),
     GuardedRemainder,
     OptionValues,
     RecordOptions,
@@ -351,7 +351,7 @@ impl Features<'_> {
                 | Self::OptionValues
                 | Self::RecordOptions
                 | Self::EnumResults
-                | Self::ScalarResults
+                | Self::ScalarResults(_)
         )
     }
 
@@ -370,7 +370,7 @@ impl Features<'_> {
                 | Self::OptionValues
                 | Self::RecordOptions
                 | Self::EnumResults
-                | Self::ScalarResults
+                | Self::ScalarResults(_)
                 | Self::LiveUpdates
         )
     }
@@ -781,10 +781,21 @@ impl Lower<'_> {
                 ))
             }
             (tag @ ("result_ok" | "result_err"), [other, value])
-                if matches!(self.features, Features::ScalarResults) =>
+                if let Features::ScalarResults(pack) = self.features =>
             {
                 let (payload, ty) = self.expression(value, frame, out)?;
-                let (layout, arm) = scalar_results::constructor(tag, other, ty)?;
+                let (layout, arm, packed) = scalar_results::constructor(tag, other, ty, pack)?;
+                let payload = if let Some(function) = packed {
+                    self.push(
+                        out,
+                        c::Operation::Call {
+                            function,
+                            arguments: vec![payload],
+                        },
+                    )
+                } else {
+                    payload
+                };
                 Ok((
                     self.push(
                         out,
@@ -1430,7 +1441,7 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("match_result", [subject, yes, no])
-                if matches!(self.features, Features::ScalarResults) =>
+                if matches!(self.features, Features::ScalarResults(_)) =>
             {
                 let (result, ty) = self.expression(subject, &frame, &mut out)?;
                 let layout = scalar_results::word_result();
@@ -1570,7 +1581,7 @@ impl Lower<'_> {
                     checked_words::ty(ty)?
                 } else if matches!(self.features, Features::EnumResults) {
                     enum_results::ty(ty)?
-                } else if matches!(self.features, Features::ScalarResults)
+                } else if matches!(self.features, Features::ScalarResults(_))
                     && *ty == serde_json::json!({"result":["u32","u32"]})
                 {
                     Scalar::DataResult(scalar_results::word_result())
@@ -2191,7 +2202,7 @@ fn lower_document(
                 if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
-                if matches!(features, Features::Scalar | Features::ScalarResults)
+                if matches!(features, Features::Scalar | Features::ScalarResults(_))
                     || (tag == "match_option"
                         && (features.is_scalar()
                             || matches!(

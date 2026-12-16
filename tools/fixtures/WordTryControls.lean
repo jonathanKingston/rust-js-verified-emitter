@@ -58,4 +58,16 @@ def changedSubject (a b : U32) : Result (core.result.Result U32 U32) := do
     core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
       U32 (core.convert.FromSame U32) e
 
+-- A conversion that increments the outer error must not be dropped
+-- just because the successful payload is itself a Result.
+def nestedConvert (a b : U32) : Result (core.result.Result (core.result.Result U32 Bool) U32) := do
+  let r ← difference a b
+  let cf ← core.result.Result.Insts.CoreOpsTry.branch r
+  match cf with
+  | .Continue x =>
+    if x = 0#u32 then ok (.Ok (.Err true)) else ok (.Ok (.Ok x))
+  | .Break e =>
+    core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
+      (core.result.Result U32 Bool) increment e
+
 end WordTryControls

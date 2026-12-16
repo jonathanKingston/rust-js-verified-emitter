@@ -60,6 +60,14 @@ if (direct) {
           ['bind','u32',['add',['local',1],['local',3]],['ret',['result_ok','u32',['local',4]]]],
           ['ret',['result_err','u32',['local',3]]]]],
       ['ret',['result_err','u32',['local',1]]]]],
+}, {
+  name: roots[3], parameters: ['u32','u32'], result: {result:[{result:['u32','bool']},'u32']},
+  body: ['bind', {result:['u32','u32']}, ['call', roots[0], [a, b]],
+    ['match_result', ['local',0],
+      ['branch', ['equal',['local',1],['literal',0]],
+        ['ret',['result_ok','u32',['result_err','u32',['boolean',true]]]],
+        ['ret',['result_ok','u32',['result_ok','bool',['local',1]]]]],
+      ['ret',['result_err',{result:['u32','bool']},['local',1]]]]],
 }]});
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 function complete(label, path, mode, count = names.length) {
@@ -78,6 +86,7 @@ if (!direct) {
   f.run('try-controls', 'lean', [...f.kernel, '-o', file('WordTryControls.olean'), file('WordTryControls.lean')]);
   for (const [name, reason] of [
     ['convert', 'expected unchanged word Result residual'],
+    ['nestedConvert', 'expected unchanged word Result residual'],
     ['replace', 'expected unchanged word Result residual'],
     ['changedSubject', 'expected immediate word Result branch'],
   ]) {
@@ -95,7 +104,7 @@ const wrong = file('wrong');
 mkdirSync(wrong);
 const before = direct ? '["literal",3]' : '"result_err"';
 const after = direct ? '["literal",4]' : '"result_ok"';
-assert.equal(read(doc).split(before).length, direct ? 2 : 4);
+assert.equal(read(doc).split(before).length, direct ? 2 : 6);
 save(join(wrong, 'unit.json'), read(doc).replace(before, after));
 const forged = direct
   ? mutateProgramCertificate(proof, 1, '.literal ⟨3, by decide⟩', '.literal ⟨4, by decide⟩', before, after)
@@ -131,6 +140,16 @@ if (!direct) {
   complete('coherent-chain', save(join(swapped, 'Bytes.lean'), withoutSourceProofs(different)), 'callee-only');
   const wrongCall = save(join(swapped, 'Changed.lean'), different);
   falseClaim(kernel('changed-chain', wrongCall), 'changed second input', wrongCall, 'source_eq2');
+
+  const nested = file('nested');
+  mkdirSync(nested);
+  const from = '["boolean",true]', to = '["boolean",false]';
+  assert.equal(read(doc).split(from).length, 2);
+  save(join(nested, 'unit.json'), read(doc).replace(from, to));
+  const flagProof = mutateProgramCertificate(proof, 3, '.boolean true', '.boolean false', from, to);
+  complete('coherent-nested', save(join(nested, 'Bytes.lean'), withoutSourceProofs(flagProof)), 'callee-only');
+  const changedFlag = save(join(nested, 'Changed.lean'), flagProof);
+  falseClaim(kernel('changed-nested', changedFlag), 'changed nested error', changedFlag, 'source_eq3');
 }
 
 const selection = {roots, exports: names.map((name, i) => ({name, function: i})), boundary: 'checked_rust_scalars'};
@@ -185,6 +204,15 @@ for (const [label, edit] of direct ? [
   ['future-payload', (_, u) => { u.functions[2].body[3][2][2][2][0] = ['local',3]; }],
   ['wrong-final-tag', (_, u) => { u.functions[2].body[3][2][3][2][3][1][0] = 'result_err'; }],
   ['wrong-final-value', (_, u) => { u.functions[2].body[3][2][3][2][3][1][2] = ['local',1]; }],
+  ['nested-type', (_, u) => { u.functions[3].result.result[0].result[1] = 'u32'; }],
+  ['nested-subject', (_, u) => { u.functions[3].body[3][1] = ['local',1]; }],
+  ['nested-callee', (_, u) => { u.functions[3].body[2][1] = roots[2]; }],
+  ['nested-arguments', (_, u) => { u.functions[3].body[2][2].reverse(); }],
+  ['nested-error', (_, u) => { u.functions[3].body[3][3][1][2] = a; }],
+  ['nested-opposite', (_, u) => { u.functions[3].body[3][3][1][1].result[0] = 'bool'; }],
+  ['nested-flag', (_, u) => { u.functions[3].body[3][2][2][1][2][2] = ['boolean',1]; }],
+  ['nested-capture', (_, u) => { u.functions[3].body[3][2][3][1][2][2] = b; }],
+  ['nested-branch', (_, u) => { u.functions[3].body[3][2][1][1] = ['local',0]; }],
   ['indirect-chain', (_, u) => { u.functions[2].body[2][1] = roots[2]; }],
   ['unknown-helper', (_, u) => { u.functions[2].body[3][2][2][1] = 'Difference.other'; }],
   ['orphan', (_, u) => { u.functions.push({...u.functions[0], name:'Difference.orphan'}); }],
@@ -221,6 +249,24 @@ if (!direct) {
   assert.throws(() => api.recover(0, 0xffffffff), {name:'Error', message:'Rust panic'});
   observer.aeneas_scalar_results.functions.pop();
   reject('missing-producer', observer, spec);
+
+  // Select only the nested consumer. Its private producer must remain
+  // before the compiler-generated packing functions.
+  f.run('nested-only', 'lean', f.exportArgs('Difference', [roots[3]], 'only', [flag]));
+  complete('nested-only-proof', file('only.lean'), 'whole', 2);
+  const only = load(file('only.json'));
+  assert.deepEqual(only.aeneas_scalar_results.functions, [unit.functions[3], unit.functions[0]]);
+  const single = {roots:[roots[3]], exports:[{name:'nested', function:0}], boundary:selection.boundary};
+  const output = file('only.mjs');
+  absent(pair(output));
+  f.run('nested-only-emit', emit, ['aeneas', file('only.json'), save(file('only.spec.json'), single), output, flag]);
+  const selected = await moduleAt(output);
+  assert.deepEqual(Object.keys(selected), ['nested']);
+  assert.deepEqual(selected.nested(4, 7), {err:3});
+  assert.deepEqual(selected.nested(4, 4), {ok:{err:true}});
+  assert.deepEqual(selected.nested(7, 4), {ok:{ok:3}});
+  only.aeneas_scalar_results.functions.pop();
+  reject('nested-missing-producer', only, single);
 }
 
 const bindings = save(file('bindings.json'), {export_only: names});

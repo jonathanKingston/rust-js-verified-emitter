@@ -31,7 +31,12 @@ fn main() {
                     r#""panic""#.into()
                 }
             };
-            println!(r#"[{a},{b},"{tag}",{n},{recovered}]"#);
+            let (outer, inner, payload) = match result_try::nested(a, b) {
+                Ok(Ok(n)) => ("ok", "ok", n.to_string()),
+                Ok(Err(flag)) => ("ok", "err", flag.to_string()),
+                Err(n) => ("err", "", n.to_string()),
+            };
+            println!(r#"[{a},{b},"{tag}",{n},{recovered},"{outer}","{inner}",{payload}]"#);
             for c in inputs {
                 let (tag, value) = match std::panic::catch_unwind(|| result_try::chain(a, b, c)) {
                     Ok(Ok(n)) => ("ok", n),

@@ -13,12 +13,28 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit> {
         return Err("expected a closed scalar Result manifest".into());
     }
     let scalar_results::Lowered {
+        inner_pack,
         mut functions,
         observers,
     } = scalar_results::lower(input, &manifest.roots)?;
     let mut records = vec![];
     let mut sums = BTreeMap::new();
     let mut packers = Vec::new();
+    // Use the same typed two-slot elimination as the LLBC nested
+    // Result path. No synthetic helper may shadow a source declaration.
+    if let Some(function) = inner_pack {
+        let layout = scalar_results::inner_layout();
+        let record = scalar_results::INNER;
+        if function.0 != functions.len() || record.0 != records.len() {
+            return Err("invalid nested Result packing order".into());
+        }
+        records.push(c::RecordLayout {
+            fields: result_packing::fields(layout)?,
+        });
+        sums.insert(record, Sum::Result);
+        functions.push(result_packing::pack(layout, record)?);
+        packers.push((layout, function, record));
+    }
     let mut exports = vec![];
     for (i, e) in manifest.exports.into_iter().enumerate() {
         if e.function != i {
@@ -177,6 +193,66 @@ mod tests {
             .unwrap()
             .swap(1, 2);
         assert!(compile_aeneas(doc.to_string().as_bytes(), spec).is_err());
+    }
+
+    #[test]
+    fn nested_word_results_distinguish_both_errors_and_callee_traps() {
+        // Use a different producer, comparison value and flag from the Rust fixture.
+        let word_result = json!({"result":["u32","u32"]});
+        let inner = json!({"result":["u32","bool"]});
+        let doc = json!({"aeneas_scalar_results":{"version":1,"functions":[{
+            "name":"Other.probe","parameters":["u32","u32"],"result":{"result":[inner,"u32"]},
+            "body":["bind",word_result,["call","Other.sum",[["param",0],["param",1]]],
+                ["match_result",["local",0],
+                    ["branch",["equal",["local",1],["literal",11]],
+                        ["ret",["result_ok","u32",["result_err","u32",["boolean",false]]]],
+                        ["ret",["result_ok","u32",["result_ok","bool",["local",1]]]]],
+                    ["ret",["result_err",inner,["local",1]]]]]
+        },{
+            "name":"Other.sum","parameters":["u32","u32"],"result":word_result,
+            "body":["branch",["less",["param",0],["param",1]],
+                ["bind","u32",["sub",["param",1],["param",0]],["ret",["result_err","u32",["local",0]]]],
+                ["bind","u32",["add",["param",0],["param",1]],["ret",["result_ok","u32",["local",0]]]]]
+        }]}});
+        let spec=br#"{"roots":["Other.probe"],"exports":[{"name":"probe","function":0}],"boundary":"checked_rust_scalars"}"#;
+        let unit = compile_aeneas(doc.to_string().as_bytes(), spec).unwrap();
+        assert_eq!(unit.core.exports().len(), 1);
+        let word = |value| Value::UInt {
+            ty: UInt::U32,
+            value,
+        };
+        let run = |a, b| unit.core.execute(FunctionId(0), &[word(a), word(b)], 256);
+        let slot = |payload, v: Option<Value>| Value::Option {
+            payload,
+            value: v.map(Into::into),
+        };
+        let uint = c::OptionPayload::UInt(UInt::U32);
+        let packed = |n, flag| {
+            Value::record(
+                RecordId(0),
+                vec![slot(uint, n), slot(c::OptionPayload::Bool, flag)],
+            )
+        };
+        let returned = |arm, v: Value| {
+            Ok(Value::Result {
+                layout: c::ResultType::new(
+                    c::ResultPayload::Value(c::OptionPayload::Record(RecordId(0))),
+                    c::ResultPayload::Value(uint),
+                ),
+                arm,
+                payload: v.into(),
+            })
+        };
+        assert_eq!(run(1, 12), returned(ResultArm::Err, word(11)));
+        assert_eq!(
+            run(9, 2),
+            returned(ResultArm::Ok, packed(None, Some(Value::Bool(false))))
+        );
+        assert_eq!(
+            run(7, 2),
+            returned(ResultArm::Ok, packed(Some(word(9)), None))
+        );
+        assert_eq!(run(u64::from(u32::MAX), 1), Err(Trap(c::Trap::Overflow)));
     }
 
     #[test]

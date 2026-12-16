@@ -350,7 +350,14 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   assert.equal(linkedObservers.generatedSourceSha256,prior.generatedSourceSha256);
   assert.deepEqual(linkedObservers.cases,prior.cases);
  }
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),linkedObservers.exporterSha256);
+ const nestedResidual=JSON.parse(fs.readFileSync(new URL('./fixtures/nested-residual-enum-replay.json',import.meta.url)));
+ assert.equal(nestedResidual.sourceBase,'4c221eede29afecdf68d029dcf3db0000d133c90');
+ assert.equal(nestedResidual.previousSha256,'0d150790b3cdcdbb48be62172297a426004e7af996d6093910026daabd93cabf');
+ assert.equal(hash(new URL('./fixtures/linked-observers-enum-replay.json',import.meta.url)),nestedResidual.previousSha256);
+ assert.equal(nestedResidual.linkedSha256,linkedObservers.linkedSha256);
+ assert.equal(nestedResidual.generatedSourceSha256,linkedObservers.generatedSourceSha256);
+ assert.deepEqual(nestedResidual.cases,linkedObservers.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),nestedResidual.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);
