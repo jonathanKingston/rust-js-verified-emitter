@@ -1305,6 +1305,7 @@ time (
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-word-bits"
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-negation" --negate
         check node "$2/tools/aeneas_copy_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-copy-choices" "$1/dist/scalar.mjs"
+        check node "$2/tools/aeneas_signed_matches.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-signed-matches" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-wrapping-words" --wrapping
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-checked-words" --checked
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-checked-chain" --chain

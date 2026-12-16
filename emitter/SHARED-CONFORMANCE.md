@@ -291,6 +291,24 @@ a reversed definition. This covers three wrappers in the generics
 workload. Trait calls, generic records and the rest of that module
 require separate work.
 
+### Signed literal dispatch
+
+The pinned Lean printer emits a negative `#iscalar` pattern which Lean
+cannot compile for the [original signed match](../tools/select_signed.rs).
+The [quotation check](../tools/aeneas_signed_patterns.mjs) matches
+the printed i32 tags to a single Charon switch in order. It rewrites
+only the negative numeral spellings to their unsigned 32-bit residues.
+A separate kernel check establishes equality of each changed literal.
+The original Charon extraction and projection remain trusted inputs.
+
+With `--word-bits`, the exporter and reader accept a series of i32
+literal tests on one scalar parameter. Every matching arm returns
+an i32 constant and the fallback returns that parameter. The reader
+checks bounds before interpreting a residue as a signed integer.
+The [fixture](../tools/aeneas_signed_matches.mjs) checks the corrected
+source, callee and exact byte obligations, and repeats the comparison
+on native Rust, the reference, shared LLBC and Aeneas in Chromium.
+
 ### Checked arithmetic on live record fields
 
 Supply the original Charon and Lean files with the checked 64-bit source

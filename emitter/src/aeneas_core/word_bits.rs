@@ -88,8 +88,40 @@ fn word_choice(f: &Declaration) -> bool {
             ])
 }
 
+// The subject is a checked i32 parameter. The caller cannot substitute
+// a field read (with observable getters) for a repeated local test.
+fn signed_match(f: &Declaration) -> Result<bool> {
+    if !matches!(f.parameters.as_slice(),[x] if x.core()==c::Type::I32)
+        || f.result.core() != c::Type::I32
+    {
+        return Ok(false);
+    }
+    let literal = |v: &Value| match parts(v).ok()? {
+        ("signed_literal", [n]) => i32::try_from(n.as_i64()?).ok(),
+        _ => None,
+    };
+    let mut node = &f.body;
+    let mut keys = std::collections::BTreeSet::new();
+    while let ("branch", [test, yes, next]) = parts(node)? {
+        let ("equal", [left, tag]) = parts(test)? else {
+            return Ok(false);
+        };
+        let ("ret", [value]) = parts(yes)? else {
+            return Ok(false);
+        };
+        if *left != serde_json::json!(["param", 0])
+            || literal(value).is_none()
+            || !literal(tag).is_some_and(|n| keys.insert(n))
+        {
+            return Ok(false);
+        }
+        node = next;
+    }
+    Ok(!keys.is_empty() && *node == serde_json::json!(["ret", ["param", 0]]))
+}
+
 fn direct(f: &Declaration) -> Result<()> {
-    if word_choice(f) || pipeline(f)? {
+    if word_choice(f) || pipeline(f)? || signed_match(f)? {
         return Ok(());
     }
     if f.result.core() == c::Type::I32 {
@@ -287,6 +319,42 @@ impl Lower<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn signed_dispatch_preserves_distinct_tags_and_one_immutable_subject() {
+        let roots = ["Fixture.classify".to_string()];
+        let raw = json!({"version":1,"functions":[{"name":"Fixture.classify",
+            "parameters":["i32"],"result":"i32",
+            "body":["branch",["equal",["param",0],["signed_literal",i32::MIN]],
+                ["ret",["signed_literal",i32::MAX]],
+                ["branch",["equal",["param",0],["signed_literal",-1]],
+                    ["ret",["signed_literal",0]],["ret",["param",0]]]]}]});
+        let compile = |v: &Value| lower(&serde_json::to_vec(v).unwrap(), &roots);
+        for width in [c::PointerWidth::Bits32, c::PointerWidth::Bits64] {
+            compile(&raw)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(width)
+                .unwrap();
+        }
+        for (path, bad) in [
+            ("/parameters/0", json!("u32")),
+            ("/result", json!("u32")),
+            ("/body/1/2/1", json!(2147483648_i64)),
+            ("/body/2/1/1", json!(-2147483649_i64)),
+            ("/body/3/1/2/1", json!(i32::MIN)),
+            ("/body/3/1/1", json!(["param", 1])),
+            ("/body/3/3", json!(["ret", ["signed_literal", 0]])),
+            ("/body/2", json!(["call", "Fixture.classify", []])),
+        ] {
+            let mut altered = raw.clone();
+            *altered["functions"][0].pointer_mut(path).unwrap() = bad;
+            assert!(compile(&altered).is_err(), "{path}");
+        }
+    }
 
     #[test]
     fn word_choice_checks_both_arms_and_the_exact_signature() {

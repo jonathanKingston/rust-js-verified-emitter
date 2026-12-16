@@ -353,12 +353,15 @@ private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar
     | .optionalRecord _ => throwError "functional optional record comparisons are unsupported"
     | .enumResult _ => throwError "functional enum result operations require separate lowering"
     | _ => pure ()
--- Retain nominal/type reconstruction before admitting the two fixed widths.
+-- Keep the signed matcher in the explicit word mode.
 -- This checks only already reified operands, not general source preservation.
 private def matcherScalar (discrType : Expr) : ExportM Scalar := do
   let ty ← scalar discrType
   match ty with
   | .u8 | .u32 => return ty
+  | .i32 =>
+    if (← read).wordBits then return ty
+    throwError "expected u8/u32 matcher"
   | .optionalU32 =>
     if (← read).privateOptionalRecord then throwError "functional optional u32 matcher requires separate lowering"
     else throwError "expected u8/u32 matcher"
@@ -3065,6 +3068,15 @@ private def wordPipeline (entry : ClosedDeclaration) : Bool :=
   | [.u32, .u32], .u32, .arithmetic _ (.param 0) (.param 1) => true
   | _, _, _ => false
 
+-- A sequence of signed literal tests on the same immutable argument.
+-- Keep the final fallback and the order of the source alternatives.
+private def signedMatch : Tree → Bool
+  | .branch (.atom (.equal (.param 0) (.signedLiteral ..))) (.ret (.signedLiteral ..)) tail =>
+      match tail with
+      | .ret (.param 0) => true
+      | _ => signedMatch tail
+  | _ => false
+
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
@@ -3362,6 +3374,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let ty := entry.result
       unless entry.loopInfo.isNone do throw refuse
       if entry.choiceEquation.isSome || wordPipeline entry then continue
+      if entry.parameters == [.i32] && ty == .i32 && signedMatch entry.tree then continue
       unless ty == .u32 || ty == .i32 do throw refuse
       match entry.tree with
       | .bind .unit (.branch (.atom (.not (.equal (.param 0) (.signedLiteral ..))))
@@ -3559,6 +3572,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
+      (if wordBits && signedMatch entry.tree then ["IScalar.eq_equiv_bv_eq", "AeneasScalar.i32_cases"] else []) ++
       (match entry.tree with
        | .negate .. => ["evalNegate"]
        | .shift .. => ["evalShift"]

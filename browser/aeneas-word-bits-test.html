@@ -3,6 +3,7 @@
 <script type="module">
 import * as optionResults from '../tools/aeneas_checked_returns_cases.mjs';
 import * as copyChoices from '../tools/aeneas_copy_choices_cases.mjs';
+import * as signedMatches from '../tools/aeneas_signed_matches_cases.mjs';
 import * as words from '../tools/aeneas_word_bits_cases.mjs';
 async function replay(dir, {check}, counts) {
   const base = new URL('../target/browser-fixtures/' + dir + '/', import.meta.url);
@@ -21,5 +22,6 @@ await replay('aeneas-checked-chain', words.chain, {valid: 125, panics: 0, invali
 await replay('aeneas-checked-returns', optionResults, {valid: 146, none: 19, some: 120, panics: 1, invalid: 58});
 await replay('aeneas-negation', words.negation, {valid: 176, panics: 86, invalid: 44, signedZero: 16, negativeResults: 0});
 await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, signedZero: 8});
+await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
 document.querySelector('#result').textContent = 'WORD BITS PASS';
 </script>
