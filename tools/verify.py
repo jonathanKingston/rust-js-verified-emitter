@@ -561,12 +561,20 @@ def scanner_unit_inputs(native, unit, baseline, checker, llbc, manifest):
     if len(matches) != 1:
         raise SystemExit("Scanner baseline must import one known scalar runtime")
     runtime = baseline.parent / matches[0][1]
+    tsc = ROOT / "node_modules/typescript/bin/tsc"
+    ts_inputs = json.loads(subprocess.check_output([
+        "node", "--input-type=module", "-e",
+        "import {typescriptInputs} from './tools/typescript_inputs.mjs';"
+        "process.stdout.write(JSON.stringify(typescriptInputs(process.argv[1])))",
+        tsc,
+    ], cwd=ROOT))
     return [native, unit, unit.with_suffix(".d.mts"), baseline, runtime,
             checker, llbc, manifest, Path(shutil.which("node")).resolve(),
-            ROOT / "node_modules/typescript/bin/tsc", ROOT / "target/emitter/debug/scalar-unit-emit",
+            *map(Path, ts_inputs), ROOT / "target/emitter/debug/scalar-unit-emit",
             *[ROOT / name for name in ("src/scanner.rs", "tools/scanner_native.rs",
               "tools/scanner_unit.mjs", "tools/scanner_unit_cases.mjs", "tools/scanner_unit_freshness.mjs",
-              "tools/lean_rejection.mjs")], ROOT / "dist/scalar.mjs", ROOT / "dist/scalar-add.mjs"]
+              "tools/lean_rejection.mjs", "tools/typescript_inputs.mjs", "package-lock.json")],
+            ROOT / "dist/scalar.mjs", ROOT / "dist/scalar-add.mjs"]
 
 
 def run_scanner_unit_stage(native, unit, baseline, checker, llbc, manifest, output, run):
@@ -782,7 +790,7 @@ def verify_todo(bundle, rust_env, temp):
     json_llbc = extract_fixture("todo_json_fixture", bundle, rust_env, temp)
     for source in (llbc, json_llbc):
         run(["node", "tools/llbc_public_collections.mjs", ROOT / "target/emitter/debug/scalar-unit-emit",
-             source, ROOT / "dist/todo.mjs", native, ROOT / "node_modules/.bin/tsc"])
+             source, ROOT / "dist/todo.mjs", native, ROOT / "node_modules/typescript/bin/tsc"])
     # All currently supported local-output modes, plus the actual shipped module.
     # New output modes should extend this matrix when they land.
     modules = [("shipped", ROOT / "dist/todo.mjs")]
