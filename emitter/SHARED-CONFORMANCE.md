@@ -1132,6 +1132,27 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Optional records and live field reads
+
+The explicit `--record-options` mode requires the original target binding
+and at least one optional record operation. The functional document and
+the [original caller](src/compilation/record_options/aeneas.rs) must agree
+on a single flat nominal layout with Boolean or u32 fields. Reads project
+one field from a present record and return a literal of that type when
+absent. A Boolean argument can also select between a fresh record built
+in field order and absence. The existing ABI uses `null` or a wrapper
+with a `value` field. The same module can export an independent checked
+offset after the original operand, operator and literal are authenticated.
+
+The [live checks](../tools/aeneas_record_option_checks.mjs) retain the
+validation and projection order even when each getter returns a different
+record. They check fresh result identity and throws at each observation.
+A getter returning an invalid field after validation is a separate
+discrepancy. Both shared paths reject it even where the original emitter
+would let it through. The Lean certificate covers the functional source,
+callees and serialized document. The live effects rely on the retained
+Charon witness and executable comparisons.
+
 ### Checked scalar offsets alongside vector operations
 
 The opt-in profiles `--mixed-vector-reads` and `--mixed-vector-updates`

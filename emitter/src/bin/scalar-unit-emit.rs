@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--option-values|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -12,7 +12,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = fs::read(manifest)?;
     use llbc_emit_js::compilation::{self, HostTargets};
     if frontend == "aeneas"
-        && matches!(options,[flag] if flag == "--option-results" || flag=="--result-inputs" || flag=="--text-results")
+        && matches!(options,[flag] if flag == "--record-options" || flag == "--option-results" || flag=="--result-inputs" || flag=="--text-results")
     {
         let path = Path::new(output);
         if path.extension().is_none_or(|ext| ext != "mjs") {
@@ -20,6 +20,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (js, types) = if options[0] == "--text-results" {
             compilation::compile_aeneas_text_results(&input, &manifest)?.emit()?
+        } else if options[0] == "--record-options" {
+            compilation::record_options::emit_aeneas(&input, &manifest)?
         } else if options[0] == "--result-inputs" {
             compilation::payloads::result_inputs::compile_aeneas(&input, &manifest)?.emit()?
         } else {

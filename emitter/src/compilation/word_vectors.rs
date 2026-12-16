@@ -143,7 +143,7 @@ fn root_actions(
     Ok(actions)
 }
 
-fn check_row_name(
+pub(super) fn check_row_name(
     source: &l::Source,
     ty: &serde_json::Value,
     root: &str,

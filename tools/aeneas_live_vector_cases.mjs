@@ -3,6 +3,8 @@
 export const groups = {
   mixedTransfers: ['mixed_transfers', ['put','plus','moved','pack']],
   mixedAppends: ['mixed_appends', ['add','plus','add_flag']],
+  recordOffsets: ['record_options/offsets', ['opt','enabled','build','plus']],
+  recordOptions: ['record_options/values', ['opt','enabled','build']],
   mixedProjections: ['mixed_projections', ['tags','inner','plus','active','nested','flag']],
   optionalWords: ['optional_vector', ['first','next']],
   optionalFlags: ['optional_bool_vector', ['first','next']],
@@ -34,6 +36,7 @@ export function selection(key) {
   };
   if(key==='wrappingStore')return {names,source:stem+'.rs',mode:'--live-record-updates',exportMode:'--wrapping-stores'};
   if(key==='boolReload'||key==='wordReload')return {names,source:stem+'.rs',mode:'--live-pair-updates',envelope:'live_aeneas_pair'};
+  if(key==='recordOptions'||key==='recordOffsets')return {names,source:stem+'.rs',mode:'--record-options',envelope:'live_aeneas_record_options'};
   if(key==='mixedProjections')return {names,source:stem+'.rs',mode:'--mixed-vector-reads',envelope:'mixed_aeneas_index'};
   if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
   const update = key === 'rowWrites' || key === 'transfers' || key === 'pushes' || key === 'signedWrites';
