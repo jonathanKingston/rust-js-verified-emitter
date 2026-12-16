@@ -128,7 +128,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(hash(new URL('./fixtures/combined-const-enum-replay.json',import.meta.url)),genericsProof.previousSha256);
  assert.equal(genericsProof.generatedSourceSha256,constProof.generatedSourceSha256);
  assert.deepEqual(genericsProof.cases,constProof.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),genericsProof.exporterSha256);
+ const linkedProof=JSON.parse(fs.readFileSync(new URL('./fixtures/linked-vector-check-enum-replay.json',import.meta.url)));
+ assert.equal(linkedProof.previousSha256,'43e43ed9b91264287da0ab1708a3c433ff1bd8a5251a86099f73b419ca0f2fc3');
+ assert.equal(hash(new URL('./fixtures/combined-generics-enum-replay.json',import.meta.url)),linkedProof.previousSha256);
+ assert.equal(linkedProof.generatedSourceSha256,genericsProof.generatedSourceSha256);
+ assert.deepEqual(linkedProof.cases,genericsProof.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),linkedProof.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

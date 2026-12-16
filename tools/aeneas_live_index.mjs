@@ -536,7 +536,7 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
    // Recompile under the original name and refresh the digests. Neither
    // an opaque declaration nor an implementation that silently forces
    // index zero is the pinned polymorphic operation.
-   const changed=replaceUnique(read(lean),'@AeneasVectorRemove.removeOwned T',
+   const changed=replaceUnique(read(file('IndexInput.lean')),'@AeneasVectorRemove.removeOwned T',
      'fun v _ => @AeneasVectorRemove.removeOwned T v 0#usize','changed removal linkage');
    for(const [folder,tag,body,reason] of [
     ['unbound','Unlinked',read(file('Pristine.lean')),'expected linked Vec::remove definition'],
