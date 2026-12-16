@@ -194,6 +194,8 @@ def setFieldS : SRecord → Name → SVal → SRecord
 answer is known on this path). -/
 def litBool : SExpr → Option Bool
   | .boolean b => some b
+  -- `!r[0]` on a result whose arm is known on this path.
+  | .not (.boolean b) => some (!b)
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/

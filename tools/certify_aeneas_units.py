@@ -1,7 +1,7 @@
 """Certify Aeneas fixture units with the generic checker, as emitted by the
 compact-control emitter and by the default emitter.
 
-usage: certify_aeneas_units.py ROOT BUNDLE OUT EMITTER DEFAULT_EMITTER_PATH SCALAR_MJS
+usage: certify_aeneas_units.py ROOT BUNDLE OUT EMITTER DEFAULT_EMITTER_PATH SCALAR_MJS [--only NAME[,NAME...]]
 
 For each fixture below, compiles the Rust source with Charon and Aeneas,
 exports each listed function with proof/RunAeneasScalar.lean, emits it with
@@ -16,6 +16,8 @@ export: Charon starts from that function, so the module holds it and what it
 calls, and imports SCALAR_MJS (the Lean-generated scalar runtime). Every listed
 export must be certified against its Aeneas tree in the same way, and the edits
 in DEFAULT_MUTATIONS must be refuted.
+
+--only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
 import json
@@ -52,6 +54,8 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
+    ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
+     ["or_zero", "code", "either"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -84,6 +88,9 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    "result arm flipped": (r"\[true, ", "[false, "),
+    "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
+    "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
 }
 
 
@@ -91,6 +98,8 @@ MUTATIONS = {
 EQUIVALENT = {
     # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
     ("Unsigned", "snapshot", "result order"),
+    # `flag` returns Ok(true) or Err(false): each payload equals its tag.
+    ("Results", "either", "result payload slot"),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
@@ -179,11 +188,19 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
 
 def main():
     root, bundle, out_root, emitter, default_emitter, scalar = map(Path, sys.argv[1:7])
+    only = None
+    if sys.argv[7:8] == ["--only"] and len(sys.argv) == 9:
+        only = set(sys.argv[8].split(","))
+        unknown = only - {fixture[0] for fixture in FIXTURES}
+        if unknown:
+            raise SystemExit(f"unknown fixtures: {', '.join(sorted(unknown))}")
+    elif len(sys.argv) != 7:
+        raise SystemExit(__doc__)
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
     for name, source, crate, namespace, exports, *flags in FIXTURES:
-        if name in DEFAULT_EMITTER:
+        if name in DEFAULT_EMITTER or (only is not None and name not in only):
             continue
         out = out_root / name
         _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, *flags)
@@ -200,7 +217,7 @@ def main():
                 refuted(root, env, out, label, fn, js, text, mutated)
                 refused += 1
     for name, source, crate, namespace, exports, *_ in FIXTURES:
-        if name not in DEFAULT_EMITTER:
+        if name not in DEFAULT_EMITTER or (only is not None and name not in only):
             continue
         out = out_root / name
         _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
