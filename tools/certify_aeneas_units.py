@@ -66,6 +66,11 @@ FIXTURES = [
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u8", "lt_u8"]),
+    ("Generics", "tools/generics.rs", "generics", "GenericsModel",
+     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total"],
+     ["--inline-record-calls"]),
+    ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
+     ["sizes", "padded"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -106,6 +111,13 @@ MUTATIONS = {
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
+    "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
+                            r"return \4;\n\2} else {\n\3return \1;"),
+    "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
+                                r"\4(\2);\n\3\1(\5);"),
+    # Match the call, never the formal parameters. Both inputs can denote
+    # the same value (e.g. sides_total adds 4 and 4), so change the operand.
+    "sum operand changed": (r"(= \$\w+_checkedAddU32\(\$\w+, )\$\w+\)", r"\g<1>17)"),
 }
 
 
@@ -149,8 +161,8 @@ def run(cmd, env=None, check=True):
     return result
 
 
-def driver(root, env, out, fn, js, extra=()):
-    """Write the certificate for export `fn` of module `js`, which imports the modules in `extra`."""
+def invoke_driver(root, env, out, fn, js, extra=()):
+    """Run the certificate generator on a fresh path and retain both streams."""
     certificate = js.with_name(f"G{fn}.lean")
     if certificate.exists():
         raise AssertionError(f"certificate already exists: {certificate}")
@@ -161,12 +173,33 @@ def driver(root, env, out, fn, js, extra=()):
                   "--direct-kernel", f"G{fn}",
                   certificate, f"{fn}Artifact", out / f"{fn}Artifact.lean", out / f"{fn}.json",
                   out / f"{fn}.manifest.json", js.name, *modules], env, check=False)
+    return result, certificate
+
+
+def driver(root, env, out, fn, js, extra=()):
+    result, certificate = invoke_driver(root, env, out, fn, js, extra)
     expected = f"Aeneas exports certified: 1 ({fn}); not certified: 0.\n"
     if (result.returncode != 0 or result.stderr or result.stdout != expected
             or not certificate.is_file()):
         raise AssertionError(f"{fn} certificate generation failed (exit {result.returncode})\n"
                              f"{result.stdout}{result.stderr}")
     return certificate
+
+
+def reject_duplicate_formal(root, env, out, fn, js, text):
+    """Keep the original malformed helper as a parser control, outside the kernel inventory."""
+    bad, count = re.subn(r"(function \$\w+_checkedAddU32\()(\$\w+), \$\w+\)", r"\1\2, \2)", text)
+    if count != 1 or bad == text:
+        raise AssertionError(f"{fn}: expected one checked-add helper declaration")
+    with tempfile.TemporaryDirectory(dir=out) as scratch:
+        edited = Path(scratch) / js.name
+        edited.write_text(bad)
+        result, certificate = invoke_driver(root, env, out, fn, edited)
+        diagnostic = "Aeneas translation validation rejected the JavaScript modules: they do not parse as JsCore."
+        require_rejection(result, f"{fn} duplicate formal", diagnostic)
+        if result.stdout or result.stderr != diagnostic + "\n" or os.path.lexists(certificate):
+            raise AssertionError(f"{fn}: unexpected parser output or partial certificate")
+    print(f"  {fn}: duplicate formal rejected by parser", flush=True)
 
 
 def kernel(env, out, certificate):
@@ -260,9 +293,13 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             certify(root, env, out, f"{name}.{fn}", fn, js)
             certified.append(fn)
             text = js.read_text()
+            if "checkedAddU32(" in text:
+                reject_duplicate_formal(root, env, out, fn, js, text)
+                if not re.search(MUTATIONS["sum operand changed"][0], text):
+                    raise AssertionError(f"{fn}: missing checked-add call mutation")
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0 or (name, fn, label) in EQUIVALENT:
+                if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated)
                 refused.append([fn, label])
