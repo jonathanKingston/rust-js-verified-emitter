@@ -1303,6 +1303,7 @@ time (
         check node "$2/tools/aeneas_field_arithmetic.mjs" "$1" "$3" "$2/target/emitter/debug" \
             "$2/target/browser-fixtures/aeneas-field-arithmetic" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-word-bits"
+        check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-wrapping-words" --wrapping
         check node "$2/tools/aeneas_field_stores.mjs" "$1" "$3" "$2/target/emitter/debug" \
             "$2/target/browser-fixtures/aeneas-field-stores" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_live_index.mjs" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-records/live-index"

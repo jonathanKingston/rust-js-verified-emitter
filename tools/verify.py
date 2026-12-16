@@ -1092,6 +1092,9 @@ def verify_all(args):
         run(["node", "tools/aeneas_word_bits_compare.mjs",
              call_fixtures / "aeneas-word-bits", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js"])
+        run(["node", "tools/aeneas_word_bits_compare.mjs",
+             call_fixtures / "aeneas-wrapping-words", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", "--wrapping"])
         run(["node", "tools/aeneas_fixed_operations_compare.mjs",
              call_fixtures, retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js"])

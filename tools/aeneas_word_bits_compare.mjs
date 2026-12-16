@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, save, success} from './cli_parity/checks.mjs';
-import {check, names} from './aeneas_word_bits_cases.mjs';
+import * as words from './aeneas_word_bits_cases.mjs';
 
-assert.equal(process.argv.length, 5);
-const [out, pkg, reference] = process.argv.slice(2).map(p => resolve(p));
+const wrapping = process.argv[5] === '--wrapping';
+assert.equal(process.argv.length, wrapping ? 6 : 5);
+const {check, names} = wrapping ? words.wrapping : words;
+const [out, pkg, reference] = process.argv.slice(2, 5).map(p => resolve(p));
 const file = p => join(out, p);
 const proof = load(file('report.json'));
 assert.equal(proof.complete, true);

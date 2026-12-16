@@ -182,6 +182,24 @@ all three outputs with Rust for the original 748 rows plus 770 shift rows
 (including 396 panics), 264 malformed arguments and 103 signed negative-zero
 cases per output. Unsigned inputs accept negative zero. Signed inputs reject it.
 
+The same opt-in profile admits the ten direct `u32` and `i32` wrapping
+add, subtract, multiply and shift definitions from the pinned library.
+The [wrapping fixture](../tools/wrapping_checked.rs) selects only those
+roots. Each frontend checks method identity and the exact operands before
+using the [shared Core expansion](src/scalar_core/word_methods.rs).
+The shift count must be `u32`. Only wrapping shifts reduce it modulo 32.
+A signed right shift keeps sign extension. Wrapping arithmetic retains
+the low 32 bits and casts the result back to the original type.
+
+The pinned extraction declares both `wrapping_neg` methods and signed
+`checked_neg` as axioms. These roots still refuse. The signed checked
+case stops at the unsupported optional payload. The wrapping cases
+lack unfolding equations. The [focused suite](../tools/aeneas_word_bits.mjs)
+checks these three refusals, altered operations with matching document
+bytes, and 1,342 wrapping inputs plus 220 malformed and 91 signed
+negative-zero cases. The native and browser comparisons are separate
+from the Lean source and byte obligations.
+
 ### Checked arithmetic on live record fields
 
 Supply the original Charon and Lean files with the checked 64-bit source

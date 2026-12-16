@@ -323,7 +323,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
     return field.ty
   | .unit => return .unit
   | .literal _ => return .u32
-  | .word _ x _ | .complement x => operandType ctx x
+  | .word _ x _ | .wrap _ x _ | .complement x => operandType ctx x
   | .signedLiteral .. => return .i32
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
@@ -520,6 +520,29 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
     unless (← operandType ctx slice) == .bytes do throwError "expected Slice U8 length operand"
     return .byteSliceLength slice
+  if (← read).wordBits then
+    -- Resolve only the pinned, total stdlib definitions. An extracted
+    -- axiom such as wrapping_neg cannot authorize a computation.
+    let method : Option (WrapOp × Scalar) :=
+      if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then some (.add,.u32)
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then some (.sub,.u32)
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_mul 2 then some (.mul,.u32)
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 then some (.shl,.u32)
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_shr 2 then some (.shr,.u32)
+      else if head e ``Aeneas.Std.core.num.I32.wrapping_add 2 then some (.add,.i32)
+      else if head e ``Aeneas.Std.core.num.I32.wrapping_sub 2 then some (.sub,.i32)
+      else if head e ``Aeneas.Std.core.num.I32.wrapping_mul 2 then some (.mul,.i32)
+      else if head e ``Aeneas.Std.core.num.I32.wrapping_shl 2 then some (.shl,.i32)
+      else if head e ``Aeneas.Std.core.num.I32.wrapping_shr 2 then some (.shr,.i32)
+      else none
+    if let some (op, ty) := method then
+      let args := e.getAppArgs
+      let rhs := op.rightType ty
+      let a ← expression ctx (fuel-1) args[0]! (some ty)
+      let b ← expression ctx (fuel-1) args[1]! (some rhs)
+      unless expected == some ty && (← operandType ctx a) == ty && (← operandType ctx b) == rhs do
+        throwError "unexpected wrapping word operands"
+      return .wrap op a b
   if (← read).wordBits && (head e ``HAnd.hAnd 6 || head e ``HOr.hOr 6 ||
       head e ``HXor.hXor 6 || head e ``Complement.complement 3) then
     let args := e.getAppArgs
@@ -1230,6 +1253,10 @@ private def termExpr : ScalarExpr → String
   | .word op a b =>
     let opName := match op with | .and => "and" | .or => "or" | .xor => "xor"
     s!"(.word .{opName} {termExpr a} {termExpr b})"
+  | .wrap op a b =>
+    let opName := match op with
+      | .add => "add" | .sub => "sub" | .mul => "mul" | .shl => "shl" | .shr => "shr"
+    s!"(.wrap .{opName} {termExpr a} {termExpr b})"
   | .complement a => s!"(.complement {termExpr a})"
   | .signedLiteral n _ => s!"(.signedLiteral ({n}) (by decide))"
   | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
@@ -2600,6 +2627,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
     | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
     | .word _ a b => pure ("encodeExpr_word_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .wrap _ a b => pure ("encodeExpr_wrap_bytes", [← bytesExpr a, ← bytesExpr b])
     | .complement a => pure ("encodeExpr_complement_bytes", [← bytesExpr a])
     | .resultOk _ value => pure ("encodeExpr_resultOk_bytes", [← bytesExpr value])
     | .resultErr _ value => pure ("encodeExpr_resultErr_bytes", [← bytesExpr value])
@@ -2698,6 +2726,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .word op a b =>
     let syntaxOp := match op with | .and => " &&& " | .or => " ||| " | .xor => " ^^^ "
     "(" ++ sourceOperand records params locals a ++ syntaxOp ++ sourceOperand records params locals b ++ ")"
+  | .wrap op a b => "((" ++ sourceOperand records params locals a ++ ")." ++ op.tag ++
+    " " ++ sourceOperand records params locals b ++ ")"
   | .complement a => "(~~~" ++ sourceOperand records params locals a ++ ")"
   | .signedLiteral n _ => s!"(({n})#i32)"
   | .byteLiteral n => s!"({n.val}#u8)"
@@ -3101,6 +3131,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       match entry.tree with
       | .shift _ (.param 0) (.param 1) =>
         unless entry.parameters == [ty, .u32] || entry.parameters == [ty, .i32] do throw refuse
+      | .ret (.wrap op (.param 0) (.param 1)) =>
+        unless entry.parameters == [ty, op.rightType ty] do throw refuse
       | .ret (.word _ (.param 0) (.param 1)) =>
         unless entry.parameters == [ty, ty] do throw refuse
       | .ret (.complement (.param 0)) =>
@@ -3284,7 +3316,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
-      (match entry.tree with | .shift .. => ["evalShift"] | _ => []) ++
+      (match entry.tree with
+       | .shift .. => ["evalShift"]
+       | .ret (.wrap ..) => ["evalWrapping"]
+       | _ => []) ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++

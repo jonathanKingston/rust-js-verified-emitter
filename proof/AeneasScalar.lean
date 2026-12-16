@@ -85,6 +85,22 @@ def ShiftOp.tag : ShiftOp → String
   | .shl => "shift_left"
   | .shr => "shift_right"
 
+inductive WrapOp where
+  | add | sub | mul | shl | shr
+  deriving Repr
+
+def WrapOp.tag : WrapOp → String
+  | .add => "wrapping_add"
+  | .sub => "wrapping_sub"
+  | .mul => "wrapping_mul"
+  | .shl => "wrapping_shl"
+  | .shr => "wrapping_shr"
+
+def WrapOp.rightType (op : WrapOp) (left : Scalar) : Scalar :=
+  match op with
+  | .shl | .shr => .u32
+  | _ => left
+
 /-- Bitwise operations on homogeneously typed fixed-width words. -/
 inductive WordOp where
   | and | or | xor
@@ -141,6 +157,7 @@ inductive ScalarExpr where
   | resultOk (err : Scalar) (value : ScalarExpr)
   | resultErr (ok : Scalar) (value : ScalarExpr)
   | word (op : WordOp) (left right : ScalarExpr)
+  | wrap (op : WrapOp) (left right : ScalarExpr)
   | complement (value : ScalarExpr)
   deriving Repr
 inductive Condition where
@@ -289,6 +306,21 @@ def evalEnumTag (id : Nat) : Value → Option Value
   | .enumeration actual tag => if actual = id then some (.uint tag) else none
   | _ => none
 
+/-- Keep the operator and value dispatch separate from the recursive
+expression equations. The count of either wrapping shift is unsigned. -/
+def evalWrapping : WrapOp → Option Value → Option Value → Option Value
+  | .add, some (.uint x), some (.uint y) => some (.uint (core.num.U32.wrapping_add x y))
+  | .sub, some (.uint x), some (.uint y) => some (.uint (core.num.U32.wrapping_sub x y))
+  | .mul, some (.uint x), some (.uint y) => some (.uint (core.num.U32.wrapping_mul x y))
+  | .shl, some (.uint x), some (.uint y) => some (.uint (core.num.U32.wrapping_shl x y))
+  | .shr, some (.uint x), some (.uint y) => some (.uint (core.num.U32.wrapping_shr x y))
+  | .add, some (.signed x), some (.signed y) => some (.signed (core.num.I32.wrapping_add x y))
+  | .sub, some (.signed x), some (.signed y) => some (.signed (core.num.I32.wrapping_sub x y))
+  | .mul, some (.signed x), some (.signed y) => some (.signed (core.num.I32.wrapping_mul x y))
+  | .shl, some (.signed x), some (.uint y) => some (.signed (core.num.I32.wrapping_shl x y))
+  | .shr, some (.signed x), some (.uint y) => some (.signed (core.num.I32.wrapping_shr x y))
+  | _, _, _ => none
+
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
   | .strLiteral text bound => some (.str (Aeneas.Std.toStr text bound))
@@ -350,6 +382,7 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
       | some (.signed x), some (.signed y) => some (.signed (op.applySigned x y))
       | _, _ => none
+  | .wrap op a b => evalWrapping op (evalExpr params locals a) (evalExpr params locals b)
   | .complement a => match evalExpr params locals a with
       | some (.uint x) => some (.uint (~~~x))
       | some (.signed x) => some (.signed (~~~x))
@@ -723,6 +756,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .signedLiteral n _ => "[\"signed_literal\"," ++ toString n ++ "]"
   | .resultOk err value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExprRuntime value ++ "]"
   | .resultErr ok value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ encodeExprRuntime value ++ "]"
+  | .wrap op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .complement a => "[\"bit_not\"," ++ encodeExprRuntime a ++ "]"
 
@@ -765,6 +799,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun n _ => "[\"signed_literal\"," ++ toString n ++ "]")
     (fun err _ value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ value ++ "]")
     (fun ok _ value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ value ++ "]")
+    (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun _ a => "[\"bit_not\"," ++ a ++ "]")
     [] (fun _ _ value rest => value :: rest)

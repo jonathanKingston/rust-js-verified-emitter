@@ -1,6 +1,7 @@
 //! Direct bitwise expressions use the existing 32-bit Core operations.
 //! No target width, external storage, hosts or auxiliary declarations.
 use super::*;
+use crate::scalar_core::word_methods::Method;
 
 const SHAPE: &str = "expected direct bitwise operations on i32 or u32 parameters";
 const U32: c::Type = c::Type::UInt(c::UInt::U32);
@@ -24,6 +25,25 @@ fn direct(f: &Declaration) -> Result<()> {
     let ("ret", [expr]) = parts(&f.body)? else {
         return Err(SHAPE.into());
     };
+    if let (tag, [a, b]) = parts(expr)?
+        && let Some(method) = Method::wrapping_binary(tag)
+    {
+        let ty = f.result.core();
+        let rhs = if matches!(method, Method::Shift(_)) {
+            U32
+        } else {
+            ty
+        };
+        return if matches!(ty, U32 | c::Type::I32)
+            && matches!(f.parameters.as_slice(), [x,y] if x.core() == ty && y.core() == rhs)
+            && *a == serde_json::json!(["param", 0])
+            && *b == serde_json::json!(["param", 1])
+        {
+            Ok(())
+        } else {
+            Err(SHAPE.into())
+        };
+    }
     let arity = match parts(expr)? {
         ("bit_not", [a]) if *a == serde_json::json!(["param", 0]) => 1,
         ("bit_and" | "bit_or" | "bit_xor", [a, b])
@@ -76,6 +96,29 @@ pub(super) fn shift(
 }
 
 impl Lower<'_> {
+    pub(super) fn wrapping_word(
+        &mut self,
+        tag: &str,
+        a: &Value,
+        b: &Value,
+        frame: &[(c::ValueId, c::Type)],
+        out: &mut Vec<c::Instruction>,
+    ) -> Result<(c::ValueId, c::Type)> {
+        let method = Method::wrapping_binary(tag).ok_or(SHAPE)?;
+        let (left, ty) = self.expression(a, frame, out)?;
+        let (right, other) = self.expression(b, frame, out)?;
+        let rhs = if matches!(method, Method::Shift(_)) {
+            U32
+        } else {
+            ty
+        };
+        if !matches!(ty, U32 | c::Type::I32) || other != rhs {
+            return Err(SHAPE.into());
+        }
+        let op = method.binary(ty, left, right, |op| self.push(out, op))?;
+        Ok((self.push(out, op), ty))
+    }
+
     pub(super) fn word_bits(
         &mut self,
         tag: &str,
@@ -122,6 +165,56 @@ impl Lower<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn wrapping_only_masks_shift_counts_and_rejects_wrong_domains() {
+        let roots = ["Test.wrap".to_string()];
+        let uint = |x: u32| c::Value::UInt {
+            ty: c::UInt::U32,
+            value: u64::from(x),
+        };
+        for (op, rhs, right, expected) in [
+            ("wrapping_add", "i32", c::Value::I32(-1), i32::MAX),
+            ("wrapping_sub", "i32", c::Value::I32(1), i32::MAX),
+            ("wrapping_mul", "i32", c::Value::I32(2), 0),
+            ("wrapping_shl", "u32", uint(32), i32::MIN),
+            ("wrapping_shr", "u32", uint(u32::MAX), -1),
+        ] {
+            let raw = json!({"version":1,"functions":[{"name":"Test.wrap",
+                "parameters":["i32",rhs],"result":"i32","body":["ret",[op,["param",0],["param",1]]]}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            assert!(super::super::lower(&bytes, &roots).is_err());
+            let f = lower(&bytes, &roots)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap();
+            assert_eq!(
+                f.execute(&[c::Value::I32(i32::MIN), right]),
+                Ok(c::Value::I32(expected))
+            );
+            for (path, change) in [
+                (
+                    "/parameters/1",
+                    json!(if rhs == "i32" { "u32" } else { "i32" }),
+                ),
+                ("/body/1/0", json!("checked_add")),
+                ("/body/1/0", json!("wrapping_neg")),
+                ("/body/1/0", json!("shift_left")),
+                ("/body/1/2", json!(["param", 0])),
+            ] {
+                let mut bad = raw.clone();
+                *bad["functions"][0].pointer_mut(path).unwrap() = change;
+                assert!(
+                    lower(&serde_json::to_vec(&bad).unwrap(), &roots).is_err(),
+                    "{path}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn shifts_check_each_count_before_masking_and_preserve_left_signedness() {

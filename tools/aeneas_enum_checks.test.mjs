@@ -220,7 +220,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(directShift.generatedSourceSha256,directWord.generatedSourceSha256);
  assert.equal(directShift.constSha256,directWord.constSha256);
  assert.deepEqual(directShift.cases,directWord.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),directShift.exporterSha256);
+ const wrappingWord=JSON.parse(fs.readFileSync(new URL('./fixtures/direct-wrapping-enum-replay.json',import.meta.url)));
+ assert.equal(wrappingWord.previousSha256,'129ab662f17c648a4b1cc130125c55a0bd04db14ced8042c17e1e400bf2ffad1');
+ assert.equal(hash(new URL('./fixtures/direct-shift-enum-replay.json',import.meta.url)),wrappingWord.previousSha256);
+ assert.equal(wrappingWord.generatedSourceSha256,directShift.generatedSourceSha256);
+ assert.equal(wrappingWord.constSha256,directShift.constSha256);
+ assert.deepEqual(wrappingWord.cases,directShift.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),wrappingWord.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

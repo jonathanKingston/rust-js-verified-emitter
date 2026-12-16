@@ -1,12 +1,18 @@
 <!doctype html><meta charset="utf-8"><title>Fixed-width bitwise operators</title>
 <p id="result">Checking signed and unsigned bit patterns…</p>
 <script type="module">
-import {check} from '../tools/aeneas_word_bits_cases.mjs';
-const base = new URL('../target/browser-fixtures/aeneas-word-bits/', import.meta.url);
-const native = await (await fetch(new URL('rows.stdout', base))).text();
-for (const name of ['reference', 'llbc', 'aeneas']) {
-  const {valid, panics, invalid, signedZero} = check(await import(new URL(name + '.mjs', base)), native);
-  if (valid !== 1518 || panics !== 396 || invalid !== 264 || signedZero !== 103) throw Error('incomplete word operator replay');
+import * as words from '../tools/aeneas_word_bits_cases.mjs';
+async function replay(dir, {check}, counts) {
+  const base = new URL('../target/browser-fixtures/' + dir + '/', import.meta.url);
+  const native = await (await fetch(new URL('rows.stdout', base))).text();
+  for (const name of ['reference', 'llbc', 'aeneas']) {
+    const result = check(await import(new URL(name + '.mjs', base)), native);
+    for (const [key, n] of Object.entries(counts)) {
+      if (result[key] !== n) throw Error(dir + ': incomplete ' + key + ' replay for ' + name);
+    }
+  }
 }
+await replay('aeneas-word-bits', words, {valid: 1518, panics: 396, invalid: 264, signedZero: 103});
+await replay('aeneas-wrapping-words', words.wrapping, {valid: 1342, panics: 0, invalid: 220, signedZero: 91});
 document.querySelector('#result').textContent = 'WORD BITS PASS';
 </script>

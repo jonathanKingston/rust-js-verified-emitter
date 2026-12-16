@@ -8,15 +8,18 @@ import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aenea
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {requireLeanRejection} from './lean_rejection.mjs';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, root, save} from './cli_parity/checks.mjs';
-import {check, names, samples} from './aeneas_word_bits_cases.mjs';
+import * as words from './aeneas_word_bits_cases.mjs';
 
-assert.equal(process.argv.length, 6);
-const [stage, bundle, bin, out] = process.argv.slice(2).map(v => resolve(v));
+const wrapping = process.argv[6] === '--wrapping';
+assert.equal(process.argv.length, wrapping ? 7 : 6);
+const [stage, bundle, bin, out] = process.argv.slice(2, 6).map(v => resolve(v));
+const {check, names, samples} = wrapping ? words.wrapping : words;
+const source = wrapping ? 'wrapping_checked' : 'bit_ops';
 const file = name => join(out, name);
 mkdirSync(out);
 const f = functionalFixture({root, stage, bundle, out, lean: 'lean', integrated: true});
 const roots = names.map(name => 'BitSource.' + name);
-f.receipt.extraction = f.extract('WordBits', 'BitSource', join(root, 'tools/bit_ops.rs'));
+f.receipt.extraction = f.extract('WordBits', 'BitSource', join(root, 'tools/' + source + '.rs'));
 const flag = '--word-bits';
 const doc = file('unit.json'), cert = file('unit.lean');
 f.run('export', 'lean', f.exportArgs('WordBits', roots, 'unit', [flag]));
@@ -25,54 +28,57 @@ const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 requireClosedCompletion(kernel('positive', cert), proof, 'word operations', names.length);
 assert.deepEqual(load(doc).functions.map(fn => fn.name), roots);
 
-// First prove each altered document coherent in isolation. The genuine
-// source and the stale document must then fail at their own claims.
-for (const [name, op] of [['and_u32', 'and'], ['xor_i32', 'xor']]) {
-  const index = names.indexOf(name);
+// Prove the modified document in isolation before checking the original
+// declaration. Both coherent forgeries and stale documents must fail.
+function changeOperation(name, root, from, to, termFrom, termTo, checked) {
+  const index = names.indexOf(root);
   assert(index >= 0);
-  const wrong = file('wrong-' + name);
-  mkdirSync(wrong);
-  const changed = load(doc);
-  assert.equal(changed.functions[index].body[1][0], 'bit_' + op);
-  changed.functions[index].body[1][0] = 'bit_or';
-  save(join(wrong, 'unit.json'), JSON.stringify(changed));
-  const forged = mutateProgramCertificate(proof, index,
-    '.word .' + op, '.word .or', JSON.stringify('bit_' + op), '"bit_or"');
-  const onlyBytes = withoutSourceProofs(forged);
-  requireClosedCompletion(kernel(name + '-coherent', save(join(wrong, 'Coherent.lean'), onlyBytes)),
-    onlyBytes, 'coherent ' + name + ' mutation', names.length, 'callee-only');
+  const dir = file('wrong-' + name);
+  mkdirSync(dir);
+  const unit = load(doc);
+  const body = unit.functions[index].body;
+  const node = checked ? body : body[1];
+  assert.deepEqual(node, [from, ['param', 0], ['param', 1]]);
+  node[0] = to;
+  save(join(dir, 'unit.json'), JSON.stringify(unit));
+  const forged = mutateProgramCertificate(proof, index, termFrom, termTo,
+    JSON.stringify(from), JSON.stringify(to));
+  const bytes = withoutSourceProofs(forged);
+  requireClosedCompletion(kernel(name + '-coherent', save(join(dir, 'Coherent.lean'), bytes)),
+    bytes, 'coherent ' + name + ' mutation', names.length, 'callee-only');
   for (const [label, text, claim] of [
-    ['Forged', forged, 'source_eq' + index], ['Stale', proof, 'json_matches'],
+    [name + 'Forgery', forged, 'source_eq' + index], [name + 'Stale', proof, 'json_matches'],
   ]) {
-    const path = save(join(wrong, label + '.lean'), text);
-    falseClaim(kernel(name + '-' + label, path), name + ' ' + label, path, claim);
+    const path = save(join(dir, label + '.lean'), text);
+    falseClaim(kernel(label, path), label, path, claim);
   }
 }
 
-// A checked shift is a fallible tree node. A coherent direction change must
-// pass the byte proof in isolation and fail at the exact original declaration.
-const shiftIndex = names.indexOf('shl_u32');
-const shiftDir = file('wrong-shift');
-mkdirSync(shiftDir);
-const altered = load(doc);
-assert.deepEqual(altered.functions[shiftIndex].body, ['shift_left', ['param', 0], ['param', 1]]);
-altered.functions[shiftIndex].body[0] = 'shift_right';
-save(join(shiftDir, 'unit.json'), JSON.stringify(altered));
-const reversed = mutateProgramCertificate(proof, shiftIndex,
-  '.shift .shl', '.shift .shr', '"shift_left"', '"shift_right"');
-const byteProof = withoutSourceProofs(reversed);
-requireClosedCompletion(kernel('shift-coherent', save(join(shiftDir, 'Coherent.lean'), byteProof)),
-  byteProof, 'coherent shift mutation', names.length, 'callee-only');
-for (const [label, text, claim] of [
-  ['ShiftForgery', reversed, 'source_eq' + shiftIndex], ['ShiftStale', proof, 'json_matches'],
-]) {
-  const path = save(join(shiftDir, label + '.lean'), text);
-  falseClaim(kernel(label, path), label, path, claim);
-}
+if (wrapping) {
+  changeOperation('Wrap', 'wrapping_add_i32', 'wrapping_add', 'wrapping_sub',
+    '.wrap .add', '.wrap .sub', false);
+  changeOperation('WrapShift', 'wrapping_shr_i32', 'wrapping_shr', 'wrapping_shl',
+    '.wrap .shr', '.wrap .shl', false);
+  // The pinned extraction supplies axioms for negation. They have no
+  // unfolding equations and cannot grant authority to this profile.
+  // checked_neg encounters Option<i32> before dependency resolution.
+  for (const [name, declaration, reason] of [
+    ['wrapping_neg_u32', 'U32.wrapping_neg', 'source has no unfolding theorem'],
+    ['wrapping_neg_i32', 'I32.wrapping_neg', 'source has no unfolding theorem'],
+    ['checked_neg_i32', 'I32.checked_neg', 'unsupported option payload type'],
+  ]) {
+    assert(read(file('WordBits.lean')).includes('axiom core.num.' + declaration + ' : '));
+    const r = f.invoke(name, 'lean', f.exportArgs('WordBits', ['BitSource.' + name], name, [flag]));
+    f.refused(r, reason, 'uncaught exception: ', file(name), ['.json', '.lean']);
+  }
+} else {
+  changeOperation('Bits', 'and_u32', 'bit_and', 'bit_or', '.word .and', '.word .or', false);
+  changeOperation('SignedBits', 'xor_i32', 'bit_xor', 'bit_or', '.word .xor', '.word .or', false);
+  changeOperation('Shift', 'shl_u32', 'shift_left', 'shift_right', '.shift .shl', '.shift .shr', true);
 
-// Neither an instance with different semantics nor a different argument
-// schedule is authority for this direct-parameter profile.
-const controls = save(file('Controls.lean'), `import WordBits
+  // Neither an instance with different semantics nor a different argument
+  // schedule is authority for this direct-parameter profile.
+  const controls = save(file('Controls.lean'), `import WordBits
 open Aeneas.Std
 abbrev wrong : HAnd U32 U32 U32 where hAnd a _ := a
 def substituted (a b : U32) : Result U32 :=
@@ -83,15 +89,16 @@ def substitutedShift (a b : U32) : Result U32 :=
   @HShiftLeft.hShiftLeft U32 U32 (Result (UScalar .U32)) wrongShift a b
 def reversedShift (a b : U32) : Result U32 := b <<< a
 `);
-f.run('controls', 'lean', [...f.kernel, '-o', file('Controls.olean'), controls]);
-for (const [name, reason] of [
-  ['substituted', 'expected an Aeneas bitwise instance'],
-  ['substitutedShift', 'expected an Aeneas checked shift instance'],
-  ['reversedShift', 'expected direct bitwise operations on i32 or u32 parameters'],
-  ['reversed', 'expected direct bitwise operations on i32 or u32 parameters'],
-]) {
-  const r = f.invoke(name, 'lean', f.exportArgs('Controls', [name], name, [flag]));
-  f.refused(r, reason, 'uncaught exception: ', file(name), ['.json', '.lean']);
+  f.run('controls', 'lean', [...f.kernel, '-o', file('Controls.olean'), controls]);
+  for (const [name, reason] of [
+    ['substituted', 'expected an Aeneas bitwise instance'],
+    ['substitutedShift', 'expected an Aeneas checked shift instance'],
+    ['reversedShift', 'expected direct bitwise operations on i32 or u32 parameters'],
+    ['reversed', 'expected direct bitwise operations on i32 or u32 parameters'],
+  ]) {
+    const r = f.invoke(name, 'lean', f.exportArgs('Controls', [name], name, [flag]));
+    f.refused(r, reason, 'uncaught exception: ', file(name), ['.json', '.lean']);
+  }
 }
 
 const selection = {roots, exports: names.map((name, i) => ({name, function: i})), boundary: 'checked_rust_scalars'};
@@ -104,16 +111,26 @@ for (const dest of [js, file('repeat.mjs')]) {
 }
 matchPair(js, file('repeat.mjs'));
 const shape = 'expected direct bitwise operations on i32 or u32 parameters';
+const shiftIndex = names.indexOf(wrapping ? 'wrapping_shl_i32' : 'shl_u32');
+assert(shiftIndex >= 0);
+const badShifts = wrapping ? [
+  ['signed-count', fn => { fn.parameters[1] = 'i32'; }, shiftIndex],
+  ['wrap-total', fn => { fn.body = fn.body[1]; }, shiftIndex],
+  ['wrap-checked', fn => { fn.body[1][0] = 'shift_left'; }, shiftIndex],
+  ['wrap-neg', fn => { fn.body[1][0] = 'wrapping_neg'; }],
+] : [
+  ['shift-width', fn => { fn.parameters[1] = 'u8'; }, shiftIndex],
+  ['shift-result', fn => { fn.result = 'i32'; }, shiftIndex],
+  ['shift-order', fn => { fn.body = ['shift_left', ['param', 1], ['param', 0]]; }, shiftIndex],
+  ['shift-total', fn => { fn.body = ['ret', fn.body]; }, shiftIndex],
+];
 for (const [name, edit, index = 0] of [
   ['width', fn => { fn.parameters[1] = 'i32'; }],
   ['return', fn => { fn.result = 'i32'; }],
   ['op', fn => { fn.body[1][0] = 'shift'; }],
   ['operand', fn => { fn.body[1][2] = ['param', 0]; }],
   ['arity', fn => { fn.body[1].pop(); }],
-  ['shift-width', fn => { fn.parameters[1] = 'u8'; }, shiftIndex],
-  ['shift-result', fn => { fn.result = 'i32'; }, shiftIndex],
-  ['shift-order', fn => { fn.body = ['shift_left', ['param', 1], ['param', 0]]; }, shiftIndex],
-  ['shift-total', fn => { fn.body = ['ret', fn.body]; }, shiftIndex],
+  ...badShifts,
   ['ordinary', null],
 ]) {
   const unit = load(doc), failed = file(name + '.mjs');
@@ -144,7 +161,7 @@ contracts.compare(await contracts.surface(legacy, names), await contracts.surfac
 contracts.check();
 const native = file('native');
 f.run('rustc', 'rustc', ['--edition=2024', '-C', 'overflow-checks=on',
-  join(root, 'tools/bit_ops_native.rs'), '-o', native]);
+  join(root, 'tools/' + source + '_native.rs'), '-o', native]);
 const results = f.run('rows', native, [], samples().map(row => row.join(' ')).join('\n') + '\n');
 const observations = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), observations);

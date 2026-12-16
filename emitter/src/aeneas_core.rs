@@ -554,6 +554,12 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::Usize),
                 ))
             }
+            (op, [left, right])
+                if matches!(self.features, Features::WordBits)
+                    && crate::scalar_core::word_methods::Method::wrapping_binary(op).is_some() =>
+            {
+                self.wrapping_word(op, left, right, frame, out)
+            }
             (op @ ("bit_and" | "bit_or" | "bit_xor" | "bit_not"), args)
                 if matches!(self.features, Features::WordBits) =>
             {
