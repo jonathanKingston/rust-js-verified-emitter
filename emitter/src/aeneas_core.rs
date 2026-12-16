@@ -5,12 +5,16 @@ use serde::Deserialize;
 use serde_json::Value;
 mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
+mod fresh_records;
+pub(crate) use fresh_records::lower as lower_fresh_records;
 mod fresh_vectors;
 pub(crate) mod front_removal;
+mod guarded_remainder;
 pub(crate) mod live_index;
 pub(crate) mod option_results;
 mod option_values;
 pub(crate) mod result_inputs;
+pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
 pub(crate) mod text_results;
@@ -20,6 +24,8 @@ pub(crate) mod live_updates;
 pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
+pub(crate) use host_calls::static_text::lower as lower_static_text;
+pub(crate) use host_calls::values::{Profile as HostProfile, lower as lower_hosted_values};
 pub(crate) mod products;
 pub(crate) mod render_replay;
 mod source_provenance;
@@ -117,6 +123,8 @@ enum OptionPayload {
     I32,
     #[serde(skip)]
     String,
+    #[serde(skip)]
+    OptionalString,
     U32,
     U8,
     Bool,
@@ -126,6 +134,7 @@ impl OptionPayload {
         match self {
             Self::I32 => c::OptionPayload::I32,
             Self::String => c::OptionPayload::String,
+            Self::OptionalString => c::OptionPayload::OptionalString,
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
             Self::Bool => c::OptionPayload::Bool,
@@ -263,7 +272,10 @@ enum Features<'a> {
     FreshVectors,
     LiveReads,
     SignedCasts,
+    GuardedRemainder,
     OptionValues,
+    HostedValues,
+    StaticText,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -288,6 +300,7 @@ impl Features<'_> {
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
+                | Self::GuardedRemainder
                 | Self::OptionValues
                 | Self::LiveUpdates
         )
@@ -419,6 +432,16 @@ impl Lower<'_> {
                     .get(index)
                     .copied()
                     .ok_or_else(|| "out-of-scope scalar value".into())
+            }
+            ("signed_literal", [n]) if matches!(self.features, Features::GuardedRemainder) => {
+                let value = n
+                    .as_i64()
+                    .and_then(|i| i32::try_from(i).ok())
+                    .ok_or("expected signed i32 literal")?;
+                Ok((
+                    self.push(out, c::Operation::Literal(c::Value::I32(value))),
+                    c::Type::I32,
+                ))
             }
             ("literal", [n]) => {
                 let value = u32::try_from(n.as_u64().ok_or("expected u32 literal")?)
@@ -599,6 +622,26 @@ impl Lower<'_> {
                     _ => return Err("functional vector length element type mismatch".into()),
                 };
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
+            }
+            ("none", [payload])
+                if matches!(self.features, Features::HostedValues)
+                    && payload == &serde_json::json!({"option":"string"}) =>
+            {
+                let ty = c::OptionPayload::OptionalString;
+                Ok((
+                    self.push(out, c::Operation::OptionNone(ty)),
+                    c::Type::Option(ty),
+                ))
+            }
+            ("some", [value]) if matches!(self.features, Features::HostedValues) => {
+                let (value, ty) = self.expression(value, frame, out)?;
+                if ty != c::Type::Option(c::OptionPayload::String) {
+                    return Err("optional query requires original text reply".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::OptionSome(value)),
+                    c::Type::Option(c::OptionPayload::OptionalString),
+                ))
             }
             ("none", [payload]) if self.features.is_scalar() => {
                 let payload = match (self.features, payload.as_str()) {
@@ -856,7 +899,7 @@ impl Lower<'_> {
         let mut out = vec![];
         let terminator = match parts(t)? {
             ("word_array_get", [items, subscript])
-                if matches!(self.features, Features::BoundScalar) =>
+                if matches!(self.features, Features::BoundScalar | Features::StaticText) =>
             {
                 let exit = mode.value()?;
                 let items = items
@@ -913,7 +956,10 @@ impl Lower<'_> {
             ("vector_append", [element, vector, item])
                 if matches!(
                     self.features,
-                    Features::RenderReplay | Features::FreshVectors | Features::LiveUpdates
+                    Features::RenderReplay
+                        | Features::FreshVectors
+                        | Features::LiveUpdates
+                        | Features::HostedValues
                 ) =>
             {
                 let exit = mode.value()?;
@@ -930,6 +976,10 @@ impl Lower<'_> {
                     .iter()
                     .any(|instruction| !match self.features {
                         Features::LiveUpdates => false,
+                        Features::HostedValues => matches!(
+                            instruction.operation,
+                            c::Operation::VectorEmpty(c::VectorElement::UInt(c::UInt::U32))
+                        ),
                         Features::FreshVectors => matches!(
                             instruction.operation,
                             c::Operation::VectorEmpty(_) | c::Operation::Record { .. }
@@ -1049,6 +1099,21 @@ impl Lower<'_> {
                     arguments,
                 })
             }
+            (kind @ ("signed_rem" | "try_signed_rem"), [a, b])
+                if matches!(self.features, Features::GuardedRemainder) =>
+            {
+                let exit = mode.value()?;
+                let (left, _) = self.expression(a, &frame, &mut out)?;
+                let (right, _) = self.expression(b, &frame, &mut out)?;
+                let op = c::Arithmetic::Rem;
+                let numeric = if kind == "try_signed_rem" {
+                    c::Numeric::TryI32 { op, left, right }
+                } else {
+                    c::Numeric::CheckedI32 { op, left, right }
+                };
+                let result = self.push(&mut out, c::Operation::Numeric(numeric));
+                self.finish_value(index, result, &frame, exit)
+            }
             (tag @ ("add" | "sub"), [a, b]) => {
                 let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
@@ -1120,7 +1185,20 @@ impl Lower<'_> {
                         arguments,
                     }
                 };
-                let result = self.push(&mut out, operation);
+                let raw = self.push(&mut out, operation);
+                // A void import can return an arbitrary JS value. Keep the call
+                // and any throw, then materialize Rust unit without observing
+                // the reply. The static text ABI is the only new selection.
+                let result = if matches!(self.features, Features::StaticText)
+                    && self
+                        .hosts
+                        .get(name)
+                        .is_some_and(|h| h.result == c::Type::Unit)
+                {
+                    self.push(&mut out, c::Operation::Literal(c::Value::Unit))
+                } else {
+                    raw
+                };
                 if let Some(host) = self.hosts.get(name)
                     && matches!(host.result, c::Type::OptionalWireRecord(_))
                 {
@@ -1130,7 +1208,13 @@ impl Lower<'_> {
                 }
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
-            ("match_option", [subject, no, yes]) if self.features.is_scalar() => {
+            ("match_option", [subject, no, yes])
+                if self.features.is_scalar()
+                    || matches!(
+                        self.features,
+                        Features::HostedValues | Features::GuardedRemainder
+                    ) =>
+            {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Option(payload) = ty else {
                     return Err("option match requires an option subject".into());
@@ -1287,8 +1371,21 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("bind", [ty, value, body]) => {
-                let ty: Scalar =
-                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
+                let ty: Scalar = if matches!(self.features, Features::GuardedRemainder)
+                    && ty == &serde_json::json!({"option":"i32"})
+                {
+                    Scalar::Option {
+                        option: OptionPayload::I32,
+                    }
+                } else if matches!(self.features, Features::HostedValues)
+                    && ty == &serde_json::json!({"option":"string"})
+                {
+                    Scalar::Option {
+                        option: OptionPayload::String,
+                    }
+                } else {
+                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?
+                };
                 if !self.features.hosted() && ty.is_private_optional_word() {
                     return Err("unsupported bind type".into());
                 }
@@ -1463,6 +1560,17 @@ pub(crate) fn lower_with_profile(
         lower_scalars(bytes, roots, features)?,
         source_profile(bytes, artifacts)?,
     ))
+}
+
+pub(crate) fn lower_bounded_bytes(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+    profile: c::PointerWidth,
+) -> Result<crate::compilation::Program> {
+    let doc = document(bytes)?;
+    source_provenance::bound_width(doc.source_target.as_ref(), artifacts, profile)?;
+    lower_scalar_document(doc, roots, Features::BoundScalar)
 }
 
 fn lower_scalars(
@@ -1787,7 +1895,10 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
-            ("word_array_get", [_, _]) if matches!(features, Features::BoundScalar) => {}
+            ("signed_rem" | "try_signed_rem", [_, _])
+                if matches!(features, Features::GuardedRemainder) => {}
+            ("word_array_get", [_, _])
+                if matches!(features, Features::BoundScalar | Features::StaticText) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
                 name.as_str()
                     .ok_or("expected functional callee name")?
@@ -1810,6 +1921,9 @@ fn lower_document(
                 dependencies(value, remaining - 1, found, features)?;
                 dependencies(body, remaining - 1, found, features)?;
             }
+            // The hosted-values validator has checked the fresh receiver,
+            // exact prior word slot and absence of nested operations.
+            ("vector_append", [_, _, _]) if matches!(features, Features::HostedValues) => {}
             ("vector_append", [_, vector, value])
                 if matches!(features, Features::RenderReplay | Features::LiveUpdates) =>
             {
@@ -1819,7 +1933,12 @@ fn lower_document(
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
                 if matches!(features, Features::Scalar)
-                    || (tag == "match_option" && features.is_scalar()) =>
+                    || (tag == "match_option"
+                        && (features.is_scalar()
+                            || matches!(
+                                features,
+                                Features::HostedValues | Features::GuardedRemainder
+                            ))) =>
             {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;

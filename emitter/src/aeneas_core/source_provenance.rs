@@ -112,9 +112,24 @@ pub(super) fn bound_source(
     target: Option<&SourceTarget>,
     artifacts: Option<&SourceArtifacts>,
 ) -> Result<llbc::Source, String> {
+    bound_width(target, artifacts, PointerWidth::Bits64)
+}
+
+pub(super) fn bound_width(
+    target: Option<&SourceTarget>,
+    artifacts: Option<&SourceArtifacts>,
+    width: PointerWidth,
+) -> Result<llbc::Source, String> {
     let target = target.ok_or("pointer-aware Aeneas requires source_target")?;
     let artifacts = artifacts.ok_or("pointer-aware Aeneas requires source_artifacts")?;
-    if target.version != 1 || target.pointer_bytes != 8 || target.lean_pointer_bits != 64 {
+    let expected = match width {
+        PointerWidth::Bits32 => 4,
+        PointerWidth::Bits64 => 8,
+    };
+    if target.version != 1 || target.pointer_bytes != expected || target.lean_pointer_bits != 64 {
+        if width == PointerWidth::Bits32 {
+            return Err("bounded byte slices require a 32-bit source and 64-bit Lean".into());
+        }
         return Err(
             "Aeneas pointer admission requires explicit matching 64-bit source and Lean widths"
                 .into(),
@@ -147,7 +162,7 @@ pub(super) fn bound_source(
     {
         return Err("unexpected Aeneas source artifact Charon format".into());
     }
-    if source.translated.pointer_width()? != PointerWidth::Bits64
+    if source.translated.pointer_width()? != width
         || source.translated.target_information[0].key != target.target_key
     {
         return Err("Aeneas source target identity/width mismatch".into());

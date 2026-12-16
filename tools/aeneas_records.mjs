@@ -127,6 +127,16 @@ run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'targe
 run('node',[join(root,'tools/aeneas_record_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'text-updates'),'--text-stores']);
 run('node',[join(root,'tools/aeneas_pair_updates.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'pairs'),join(out,'scalar.mjs')]);
 run('node',[join(root,'tools/aeneas_option_values.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'choices')]);
+run('node',[join(root,'tools/aeneas_text_presence.mjs'),stage,bundle,join(root,'target/emitter/debug'),
+  join(root,'target/compact-scanner/debug/scalar-unit-emit'),join(out,'presence')]);
+run('node',[join(root,'tools/aeneas_static_text.mjs'),stage,bundle,join(root,'target/emitter/debug'),
+  join(root,'target/compact-scanner/debug/scalar-unit-emit'),join(out,'static-text')]);
+run('node',[join(root,'tools/aeneas_fresh_records.mjs'),stage,bundle,join(root,'target/emitter/debug'),
+  join(root,'target/compact-scanner/debug/scalar-unit-emit'),join(out,'fresh-records')]);
+run('node',[join(root,'tools/aeneas_guarded_rem.mjs'),stage,bundle,join(root,'target/emitter/debug'),
+  join(root,'target/compact-scanner/debug/scalar-unit-emit'),join(out,'guarded-rem')]);
+run('node',[join(root,'tools/aeneas_guarded_rem.mjs'),stage,bundle,join(root,'target/emitter/debug'),
+  join(root,'target/compact-scanner/debug/scalar-unit-emit'),join(out,'checked-rem'),'--checked-method']);
 run('node',[join(root,'tools/aeneas_option_fields.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'fields')]);
 run('node',[join(root,'tools/aeneas_option_results.mjs'),bundle,join(root,'target/emitter/debug'),join(out,'results')]);
 for(const suite of ['result_inputs','returned_results','signed_results','result_records','text_result_flow'])

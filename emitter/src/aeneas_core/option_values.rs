@@ -1,5 +1,6 @@
 //! Pure moves into Some, optionally controlled by one Boolean argument.
-//! Only the result contains an option. No mutable storage or borrowed text.
+//! Optional owned text may also be tested for presence. Its public guard
+//! captures the validated payload once, so reject any projection or escape.
 use super::*;
 use serde_json::json;
 
@@ -69,15 +70,44 @@ fn declaration(d: Declaration<Output, Input>, text: bool) -> Result<Declaration>
     })
 }
 
-pub(crate) fn lower(
-    input: &[u8],
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OptionalText {
+    option: String,
+}
+
+fn presence(d: Declaration<String, OptionalText>) -> Result<Declaration> {
+    if !matches!(d.parameters.as_slice(), [p] if p.option == "string") || d.result != "bool" {
+        return Err(BAD.into());
+    }
+    let valid = [true, false].into_iter().any(|empty| {
+        d.body
+            == json!([
+                "match_option",
+                ["param", 0],
+                ["ret", ["boolean", empty]],
+                ["ret", ["boolean", !empty]]
+            ])
+    });
+    if !valid {
+        return Err(BAD.into());
+    }
+    Ok(Declaration {
+        name: d.name,
+        parameters: vec![Scalar::Option {
+            option: OptionPayload::String,
+        }],
+        result: Scalar::Named(Primitive::Bool),
+        body: d.body,
+    })
+}
+
+fn check<T, P>(
+    d: Document<Declaration<T, P>>,
     roots: &[String],
-    text: bool,
+    convert: impl Fn(Declaration<T, P>) -> Result<Declaration>,
 ) -> Result<crate::compilation::Program> {
-    let d: Document<Declaration<Output, Input>> = serde_json::from_slice(input).map_err(|_| BAD)?;
-    let raw: Value = serde_json::from_slice(input).map_err(|_| BAD)?;
     if d.version != 1
-        || raw.get("source_target").is_some()
         || roots.is_empty()
         || roots.len() > 256
         || d.functions.iter().map(|f| &f.name).ne(roots)
@@ -96,15 +126,79 @@ pub(crate) fn lower(
         functions: d
             .functions
             .into_iter()
-            .map(|f| declaration(f, text))
+            .map(convert)
             .collect::<Result<_>>()?,
     };
     lower_scalar_document(doc, roots, Features::OptionValues)
 }
 
+pub(crate) fn lower(
+    input: &[u8],
+    roots: &[String],
+    text: bool,
+) -> Result<crate::compilation::Program> {
+    let raw: Value = serde_json::from_slice(input).map_err(|_| BAD)?;
+    if raw.get("source_target").is_some() {
+        return Err(BAD.into());
+    }
+    // Only the checked Option boundary accepts an optional text parameter.
+    // Keep String out of the ordinary scalar deserializer.
+    if !text
+        && let Ok(d) = serde_json::from_slice::<Document<Declaration<String, OptionalText>>>(input)
+    {
+        return check(d, roots, presence);
+    }
+    let d = serde_json::from_slice(input).map_err(|_| BAD)?;
+    check(d, roots, |f| declaration(f, text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_text_can_only_be_observed_by_its_discriminant() {
+        let roots = ["M.is_present".to_owned()];
+        for empty in [false, true] {
+            let raw = json!({"version":1, "functions":[{"name":roots[0],
+                "parameters":[{"option":"string"}], "result":"bool",
+                "body":["match_option",["param",0],["ret",["boolean",empty]],
+                    ["ret",["boolean",!empty]]]}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            assert!(document(&bytes).is_err());
+            assert!(lower(&bytes, &roots, true).is_err());
+            assert!(lower(&bytes, &["M.other".to_owned()], false).is_err());
+            let program = lower(&bytes, &roots, false).unwrap();
+            program
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap();
+            for (path, value) in [
+                ("/parameters/0", json!({"option":"str"})),
+                ("/parameters/0", json!({"option":"string", "extra":1})),
+                ("/parameters/0", json!({"option":{"option":"string"}})),
+                ("/result", json!("string")),
+                ("/body/1", json!(["param", 1])),
+                ("/body/2", json!(["ret", ["local", 0]])),
+                ("/body/3", json!(["ret", ["local", 0]])),
+                ("/body/3", json!(["ret", ["boolean", empty]])),
+                ("/body/3", json!(["call", "M.escape", [["local", 0]]])),
+            ] {
+                let mut bad = raw.clone();
+                *bad["functions"][0].pointer_mut(path).unwrap() = value;
+                assert!(
+                    lower(&serde_json::to_vec(&bad).unwrap(), &roots, false).is_err(),
+                    "{path}"
+                );
+            }
+            let mut tagged = raw;
+            tagged["source_target"] = json!(null);
+            assert!(lower(&serde_json::to_vec(&tagged).unwrap(), &roots, false).is_err());
+        }
+    }
+
     #[test]
     fn conditional_moves_keep_the_exact_payload_and_decision() {
         let roots = ["M.choose".to_string()];

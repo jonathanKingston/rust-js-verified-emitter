@@ -92,6 +92,26 @@ class AeneasUnitTests(unittest.TestCase):
                 with self.subTest(code=code, message=message), self.assertRaises(AssertionError):
                     check(code, message)
 
+    def test_missing_slice_guard_requires_the_guard_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Ghead.lean"
+            cert.write_text("theorem e0_head_guard : AeneasJsCoreCheck.guardedLiteral\n"
+                            "    e0_head_tree 0 = true := by\n  decide +kernel\n")
+            error = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
+                     "  AeneasJsCoreCheck.guardedLiteral e0_head_tree 0 = true\nis false\n")
+
+            def check(status, text, guard="head"):
+                result = subprocess.CompletedProcess([], status, text, "")
+                units.require_kernel_refusal(result, cert, "missing guard", guard=guard, require_guard=True)
+
+            check(1, error)
+            for status, text, name in [(0, error, "head"), (-9, error, "head"), (124, error, "head"),
+                                       (1, error, "wrong"), (1, error, None),
+                                       (1, error + "out of memory", "head"),
+                                       (1, error.replace("guardedLiteral", "chkT"), "head")]:
+                with self.subTest(status=status, text=text, name=name), self.assertRaises(AssertionError):
+                    check(status, text, name)
+
 
 class GuardMutationTests(unittest.TestCase):
     def test_only_completed_guard_disagreement_counts(self):

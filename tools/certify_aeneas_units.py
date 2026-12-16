@@ -20,6 +20,7 @@ in DEFAULT_MUTATIONS must be refuted.
 --only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,8 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("Bytes", "tools/aeneas_literal_bytes.rs", "bytes", "ByteSource",
+     ["bytes_head", "second", "large", "at_max", "table_const", "table_arg"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -78,6 +81,8 @@ MUTATIONS = {
     "loop bound": (r"> 0\b", "> 1"),
     "assigned state": (r"(\$\w+ = )(\d+);(\s*continue)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};{m.group(3)}"),
     "result order": (r"\[(\$\w+), (\$\w+)\];\n(\s*)return", r"[\2, \1];\n\3return"),
+    "hex constant changed": (r"(const \$\w+ = )(0x[0-9a-f]+);",
+                             lambda m: f"{m.group(1)}{hex(int(m.group(2), 16) ^ 1)};"),
     "constant changed": (r"(const \$\w+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
     "state updates swapped": (r"(\$\w+) = (\$\w+);\n(\s*)(\$\w+) = (\$\w+);\n(\s*)continue",
                               r"\1 = \5;\n\3\4 = \2;\n\6continue"),
@@ -117,6 +122,52 @@ DEFAULT_MUTATIONS = {
 }
 
 
+# These fixtures require the original target header as well as the exact
+# LLBC and Lean text. RunAeneasScalar checks the platform width itself.
+TARGET64_SOURCES = {"tools/aeneas_literal_bytes.rs"}
+PRIVATE_TABLES = {("tools/aeneas_literal_bytes.rs", fn) for fn in ("table_const", "table_arg")}
+
+
+def target64(out, name, llbc):
+    module = out / f"{name}.lean"
+    raw, source = llbc.read_bytes(), module.read_bytes()
+    target, = json.loads(raw)["translated"]["target_information"]
+    if target["value"]["target_pointer_size"] != 8:
+        raise AssertionError("literal byte reads require a 64-bit Charon target")
+    header = out / "target.json"
+    header.write_text(json.dumps({
+        "version": 1, "module_name": name, "target_key": target["key"],
+        "pointer_bytes": 8, "lean_pointer_bits": 64,
+        "llbc_bytes": len(raw), "llbc_sha256": sha256(raw).hexdigest(),
+        "lean_bytes": len(source), "lean_sha256": sha256(source).hexdigest()}))
+    return ["--source-target64", header, llbc, module], {
+        "source_artifacts": {"module_name": name, "llbc": raw.decode(), "lean_module": source.decode()}}
+
+
+# These tests target the independent out-of-bounds theorem. Require an
+# actual refutation at the guard claim even when the in-bounds checker passes.
+BYTE_MUTATIONS = {
+    "missing length guard": (
+        r"if \(\$\w+ >= \$\w+\.length\) \{\s*throw new Error\(\"Rust panic\"\);\s*\} else \{\}", ""),
+    "different read index": (r"(\$\w+)\[\$\w+\];", r"\1[2];"),
+    "different dynamic index": (r"(const \$\w+ = \$\w+)\[\$\w+\];",
+                                r"const $changedIndex = 2;\n\t\1[$changedIndex];"),
+    "off by one": (r"(\$\w+) >= (\$\w+\.length)", r"\1 > \2"),
+}
+GUARD_REJECTION = re.compile(
+    r"Tactic `decide` proved that the proposition\s+AeneasJsCoreCheck\.guardedLiteral"
+    r"|\(kernel\) application type mismatch.*?decide\s*\(AeneasJsCoreCheck\.guardedLiteral", re.S)
+
+
+# A private table read only observes the selected element. Editing the
+# first constant, for example, can be invisible. Change the actual slot
+# and substitute a different table element in the result instead.
+TABLE_MUTATIONS = {
+    "wrong slot": (r"(\$\w+)\[[12]\];", r"\1[0];"),
+    "wrong element": (r"(\[\s*)(\$\w+)(,\s*)\$\w+(,\s*)\$\w+(\s*\];)", r"\1\2\3\2\4\2\5"),
+}
+
+
 def run(cmd, env=None, check=True):
     result = subprocess.run([str(c) for c in cmd], env=env, capture_output=True, text=True)
     if check and result.returncode != 0:
@@ -148,22 +199,32 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
-def require_kernel_refusal(checked, certificate, label):
+def require_kernel_refusal(checked, certificate, label, *, guard=None, require_guard=False):
     diagnostic = require_rejection(checked, label)
-    # Only the symbolic execution and checker claims may fail. In particular
-    # a parser, import or exact-byte error is not a refuted translation.
+    # Require the exact symbolic execution, translation or byte guard proof.
+    # A parser, import or exact-byte error is not a refuted translation.
     lines = certificate.read_text().splitlines()
     failures = list(re.finditer(r"^(.+?\.lean):(\d+):\d+: error:", diagnostic, re.M))
     if not failures or diagnostic.count("error:") != len(failures):
         raise AssertionError(f"{label}: unexpected certificate errors\n{diagnostic}")
+    guard_refused = False
     for i, failure in enumerate(failures):
         number = int(failure[2])
         end = failures[i + 1].start() if i + 1 < len(failures) else len(diagnostic)
         if (Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines)
-                or not re.fullmatch(r"theorem e0_\w+_(?:computes|checks) :.*", lines[number - 3])
-                or lines[number - 1].strip() != "decide +kernel"
-                or not KERNEL_REJECTION.search(diagnostic[failure.end():end])):
+                or lines[number - 1].strip() != "decide +kernel"):
+            raise AssertionError(f"{label}: unexpected proof failure site\n{diagnostic}")
+        theorem = lines[number - 3]
+        message = diagnostic[failure.end():end]
+        if (guard is not None
+                and theorem == f"theorem e0_{guard}_guard : AeneasJsCoreCheck.guardedLiteral"
+                and GUARD_REJECTION.search(message)):
+            guard_refused = True
+        elif not (re.fullmatch(r"theorem e0_\w+_(?:computes|checks) :.*", theorem)
+                  and KERNEL_REJECTION.search(message)):
             raise AssertionError(f"{label}: expected a kernel refutation of the translation\n{diagnostic}")
+    if require_guard and not guard_refused:
+        raise AssertionError(f"{label}: guard disagreement was not proved")
 
 
 def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=()):
@@ -177,28 +238,31 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
          "-C", "overflow-checks=on", root / source], rust_env)
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
     run(["lean", "-DwarningAsError=true", f"--root={out}", "-o", out / f"{name}.olean", out / f"{name}.lean"], env)
+    target_flags, bindings = target64(out, name, llbc) if source in TARGET64_SOURCES else ([], {})
     for fn in exports:
         unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
         run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
+             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags, *target_flags], env)
         run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
              "-o", out / f"{fn}Artifact.olean", artifact], env)
         (out / f"{fn}.manifest.json").write_text(json.dumps({
             "roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
-            "boundary": "checked_rust_scalars"}))
+            "boundary": "checked_rust_scalars", **bindings}))
     return llbc, env
 
 
-def certify(root, env, out, label, fn, js, extra=()):
+def certify(root, env, out, label, fn, js, extra=(), *, literal=False):
     certificate = driver(root, env, out, fn, js, extra)
     checked = kernel(env, out, certificate)
     if checked.returncode != 0:
         raise AssertionError(f"{label} certificate failed (exit {checked.returncode})\n"
                              f"{checked.stdout}{checked.stderr}")
+    if literal and f"'G{fn}.e0_{fn}_short' depends on axioms:" not in checked.stdout:
+        raise AssertionError(f"{label}: short-slice proof missing")
     print(f"{label}: certified", flush=True)
 
 
-def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
+def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=False):
     """The kernel must refute the certificate of the edited module."""
     if mutated == text:
         raise AssertionError(f"{fn} mutation {label} left the bytes unchanged")
@@ -214,7 +278,8 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
             imports.append((spec, copy))
         certificate = driver(root, env, out, fn, edited, imports)
         checked = kernel(env, edited.parent, certificate)
-        require_kernel_refusal(checked, certificate, f"{fn} mutation {label}")
+        require_kernel_refusal(checked, certificate, f"{fn} mutation {label}",
+                               guard=fn if literal else None, require_guard=label in BYTE_MUTATIONS)
     print(f"  {label}: refused", flush=True)
 
 
@@ -237,16 +302,25 @@ def main():
         out = out_root / name
         _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, *flags)
         for fn in exports:
+            table = (source, fn) in PRIVATE_TABLES
+            literal = source in TARGET64_SOURCES and not table
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js])
-            certify(root, env, out, f"{name}.{fn}", fn, js)
+            certify(root, env, out, f"{name}.{fn}", fn, js, literal=literal)
             certified += 1
             text = js.read_text()
-            for label, (pattern, replacement) in MUTATIONS.items():
+            mutations = {**MUTATIONS, **BYTE_MUTATIONS} if literal else MUTATIONS
+            if table:
+                mutations = TABLE_MUTATIONS
+            for label, (pattern, replacement) in mutations.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0 or (name, fn, label) in EQUIVALENT:
+                if count == 0:
+                    if table or label in BYTE_MUTATIONS:
+                        raise AssertionError(f"{name}.{fn}: missing mutation target for {label}")
                     continue
-                refuted(root, env, out, label, fn, js, text, mutated)
+                if (name, fn, label) in EQUIVALENT:
+                    continue
+                refuted(root, env, out, label, fn, js, text, mutated, literal=literal)
                 refused += 1
     for name, source, crate, namespace, exports, *_ in FIXTURES:
         if name not in DEFAULT_EMITTER or (only is not None and name not in only):
