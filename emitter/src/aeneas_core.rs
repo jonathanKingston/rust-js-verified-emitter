@@ -20,6 +20,7 @@ pub(crate) mod live_updates;
 pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
+pub(crate) use host_calls::static_text::lower as lower_static_text;
 pub(crate) use host_calls::values::{Profile as HostProfile, lower as lower_hosted_values};
 pub(crate) mod products;
 pub(crate) mod render_replay;
@@ -269,6 +270,7 @@ enum Features<'a> {
     SignedCasts,
     OptionValues,
     HostedValues,
+    StaticText,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -881,7 +883,7 @@ impl Lower<'_> {
         let mut out = vec![];
         let terminator = match parts(t)? {
             ("word_array_get", [items, subscript])
-                if matches!(self.features, Features::BoundScalar) =>
+                if matches!(self.features, Features::BoundScalar | Features::StaticText) =>
             {
                 let exit = mode.value()?;
                 let items = items
@@ -1152,7 +1154,20 @@ impl Lower<'_> {
                         arguments,
                     }
                 };
-                let result = self.push(&mut out, operation);
+                let raw = self.push(&mut out, operation);
+                // A void import can return an arbitrary JS value. Keep the call
+                // and any throw, then materialize Rust unit without observing
+                // the reply. The static text ABI is the only new selection.
+                let result = if matches!(self.features, Features::StaticText)
+                    && self
+                        .hosts
+                        .get(name)
+                        .is_some_and(|h| h.result == c::Type::Unit)
+                {
+                    self.push(&mut out, c::Operation::Literal(c::Value::Unit))
+                } else {
+                    raw
+                };
                 if let Some(host) = self.hosts.get(name)
                     && matches!(host.result, c::Type::OptionalWireRecord(_))
                 {
@@ -1839,7 +1854,8 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
-            ("word_array_get", [_, _]) if matches!(features, Features::BoundScalar) => {}
+            ("word_array_get", [_, _])
+                if matches!(features, Features::BoundScalar | Features::StaticText) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
                 name.as_str()
                     .ok_or("expected functional callee name")?

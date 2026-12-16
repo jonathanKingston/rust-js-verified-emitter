@@ -463,6 +463,34 @@ in Node and Chromium, including exceptions at each host call and nested
 re-entry. This selection still requires the original Charon metadata.
 It adds no general mutable vector, arbitrary callback or host guarantee.
 
+### Static host text passed directly to a sink
+
+The [host check](../tools/aeneas_static_text.mjs) extracts the unchanged
+[counter host](../src/host.rs) as one unit. The exporter requires
+`--closed-calls --source-target64 … --static-text-host --host-declarations …`.
+The Aeneas emitter requires `--host-bindings counter-host-bindings.json
+--static-text-host` and an ordered scalar manifest with both source files.
+The normal command retains its previous refusals.
+
+The Aeneas body passes the input word to a formatter, then passes a
+promoted label and the returned text to a void sink. The original Charon
+declarations and call sites still supply the erased static lifetime,
+borrow, builtin and import facts. The checker follows copies of both
+arguments and requires the original UTF-8 label. Only the Aeneas bodies
+reach code generation. Neither arbitrary imports nor escaping borrowed
+results are supported. Pure siblings include an explicit panic and an
+indexed fixed array. A panic message in a trap block is not a host call.
+
+Lean checks the three source and callee equations and exact functional
+document bytes. The equations depend on both declared hosts through the
+shared resolver. The byte claim has no foreign assumptions. These checks
+do not prove extraction, host behavior or JavaScript generation. Node
+and Chromium exercise the real browser adapter against the original
+emitter and shared LLBC. Separate Node imports test re-entry, exception
+identity and malformed replies. Checked profiles reject non-string and
+ill-formed UTF-16 replies before calling the sink. The original emitter
+trusts the host here, so that extra refusal is a boundary difference.
+
 ### Option fields in fresh records
 
 With `--closed-calls --option-values`, the exporter also recognizes

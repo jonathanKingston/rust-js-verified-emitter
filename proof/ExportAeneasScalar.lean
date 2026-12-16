@@ -1562,11 +1562,11 @@ private def loadHosts (file : String) : IO (List RequestedHost) := do
     throw (IO.userError "invalid or duplicate functional host binding")
   return hosts
 
-private partial def hostedTypes (wireRecords : Bool) (signature : Expr) (parameters : List Scalar := []) :
+private partial def hostedTypes (wireRecords staticText : Bool) (signature : Expr) (parameters : List Scalar := []) :
     ExportM (List Scalar × Scalar) := do
   if let .forallE _ ty rest .default := signature then
     unless !rest.hasLooseBVars do throwError "dependent opaque host signature"
-    hostedTypes wireRecords rest (parameters ++ [← scalar ty])
+    hostedTypes wireRecords staticText rest (parameters ++ [← scalar ty])
   else
     unless head signature ``Aeneas.Std.Result 1 do throwError "functional host requires Result"
     let result ← scalar signature.getAppArgs[0]!
@@ -1577,6 +1577,8 @@ private partial def hostedTypes (wireRecords : Bool) (signature : Expr) (paramet
     | .option .string =>
       unless (← read).optionalTextHost do
         throwError "optional text host results require --host-optional-text"
+    | .str =>
+      unless staticText do throwError "structural functional host results require a separate checked boundary"
     | .unit | .u32 | .bool | .string => pure ()
     | _ => throwError "structural functional host results require a separate checked boundary"
     return (parameters, result)
@@ -1622,6 +1624,24 @@ private def scalarOptionValue (entry : ClosedDeclaration) : Bool := Id.run do
   | .branch (.atom (.param flag)) (.ret (.none ty)) (.ret (.some (.param value))) =>
     return ps.length == 2 && ty == payload && ps[flag]? == some .bool && ps[value]? == some payload
   | _ => return false
+
+-- A borrowed host reply can only flow directly to the approved sink.
+-- The Rust metadata must separately establish the static result lifetime.
+private def staticTextUnit (entries : List ClosedDeclaration) (hosted : List HostedSignature) :
+    Bool := Id.run do
+  let [producer] := hosted.filterMap (fun
+    | (key,_,[.u32],.str) => some key
+    | _ => none) | return false
+  let [sink] := hosted.filterMap (fun
+    | (key,_,[.str,.str],.unit) => some key
+    | _ => none) | return false
+  let scalarOnly := fun ty => ty == Scalar.u32 || ty == .bool || ty == .unit
+  return hosted.length == 2 && entries.all (fun entry =>
+    entry.loopInfo.isNone && entry.parameters.all scalarOnly && scalarOnly entry.result &&
+      (match entry.tree with
+       | .bind .str (.call first [.param 0]) (.call second [.strLiteral ..,.local 0]) =>
+         entry.parameters == [.u32] && entry.result == .unit && first == producer && second == sink
+       | tree => (callees tree).isEmpty))
 
 -- Preserve three distinct outcomes. A skipped call is None. The original
 -- opaque reply (including None) is wrapped once, without reading its payload.
@@ -2611,7 +2631,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
-    (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false) : IO UInt32 := do
+    (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
+    (staticText := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2717,13 +2738,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
             let .axiomInfo host ← getConstInfo sourceCallee
               | throwError "functional host requires its original opaque declaration: {dependency}"
             unless host.levelParams.isEmpty do throwError "polymorphic functional host"
-            let (parameters, result) ← hostedTypes hostWireRecords host.type
+            let (parameters, result) ← hostedTypes hostWireRecords staticText host.type
             hosted := hosted ++ [(dependency, requested.externalName, parameters, result)]
         else unless pending.contains dependency do
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2779,6 +2800,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.all optionResultBody do
       throw (IO.userError "expected a scalar Option match returning a Rust Result")
+  if staticText then
+    unless sourceTarget.isSome && borrowedText && entries.length == roots.length &&
+        records.isEmpty && enums.isEmpty && staticTextUnit entries hosted do
+      throw (IO.userError "expected a direct static text producer and sink")
   if hostedValues then
     unless sourceTarget.isSome && vectorAppend && records.isEmpty && enums.isEmpty &&
         hostedValuesUnit entries hosted roots do
@@ -3205,6 +3230,13 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (requestedHosts := requestedHosts) (vectorAppend := true) (hostedValues := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64",
+      header, source, leanModule, "--static-text-host"] := args then
+    unless requestedHosts.length == 2 do
+      throw (IO.userError "static text requires the producer and sink declarations")
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (requestedHosts := requestedHosts) (borrowedText := true) (staticText := true)
   let hostWireRecords := args.getLast? == some "--host-wire-records"
   let args := if hostWireRecords then args.dropLast else args
   if hostWireRecords && requestedHosts.isEmpty then

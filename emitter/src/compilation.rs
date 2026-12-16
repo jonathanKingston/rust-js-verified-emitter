@@ -242,6 +242,41 @@ pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<Compilation
     close_program(program, profile, manifest, vec![], None)
 }
 
+/// Check the erased static text and import obligations against the
+/// original Charon source before emitting the functional bodies.
+pub fn compile_static_text_host(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err("expected ordered scalar roots for the static text host".into());
+    }
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("static text requires source_artifacts")?;
+    let linked = aeneas_core::lower_static_text(input, &manifest.roots, artifacts, authorized)?;
+    Ok((
+        close_program(
+            linked.program,
+            core_ir::PointerWidth::Bits64,
+            manifest,
+            linked.capabilities,
+            None,
+        )?,
+        linked.targets,
+    ))
+}
+
 /// One protected lookup can wrap a checked host reply without observing it.
 pub fn compile_optional_query(
     input: &[u8],

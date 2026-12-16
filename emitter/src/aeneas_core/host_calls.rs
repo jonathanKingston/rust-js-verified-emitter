@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod provenance;
 mod sequence;
+pub(super) mod static_text;
 pub(super) mod values;
 
 pub(super) fn check_dependency_sources(
