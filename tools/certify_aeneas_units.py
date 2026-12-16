@@ -63,6 +63,10 @@ FIXTURES = [
     # and returned at the boundary as the default emitter's `{ $tag: "Variant", field: value }`.
     ("PayloadEnum", "tools/payload_enum.rs", "payload_enum", "PayloadSource",
      ["tagged_size", "shape"], ["--scalar-enum-match"]),
+    # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
+    # through the default emitter).
+    ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u8", "lt_u8"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -109,6 +113,8 @@ MUTATIONS = {
     "boundary field renamed": (r'\["w"\]:', '["width"]:'),
     "boundary slot moved": (r'(\["w"\]: \$\w+)\[2\]', r"\1[3]"),
     "boundary tag test": (r"(\$\w+_record\[0\] === )1\)", r"\g<1>2)"),
+    "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
+        "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
 }
 
 
