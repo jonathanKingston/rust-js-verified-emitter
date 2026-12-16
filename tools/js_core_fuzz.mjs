@@ -150,6 +150,8 @@ const binary = (l, op, r, p) => E(`${at(l, p)} ${op} ${at(r, p + 1)}`, p);
 
 function expr(cx, type, depth) { return gen(cx, type, depth).s; }
 
+const CONDITIONAL_CONSTANTS = ['0', '1', '31', '255', '65535', '2147483648', '4294967295'];
+
 function textHash(text) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
@@ -193,7 +195,18 @@ function gen(cx, type, depth) {
       // Wrap some numbers in Number(...), chosen by a hash of the text so the
       // random stream (and so every other generated program) is unchanged.
       const e = pick(options)();
-      return textHash(e.s) % 8 === 0 ? E(`Number(${e.s})`, ATOM) : e;
+      const h = textHash(e.s);
+      if (h % 8 === 0) return E(`Number(${e.s})`, ATOM);
+      // Likewise choose between some numbers and a constant with a conditional
+      // (nested on the right in half of them). Parenthesize by hand, and keep
+      // the level of `e`: at() would draw from the random stream.
+      if (h % 16 === 2) {
+        const operand = e.p > ADD ? e.s : `(${e.s})`;
+        const k = CONDITIONAL_CONSTANTS[(h >>> 5) % CONDITIONAL_CONSTANTS.length];
+        const test = [`${operand} < ${k}`, `${k} <= ${operand}`, `${operand} === ${k}`, `${operand} > 1`][(h >>> 9) % 4];
+        return E((h >>> 11) % 2 ? `(${test} ? ${operand} : ${k})` : `(${test} ? ${k} : ${operand} < 2 ? 1 : 2)`, e.p);
+      }
+      return e;
     }
     case 'bool': {
       const any = () => g('any');
@@ -468,6 +481,9 @@ const REJECTED = [
   ['single quotes', wrap("  return 'a';")],
   ['unary minus', wrap('  return -1;')],
   ['increment', wrap('  let x = 1;\n  x++;\n  return x;')],
+  ['optional chaining', wrap('  return a?.b;')],
+  ['nullish coalescing', wrap('  return a ?? 1;')],
+  ['conditional without else', wrap('  return a ? 1;')],
   ['var', wrap('  var x = 1;\n  return x;')],
   ['block comment', wrap('  /* c */ return 1;')],
   ['carriage return', wrap('  return 1;\r')],

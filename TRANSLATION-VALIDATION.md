@@ -581,6 +581,15 @@ soundness case is immediate, since a string literal and a read of a bound
 local always evaluate. With it the executor reads `branching`'s `both`, `either` and `classify`,
 whose panics carry messages. The fixtures below certify `both` and `either`.
 
+`const_items.rs` gives `capped`, `enabled` and `tier`, which read Rust
+`const` items (`LIMIT`, `ENABLED`, `Tier::TOP`). Aeneas makes each a closed
+irreducible definition whose body is a literal; the exporter reads such a
+constant as its literal, and the source proof unfolds it by its equation. The
+default emitter prints the literal in place. Aeneas refuses the crate's `f64`
+constants, so this fixture is translated one export at a time
+(`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
+`*` and bit operators, which the checker does not read yet.
+
 Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, a constant returned in place
 of the result, a checked subtract made an add and a `<` made a `>`. They are not run on `nested`: refuting a false claim about two
@@ -632,7 +641,7 @@ reads as `let y = x / 2; return y`, as a tail call does. This certifies
 `tools/iterators.rs`'s `classify`, `halves` and `parity_code`, which call
 `half` and `parity`. Aeneas cannot translate that file whole (other functions
 use iterator adapters it lacks), so each of these exports is translated with
-only what it calls (`AENEAS_PER_EXPORT`). Their edits add a division made a
+only what it calls (`PER_EXPORT_AENEAS`). Their edits add a division made a
 remainder and a changed divisor.
 
 A bound value may also be a branch of such steps, a panic or a failed

@@ -91,6 +91,8 @@ inductive Expr where
   | or (left right : Expr)
   /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
   | toNumber (arg : Expr)
+  /-- `test ? yes : no`: only a Boolean test is modeled. -/
+  | cond (test yes no : Expr)
   /-- `Math.floor(left / right)`, the only use of `/` modeled: for a
   non-negative integer `left` and positive integer `right` it is integer division. -/
   | floorDiv (left right : Expr)
@@ -416,6 +418,12 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         let (v, h) ← evalExpr f p path ls h a
         match v with
         | .num n => return (.num n, h)
+        | _ => .error .stuck
+    | .cond c y n => do
+        let (v, h) ← evalExpr f p path ls h c
+        match v with
+        | .bool true => evalExpr f p path ls h y
+        | .bool false => evalExpr f p path ls h n
         | _ => .error .stuck
     | .floorDiv a b => do
         let (x, h) ← evalExpr f p path ls h a
