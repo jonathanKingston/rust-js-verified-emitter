@@ -20,12 +20,14 @@ in DEFAULT_MUTATIONS must be refuted.
 --only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from time import monotonic
 
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
@@ -209,39 +211,25 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
     print(f"  {label}: refused", flush=True)
 
 
-def main():
-    root, bundle, out_root, emitter, default_emitter, scalar = map(Path, sys.argv[1:7])
-    only = None
-    if sys.argv[7:8] == ["--only"] and len(sys.argv) == 9:
-        only = set(sys.argv[8].split(","))
-        unknown = only - {fixture[0] for fixture in FIXTURES}
-        if unknown:
-            raise SystemExit(f"unknown fixtures: {', '.join(sorted(unknown))}")
-    elif len(sys.argv) != 7:
-        raise SystemExit(__doc__)
-    toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
-    rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
-    certified = refused = 0
-    for name, source, crate, namespace, exports, *flags in FIXTURES:
-        if name in DEFAULT_EMITTER or (only is not None and name not in only):
-            continue
+def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, rust_env, fixture):
+    name, source, crate, namespace, exports, *flags = fixture
+    certified, refused = [], []
+    if name not in DEFAULT_EMITTER:
         out = out_root / name
         _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, *flags)
         for fn in exports:
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js])
             certify(root, env, out, f"{name}.{fn}", fn, js)
-            certified += 1
+            certified.append(fn)
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated)
-                refused += 1
-    for name, source, crate, namespace, exports, *_ in FIXTURES:
-        if name not in DEFAULT_EMITTER or (only is not None and name not in only):
-            continue
+                refused.append([fn, label])
+    else:
         if name not in PER_EXPORT_AENEAS:
             _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports)
         for fn in exports:
@@ -263,15 +251,63 @@ def main():
             js = out / f"{fn}.mjs"
             run([default_emitter, llbc, js, bindings])
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
-            certified += 1
+            certified.append(fn)
             text = js.read_text()
             for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
-                refused += 1
+                refused.append([fn, label])
+    return {"fixture": name, "exports": certified, "mutations": refused}
+
+
+def main():
+    root, bundle, out_root, emitter, default_emitter, scalar = map(Path, sys.argv[1:7])
+    only = None
+    if sys.argv[7:8] == ["--only"] and len(sys.argv) == 9:
+        only = set(sys.argv[8].split(","))
+        unknown = only - {fixture[0] for fixture in FIXTURES}
+        if unknown:
+            raise SystemExit(f"unknown fixtures: {', '.join(sorted(unknown))}")
+    elif len(sys.argv) != 7:
+        raise SystemExit(__doc__)
+    toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
+    rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
+    # Preserve the serial order even when several fixtures complete out of order.
+    selected = [f for default in (False, True) for f in FIXTURES
+                if (f[0] in DEFAULT_EMITTER) == default and (only is None or f[0] in only)]
+    names = [f[0] for f in selected]
+    if not names or len(names) != len(set(names)):
+        raise AssertionError("fixture names must be nonempty and unique")
+    workers = int(os.environ.get("VETCH_AENEAS_FIXTURE_WORKERS", "1"))
+    if workers not in (1, 2):
+        raise ValueError("VETCH_AENEAS_FIXTURE_WORKERS must be 1 or 2")
+    manifest = os.environ.get("VETCH_AENEAS_FIXTURE_MANIFEST")
+    if manifest and Path(manifest).exists():
+        raise FileExistsError(manifest)
+
+    def check(fixture):
+        return certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, rust_env, fixture)
+
+    started = monotonic()
+    if workers == 1:
+        results = list(map(check, selected))
+    else:
+        # Each fixture writes to its own directory; all cross-fixture inputs
+        # are read-only. Wait for both workers and propagate every failure.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(check, selected))
+    if [(r["fixture"], r["exports"]) for r in results] != [(f[0], list(f[4])) for f in selected]:
+        raise AssertionError("fixture export inventory is incomplete or reordered")
+    if manifest:
+        with Path(manifest).open("x") as output:
+            output.write(json.dumps(results, indent=2) + "\n")
+    certified = sum(len(r["exports"]) for r in results)
+    refused = sum(len(r["mutations"]) for r in results)
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)
+    print(f"aeneas fixtures: {monotonic() - started:.1f}s with {workers} worker(s).", flush=True)
+
 
 
 if __name__ == "__main__":
