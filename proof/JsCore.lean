@@ -14,7 +14,7 @@ labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
 `return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
 `Uint8Array` length and indexing,
 `+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
-`Number.isInteger`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
+`Number.isInteger`, `Number(x)` on numbers, `s.isWellFormed()` on strings, `instanceof Uint8Array` and `new Error(...)`.
 
 ## Fidelity rules
 
@@ -27,6 +27,10 @@ particular:
   stuck rather than rounded. `-0`, `NaN`, fractions and infinities cannot arise.
 * Operators never coerce: `<` needs two numbers, `!` and conditions need a
   Boolean, a property read needs an own property. Anything else is stuck.
+* String values represent Unicode scalar sequences. On those receivers the
+  intrinsic `String.prototype.isWellFormed` returns true. A lone surrogate
+  is outside the domain. We assume the intrinsic is unmodified, and leave
+  a method call on a non-string receiver stuck.
 * Locals may not shadow one another, so block scoping is the prefix of the
   local list that existed when the block started.
 * The globals `undefined`, `Number`, `Uint8Array`, `Error`, `TypeError` and
@@ -89,6 +93,7 @@ inductive Expr where
   | or (left right : Expr)
   /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
   | toNumber (arg : Expr)
+  | isWellFormed (receiver : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -392,6 +397,11 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         let (v, h) ← evalExpr f p path ls h a
         match v with
         | .num n => return (.num n, h)
+        | _ => .error .stuck
+    | .isWellFormed a => do
+        let (v, h) ← evalExpr f p path ls h a
+        match v with
+        | .str _ => return (.bool true, h)
         | _ => .error .stuck
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)

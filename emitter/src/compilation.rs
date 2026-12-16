@@ -218,11 +218,19 @@ pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<Compilation
 /// Source correspondence is checked separately by the Lean certificates.
 pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
-    if manifest.source_artifacts.is_some() || !matches!(manifest.boundary, BoundarySpec::Text) {
+    if !matches!(manifest.boundary, BoundarySpec::Text) {
         return Err("text values require a plain checked text boundary".into());
     }
-    let program = aeneas_core::lower_text_values(input, &manifest.roots)?;
-    let profile = aeneas_core::source_profile(input, None)?;
+    let (program, profile) = if let Some(artifacts) = manifest.source_artifacts.as_ref() {
+        let (program, source) = aeneas_core::bound_text_values(input, &manifest.roots, artifacts)?;
+        string_arguments::verify(&source, &manifest, &program)?;
+        (program, core_ir::PointerWidth::Bits64)
+    } else {
+        (
+            aeneas_core::lower_text_values(input, &manifest.roots)?,
+            aeneas_core::source_profile(input, None)?,
+        )
+    };
     close_at_boundary(
         program,
         profile,

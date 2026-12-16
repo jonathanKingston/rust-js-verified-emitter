@@ -451,6 +451,8 @@ function generateCase() {
 
 const wrap = body => `function $f(a) {\n${body}\n}\nexport { $f as entry };\n`;
 const REJECTED = [
+  ['unmodeled method', wrap('return a.toWellFormed();')],
+  ['well-formedness with argument', wrap('return a.isWellFormed(1);')],
   ['return followed by a line break', wrap('  return\n  1;')],
   ['throw followed by a line break', wrap('  throw\n  new Error("x");')],
   ['missing semicolon', wrap('  let x = 1\n  return x;')],
@@ -598,6 +600,14 @@ const dense = [
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,
 }));
+
+// JsCore strings are Unicode scalar sequences. Run other input types through
+// the same short-circuit check. Calling the method on them would get stuck.
+for (const args of [[], ...['', 'A\0b', 'e\u0301', '中', '🙂'].map(v => [{t: 'str', v}]),
+  [{t: 'bool', v: true}], [{t: 'num', v: 1}], [{t: 'null'}], [{t: 'bytes', v: [65]}]]) {
+  dense.push({modules: [['main.mjs', wrap('return typeof a === "string" && a.isWellFormed();')]],
+    entry: 'main.mjs', export: 'entry', args, fuel: 1000});
+}
 
 // 2. Shipped modules on random inputs.
 const shipped = [];

@@ -24,6 +24,30 @@ fn returned(body: &Value) -> Result<usize> {
     parameter(value)
 }
 
+// A returned String could also be a mutable receiver's final state.
+// Admit the owned ABI only after the original declaration and move have
+// been checked independently by the caller against this bound source.
+pub(crate) fn moves(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: &super::SourceArtifacts,
+) -> Result<(Program, crate::llbc::Source)> {
+    let doc = document(bytes)?;
+    if roots.is_empty()
+        || roots.len() > 256
+        || !doc.hosts.is_empty()
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || doc.functions.iter().map(|decl| &decl.name).ne(roots)
+    {
+        return Err(BAD.into());
+    }
+    let source =
+        super::source_provenance::bound_source(doc.source_target.as_ref(), Some(artifacts))?;
+    let program = super::lower_scalar_document(doc, roots, super::Features::Scalar)?;
+    Ok((program, source))
+}
+
 pub(crate) fn lower(bytes: &[u8], roots: &[String]) -> Result<Program> {
     let doc = document(bytes)?;
     if roots.is_empty()

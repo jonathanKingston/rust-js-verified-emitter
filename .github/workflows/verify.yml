@@ -344,6 +344,8 @@ jobs:
             target/browser-fixtures/aeneas-records/guarded-rem/report.json
             target/browser-fixtures/aeneas-records/checked-rem/report.json
             target/browser-fixtures/aeneas-records/live-index/comparison.json
+            target/browser-fixtures/aeneas-text-moves/report.json
+            target/browser-fixtures/aeneas-text-moves/comparison.json
             target/bench/report.json
             target/bench/report.md
             target/browser-fixtures/todo-shared-llbc/revised-*/build.json
