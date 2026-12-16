@@ -124,6 +124,9 @@ DEFAULT_MUTATIONS = {
     "literal changed": (r"(\bv\d+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
     "condition negated": (r"if \((v\d+)\) \{", r"if (!\1) {"),
     "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
+    "chosen arms swapped": (r"\? (v\d+) : (v\d+)\)", r"? \2 : \1)"),
+    "clamp bound swapped": (r"value < low \? low", "value < low ? high"),
+    "clamp check dropped": (r"\n  if \(low > high\) throw new Error\(\"Rust panic\"\);", ""),
 }
 
 

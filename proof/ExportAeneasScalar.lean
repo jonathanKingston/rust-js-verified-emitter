@@ -867,7 +867,21 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  -- `Ord::min`/`max` on u32 return the left operand when it is not past the right one: the
+  -- default emitter prints `(a <= b ? a : b)` and `(a >= b ? a : b)`.
+  if returning && (head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 || head e ``Aeneas.Std.core.cmp.impls.OrdU32.max 2) then
+    let x ← expression ctx (fuel-1) a[0]! (some .u32)
+    let y ← expression ctx (fuel-1) a[1]! (some .u32)
+    let test := if head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 then ScalarExpr.lessEqual x y else .greaterEqual x y
+    return .branch (.atom test) (.ret x) (.ret y)
   if returning then return .ret (← expression ctx fuel e expected)
+  -- `Ord::clamp` on u32 asserts `low <= high`, then picks `low`, `high` or the value.
+  if head e ``Aeneas.Std.core.cmp.impls.OrdU32.clamp 3 then
+    let v ← expression ctx (fuel-1) a[0]! (some .u32)
+    let low ← expression ctx (fuel-1) a[1]! (some .u32)
+    let high ← expression ctx (fuel-1) a[2]! (some .u32)
+    return .branch (.greater low high) .assertFail
+      (.branch (.less v low) (.ret low) (.branch (.greater v high) (.ret high) (.ret v)))
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
@@ -1975,6 +1989,11 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   return definitions ++ stepProof ++ proof
 
 -- Proof construction only; unclosed goals restore state before the original fallback.
+/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32, unfolded by every source proof. -/
+private def ordRules : List String :=
+  ["Aeneas.Std.core.cmp.impls.OrdU32.min", "Aeneas.Std.core.cmp.impls.OrdU32.max",
+   "Aeneas.Std.core.cmp.impls.OrdU32.clamp", "Aeneas.Std.UScalar.clamp"]
+
 private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
   -- Source matches on options are split under the shared source bind.
@@ -2255,7 +2274,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
-      codecNames ++ observationRules ++
+      ordRules ++ codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++
       (if hosted.isEmpty then [] else decodedVectors.map (fun element => vectorDecoderName element ++ "_empty")) ++

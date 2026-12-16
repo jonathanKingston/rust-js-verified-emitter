@@ -592,6 +592,17 @@ constants, so this fixture is translated one export at a time
 (`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
 `*` and bit operators, which the checker does not read yet.
 
+The exporter also reads `Ord::min`, `max` and `clamp` on `u32`. `min` and
+`max` become a branch on `a <= b` (or `a >= b`) returning `a` or `b`, the
+shape the default emitter prints as `(a <= b ? a : b)`; Aeneas defines them as
+`if b < a then b else a`, so `scalar_finish` now splits both sides and closes
+each case by `omega` when plain simplification leaves the two tests apart.
+`clamp` becomes the assertion `low <= high` (a failed assertion, which the
+checker relates to the emitter's `throw`) followed by the two comparisons in
+the order of Aeneas's `UScalar.clamp` and the emitter's `$clamp` helper. The
+edits for these swap the chosen arms, return `high` for a value below `low`,
+and drop the `low > high` check.
+
 Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, and a constant returned in
 place of the result. They are not run on `nested`: refuting a false claim about two
