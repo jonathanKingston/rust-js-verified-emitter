@@ -211,6 +211,16 @@ pub fn compile_checked_words(input: &[u8], manifest: &[u8]) -> Result<Compilatio
     )
 }
 
+/// Scalar observations of a private fieldless enum conversion.
+pub fn compile_enum_results(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    direct_scalars(
+        input,
+        manifest,
+        "enum Result observers",
+        aeneas_core::enum_results::lower,
+    )
+}
+
 /// Fixed-width operations and bounded ordered word computations.
 pub fn compile_word_bits(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     direct_scalars(

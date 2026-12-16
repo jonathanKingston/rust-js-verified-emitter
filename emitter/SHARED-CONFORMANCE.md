@@ -1132,6 +1132,23 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Internal enum conversions
+
+With `--enum-results`, the Aeneas closed-call exporter and scalar unit
+reader accept `u32 -> u32` observers of internal `Result<E, ()>`
+conversions. The success payload is a fieldless enum with checked
+`u32` discriminants. The input and returned tags can differ. Conversion
+runs before the result match, including any checked assertion used to
+construct the error. A failed assertion aborts before the error arm.
+
+The [original fixture](../tools/try_from_enum.rs) exercises two distinct
+layouts, overlapping discriminants and a rejection that can panic.
+The [verification harness](../tools/aeneas_enum_results.mjs) checks the
+source equations, enum observations, callees and exact document bytes.
+Rust validates the ordered roots, layouts and payload slots. Public enum
+and Result exports remain outside this mode. The mode does not establish
+a kernel proof for the emitted JavaScript or the upstream extraction.
+
 ### Optional records and live field reads
 
 The explicit `--record-options` mode requires the original target binding

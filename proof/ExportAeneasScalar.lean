@@ -71,6 +71,7 @@ private structure ExportContext where
   signedRem : Bool := false
   wordBits : Bool := false
   checkedWords : Bool := false
+  enumResults : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -1122,6 +1123,11 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         a[3]! == mkApp (mkConst ``Aeneas.Std.instHModIScalarResult) width do
       throwError "expected the pinned signed i32 remainder instance"
     return .signedRem (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  -- A rejecting conversion can call a helper whose entire computation
+  -- is a checked assertion. Keep the failure before constructing Err.
+  if (← read).enumResults && head e ``Aeneas.Std.massert 2 then
+    unless expected == some .unit do throwError "expected a unit assertion result"
+    return ← branchPredicate Tree.branch ctx fuel a[0]! (.ret .unit) .assertFail true
   if (← read).wordBits && head e ``Aeneas.Std.HNeg.hNeg 4 then
     let width := mkConst ``Aeneas.Std.IScalarTy.I32
     let signed := mkConst ``Aeneas.Std.I32
@@ -3204,7 +3210,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedStores := false) (textStores := false) (wrappingStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
-    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) : IO UInt32 := do
+    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (enumResults := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -3335,10 +3341,26 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if enumResults then
+    -- Only u32 observers escape. Internal helpers return a nominal Rust
+    -- Result with a unit error or validate an input before returning unit.
+    let observes := fun entry : ClosedDeclaration => match entry.result, entry.tree with
+      | .u32, .bind (.enumResult id) (.call _ [.param 0])
+        (.matchEnumResult actual _ (.local 0) (.matchEnum layout (.local 1) _) _) =>
+          id == actual && actual == layout
+      | _, _ => false
+    let helper := fun entry : ClosedDeclaration => match entry.result with
+      | .enumResult _ | .unit => true
+      | _ => false
+    unless records.isEmpty && !enums.isEmpty && hosted.isEmpty &&
+        entries.length > roots.length &&
+        entries.all (fun e => e.parameters == [.u32] && e.loopInfo.isNone) &&
+        (entries.take roots.length).all observes && (entries.drop roots.length).all helper do
+      throw (IO.userError "expected scalar observers of internal enum Results")
   if sourceTarget.any (·.pointerBytes == 4) then
     unless hosted.isEmpty && enums.isEmpty && entries.all boundedByteSlice &&
         records.all (fun r => r.complete && !r.erased && r.fields.all (fun f => sliceWord f.ty)) do
@@ -3862,7 +3884,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if ownedLiterals then "{\"aeneas_owned_literals\":"
+  let resultEnvelope := if enumResults then "{\"aeneas_enum_results\":"
+    else if ownedLiterals then "{\"aeneas_owned_literals\":"
     else if promotedChoices then "{\"aeneas_promoted_choices\":"
     else if signedRem then "{\"guarded_signed_rem\":"
     else if freshRecords then "{\"fresh_aeneas_record\":"
@@ -3939,6 +3962,10 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (borrowedText := true) (promotedChoices := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--enum-results"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
+      (privateProductResults := true) (privateEnumResult := true)
+      (privateEnumMatch := true) (enumResults := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--borrowed-text", "--text-results"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

@@ -64,7 +64,7 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
                 ("browser/core-events-test.html", "CORE EVENTS PASS", "Chromium passed stable private handler identity, live state, queued dispatch and stop with the checked DOM host."),
                 ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
                 ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
-                ("browser/aeneas-word-bits-test.html", "WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS",
+                ("browser/aeneas-word-bits-test.html", "WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND ENUM RESULTS PASS",
                  "Chromium checked signed literal matches, scalar Copy choices, word operations, signed and linked negation, independent checked offsets with vector reads, wrapping, checked methods, chained Option handling and public Option results against native Rust, the frozen emitter, LLBC and Aeneas."),
                 ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS AND FIELD PATHS AND OWNED DROPS PASS", "Chromium passed freshly extracted Aeneas records, original promoted UTF-8 choices and fresh owned strings, nested updates, private calls, signed casts, scalar Option results and live record updates."),
                 ("browser/export-names-test.html", "EXPORT NAMES PASS", "Chromium passed reserved module exports for both shared frontends."),

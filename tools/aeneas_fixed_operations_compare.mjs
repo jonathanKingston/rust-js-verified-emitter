@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, save, success} from './cli_parity/checks.mjs';
+import * as enumResults from './aeneas_enum_results_cases.mjs';
 import * as mixed from './aeneas_mixed_reads_cases.mjs';
 import {receivers} from './aeneas_effect_companion_cases.mjs';
 import {companions} from './aeneas_companion_cases.mjs';
@@ -70,6 +71,7 @@ async function replay(directory, module, {check, names, lateInvalid}) {
   console.log(directory, 'against native Rust, reference, LLBC and Aeneas', proof.result);
 }
 
+await replay('aeneas-enum-results', 'Conversions', enumResults);
 await replay('aeneas-mixed-reads', 'Mixed', mixed);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, 'Companion', cases);
 await replay('aeneas-promoted-choices', 'Promoted', promoted);
