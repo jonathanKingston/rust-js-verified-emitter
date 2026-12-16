@@ -62,6 +62,10 @@ FIXTURES = [
      ["parse_unwrap", "parse_expect", "parse_or"]),
     ("ResultTry", "tools/result_try.rs", "result_try", "ResultTrySource",
      ["recover"]),
+    # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
+    # through the default emitter).
+    ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u8", "lt_u8"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -99,6 +103,8 @@ MUTATIONS = {
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
     "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
     "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
+    "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
+        "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
 }
 
 
