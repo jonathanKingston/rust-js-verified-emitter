@@ -239,7 +239,7 @@ fn expr(e: &Expr, n: u8, m: &Manifest) -> Result<String, String> {
         Expr::Global(k) => {
             if !matches!(
                 k.as_str(),
-                "window" | "document" | "navigator" | "AudioContext" | "MediaStream"
+                "window" | "document" | "navigator" | "AudioContext" | "MediaStream" | "Uint8Array"
             ) {
                 return Err(format!("browser global is not supported: {k:?}"));
             }
@@ -656,6 +656,17 @@ mod tests {
         let profile = serde_json::from_str(profile).unwrap();
         assert_eq!(rust_declarations(&profile).unwrap(), module);
         generate(&profile).unwrap();
+    }
+
+    #[test]
+    fn file_read_web_crate_exports_match_its_profile() {
+        let profile = include_str!("../../../browser-rust/js-dom/profiles/file_read.json");
+        let module = include_str!("../../../browser-rust/js-dom/src/file_read_imports.rs");
+        let profile = serde_json::from_str(profile).unwrap();
+        assert_eq!(rust_declarations(&profile).unwrap(), module);
+        let host = generate(&profile).unwrap();
+        assert!(host.contains("arrayBuffer"));
+        assert!(host.contains("Uint8Array"));
     }
 
     #[test]
