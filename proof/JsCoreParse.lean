@@ -133,7 +133,7 @@ def reserved : List String :=
     "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while",
     "with", "yield", "let", "static", "implements", "interface", "package",
     "private", "protected", "public", "await", "async", "of", "as", "from", "get",
-    "set", "eval", "arguments", "undefined", "NaN", "Infinity", "Number",
+    "set", "eval", "arguments", "undefined", "NaN", "Infinity", "Number", "Array",
     "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis",
     "__proto__", "constructor", "prototype"]
 
@@ -345,6 +345,20 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest
         return (.isInteger e, rest)
+    | ⟨.ident "Object", _⟩ :: rest => do
+        let rest ← punct "." rest
+        let rest ← word "keys" rest
+        let rest ← punct "(" rest
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.ownKeys e, rest)
+    | ⟨.ident "Array", _⟩ :: rest => do
+        let rest ← punct "." rest
+        let rest ← word "isArray" rest
+        let rest ← punct "(" rest
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.isArray e, rest)
     | ⟨.ident "new", _⟩ :: ⟨.ident c, _⟩ :: rest => do
         let c ← ctor c
         let rest ← punct "(" rest
