@@ -7,7 +7,7 @@ const overview=createWaveformOverview($('#overview'),{onSeek:seek});
 const stage=createLiveStage($('#spectrum'));
 let isExample=true;
 let audio, position=0, beganAt=null, active=[], frame, mixAnalyser;
-let tabAnalyser=null, tabFrame;
+let tabAnalyser=null, tabFrame, tabSharing=false;
 const shareTab=$('#share-tab'), tabStatus=$('#tab-audio-status');
 function drawTab(){
  stage.update(tabAnalyser,true);
@@ -16,11 +16,12 @@ function drawTab(){
 const capture=createTabAudio({
  mediaDevices:navigator.mediaDevices,
  createContext:typeof AudioContext==='function'?()=>new AudioContext():null,
- onState({pending,analyser,message}){
+ onState({pending,sharing,analyser,message}){
   cancelAnimationFrame(tabFrame);
   tabAnalyser=analyser;
+  tabSharing=sharing;
   shareTab.disabled=pending;
-  shareTab.textContent=analyser?'Stop sharing':'Share tab audio';
+  shareTab.textContent=sharing?'Stop sharing':'Share tab audio';
   tabStatus.textContent=message;
   if(analyser && beganAt!==null)halt();
   refresh();
@@ -29,7 +30,7 @@ const capture=createTabAudio({
 });
 shareTab.disabled=!capture.supported;
 if(!capture.supported)tabStatus.textContent='Tab audio needs a supported desktop browser. You can still add audio files.';
-shareTab.onclick=()=>tabAnalyser?capture.stop():void capture.start();
+shareTab.onclick=()=>tabSharing?capture.stop():void capture.start();
 window.addEventListener('pagehide',()=>capture.stop());
 const duration=()=>Math.max(0,...tracks.map(t=>t.buffer.duration));
 const seconds=()=>beganAt===null?position:normal(audio.currentTime-beganAt,duration());

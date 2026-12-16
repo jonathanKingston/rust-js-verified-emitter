@@ -13,13 +13,13 @@ export function createTabAudio({mediaDevices, createContext, onState}) {
   pending=false;
   if(active)close(active);
   active=null;
-  onState({supported,pending,analyser:null,message});
+  onState({supported,pending,sharing:false,analyser:null,message});
  }
  async function start() {
   if(!supported || pending || active)return;
   const token=++generation, session={};
   pending=true;
-  onState({supported,pending,analyser:null,message:'Choose a browser tab and turn on tab audio.'});
+  onState({supported,pending,sharing:false,analyser:null,message:'Choose a browser tab and turn on tab audio.'});
   try {
    session.stream=await mediaDevices.getDisplayMedia({
     video:{displaySurface:'browser'},audio:{suppressLocalAudioPlayback:false},
@@ -31,7 +31,7 @@ export function createTabAudio({mediaDevices, createContext, onState}) {
     close(session);stop('Choose a browser tab, not a window or screen.');return;
    }
    if(audioTracks.length!==1 || audioTracks[0].readyState!=='live') {
-    close(session);stop('No tab audio was shared. Try again with tab audio turned on.');return;
+    close(session);stop('No tab audio was shared. Use a browser that supports tab audio and turn it on in the sharing picker.');return;
    }
    // The picker requires a video track. Discard it and never read any frames.
    session.stream.getVideoTracks().forEach(track=>track.stop());
@@ -44,13 +44,14 @@ export function createTabAudio({mediaDevices, createContext, onState}) {
    session.analyser.fftSize=1024;
    session.analyser.smoothingTimeConstant=.62;
    session.source.connect(session.analyser); // No connection to audio output.
+   pending=false;
+   onState({supported,pending,sharing:true,analyser:null,message:'Starting tab audio…'});
    await session.context.resume();
    if(token!==generation)return;
    if(track.readyState!=='live'){stop();return;}
-   pending=false;
-   onState({supported,pending,analyser:session.analyser,message:'Live tab audio. Nothing is recorded or added to the mix.'});
+   onState({supported,pending,sharing:true,analyser:session.analyser,message:'Live tab audio. Nothing is recorded or added to the mix.'});
   } catch(error) {
-   if(token!==generation){if(active!==session)close(session);return;}
+   if(token!==generation)return;
    if(active!==session)close(session);
    stop(error?.name==='NotAllowedError'||error?.name==='AbortError'
     ? 'No tab shared.' : 'Could not start tab audio. Try sharing a tab with audio.');
