@@ -1,37 +1,18 @@
 import {exampleTracks} from './example.mjs';
 import {createLiveStage} from './live-stage.mjs';
-import {createTabAudio} from './tab-audio.mjs';
+import {bindTabAudio} from './tab-audio-browser.mjs';
 import {createWaveformOverview} from './waveform-overview.mjs';
 const $=s=>document.querySelector(s), tracks=[], timeline=$('#seek'), play=$('#play'), save=$('#export'), status=$('#status');
 const overview=createWaveformOverview($('#overview'),{onSeek:seek});
 const stage=createLiveStage($('#spectrum'));
 let isExample=true;
 let audio, position=0, beganAt=null, active=[], frame, mixAnalyser;
-let tabAnalyser=null, tabFrame, tabSharing=false;
+let tabAnalyser=null, tabFrame;
 const shareTab=$('#share-tab'), tabStatus=$('#tab-audio-status');
 function drawTab(){
  stage.update(tabAnalyser,true);
  tabFrame=requestAnimationFrame(drawTab);
 }
-const capture=createTabAudio({
- mediaDevices:navigator.mediaDevices,
- createContext:typeof AudioContext==='function'?()=>new AudioContext():null,
- onState({pending,sharing,analyser,message}){
-  cancelAnimationFrame(tabFrame);
-  tabAnalyser=analyser;
-  tabSharing=sharing;
-  shareTab.disabled=pending;
-  shareTab.textContent=sharing?'Stop sharing':'Share tab audio';
-  tabStatus.textContent=message;
-  if(analyser && beganAt!==null)halt();
-  refresh();
-  if(analyser)drawTab();
- },
-});
-shareTab.disabled=!capture.supported;
-if(!capture.supported)tabStatus.textContent='Tab audio needs a supported desktop browser. You can still add audio files.';
-shareTab.onclick=()=>tabSharing?capture.stop():void capture.start();
-window.addEventListener('pagehide',()=>capture.stop());
 const duration=()=>Math.max(0,...tracks.map(t=>t.buffer.duration));
 const seconds=()=>beganAt===null?position:normal(audio.currentTime-beganAt,duration());
 const gain=t=>((tracks.some(x=>x.solo.checked)&&!t.solo.checked)||t.mute.checked)?0:10**(Number(t.gain.value)/20);
@@ -148,3 +129,20 @@ save.onclick=async()=>{
 document.addEventListener('visibilitychange',()=>{if(!document.hidden && beganAt!==null && seconds()>=duration())halt();});
 
 try{for(const [name,buffer] of exampleTracks())add(name,buffer);redraw();refresh();}catch{isExample=false;status.textContent='Example unavailable. Add audio to start.';}
+
+const capture=bindTabAudio({
+ mediaDevices:navigator.mediaDevices,
+ createContext:typeof AudioContext==='function'?()=>new AudioContext():null,
+ onView({label,disabled,analyser,message}){
+  cancelAnimationFrame(tabFrame);
+  tabAnalyser=analyser;
+  shareTab.disabled=disabled;
+  shareTab.textContent=label;
+  tabStatus.textContent=message;
+  if(analyser && beganAt!==null)halt();
+  refresh();
+  if(analyser)drawTab();
+ },
+});
+shareTab.onclick=capture.toggle;
+window.addEventListener('pagehide',capture.cancel);

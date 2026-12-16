@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createTabAudio} from './tab-audio.mjs';
+import {bindTabAudio} from './tab-audio-browser.mjs';
+
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
 function fixture({surface='browser',hasAudio=true,error,defer=false,deferResume=false}={}) {
  const track=()=>Object.assign(new EventTarget(),{
@@ -10,9 +12,10 @@ function fixture({surface='browser',hasAudio=true,error,defer=false,deferResume=
  const audio=track(), tracks=hasAudio?[video,audio]:[video];
  const stream={getTracks:()=>tracks,getVideoTracks:()=>[video],getAudioTracks:()=>hasAudio?[audio]:[]};
  const states=[];
- let finish, resume, rejectResume, options, connections=0, closes=0;
- const node={connect(){connections++;},disconnect(){}}, analyser={disconnect(){}};
- const capture=createTabAudio({
+ let finish,resume,rejectResume,options,connections=0,closes=0;
+ const analyser={disconnect(){}};
+ const node={connect(target){assert.equal(target,analyser);connections++;},disconnect(){}};
+ const capture=bindTabAudio({
   mediaDevices:{async getDisplayMedia(opts){
    options=opts;
    if(error)throw error;
@@ -20,14 +23,16 @@ function fixture({surface='browser',hasAudio=true,error,defer=false,deferResume=
    return stream;
   }},
   createContext:()=>({createMediaStreamSource:s=>{assert.equal(s,stream);return node;},
-   createAnalyser:()=>analyser,async resume(){if(deferResume)await new Promise((resolve,reject)=>{resume=resolve;rejectResume=reject;});},async close(){closes++;}}),
-  onState:s=>states.push(s),
+   createAnalyser:()=>analyser,async resume(){if(deferResume)await new Promise((resolve,reject)=>{resume=resolve;rejectResume=reject;});},
+   async close(){closes++;}}),
+  onView:s=>states.push(s),
  });
- return {capture, audio, video, analyser, states, options:()=>options, connections:()=>connections, closes:()=>closes, finish:()=>finish(), resume:()=>resume(), rejectResume:()=>rejectResume(new Error('Closed'))};
+ return {capture,audio,video,analyser,states,options:()=>options,connections:()=>connections,
+  closes:()=>closes,finish:()=>finish(),resume:()=>resume(),rejectResume:()=>rejectResume(new Error('Closed'))};
 }
 
-test('only connects a tab audio source to an analyser and stops it on request',async()=>{
- const f=fixture();await f.capture.start();
+test('emitted controller only connects the shared audio to an analyser',async()=>{
+ const f=fixture();f.capture.toggle();await flush();
  assert.equal(f.options().video.displaySurface,'browser');
  assert.equal(f.options().selfBrowserSurface,'exclude');
  assert.equal(f.options().systemAudio,'exclude');
@@ -35,42 +40,53 @@ test('only connects a tab audio source to an analyser and stops it on request',a
  assert.equal(f.audio.readyState,'live');
  assert.equal(f.connections(),1);
  assert.equal(f.states.at(-1).analyser,f.analyser);
- f.capture.stop();assert.equal(f.audio.readyState,'ended');
+ f.capture.toggle();
+ assert.equal(f.audio.readyState,'ended');
  assert.equal(f.closes(),1);assert.equal(f.states.at(-1).analyser,null);
 });
-test('rejects window/screen streams and tabs without audio',async()=>{
+
+test('rejects windows, screens and tabs without audio before creating a graph',async()=>{
  for(const input of [{surface:'window'},{surface:'monitor'},{hasAudio:false}]){
-  const f=fixture(input);await f.capture.start();assert.equal(f.states.at(-1).analyser,null);
+  const f=fixture(input);f.capture.toggle();await flush();
+  assert.match(f.states.at(-1).message,input.hasAudio===false?/No tab audio was shared/:/not a window/);
+  assert.equal(f.states.at(-1).analyser,null);
   assert.equal(f.video.readyState,'ended');assert.equal(f.connections(),0);
   if(input.hasAudio!==false)assert.equal(f.audio.readyState,'ended');
  }
 });
-test('native stop, permission cancellation, and a late chooser result are safe',async()=>{
- const f=fixture();await f.capture.start();
+
+test('native stop, chooser cancellation, and a late result are safe',async()=>{
+ const f=fixture();f.capture.toggle();await flush();
  f.audio.dispatchEvent(new Event('ended'));
  assert.equal(f.states.at(-1).analyser,null);assert.equal(f.closes(),1);
  const denied=fixture({error:new DOMException('Dismissed','NotAllowedError')});
- await denied.capture.start();assert.equal(denied.states.at(-1).message,'No tab shared.');
- const late=fixture({defer:true}), starting=late.capture.start();
- late.capture.stop();late.finish();await starting;
+ denied.capture.toggle();await flush();assert.equal(denied.states.at(-1).message,'No tab shared.');
+ const late=fixture({defer:true});
+ late.capture.toggle();late.capture.toggle(); // Duplicate click must not open a new picker.
+ assert.equal(late.states.length,2);
+ late.capture.cancel();
+ late.finish();await flush();
  assert.equal(late.audio.readyState,'ended');assert.equal(late.connections(),0);
+ assert.equal(late.states.at(-1).message,'Tab sharing stopped.');
 });
 
 test('sharing can be stopped while the audio context starts',async()=>{
  for(const complete of ['resume','rejectResume']){
-  const f=fixture({deferResume:true}), starting=f.capture.start();
-  await Promise.resolve();
-  assert.equal(f.states.at(-1).pending,false);
-  assert.equal(f.states.at(-1).sharing,true);
+  const f=fixture({deferResume:true});f.capture.toggle();await flush();
+  assert.equal(f.states.at(-1).disabled,false);
+  assert.equal(f.states.at(-1).label,'Stop sharing');
   assert.equal(f.states.at(-1).analyser,null);
   assert.equal(f.audio.readyState,'live');
   assert.equal(f.video.readyState,'ended');
-  f.capture.stop();
+  f.capture.toggle();
   const stopState=f.states.at(-1);
-  assert.equal(stopState.sharing,false);
+  assert.equal(stopState.label,'Share tab audio');
   assert.equal(f.audio.readyState,'ended');
-  f[complete]();await starting;
+  const next=fixture();next.capture.toggle();await flush();
+  f[complete]();await flush();
   assert.equal(f.states.at(-1),stopState);
   assert.equal(f.closes(),1);
+  assert.equal(next.states.at(-1).analyser,next.analyser);
+  next.capture.cancel();
  }
 });
