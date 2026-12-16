@@ -191,6 +191,29 @@ pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<Compil
     )
 }
 
+pub fn compile_option_inputs(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let mut manifest = checked_manifest(manifest)?;
+    let artifacts = manifest.source_artifacts.take();
+    if !matches!(manifest.boundary, BoundarySpec::Options) || !ordered_direct(&manifest) {
+        return Err("expected ordered public Option inputs".into());
+    }
+    let roots = payloads::result_roots(&manifest.roots)?;
+    let (source, program, plans) =
+        aeneas_core::option_inputs::lower(input, &manifest.roots, artifacts.as_ref())?;
+    for root in &roots {
+        let original = word_vectors::public_root(&source, root)
+            .map_err(|_| "expected a closed public Option input root")?;
+        aeneas_core::option_inputs::authenticate(&source, original)?;
+    }
+    let profile = core_ir::PointerWidth::Bits64;
+    let (witness, capabilities, _) = llbc_unit::lower_options(&source, &roots, profile, &[])?;
+    if !capabilities.is_empty() {
+        return Err("unexpected public Option host".into());
+    }
+    aeneas_core::option_inputs::check(&plans, witness)?;
+    close_program(program, profile, manifest, vec![], None)
+}
+
 /// The selected boundary determines whether checked results can escape.
 pub fn compile_checked_words(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;

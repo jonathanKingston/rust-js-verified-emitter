@@ -1132,6 +1132,28 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Live scalar Option fallback, choice and addition
+
+The opt-in `--option-inputs` profile checks a scalar fallback, an ordered
+choice between two optional Booleans, or a checked sum of a present u32
+with itself. It also permits a checked u32 addition by a literal alongside
+the optional roots. The ordered choice keeps a present false and skips the
+second match. The sum preserves None and can fail on overflow.
+
+The [input checker](src/aeneas_core/option_inputs.rs) compares the
+extracted body and the operations from the bound Charon source. It
+requires the original public Rust declaration, ordered parameters,
+typed copies, projections and checked arithmetic. The Aeneas proof
+describes stable Rust values. The live boundary uses the shared LLBC
+option operations so validation and subsequent payload reads remain
+distinct. Tests cover changing getters, aliases and exceptions at the
+observation that raised them.
+
+For each of the three groups, three deliberately malformed late reads
+are compared separately. The shared path rejects an invalid value on a
+later read even when the old emitter trusts it. These cases remain
+observable differences.
+
 ### Optional records and live field reads
 
 The explicit `--record-options` mode requires the original target binding

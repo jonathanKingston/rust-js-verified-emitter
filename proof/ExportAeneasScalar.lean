@@ -2387,7 +2387,7 @@ private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOpt
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
     (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false)
     (liveIndex := false) (optionResults := false) (resultInputs := false) (textPresence := false)
-    (checkedWords := false) : IO ParameterPlan := do
+    (checkedWords := false) (optionInputs := false) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .enumResult _ => throw (IO.userError "functional enum result parameters require a separate decoder")
@@ -2406,7 +2406,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
     let item ← match payload with
       | .u32 => if optionResults || checkedWords then pure "decodeWord" else throw refused
       | .i32 => if checkedWords then pure "decodeSigned" else throw refused
-      | .bool => if optionResults then pure "decodeFlag" else throw refused
+      | .bool => if optionResults || optionInputs then pure "decodeFlag" else throw refused
       | .string => if textPresence then pure "decodeOwnedText" else throw refused
       | _ => throw refused
     let raw := stem ++ "raw"
@@ -3151,6 +3151,8 @@ private def checkedProof (entry : ClosedDeclaration) (simps : List String) : Str
         "  | some y => cases nextResult : " ++ family ++ inner.tag ++ " y p0 <;> " ++
         finish ["first", "nextResult"]
     | _ => split ++ " <;> " ++ finish ["first"]
+  | .matchOption (.param 0) (.matchOption (.param 1) ..) _ =>
+    "  cases p0 <;> cases p1 <;> " ++ finish []
   | _ => "  cases p0 <;> " ++ finish []
 
 -- A single operation may consume the original parameter pair in order,
@@ -3204,7 +3206,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedStores := false) (textStores := false) (wrappingStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
-    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) : IO UInt32 := do
+    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -3503,7 +3505,26 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         records.isEmpty && enums.isEmpty && hosted.isEmpty &&
         entries.all (fun e => e.loopInfo.isNone) do
       throw (IO.userError "expected ordered checked word declarations")
-    if entries.any (fun e => match e.result with | .option _ => true | _ => false) then
+    if optionInputs then
+      -- Require a bound scalar payload. A wildcard or discarded binding
+      -- has a different observation schedule at the JavaScript boundary.
+      let inputMatch := fun entry : ClosedDeclaration =>
+        match entry.parameters, entry.result, entry.tree with
+        | [.option .u32], .option .u32,
+          .matchOption (.param 0) (.ret (.none .u32))
+            (.bind .u32 (.add (.local 0) (.local 0))
+              (.ret (.some (.local 1)))) => true
+        | [.option .bool], .bool,
+          .matchOption (.param 0) (.ret (.boolean _)) (.ret (.local 0)) => true
+        | [.option .bool, .option .bool], .bool,
+          .matchOption (.param 0)
+            (.matchOption (.param 1) (.ret (.boolean _)) (.ret (.local 0)))
+            (.ret (.local 0)) => true
+        | _, _, _ => checkedHandler entry && (entry.result == .u32 || entry.result == .i32)
+      unless sourceTarget.isSome && helpers.isEmpty && entries.any inputMatch &&
+          entries.all (fun e => inputMatch e || (e.result == .u32 && checkedReturn e)) do
+        throw (IO.userError "expected a checked word Option input and scalar fallback")
+    else if entries.any (fun e => match e.result with | .option _ => true | _ => false) then
       unless helpers.isEmpty && entries.all checkedReturn do
         throw (IO.userError "expected direct checked word results")
     else
@@ -3659,7 +3680,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
     parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords || recordOptions)
       (liveIndex := liveIndex) (optionResults := optionResults) (resultInputs := resultInputs)
-      (textPresence := textPresence) (checkedWords := checkedWords)
+      (textPresence := textPresence) (checkedWords := checkedWords) (optionInputs := optionInputs)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
   let loopPlans ← entries.mapM fun entry => entry.loopInfo.mapM fun info =>
@@ -3861,7 +3882,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let encapsulated := recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
+  let encapsulated := optionInputs || recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
   let resultEnvelope := if ownedLiterals then "{\"aeneas_owned_literals\":"
     else if promotedChoices then "{\"aeneas_promoted_choices\":"
     else if signedRem then "{\"guarded_signed_rem\":"
@@ -3871,6 +3892,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if textResults then "{\"live_aeneas_text_result\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
+    else if optionInputs then "{\"live_aeneas_option_input\":"
     else if recordOptions then "{\"live_aeneas_record_options\":"
     else if livePair then "{\"live_aeneas_pair\":"
     else if mixedReads then "{\"mixed_aeneas_index\":"
@@ -3994,6 +4016,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (liveIndex := true) (realReads := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--option-inputs"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (checkedWords := true) (optionInputs := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--record-options"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

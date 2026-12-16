@@ -464,6 +464,12 @@ jobs:
             target/browser-fixtures/aeneas-companion-drop_item/comparison.json
             target/browser-fixtures/aeneas-companion-toggle/report.json
             target/browser-fixtures/aeneas-companion-toggle/comparison.json
+            target/browser-fixtures/aeneas-option-inputs/report.json
+            target/browser-fixtures/aeneas-option-inputs/comparison.json
+            target/browser-fixtures/aeneas-nested-options/report.json
+            target/browser-fixtures/aeneas-nested-options/comparison.json
+            target/browser-fixtures/aeneas-option-arithmetic/report.json
+            target/browser-fixtures/aeneas-option-arithmetic/comparison.json
             target/browser-fixtures/aeneas-mixed-reads/report.json
             target/browser-fixtures/aeneas-mixed-reads/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json

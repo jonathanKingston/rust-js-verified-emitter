@@ -13,6 +13,7 @@ pub(crate) mod front_removal;
 mod guarded_remainder;
 pub(crate) mod live_index;
 pub(crate) mod offset;
+pub(crate) mod option_inputs;
 pub(crate) mod option_results;
 mod option_values;
 mod owned_literals;
