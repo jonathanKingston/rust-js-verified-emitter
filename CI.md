@@ -14,6 +14,14 @@ through validated Core IR and restricted Oxc builders; default output is unchang
 
 ## CI tiers
 
+**Required verdict:** `Vetch merge gate` always evaluates classification and both
+verification jobs. A docs-only PR passes when classification succeeds and both
+tiers are intentionally skipped. Any other PR needs both tiers to succeed;
+failed or cancelled jobs and missing or unexpected results fail closed. Require
+this check from GitHub Actions on an up-to-date `main` PR, rather than requiring
+the skippable jobs individually.
+
+
 Both tiers run on every pull request whatever its base (stacked PRs and drafts
 included), every push to `main` and manual dispatch.
 
