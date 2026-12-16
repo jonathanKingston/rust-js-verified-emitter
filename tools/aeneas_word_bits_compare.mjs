@@ -10,7 +10,8 @@ import * as words from './aeneas_word_bits_cases.mjs';
 const profile = process.argv[5];
 const suite = new Map([[undefined, words], ['--wrapping', words.wrapping],
   ['--checked', words.checked], ['--chain', words.chain], ['--returns', optionResults], ['--negate', words.negation], ['--copy-choices', copyChoices],
-  ['--signed-matches', signedMatches]]).get(profile);
+  ['--signed-matches', signedMatches], ['--wrapping-neg', words.wrappingNeg],
+  ['--checked-neg', words.checkedNeg]]).get(profile);
 assert(suite && process.argv.length === (profile ? 6 : 5));
 const {check, names} = suite;
 const input = new Map([['--copy-choices', 'Generics.llbc'], ['--signed-matches', 'Signed.llbc']]).get(profile) ?? 'WordBits.llbc';

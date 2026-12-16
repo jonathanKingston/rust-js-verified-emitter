@@ -183,6 +183,14 @@ fn direct(f: &Declaration) -> Result<()> {
         && let Some(method) = Method::wrapping_binary(tag)
     {
         let ty = f.result.core();
+        if tag == "wrapping_sub"
+            && matches!(f.parameters.as_slice(),[x] if x.core() == ty)
+            && *b == serde_json::json!(["param", 0])
+            && ((ty == U32 && *a == serde_json::json!(["literal", 0]))
+                || (ty == c::Type::I32 && *a == serde_json::json!(["signed_literal", 0])))
+        {
+            return Ok(());
+        }
         let rhs = if matches!(method, Method::Shift(_)) {
             U32
         } else {
@@ -528,6 +536,67 @@ mod tests {
                 ]
             ]));
             assert_eq!(f.execute(&[word(1), word(2)]), trap(expected));
+        }
+    }
+
+    #[test]
+    fn wrapping_negation_uses_typed_zero_and_only_one_argument() {
+        let roots = ["Test.neg".to_string()];
+        let word = |x: u32| c::Value::UInt {
+            ty: c::UInt::U32,
+            value: u64::from(x),
+        };
+        for (ty, literal, input, expected) in [
+            (
+                "i32",
+                "signed_literal",
+                c::Value::I32(i32::MIN),
+                c::Value::I32(i32::MIN),
+            ),
+            (
+                "i32",
+                "signed_literal",
+                c::Value::I32(i32::MAX),
+                c::Value::I32(-i32::MAX),
+            ),
+            ("u32", "literal", word(1), word(u32::MAX)),
+            ("u32", "literal", word(u32::MAX), word(1)),
+        ] {
+            let raw = json!({"version":1,"functions":[{"name":"Test.neg","parameters":[ty],"result":ty,
+                "body":["ret",["wrapping_sub",[literal,0],["param",0]]]}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            assert!(super::super::lower(&bytes, &roots).is_err());
+            let f = lower(&bytes, &roots)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap();
+            assert_eq!(f.execute(&[input]), Ok(expected));
+            for (path, change) in [
+                ("/parameters", json!([ty, ty])),
+                ("/body/1/0", json!("wrapping_add")),
+                ("/body/1/0", json!("wrapping_neg")),
+                (
+                    "/body/1/1/0",
+                    json!(if ty == "i32" {
+                        "literal"
+                    } else {
+                        "signed_literal"
+                    }),
+                ),
+                ("/body/1/1/1", json!(1)),
+                ("/body/1/2", json!(["param", 1])),
+            ] {
+                let mut bad = raw.clone();
+                *bad["functions"][0].pointer_mut(path).unwrap() = change;
+                assert!(
+                    lower(&serde_json::to_vec(&bad).unwrap(), &roots).is_err(),
+                    "{path}"
+                );
+            }
         }
     }
 

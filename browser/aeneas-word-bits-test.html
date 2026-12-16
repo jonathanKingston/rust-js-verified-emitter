@@ -23,5 +23,7 @@ await replay('aeneas-checked-returns', optionResults, {valid: 146, none: 19, som
 await replay('aeneas-negation', words.negation, {valid: 176, panics: 86, invalid: 44, signedZero: 16, negativeResults: 0});
 await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, signedZero: 8});
 await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
+await replay('aeneas-wrapping-neg', words.wrappingNeg, {valid: 22, panics: 0, invalid: 22, signedZero: 1, negativeResults: 0});
+await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, invalid: 11, signedZero: 1, negativeResults: 0});
 document.querySelector('#result').textContent = 'WORD BITS PASS';
 </script>

@@ -203,8 +203,7 @@ For example, `(-x) >> n` panics at `i32::MIN` before evaluating the shift,
 even when the count is zero. The [signed cases](../tools/aeneas_word_bits_cases.mjs)
 also exercise an assertion that excludes a single signed literal before
 returning the original argument. This covers ordinary negation only.
-The separate `wrapping_neg` and `checked_neg` methods still require
-source equations.
+The separate `wrapping_neg` and `checked_neg` methods require explicit linkage.
 
 The same opt-in profile admits the ten direct `u32` and `i32` wrapping
 add, subtract, multiply and shift definitions from the pinned library.
@@ -216,13 +215,38 @@ A signed right shift keeps sign extension. Wrapping arithmetic retains
 the low 32 bits and casts the result back to the original type.
 
 The pinned extraction declares both `wrapping_neg` methods and signed
-`checked_neg` as axioms. These roots still refuse. The signed checked
+`checked_neg` as axioms. The unbound roots still refuse. The signed checked
 case stops at the unsupported optional payload. The wrapping cases
 lack unfolding equations. The [focused suite](../tools/aeneas_word_bits.mjs)
 checks these three refusals, altered operations with matching document
 bytes, and 1,342 wrapping inputs plus 220 malformed and 91 signed
 negative-zero cases. The native and browser comparisons are separate
 from the Lean source and byte obligations.
+
+The [explicit binding](../tools/aeneas_wrapping_neg_binding.mjs) checks
+the exact foreign inherent method in Charon and the corresponding tagged
+declaration in the generated Lean file. The caller stays unchanged. In
+the linked module, a one-argument wrapper may forward its parameter to the
+[32-bit model](../proof/AeneasWrappingNeg.lean). Both methods use wrapping
+subtraction from a zero of the same type. The signed minimum maps to
+itself. The unsigned maximum maps to one. The exporter checks the alias
+and provider before unfolding them in the caller proof. The Rust reader
+accepts only a typed zero followed by parameter zero for this unary shape.
+
+The bit-vector lemmas cover the explicit model. Matching a foreign
+declaration to this model is a separate assumption. The fixture retains
+the original module, refuses unbound declarations and replacement bodies,
+and checks coherent source forgeries and stale bytes for each width. The
+ordinary Rust emitter and default compiler selection remain unchanged.
+
+The [checked model](../proof/AeneasCheckedNeg.lean) uses signed checked
+subtraction from zero. For the minimum i32 it returns `None`. All other
+inputs yield the mathematical negative. The linked source requires the
+exact standard Option type and its ordered variants. A single immediate
+private call consumes the resulting Option. The closed proof checks the
+actual consumer and exact document. An unbound declaration, an altered
+link or a different operand order still refuses. This does not address
+the independent signed remainder mismatch.
 
 ### Checked methods with private Option values
 

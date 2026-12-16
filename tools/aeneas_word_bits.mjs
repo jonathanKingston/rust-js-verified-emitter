@@ -1,3 +1,4 @@
+import {checkNegationLink} from './aeneas_negation_checks.mjs';
 // The exact closed source and byte claims cover the same module exercised by
 // the runtime comparison. Negative controls must finish with their own errors.
 import assert from 'node:assert/strict';
@@ -11,16 +12,20 @@ import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, root, sa
 import * as words from './aeneas_word_bits_cases.mjs';
 import * as optionResults from './aeneas_checked_returns_cases.mjs';
 
+const wrappingNeg = process.argv[6] === '--wrapping-neg';
+const checkedNeg = process.argv[6] === '--checked-neg';
+const linkedNeg = wrappingNeg || checkedNeg;
 const wrapping = process.argv[6] === '--wrapping';
 const methods = process.argv[6] === '--checked';
 const chain = process.argv[6] === '--chain';
 const returns = process.argv[6] === '--returns';
 const negate = process.argv[6] === '--negate';
-assert.equal(process.argv.length, returns ? 8 : wrapping || methods || chain || negate ? 7 : 6);
+assert.equal(process.argv.length, returns ? 8 : linkedNeg || wrapping || methods || chain || negate ? 7 : 6);
 const [stage, bundle, bin, out] = process.argv.slice(2, 6).map(v => resolve(v));
 const {check, names, samples} = negate ? words.negation : returns ? optionResults
-  : chain ? words.chain : methods ? words.checked : wrapping ? words.wrapping : words;
-const source = wrapping || methods ? 'wrapping_checked' : 'bit_ops';
+  : chain ? words.chain : methods ? words.checked
+    : checkedNeg ? words.checkedNeg : wrappingNeg ? words.wrappingNeg : wrapping ? words.wrapping : words;
+const source = linkedNeg || wrapping || methods ? 'wrapping_checked' : 'bit_ops';
 const file = name => join(out, name);
 mkdirSync(out);
 const f = functionalFixture({root, stage, bundle, out, lean: 'lean', integrated: true});
@@ -113,10 +118,11 @@ fn main() {
 `);
 }
 f.receipt.extraction = f.extract('WordBits', 'BitSource', rust);
-const flag = methods || chain || returns ? '--checked-words' : '--word-bits';
-const declarations = methods ? [...roots, 'BitSource.or_zero', 'BitSource.found'] : roots;
+const flag = checkedNeg || methods || chain || returns ? '--checked-words' : '--word-bits';
+const declarations = checkedNeg ? [...roots, 'BitSource.found'] : methods ? [...roots, 'BitSource.or_zero', 'BitSource.found'] : roots;
 const doc = file('unit.json'), cert = file('unit.lean');
-f.run('export', 'lean', f.exportArgs('WordBits', roots, 'unit', [flag]));
+if (linkedNeg) checkNegationLink(f, file, stage, roots, flag, checkedNeg);
+f.run('export', 'lean', f.exportArgs(linkedNeg ? 'Linked' : 'WordBits', roots, 'unit', [flag]));
 const proof = read(cert);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 requireClosedCompletion(kernel('positive', cert), proof, 'word operations', declarations.length);
@@ -161,6 +167,9 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
   save(join(dir, 'unit.json'), JSON.stringify(unit));
   const forged = mutateProgramCertificate(proof, index, termFrom, termTo,
     JSON.stringify(from), JSON.stringify(to));
+  checkForgery(name, index, dir, forged);
+}
+function checkForgery(name, index, dir, forged) {
   const bytes = withoutSourceProofs(forged);
   requireClosedCompletion(kernel(name + '-coherent', save(join(dir, 'Coherent.lean'), bytes)),
     bytes, 'coherent ' + name + ' mutation', declarations.length, 'callee-only');
@@ -175,7 +184,30 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
 }
 
 const signedRemainder = 'signed checked remainder has no Rust agreement at the minimum value';
-if (negate) {
+if (checkedNeg) {
+  const unit = load(doc), fn = unit.functions[0];
+  assert.deepEqual(fn.body,['bind',{option:'i32'},['ret',['checked_sub',['signed_literal',0],['param',0]]],
+    ['call','BitSource.found',[['local',0]]]]);
+  fn.body[2][1][0] = 'checked_add';
+  const dir = file('wrong-CheckedNeg');
+  mkdirSync(dir);
+  save(join(dir, 'unit.json'),JSON.stringify(unit));
+  const forged = mutateProgramCertificate(proof,0,'.checked .sub','.checked .add','"checked_sub"','"checked_add"');
+  checkForgery('CheckedNeg',0,dir,forged);
+} else if (wrappingNeg) {
+  for (const [i, literal] of ['literal', 'signed_literal'].entries()) {
+    const name = 'WrapNeg' + i;
+    const unit = load(doc), fn = unit.functions[i];
+    assert.deepEqual(fn.body, ['ret', ['wrapping_sub', [literal, 0], ['param', 0]]]);
+    fn.body[1][0] = 'wrapping_add';
+    const dir = file('wrong-' + name);
+    mkdirSync(dir);
+    save(join(dir, 'unit.json'), JSON.stringify(unit));
+    const forged = mutateProgramCertificate(proof, i, '.wrap .sub', '.wrap .add',
+      '"wrapping_sub"', '"wrapping_add"');
+    checkForgery(name, i, dir, forged);
+  }
+} else if (negate) {
   changeOperation('NegShift', 'neg_shift', 'shift_right', 'shift_left',
     '.shift .shr', '.shift .shl', true);
 } else if (returns) {
@@ -297,7 +329,7 @@ for (const dest of [js, file('repeat.mjs')]) {
   f.run('emit-' + dest.split('/').at(-1), emit, ['aeneas', doc, spec, dest, flag]);
 }
 matchPair(js, file('repeat.mjs'));
-if (returns || methods) {
+if (returns || methods || checkedNeg) {
   const other = returns ? 'checked_rust_scalars' : 'checked_rust_options';
   const mismatch = save(file('wrong-boundary.json'), {...selection, boundary: other});
   const failed = file('wrong-boundary.mjs');
@@ -308,9 +340,29 @@ if (returns || methods) {
   assert.equal(r.stdout, '');
   absent(pair(failed));
 }
-const shape = returns ? 'expected direct checked word results' : methods || chain ? 'expected checked word roots with immediate Option consumption'
+const shape = returns ? 'expected direct checked word results' : checkedNeg || methods || chain ? 'expected checked word roots with immediate Option consumption'
   : 'expected direct bitwise operations on i32 or u32 parameters';
 function mutations() {
+  if (checkedNeg) return [
+    ['width', fn => { fn.parameters[0] = 'u32'; }],
+    ['zero-kind', fn => { fn.body[2][1][1][0] = 'literal'; }],
+    ['zero-value', fn => { fn.body[2][1][1][1] = 1; }],
+    ['operand', fn => { fn.body[2][1][2][1] = 1; }],
+    ['operation', fn => { fn.body[2][1][0] = 'checked_add'; }],
+    ['wrong-local', fn => { fn.body[3][2] = [['local', 1]]; }],
+    ['wrong-callee', fn => { fn.body[3][1] = 'BitSource.or_zero'; }],
+    ['forged-handler', fn => { fn.body = ['ret', ['boolean', true]]; }, 1],
+  ];
+  if (wrappingNeg) return [
+    ['width', fn => { fn.parameters[0] = 'i32'; }],
+    ['result', fn => { fn.result = 'i32'; }],
+    ['zero-kind', fn => { fn.body[1][1][0] = 'literal'; }, 1],
+    ['zero-value', fn => { fn.body[1][1][1] = 1; }],
+    ['operand', fn => { fn.body[1][2][1] = 1; }, 1],
+    ['arity', fn => { fn.parameters.push('u32'); }],
+    ['operation', fn => { fn.body[1][0] = 'wrapping_add'; }],
+    ['reversed', fn => { fn.body[1] = ['wrapping_sub', ['param', 0], ['literal', 0]]; }],
+  ];
   if (negate) return [
     ['inverted-guard', fn => { fn.body[2][1] = fn.body[2][1][1]; }, 2],
     ['dropped-trap', fn => { fn.body[2][3] = ['ret', ['unit']]; }, 2],
@@ -391,13 +443,13 @@ for (const [name, edit, index = 0, reason = shape] of [...mutations(), ['ordinar
 }
 // Changing the order of the public functions must fail before publication.
 const swapped = load(spec);
-if (chain) swapped.exports[0].function = 1;
+if (checkedNeg || chain) swapped.exports[0].function = 1;
 else [swapped.exports[0].function, swapped.exports[1].function] = [1, 0];
 const dest = file('reordered.mjs');
 absent(pair(dest));
 const reordered = f.invoke('reordered', emit, ['aeneas', doc, save(file('reordered.json'), swapped), dest, flag]);
 requireLeanRejection(reordered, 'reordered',
-  'scalar unit refused: ' + (methods || chain || returns
+  'scalar unit refused: ' + (checkedNeg || methods || chain || returns
     ? 'checked word operations require ordered roots'
     : 'word bit operations require ordered roots with a checked scalar boundary'));
 assert.equal(reordered.stdout, '');
@@ -426,7 +478,8 @@ const observations = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), observations);
 f.receipt.result = observations;
 f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'WordBits.llbc', 'WordBits.lean',
-  'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'rows.stdout', ...(returns ? ['scalar.mjs'] : [])]
+  'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'rows.stdout', ...(returns ? ['scalar.mjs'] : []),
+  ...(linkedNeg ? ['Linked.lean'] : [])]
   .map(name => [name, hash(file(name))]));
 f.receipt.complete = true;
 f.save();

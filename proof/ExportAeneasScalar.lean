@@ -1833,6 +1833,7 @@ private structure ClosedDeclaration where
   textCalls : List Name
   loopInfo : Option SourceLoopProof
   choiceEquation : Option Name
+  negationRules : List Name
 
 -- A structural pair here represents the *successful* state transition.
 -- Its effectful interpretation still requires a separate Rust place witness.
@@ -2988,7 +2989,57 @@ private def checkedHandler (entry : ClosedDeclaration) : Bool :=
     ty == .u32 || ty == .i32
   | _, _, _ => false
 
+-- Recognize only a single-parameter application of the linked
+-- intrinsic. A raw axiom goes through the ordinary closed-call refusal.
+-- The two definitions are unfolded again in the generated source proof.
+private def linkedNegation (moduleName callee : Name) (wrapper : Expr) (checked : Bool) :
+    MetaM (Option (Expr × List Name)) := do
+  let .lam binder ty body .default := wrapper.consumeMData | return none
+  let rhs := body.consumeMData
+  let arg ← if checked then do
+      if head rhs ``Bind.bind 6 then pure 4
+      else if head rhs ``Aeneas.Std.bind 4 then pure 2
+      else return none
+    else pure 0
+  let call := if checked then rhs.getAppArgs[arg]!.consumeMData else rhs
+  let .const linked [] := call.getAppFn | return none
+  unless call.getAppArgs.toList == [mkBVar 0] do return none
+  let (suffix, model) ← if checked then do
+      unless ty == mkConst ``Aeneas.Std.I32 do return none
+      pure ("core.num.I32.checked_neg", `AeneasCheckedNeg.checkedWord)
+    else if ty == mkConst ``Aeneas.Std.I32 then
+      pure ("core.num.I32.wrapping_neg", `AeneasWrappingNeg.signedWord)
+    else if ty == mkConst ``Aeneas.Std.U32 then
+      pure ("core.num.U32.wrapping_neg", `AeneasWrappingNeg.unsignedWord)
+    else return none
+  unless linked == callee.getPrefix ++ suffix.toName do return none
+  let info ← getConstInfo linked
+  if let .axiomInfo _ := info then return none
+  let refuse := if checked then "expected exact checked negation linkage" else "expected exact wrapping negation linkage"
+  let .defnInfo aliasInfo := info | throwError refuse
+  let env ← getEnv
+  let some owner := env.getModuleIdxFor? linked | throwError refuse
+  let some provider := env.getModuleIdxFor? model | throwError refuse
+  unless env.header.moduleNames[owner.toNat]? == some moduleName &&
+      env.header.moduleNames[provider.toNat]? == some model.getPrefix &&
+      aliasInfo.levelParams.isEmpty && aliasInfo.value.consumeMData == mkConst model do
+    throwError refuse
+  let .defnInfo definition ← getConstInfo model | throwError refuse
+  unless definition.levelParams.isEmpty && definition.type == aliasInfo.type do throwError refuse
+  let replacement ← if checked then do
+      let .lam _ _ value .default := definition.value.consumeMData | throwError refuse
+      let args := rhs.getAppArgs.set! arg value
+      pure (Expr.lam binder ty (mkAppN rhs.getAppFn args) .default)
+    else pure definition.value
+  return some (replacement, [linked, model])
+
+
 private def checkedRoot (entry : ClosedDeclaration) (helpers : List ClosedDeclaration) : Bool := Id.run do
+  if entry.parameters == [.i32] then
+    let .bind (.option .i32) (.ret (.checked .sub (.signedLiteral n _) (.param 0)))
+        (.call callee [.local 0]) := entry.tree | return false
+    return n == 0 && helpers.any fun h => h.callee == callee &&
+      h.parameters == [.option .i32] && h.result == entry.result && checkedHandler h
   let [ty, right] := entry.parameters | return false
   let .bind (.option payload) (.ret (.checked _ (.param 0) (.param 1))) tail := entry.tree
     | return false
@@ -3179,6 +3230,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless ← isDefEq (← inferType body) signatureType do throwError "source unfolding signature mismatch"
       let choice ← if wordBits then specializeCopyChoice moduleText.toName body else pure none
       let body := (choice.map Prod.fst).getD body
+      let negation ← if wordBits || checkedWords then
+          linkedNegation moduleText.toName callee body checkedWords
+        else pure none
+      let (body, negationRules) := negation.getD (body, [])
       let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body signatureType
       if choice.isSome then
         unless loopInfo.isNone && [.u32, .i32, .bool].contains result &&
@@ -3196,7 +3251,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
       if choice.isSome && !matchers.isEmpty then
         throwError "expected a direct scalar Copy choice"
-      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo, choice.map Prod.snd⟩]
+      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo, choice.map Prod.snd, negationRules⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
         if let some requested := requestedHosts.find? (·.functionName == dependency) then
@@ -3387,6 +3442,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           entry.parameters == [.i32, .i32]) do throw refuse
       | .shift _ (.param 0) (.param 1) =>
         unless entry.parameters == [ty, .u32] || entry.parameters == [ty, .i32] do throw refuse
+      | .ret (.wrap .sub (.literal n) (.param 0)) =>
+        unless n.val == 0 && ty == .u32 && entry.parameters == [.u32] do throw refuse
+      | .ret (.wrap .sub (.signedLiteral n _) (.param 0)) =>
+        unless n == 0 && ty == .i32 && entry.parameters == [.i32] do throw refuse
       | .ret (.wrap op (.param 0) (.param 1)) =>
         unless entry.parameters == [ty, op.rightType ty] do throw refuse
       | .ret (.word _ (.param 0) (.param 1)) =>
@@ -3570,7 +3629,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+    let negationSimps := entry.negationRules.map (fun n => "_root_." ++ n.toString)
+    let simps := negationSimps ++ [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       (if wordBits && signedMatch entry.tree then ["IScalar.eq_equiv_bv_eq", "AeneasScalar.i32_cases"] else []) ++
       (match entry.tree with

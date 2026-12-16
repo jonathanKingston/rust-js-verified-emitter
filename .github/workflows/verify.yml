@@ -356,6 +356,10 @@ jobs:
             target/browser-fixtures/aeneas-copy-choices/comparison.json
             target/browser-fixtures/aeneas-signed-matches/report.json
             target/browser-fixtures/aeneas-signed-matches/comparison.json
+            target/browser-fixtures/aeneas-wrapping-neg/report.json
+            target/browser-fixtures/aeneas-wrapping-neg/comparison.json
+            target/browser-fixtures/aeneas-checked-neg/report.json
+            target/browser-fixtures/aeneas-checked-neg/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json
             target/browser-fixtures/aeneas-field-stores/comparison.json
             target/browser-fixtures/aeneas-records/unit_results/report.json

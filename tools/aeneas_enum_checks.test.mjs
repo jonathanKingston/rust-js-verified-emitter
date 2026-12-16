@@ -256,7 +256,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(signedMatch.generatedSourceSha256,negateWord.generatedSourceSha256);
  assert.equal(signedMatch.constSha256,negateWord.constSha256);
  assert.deepEqual(signedMatch.cases,negateWord.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),signedMatch.exporterSha256);
+ const linkedNeg=JSON.parse(fs.readFileSync(new URL('./fixtures/linked-negation-enum-replay.json',import.meta.url)));
+ assert.equal(linkedNeg.previousSha256,'8bf9a80391218be1c70db7e9e0ebe81109ffc2bdfab9887a382fd9cfdd6e1518');
+ assert.equal(hash(new URL('./fixtures/signed-match-enum-replay.json',import.meta.url)),linkedNeg.previousSha256);
+ assert.equal(linkedNeg.generatedSourceSha256,signedMatch.generatedSourceSha256);
+ assert.equal(linkedNeg.constSha256,signedMatch.constSha256);
+ assert.deepEqual(linkedNeg.cases,signedMatch.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),linkedNeg.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

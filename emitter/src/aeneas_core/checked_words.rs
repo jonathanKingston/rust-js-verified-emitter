@@ -87,14 +87,30 @@ fn handler(f: &Declaration) -> bool {
 }
 
 fn root(f: &Declaration, helpers: &[Declaration], used: &mut Vec<String>) -> Result<()> {
-    let [x, y] = f.parameters.as_slice() else {
-        return Err(BAD.into());
+    // x.checked_neg() lowers to 0i32.checked_sub(x), with the option
+    // passed immediately to the same closed consumer as binary subtraction.
+    let (word, tail, unary) = match f.parameters.as_slice() {
+        [x, y] if matches!(x.core(), U32 | c::Type::I32) && x.core() == y.core() => (
+            x.core(),
+            bind(&f.body, x.core(), json!(["param", 0]), json!(["param", 1]))?,
+            false,
+        ),
+        [x] if x.core() == c::Type::I32
+            && f.body.pointer("/2/1/0").and_then(Value::as_str) == Some("checked_sub") =>
+        {
+            (
+                c::Type::I32,
+                bind(
+                    &f.body,
+                    c::Type::I32,
+                    json!(["signed_literal", 0]),
+                    json!(["param", 0]),
+                )?,
+                true,
+            )
+        }
+        _ => return Err(BAD.into()),
     };
-    let word = x.core();
-    if !matches!(word, U32 | c::Type::I32) || y.core() != word {
-        return Err(BAD.into());
-    }
-    let tail = bind(&f.body, word, json!(["param", 0]), json!(["param", 1]))?;
     if let ("call", [callee, args]) = parts(tail)? {
         let name = callee.as_str().ok_or(BAD)?;
         let h = helpers.iter().find(|h| h.name == name).ok_or(BAD)?;
@@ -108,6 +124,9 @@ fn root(f: &Declaration, helpers: &[Declaration], used: &mut Vec<String>) -> Res
             used.push(h.name.clone());
         }
         return Ok(());
+    }
+    if unary {
+        return Err(BAD.into());
     }
     let ("match_option", [p, no, yes]) = parts(tail)? else {
         return Err(BAD.into());
@@ -379,6 +398,41 @@ mod tests {
         }
         doc["functions"] = json!([doc["functions"][1].clone()]);
         assert!(lower_returns(&serde_json::to_vec(&doc).unwrap(), &roots[1..2]).is_err());
+    }
+
+    #[test]
+    fn checked_negation_requires_signed_zero_then_the_parameter_and_a_single_consumer() {
+        let root = "Numbers.f".to_string();
+        let private = "Numbers.present".to_string();
+        let mut doc = fixture(
+            json!(["bind",{"option":"i32"},["ret",["checked_sub",["signed_literal",0],["param",0]]],
+                    ["call",private,[["local",0]]]]),
+        );
+        doc["functions"][0]["parameters"] = json!(["i32"]);
+        doc["functions"][0]["result"] = json!("bool");
+        doc["functions"].as_array_mut().unwrap().push(json!({"name":private,
+            "parameters":[{"option":"i32"}],"result":"bool",
+            "body":["match_option",["param",0],["ret",["boolean",false]],["ret",["boolean",true]]]}));
+        let read = |doc: &Value| {
+            lower(
+                &serde_json::to_vec(doc).unwrap(),
+                std::slice::from_ref(&root),
+            )
+        };
+        assert!(read(&doc).is_ok());
+        for (path, wrong) in [
+            ("/0/parameters", json!(["u32"])),
+            ("/0/body/2/1/0", json!("checked_add")),
+            ("/0/body/2/1/1", json!(["literal", 0])),
+            ("/0/body/2/1/1/1", json!(-1)),
+            ("/0/body/2/1/2", json!(["param", 1])),
+            ("/0/body/3/2/0", json!(["local", 1])),
+            ("/1/parameters/0/option", json!("u32")),
+        ] {
+            let mut bad = doc.clone();
+            *bad["functions"].pointer_mut(path).unwrap() = wrong;
+            assert!(read(&bad).is_err(), "{path}");
+        }
     }
 
     #[test]

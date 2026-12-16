@@ -78,7 +78,7 @@ function wordCases(names, shifts, checkedCounts) {
         throw Error('missed checked failure ' + i);
       }
       const bool = results[i] === 'true' || results[i] === 'false';
-      if (bool !== (name === 'even' || name === 'checked_sub_i32')) throw Error('wrong native result type ' + i);
+      if (bool !== (name === 'even' || name === 'checked_neg_i32' || name === 'checked_sub_i32')) throw Error('wrong native result type ' + i);
       const expected = bool ? results[i] === 'true' : Number(results[i]);
       // The integer oracle cannot encode the sign of a JS zero. The
       // established u32 ABI preserves a negative zero dividend, and
@@ -135,3 +135,6 @@ const methods = ['u32', 'i32'].flatMap(ty =>
 export const checked = wordCases(methods, {}, false);
 export const chain = wordCases(['checked_twice'], {}, false);
 export const negation = wordCases(['sneg', 'neg_shift', 'explicit_if'], {neg_shift: ['i32', 'u32']}, true);
+export const checkedNeg = wordCases(['checked_neg_i32'], {checked_neg_i32:['i32']}, false);
+export const wrappingNeg = wordCases(['wrapping_neg_u32', 'wrapping_neg_i32'],
+  {wrapping_neg_u32:['u32'], wrapping_neg_i32:['i32']}, false);
