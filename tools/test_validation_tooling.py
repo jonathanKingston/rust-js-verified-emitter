@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -89,6 +90,41 @@ class AeneasUnitTests(unittest.TestCase):
             self.assertEqual(runtime.read_bytes(), b"runtime\n")
             self.assertEqual(proof.read_text(), "positive")
             self.assertEqual(set(out.iterdir()), {js, runtime, proof})
+
+    def test_add_mutation_changes_the_call_and_keeps_the_helper(self):
+        helper = "function $s0_checkedAddU32($x, $y) { return $x + $y; }\n"
+        call = "const $z = $s0_checkedAddU32($a, $b);"
+        pattern, replacement = units.MUTATIONS["sum operand changed"]
+        self.assertEqual(re.sub(pattern, replacement, helper + call, count=1),
+                         helper + "const $z = $s0_checkedAddU32($a, 17);")
+
+    def test_duplicate_formal_needs_exact_parser_failure_and_no_certificate(self):
+        diagnostic = "Aeneas translation validation rejected the JavaScript modules: they do not parse as JsCore.\n"
+        text = ("function $s0_checkedAddU32($x, $y) { return $x + $y; }\n"
+                "const $z = $s0_checkedAddU32($a, $b);")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            js = out / "add.mjs"
+            js.write_text(text)
+
+            def check(rc, stdout="", stderr=diagnostic, partial=False):
+                def invoke(root, env, folder, fn, edited):
+                    self.assertNotEqual(edited.parent, out)
+                    self.assertEqual(edited.read_text(), text.replace("$x, $y", "$x, $x"))
+                    cert = edited.with_name("Gadd.lean")
+                    if partial:
+                        cert.write_text("partial")
+                    return subprocess.CompletedProcess([], rc, stdout, stderr), cert
+                with patch.object(units, "invoke_driver", side_effect=invoke), redirect_stdout(io.StringIO()):
+                    units.reject_duplicate_formal(out, {}, out, "add", js, text)
+
+            check(1)
+            for args in [(0,), (-9,), (124,), (1, "", "parse error"), (1, "noise"),
+                         (1, "", diagnostic + "out of memory"), (1, "", diagnostic, True)]:
+                with self.subTest(args=args), self.assertRaises(AssertionError):
+                    check(*args)
+            self.assertEqual(list(out.iterdir()), [js])
+            self.assertEqual(js.read_text(), text)
 
     def test_only_translation_failures_count(self):
         with tempfile.TemporaryDirectory() as tmp:
