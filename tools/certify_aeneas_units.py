@@ -65,6 +65,10 @@ FIXTURES = [
      ["wrapping_add_u32", "wrapping_sub_u32"]),
     ("ConstItems", "tools/const_items.rs", "const_items", "ConstItemsSource",
      ["capped", "enabled", "tier"], ["start-from-exports"]),
+    # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
+    # through the default emitter).
+    ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u8", "lt_u8"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -113,6 +117,8 @@ MUTATIONS = {
     "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
     "boolean constant flipped": (r"(const \$\w+ = )true;", r"\1false;"),
     "hex constant changed": (r"(const \$\w+ = 0x)([0-9a-f]+);", lambda m: f"{m.group(1)}{int(m.group(2), 16) + 1:x};"),
+    "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
+        "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
 }
 
 

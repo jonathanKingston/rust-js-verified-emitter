@@ -1,5 +1,5 @@
 {
-  "certified_percent": 30.1,
+  "certified_percent": 30.9,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -74,9 +74,7 @@
     ],
     "tools/compare_not.rs": [
       "ge_usize",
-      "gt_usize",
-      "le_u8",
-      "lt_u8"
+      "gt_usize"
     ],
     "tools/const_items.rs": [
       "doubled",
