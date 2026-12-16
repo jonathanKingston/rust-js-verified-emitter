@@ -150,6 +150,7 @@ function expr(cx, type, depth) { return gen(cx, type, depth).s; }
 
 const BITWISE_CONSTANTS = ['0', '1', '31', '32', '255', '0xffff', '2147483647', '2147483648', '4294967295',
   '4294967296', '9007199254740991'];
+const CONDITIONAL_CONSTANTS = ['0', '1', '31', '255', '65535', '2147483648', '4294967295'];
 
 function textHash(text) {
   let h = 0x811c9dc5;
@@ -204,6 +205,15 @@ function gen(cx, type, depth) {
         const operand = e.p > ADD ? e.s : `(${e.s})`;
         // Keep the level of `e` so that enclosing at() calls draw as before.
         return E((h >>> 9) % 2 ? `(${operand} ${op} ${k})` : `(${k} ${op} ${operand})`, e.p);
+      }
+      // Likewise choose between some numbers and a constant with a conditional
+      // (nested on the right in half of them). Parenthesize by hand, and keep
+      // the level of `e`: at() would draw from the random stream.
+      if (h % 16 === 2) {
+        const operand = e.p > ADD ? e.s : `(${e.s})`;
+        const k = CONDITIONAL_CONSTANTS[(h >>> 5) % CONDITIONAL_CONSTANTS.length];
+        const test = [`${operand} < ${k}`, `${k} <= ${operand}`, `${operand} === ${k}`, `${operand} > 1`][(h >>> 9) % 4];
+        return E((h >>> 11) % 2 ? `(${test} ? ${operand} : ${k})` : `(${test} ? ${k} : ${operand} < 2 ? 1 : 2)`, e.p);
       }
       return e;
     }
@@ -480,6 +490,9 @@ const REJECTED = [
   ['single quotes', wrap("  return 'a';")],
   ['unary minus', wrap('  return -1;')],
   ['increment', wrap('  let x = 1;\n  x++;\n  return x;')],
+  ['optional chaining', wrap('  return a?.b;')],
+  ['nullish coalescing', wrap('  return a ?? 1;')],
+  ['conditional without else', wrap('  return a ? 1;')],
   ['var', wrap('  var x = 1;\n  return x;')],
   ['block comment', wrap('  /* c */ return 1;')],
   ['carriage return', wrap('  return 1;\r')],

@@ -2352,6 +2352,39 @@ theorem rhs_good : ∀ path st e T, symRhs (k + 1) p path st e = some T → ∀ 
               · simp only [hasTy, u32Max]; omega
             · simp only [if_neg hb] <;> trivial
       | _ => simp [ho] at hs
+  · rename_i c y n
+    simp only [bind, Option.bind] at hs
+    cases hcs : pureE st.env st.heap c with
+    | none => simp [hcs] at hs
+    | some v0 =>
+    rcases v0 with ⟨s, _ | _⟩ | _ | _ <;> simp only [hcs] at hs <;> try cases hs
+    cases hy : symRhs k p path st y with
+    | none => simp [hy] at hs
+    | some Y =>
+    cases hn' : symRhs k p path st n with
+    | none => simp [hy, hn'] at hs
+    | some N =>
+    simp only [hy, hn', pure, Option.some.injEq] at hs; subst hs
+    obtain ⟨w, hw, fc, hfc⟩ := pureE_sound he hh p path c _ hcs
+    obtain ⟨b, rfl, hb⟩ := den_bool hw
+    have step : ∀ F, evalExpr (max fc F + 1) p path ls h (.cond c y n) =
+        if b then evalExpr (max fc F) p path ls h y else evalExpr (max fc F) p path ls h n := by
+      intro F; cases b <;> simp [evalExpr, eval_max hfc, bind, Except.bind]
+    cases b with
+    | true =>
+      have hY := ih.2.1 path st y Y hy lv ls h ⟨he, hh, hn⟩
+      refine sim_congr (by simp [STree.run, hb]) (sim_post hY ?_ ?_)
+      · intro f a lv' b' _ hb' hG
+        exact ⟨max fc f + 1, b', (by rw [step]; simp only [↓reduceIte]; exact evalExpr_lift hb' ok_ne_fuel (Nat.le_max_right _ _)), hG⟩
+      · intro f hb'
+        exact ⟨max fc f + 1, (by rw [step]; simp only [↓reduceIte]; exact evalExpr_lift hb' thrown_ne_fuel (Nat.le_max_right _ _))⟩
+    | false =>
+      have hN := ih.2.1 path st n N hn' lv ls h ⟨he, hh, hn⟩
+      refine sim_congr (by simp [STree.run, hb]) (sim_post hN ?_ ?_)
+      · intro f a lv' b' _ hb' hG
+        exact ⟨max fc f + 1, b', (by rw [step]; simp only [↓reduceIte, Bool.false_eq_true]; exact evalExpr_lift hb' ok_ne_fuel (Nat.le_max_right _ _)), hG⟩
+      · intro f hb'
+        exact ⟨max fc f + 1, (by rw [step]; simp only [↓reduceIte, Bool.false_eq_true]; exact evalExpr_lift hb' thrown_ne_fuel (Nat.le_max_right _ _))⟩
   · cases hv : pureE st.env st.heap e with
     | none => simp [hv, bind, Option.bind] at hs
     | some v =>
