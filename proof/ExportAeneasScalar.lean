@@ -2280,6 +2280,26 @@ private def frontRemovePushes (records : Array RecordInfo) (entry : ClosedDeclar
     return 0
   | _, _, _ => none
 
+-- Direct field selection keeps the presence test and payload observation
+-- separate. An optional result must construct a fresh record from inputs.
+private def liveRecordOption (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let [layout] := records.toList | return false
+  unless entry.loopInfo.isNone && liveRowLayout layout && !layout.fields.isEmpty do return false
+  match entry.parameters, entry.result, entry.tree with
+  | [.optionalRecord 0], result, .matchOptionalRecord 0 _ (.param 0)
+      (.ret (.field 0 index (.local 0))) (.ret fallback) =>
+    let some field := layout.fields[index]? | return false
+    unless field.ty == result do return false
+    return match result, fallback with
+      | .u32, .literal _ | .bool, .boolean _ => true
+      | _, _ => false
+  | inputs, .optionalRecord 0, .branch (.atom (.param k))
+      (.ret (.optionalRecordSome 0 _ (.record 0 values))) (.ret (.optionalRecordNone 0)) =>
+    return inputs[k]? == some .bool && inputs == layout.fields.toList.map (·.ty) &&
+      inputs.length == values.length && values.zipIdx.all (fun (v,i) =>
+        match v with | .param j => i == j | _ => false)
+  | _, _, _ => return false
+
 -- A new nominal row has one evaluated scalar argument. The remaining
 -- fields are pure literals. The Rust witness supplies the mutable loan.
 private def liveRowAppend (records : Array RecordInfo) (entry : ClosedDeclaration) : Option Nat := do
@@ -3180,7 +3200,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedFields := false) (stringChoices := false) (promotedChoices := false)
     (ownedLiterals := false) (liveIndex := false)
     (liveUpdate := false) (mixedReads := false) (mixedUpdates := false)
-    (signedCasts := false) (optionValues := false)
+    (signedCasts := false) (optionValues := false) (recordOptions := false)
     (signedStores := false) (textStores := false) (wrappingStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
@@ -3213,7 +3233,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       throw (IO.userError "private vector length requires 64-bit source target provenance")
   unless !privateOptionalU32 || privateProductResults do
     throw (IO.userError "private optional u32 requires --private-product-results")
-  let privateOptionalRecord := privateOptionalRecord || hostWireRecords
+  let privateOptionalRecord := privateOptionalRecord || hostWireRecords || recordOptions
   let privateNestedOptionalRecord := privateNestedOptionalRecord || hostWireRecords
   let roots := rootsText.splitOn ","
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
@@ -3349,6 +3369,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
             (.vectorIndex .f64 (.param 0) (.local 0)) => true
         | _, _ => false) do
       throw (IO.userError "expected direct f64 vector reads")
+  if recordOptions then
+    unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty && enums.isEmpty &&
+        !roots.isEmpty && entries.length == roots.length && entries.any (liveRecordOption records) &&
+        entries.all (fun e => liveRecordOption records e || scalarOffset e) do
+      throw (IO.userError "expected a direct optional field read or fresh conditional record")
   if mixedReads then
     -- Preserve certificate slots while requiring a uniform vector family.
     -- Row and nested reads also require the original borrow witness.
@@ -3577,7 +3602,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | .optionalRecord _ => true
     | _ => false
   for entry in entries.take roots.length do
-    if !privateProductResults && (isOptionalRecord entry.result || entry.parameters.any isOptionalRecord) then
+    if !privateProductResults && !recordOptions && (isOptionalRecord entry.result || entry.parameters.any isOptionalRecord) then
       throw (IO.userError "public Aeneas optional records are outside current admission")
     if (!privateProductResults && !livePair && hasProduct records entry.result) ||
         entry.parameters.any (hasProduct records) then
@@ -3632,7 +3657,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throw (IO.userError "enum observation is outside selected source module")
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
-    parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
+    parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords || recordOptions)
       (liveIndex := liveIndex) (optionResults := optionResults) (resultInputs := resultInputs)
       (textPresence := textPresence) (checkedWords := checkedWords)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
@@ -3790,7 +3815,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
         else if checkedWords then checkedProof entry simps
-        else if (resultInputs && !scalarOffset entry) || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
+        else if (resultInputs && !scalarOffset entry) ||
+            (recordOptions && entry.parameters.any isOptionalRecord) ||
+            ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
@@ -3834,7 +3861,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let encapsulated := ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
+  let encapsulated := recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
   let resultEnvelope := if ownedLiterals then "{\"aeneas_owned_literals\":"
     else if promotedChoices then "{\"aeneas_promoted_choices\":"
     else if signedRem then "{\"guarded_signed_rem\":"
@@ -3844,6 +3871,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if textResults then "{\"live_aeneas_text_result\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
+    else if recordOptions then "{\"live_aeneas_record_options\":"
     else if livePair then "{\"live_aeneas_pair\":"
     else if mixedReads then "{\"mixed_aeneas_index\":"
     else if mixedUpdates then "{\"mixed_aeneas_update\":"
@@ -3966,6 +3994,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (liveIndex := true) (realReads := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--record-options"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (recordOptions := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--mixed-vector-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

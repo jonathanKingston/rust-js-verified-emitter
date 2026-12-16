@@ -192,10 +192,10 @@ async function group(key) {
  if(fixed){
   record.native=fixedNative({names,file,source,ok,api});
  }else{
-  const oracle=mixedUpdate?'mixed_oracle':key==='mixedProjections'?'projection_oracle':'native_oracle';
+  const oracle=mixedUpdate?'mixed_oracle':key==='recordOffsets'?'offset_oracle':key==='mixedProjections'?'projection_oracle':'native_oracle';
   ok('native-build','rustc',[...opts,'--cfg',oracle,source,'-o',file('native')],rust);
   const lines=ok('native',file('native'),[]).trim().split('\n');
-  const rows=key==='rows'||key==='rowWrites'||key==='nestedRows'?lines.map(l=>l.split(' ').map(JSON.parse)):lines.map(JSON.parse);
+  const rows=key==='rows'||key==='rowWrites'||key==='nestedRows'||key==='recordOptions'||key==='recordOffsets'?lines.map(l=>l.split(' ').map(JSON.parse)):lines.map(JSON.parse);
   save(file('rows.json'),rows);
   if(mixedUpdate){
    record.native=mixedUpdateOracle(key,api,rows);
@@ -224,6 +224,19 @@ async function group(key) {
     }
    }
    record.native=rows.length;
+  }else if(key==='recordOptions'||key==='recordOffsets'){
+   assert.equal(rows.length,12);
+   for(const [tag,active,x,y,present,a,b,offset] of rows){
+    if(key==='recordOffsets'){
+     if(offset===null)assert.throws(()=>api.plus(tag),{name:'Error',message:'Rust panic'});
+     else assert.equal(api.plus(tag),offset);
+    }
+    const item={value:{tag,active}};
+    const result=api.build(tag,active);
+    assert.deepEqual(result,present?item:null);
+    assert.deepEqual([api.opt(item),api.enabled(item),api.opt(result),api.enabled(result)],[x,y,a,b]);
+   }
+   record.native=(key==='recordOffsets'?6:5)*rows.length;
   }else if(key==='mixedProjections'){
    assert.equal(rows.length,12);
    for(const [n,b,...expected] of rows){
@@ -570,7 +583,9 @@ function mixedUpdateControls({key,mode,file,cert,invoke,env,kernel,record,doc,or
 
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
  const {mode,envelope,mixedUpdate,update,fixed,signed,optional,real,removal}=selection(key);
- const invalid=removal?'expected a checked vector front removal':real?'expected direct f64 vector reads':update||mixedUpdate?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
+ const options=key==='recordOptions'||key==='recordOffsets';
+ const mismatch='Aeneas optional record disagrees with the checked Rust caller';
+ const invalid=options?'expected a direct optional field read or fresh conditional record':removal?'expected a checked vector front removal':real?'expected direct f64 vector reads':update||mixedUpdate?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
@@ -620,7 +635,7 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  malformed('hidden',u=>u.functions.push({...u.functions[0],name:'Live.extra'}));
  if(removal)malformed('other-root',u=>u.functions[0].name='Live.extra');
  else malformed('misordered',u=>u.functions.reverse());
- malformed('result',u=>u.functions[0].result=key==='optionalFlags'?'u32':'bool');
+ if(!options)malformed('result',u=>u.functions[0].result=key==='optionalFlags'?'u32':'bool');
  const sink=u=>key==='index'?u.functions[0].body:u.functions[0].body[3];
  if(optional){
   const root=u=>u.functions[0],read=u=>root(u).body[3];
@@ -763,6 +778,36 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
     first[2][3][1]=2;first[3][3][1]=1;
    },'functional vector update does not match its Rust ownership or push schedule');
   }
+ }else if(options){
+  malformed('wrong-identity',u=>u.records[0].name='Live.Other',mismatch);
+  malformed('renamed',u=>u.records[0].fields[1].name='visible',mismatch);
+  malformed('fallback',u=>u.functions[0].body[5][1][1]=4,mismatch);
+  malformed('projection',u=>{
+   const f=u.functions[0];f.result='bool';
+   f.body[4][1][2]=1;f.body[5][1]=['boolean',false];
+  },mismatch);
+  malformed('swapped-result',u=>{
+   const op=u.functions[2].body;
+   [op[2],op[3]]=[op[3],op[2]];
+  },mismatch);
+  malformed('constant-field',u=>u.functions[2].body[2][1][3][2][1]=['boolean',false],mismatch);
+  malformed('wrong-shape',u=>u.functions[0].body[2][1]='u32','functional optional record layout mismatch');
+  const contradictory=contradictoryWitness(file,original,policy,envelope,reject);
+  if(key==='recordOffsets'){
+   malformed('changed-increment',u=>u.functions[3].body[2][1]=2,mismatch);
+   malformed('substituted-addition',u=>u.functions[3].body[0]='sub',mismatch);
+   refusedExport('Live.plus',[mode],invalid,'ScalarOnly');
+   contradictory('wrong-offset-copy',changeOffsetCopy,'invalid optional record Copy witness');
+   contradictory('private-companion',get=>get('plus').item_meta.attr_info.public=false,
+    'expected a closed public optional record source');
+   contradictory('unsafe-companion',get=>get('plus').signature.is_unsafe=true,
+    'expected a closed public optional record source');
+  }
+  contradictory('unsafe',get=>get('opt').signature.is_unsafe=true,'expected a closed public optional record source');
+  contradictory('wrong-copy',get=>{
+   const arm=get('opt').body.Structured.body.statements[1].kind.Switch.branches[1].statements;
+   arm[2].kind.Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id=99999;
+  },'invalid optional record Copy witness');
  }else if(projected){
   const row='Aeneas row operation disagrees with the Rust vector, projection or initializer';
   const nested='Aeneas nested read disagrees with the Rust row, leaf or selectors';
@@ -888,7 +933,7 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
     ['repeated-export',m=>m.exports[1].function=m.exports[0].function],['unused-root',m=>m.exports.pop()],
   ['wrong-boundary',m=>m.boundary='checked_rust_text']
  ];
- for(const [tag,alter,reason='expected an unhosted word vector root'] of manifestCases){
+ for(const [tag,alter,reason=options?mismatch:'expected an unhosted word vector root'] of manifestCases){
   const changed=structuredClone(policy);alter(changed);
   reject(tag,doc,save(file(tag+'.json'),changed),reason);
  }
@@ -980,10 +1025,10 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }
  // The first optional word arm uses zero for both the fallback and
  // selector. Alter the second selector alone, keeping both fallbacks.
- const append=key==='rowWrites',nested=projected||key==='nestedRows',slot=optional||real||append||nested||mixedUpdate?1:0;
+ const append=key==='rowWrites',nested=projected||key==='nestedRows',slot=key==='recordOffsets'?3:optional||real||append||nested||mixedUpdate?1:0;
  // The inner lookup uses a distinct literal so changing it cannot also
  // change the outer lookup in the forged source and encoding proofs.
- const proof=read(cert),n=mixedUpdate?1:append?17:nested?2:key==='offsets'||optional?1:0,other=mixedUpdate?2:append?18:key==='offsets'?2:3;
+ const proof=read(cert),n=key==='recordOffsets'||mixedUpdate?1:options?3:append?17:nested?2:key==='offsets'||optional?1:0,other=key==='recordOffsets'||mixedUpdate?2:options?4:append?18:key==='offsets'?2:3;
  const from=JSON.stringify(['literal',n]),to=JSON.stringify(['literal',other]);
  const forged=mutateProgramCertificate(proof,slot,'.literal ⟨'+n+', by decide⟩','.literal ⟨'+other+', by decide⟩',from,to);
  const bad=save(file('WrongIndex.lean'),forged);

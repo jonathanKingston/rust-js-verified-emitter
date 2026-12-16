@@ -1,6 +1,13 @@
 <!doctype html><meta charset="utf-8"><title>Indexed collection checks</title>
 <p id="result">Checking private arrays and live vectors…</p>
 <script type="module">
+import * as offsetOptionReference from '../target/browser-fixtures/aeneas-records/live-index/recordOffsets/reference.mjs';
+import * as offsetOptionLlbc from '../target/browser-fixtures/aeneas-records/live-index/recordOffsets/llbc.mjs';
+import * as offsetOptionAeneas from '../target/browser-fixtures/aeneas-records/live-index/recordOffsets/aeneas.mjs';
+import {recordOptionChecks,recordOffsetChecks} from '../tools/aeneas_record_option_checks.mjs';
+import * as optionsReference from '../target/browser-fixtures/aeneas-records/live-index/recordOptions/reference.mjs';
+import * as optionsLlbc from '../target/browser-fixtures/aeneas-records/live-index/recordOptions/llbc.mjs';
+import * as optionsAeneas from '../target/browser-fixtures/aeneas-records/live-index/recordOptions/aeneas.mjs';
 import {mixedUpdateChecks} from '../tools/aeneas_mixed_update_checks.mjs';
 import * as mixedTransfers_reference from '../target/browser-fixtures/aeneas-records/live-index/mixedTransfers/reference.mjs';
 import * as mixedTransfers_llbc from '../target/browser-fixtures/aeneas-records/live-index/mixedTransfers/llbc.mjs';
@@ -114,9 +121,11 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
+  recordOffsetChecks(offsetOptionReference,offsetOptionLlbc,offsetOptionAeneas);
+  recordOptionChecks(optionsReference,optionsLlbc,optionsAeneas);
   mixedUpdateChecks('mixedTransfers',mixedTransfers_reference,mixedTransfers_llbc,mixedTransfers_aeneas);
   mixedUpdateChecks('mixedAppends',mixedAppends_reference,mixedAppends_llbc,mixedAppends_aeneas);
   mixedChecks(mixedProjections_reference,mixedProjections_llbc,mixedProjections_aeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS AND MIXED VECTOR READS AND UPDATES PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS AND MIXED VECTOR READS AND UPDATES PASS AND OPTIONAL RECORDS PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

@@ -17,6 +17,7 @@ pub(crate) mod option_results;
 mod option_values;
 mod owned_literals;
 mod promoted_choices;
+pub(crate) mod record_options;
 pub(crate) mod result_inputs;
 pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
@@ -303,6 +304,7 @@ enum Features<'a> {
     CheckedWords,
     GuardedRemainder,
     OptionValues,
+    RecordOptions,
     HostedValues,
     StaticText,
     LiveUpdates,
@@ -324,6 +326,7 @@ impl Features<'_> {
                 | Self::WordBits
                 | Self::CheckedWords
                 | Self::OptionValues
+                | Self::RecordOptions
         )
     }
 
@@ -340,6 +343,7 @@ impl Features<'_> {
                 | Self::CheckedWords
                 | Self::GuardedRemainder
                 | Self::OptionValues
+                | Self::RecordOptions
                 | Self::LiveUpdates
         )
     }
@@ -2154,6 +2158,7 @@ fn lower_document(
             _ => true,
         };
         if public_root
+            && !matches!(features, Features::RecordOptions)
             && declaration
                 .parameters
                 .iter()

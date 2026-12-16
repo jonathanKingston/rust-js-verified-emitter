@@ -77,7 +77,9 @@ test('closed matcher proofs expand metadata before simplification without auxili
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
         else if checkedWords then checkedProof entry simps
-        else if (resultInputs && !scalarOffset entry) || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
+        else if (resultInputs && !scalarOffset entry) ||
+            (recordOptions && entry.parameters.any isOptionalRecord) ||
+            ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
