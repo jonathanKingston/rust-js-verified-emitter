@@ -224,7 +224,7 @@ impl Module {
             }))
     }
 
-    fn option_item(&self, adt: &Adt) -> Option<Untagged<Type>> {
+    pub(super) fn option_item(&self, adt: &Adt) -> Option<Untagged<Type>> {
         let [item] = adt.generics.get("types")?.as_slice() else {
             return None;
         };

@@ -51,7 +51,8 @@ collection subset automatically (the same as `"owned_collections": true` in
 `starts_with`/`ends_with`, `replace`, `strip_prefix`/`strip_suffix`,
 `split_once`, `trim`, `for piece in text.split(sep)` with a `&str`
 separator, `for b in text.bytes()`, `String::len`, and `Vec::new`, `push`, `pop`, `len`, indexing, `remove`
-and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
+and `for x in &v` / `v.iter()`, including vectors of records, `String`s and
+vectors. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
 

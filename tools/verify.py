@@ -490,6 +490,16 @@ def verify_text_iterators(bundle, rust_env, temp):
     run(["node", "tools/text_iterators.mjs", native, output])
 
 
+@timed("loops over vectors of records, Strings and vectors")
+def verify_vec_loops(bundle, rust_env, temp):
+    output = emit_fixture("vec_loops", bundle, rust_env, temp)
+    native = temp / "vec-loops-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/vec_loops_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/vec_loops.mjs", native, output])
+
+
 @timed("String and Vec at the boundary")
 def verify_collections(bundle, rust_env, temp):
     output = emit_fixture("collections", bundle, rust_env, temp)
@@ -1053,6 +1063,7 @@ def verify_all(args):
         verify_collections(bundle, native_env, temp)
         verify_std_methods(bundle, native_env, temp)
         verify_text_iterators(bundle, native_env, temp)
+        verify_vec_loops(bundle, native_env, temp)
         verify_unwrap(bundle, native_env, temp)
         verify_payload_enum(bundle, native_env, temp)
         verify_result_try(bundle, native_env, temp)

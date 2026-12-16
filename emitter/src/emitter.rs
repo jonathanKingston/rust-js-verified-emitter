@@ -1001,9 +1001,16 @@ impl Module {
         matches!(ty, Type::Ref(_, base, Mutability::Shared)
         if matches!(base.get(), Type::Adt(vec) if self.std_type(vec, "alloc", "vec", "Vec")
             && matches!(vec.generics.get("types").map(Vec::as_slice), Some([item])
-                if decode::<Untagged<Type>>(item).is_ok_and(|item| {
-                    !matches!(item.get(), Type::Ref(..)) && Self::copy_scalar(item.get())
-                }))))
+                if decode::<Untagged<Type>>(item).is_ok_and(|item| self.slice_item(item.get())))))
+    }
+
+    /// An element `for x in &v` and `.iter()` can walk: a scalar, or in the
+    /// owned subset any owned value (records, `String`, nested `Vec`s). The
+    /// loop sees shared borrows, which may alias the JS element.
+    fn slice_item(&self, item: &Type) -> bool {
+        !matches!(item, Type::Ref(..))
+            && (Self::copy_scalar(item)
+                || self.bindings.owned_collections && self.owned_type(item).is_ok())
     }
 
     fn names_collection(&self, ty: &Type, depth: usize) -> bool {
@@ -1093,8 +1100,7 @@ impl Module {
                 .map(RangeIter::Enumerate);
         }
         if path == ["core", "slice", "iter", "Iter"] {
-            return (!matches!(inner.get(), Type::Ref(..)) && Self::copy_scalar(inner.get()))
-                .then_some(RangeIter::Slice);
+            return self.slice_item(inner.get()).then_some(RangeIter::Slice);
         }
         let inclusive = self.range_kind(inner.get())?;
         match (path.as_slice(), inclusive) {
@@ -1946,8 +1952,7 @@ impl<'a> FunctionEmitter<'a> {
                         && *mutability == Mutability::Shared
                         && (ty.builtin("Str")
                             || matches!(ty, Type::Array(..))
-                            || matches!(ty, Type::Slice(item, _)
-                                if !matches!(item.get(), Type::Ref(..)) && Module::copy_scalar(item.get()))
+                            || matches!(ty, Type::Slice(item, _) if module.slice_item(item.get()))
                             || matches!(ty, Type::Adt(adt) if module.is_payload_enum(adt))
                             // A shared borrow freezes its place, so the value stands in for it.
                             || ((ty.unsigned("U32") || ty.boolean())
@@ -2367,6 +2372,12 @@ impl<'a> FunctionEmitter<'a> {
                 if matches!(receiver.ty(), Type::Ref(_, range, Mutability::Mut)
                 if match module.range_iter(range.get()) {
                     Some(RangeIter::Split) => module.optional_str(destination),
+                    Some(RangeIter::Slice) if module.bindings.owned_collections =>
+                        module.scalar_option(destination)
+                            || matches!(destination, Type::Adt(option) if module.is_option(option)
+                                && module.option_item(option).is_some_and(|item|
+                                    matches!(item.get(), Type::Ref(_, base, Mutability::Shared)
+                                        if module.slice_item(base.get())))),
                     Some(_) => module.scalar_option(destination),
                     None => false,
                 }) =>
