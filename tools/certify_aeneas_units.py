@@ -44,6 +44,7 @@ FIXTURES = [
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
     ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u32", "ge_u32", "not", "outside", "clamp"]),
+    ("ConstItems", "tools/const_items.rs", "const_items", "ConstItemsSource", ["capped", "enabled", "tier"]),
     ("Enums", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["zero", "empty_filter", "owned_zero", "refuse_drop"]),
     ("Unsigned", "tools/aeneas_unsigned_fixture.rs", "aeneas_unsigned_fixture", "UnsignedSource",
@@ -69,11 +70,15 @@ FIXTURES = [
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
 NO_MUTATIONS = {"nested"}
+
+# Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
+# has `f64` constants, which Aeneas refuses).
+PER_EXPORT_AENEAS = {"ConstItems"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -154,13 +159,15 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
-def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=()):
+def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=(), start_from=None):
     """Compile `source` with Charon and Aeneas and export each listed function's tree.
+    With `start_from`, Charon translates only that function and what it calls.
     Returns the LLBC and the Lean environment that sees the artifacts."""
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
     llbc = out / f"{name}.llbc"
-    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+    start = [f"--start-from=crate::{start_from}"] if start_from else []
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast", *start,
          f"--dest-file={llbc}", "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
          "-C", "overflow-checks=on", root / source], rust_env)
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
@@ -235,17 +242,22 @@ def main():
     for name, source, crate, namespace, exports, *_ in FIXTURES:
         if name not in DEFAULT_EMITTER or (only is not None and name not in only):
             continue
-        out = out_root / name
-        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
-        runtime = out / "scalar.mjs"
-        runtime.write_bytes(scalar.read_bytes())
-        extra = [("./scalar.mjs", runtime)]
+        if name not in PER_EXPORT_AENEAS:
+            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports)
         for fn in exports:
-            # The export and what it calls, as compile_crate.sh would compile a crate holding only those.
-            llbc = out / f"{fn}.llbc"
-            run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
-                 f"--start-from=crate::{fn}", f"--dest-file={llbc}", "--", f"--crate-name={crate}",
-                 "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / source], rust_env)
+            out = out_root / name
+            if name in PER_EXPORT_AENEAS:
+                out = out / fn
+                llbc, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, [fn], start_from=fn)
+            else:
+                # The export and what it calls, as compile_crate.sh would compile a crate holding only those.
+                llbc = out / f"{fn}.llbc"
+                run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+                     f"--start-from=crate::{fn}", f"--dest-file={llbc}", "--", f"--crate-name={crate}",
+                     "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / source], rust_env)
+            runtime = out / "scalar.mjs"
+            runtime.write_bytes(scalar.read_bytes())
+            extra = [("./scalar.mjs", runtime)]
             bindings = out / f"{fn}.bindings.json"
             bindings.write_text(json.dumps({"exports": {fn: fn}, "imports": {}}))
             js = out / f"{fn}.mjs"
