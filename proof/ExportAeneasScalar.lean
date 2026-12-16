@@ -9,6 +9,14 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
+literal. The exporter reads it as that literal and the source proof unfolds it. -/
+private def literalConst? (declName : Name) : MetaM (Option Expr) := do
+  let some (.defnInfo info) := (← getEnv).find? declName | return none
+  let v := info.value.consumeMData
+  if info.levelParams.isEmpty && (head v ``Aeneas.Std.U32.ofNat 2 || head v ``Aeneas.Std.U8.ofNat 2 ||
+      v == mkConst ``Bool.true || v == mkConst ``Bool.false) then return some v
+  return none
 private structure RecordField where
   label : String
   projection : Name
@@ -31,6 +39,10 @@ private structure ExportState where
   records : Array RecordInfo := #[]
   enums : Array EnumInfo := #[]
   optionalRecords : List Nat := []
+  /-- Generic source functions and trait instances inlined at closed type and
+  instance arguments; their definitions join every source proof's simp set. -/
+  inlined : List Name := []
+  reassociated : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -46,6 +58,8 @@ private structure ExportContext where
   privateVectorIndex : Bool := false
   privateNestedOptionalRecord : Bool := false
   signedFields : Bool := false
+  sourceModule : Name := .anonymous
+  inlineRecordCalls : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -577,6 +591,8 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       unless a.size == ctor.numFields do throwError "functional ctor field count"
       let layout := (← getRecords)[id]!
       return .record id (← a.toList.zipIdx.mapM (fun (arg,index) => expression ctx (fuel-1) arg (some layout.fields[index]!.ty)))
+    if a.isEmpty then
+      if let some value ← literalConst? declName then return ← expression ctx (fuel-1) value expected
   throwError "unsupported scalar expression: {repr e}"
 private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar proposition depth exceeded"
@@ -671,6 +687,107 @@ private partial def branchPredicate {α : Type} (branch : Condition → α → �
     return ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion true
   throwError "unsupported compound functional predicate: {e}"
 
+private def recordInlined (declName : Name) : ExportM Unit :=
+  modify fun state => if state.inlined.contains declName then state
+    else {state with inlined := state.inlined ++ [declName]}
+
+private def ownedBySource (declName : Name) : ExportM Bool := do
+  let env ← getEnv
+  let some owner := env.getModuleIdxFor? declName | return false
+  return env.header.moduleNames[owner.toNat]? == some (← read).sourceModule
+
+/-- Reads of a field of a record literal, left by inlining a call that was
+given that literal, become the field's value (`{side := x}.side` is `x`). -/
+private def reduceRecordProjections (env : Environment) (e : Expr) : Expr :=
+  e.replace fun sub =>
+    let field := fun (structName : Name) (index : Nat) (value : Expr) =>
+      if isStructure env structName then
+        let ctor := getStructureCtor env structName
+        if value.isAppOfArity ctor.name (ctor.numParams + ctor.numFields) then
+          value.getAppArgs[ctor.numParams + index]?
+        else none
+      else none
+    if let .proj structName index value := sub then field structName index value
+    else if let .const projName _ := sub.getAppFn then
+      if let some info := env.getProjectionFnInfo? projName then
+        if info.fromClass || sub.getAppNumArgs != info.numParams + 1 then none
+        else if let some (.ctorInfo c) := env.find? info.ctorName then
+          field c.induct info.i sub.getAppArgs[info.numParams]!
+        else none
+      else none
+    else none
+
+/-- Untrusted monomorphisation step. A call to a generic source function (one
+with universe or non-explicit parameters, i.e. type and trait-instance
+arguments) is replaced by its body at the call's arguments, and a trait method
+read from a closed source trait instance is replaced by that instance's field.
+The source proof unfolds the same definitions, so the kernel checks that the
+inlined tree computes exactly the generic Rust call. Recursive generic
+functions are refused: their bodies cannot be inlined. With
+`--inline-record-calls`, a monomorphic source call given a record literal is
+inlined the same way. -/
+private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
+  let fn := e.getAppFn
+  let args := e.getAppArgs
+  let fieldOf (structName : Name) (index : Nat) (inst : Expr) (rest : Array Expr) : ExportM (Option Expr) := do
+    if inst.hasLooseBVars || inst.hasFVar || inst.hasMVar then return none
+    unless ← ownedBySource structName do return none
+    let .const instName _ := inst.getAppFn | return none
+    unless ← ownedBySource instName do return none
+    let value ← withTransparency .all (whnf inst)
+    unless isStructure (← getEnv) structName do return none
+    let ctor := getStructureCtor (← getEnv) structName
+    unless value.isAppOf ctor.name do throwError "trait instance did not reduce to its constructor: {instName}"
+    let some field := value.getAppArgs[ctor.numParams + index]? | throwError "trait instance field out of range"
+    recordInlined instName
+    return some (mkAppN field rest).headBeta
+  if let .proj structName index inst := fn then
+    return ← fieldOf structName index inst args
+  let .const callee _ := fn | return none
+  let env ← getEnv
+  if let some projection := env.getProjectionFnInfo? callee then
+    if projection.fromClass || args.size <= projection.numParams then return none
+    let .ctorInfo ctor ← getConstInfo projection.ctorName | return none
+    return ← fieldOf ctor.induct projection.i args[projection.numParams]! (args.extract (projection.numParams+1) args.size)
+  unless ← ownedBySource callee do return none
+  -- Matchers carry implicit motives but are handled (and proved) as matches.
+  if (← isMatcher callee) || callee.isInternalDetail then return none
+  let info ← getConstInfo callee
+  let rec explicitOnly : Expr → Bool
+    | .forallE _ _ rest .default => explicitOnly rest
+    | .forallE .. => false
+    | _ => true
+  let env ← getEnv
+  let recordLiteral := fun (arg : Expr) => match arg.getAppFn with
+    | .const ctor _ => (env.find? ctor).any (fun | .ctorInfo c => isStructure env c.induct | _ => false)
+    | _ => false
+  let byRecord := (← read).inlineRecordCalls && args.any recordLiteral
+  if info.levelParams.isEmpty && explicitOnly info.type && !byRecord then return none
+  let .defnInfo definition := info | throwError "generic source function has no definition: {callee}"
+  if definition.value.getUsedConstants.contains callee then
+    throwError "recursive generic source function cannot be monomorphised: {callee}"
+  if args.any (fun arg => arg.hasFVar || arg.hasMVar) then return none
+  let some unfolded ← withTransparency .all (unfoldDefinition? e) | throwError "generic source function did not unfold: {callee}"
+  recordInlined callee
+  return some (reduceRecordProjections env unfolded.headBeta)
+
+/-- `bind (bind v k') k` becomes `bind v (fun y => bind (k' y) k)`, so an
+inlined generic body that is itself a bind chain reads as one flat chain. The
+source proof rewrites with `Aeneas.Std.bind_assoc`. -/
+private def reassociateBind (outer inner : Expr) : Option Expr :=
+  let outerArgs := outer.getAppArgs
+  let innerArgs := inner.getAppArgs
+  let outerResult := if head outer ``Bind.bind 6 then outerArgs[3]! else outerArgs[1]!
+  let (innerAlpha, innerCont, innerResultIndex, innerContIndex) :=
+    if head inner ``Bind.bind 6 then (innerArgs[2]!, innerArgs[5]!, 3, 5) else (innerArgs[0]!, innerArgs[3]!, 1, 3)
+  let rebuiltOuter := fun (value : Expr) =>
+    let lifted := outerArgs.map (·.liftLooseBVars 0 1)
+    let valueIndex := if head outer ``Bind.bind 6 then 4 else 2
+    mkAppN outer.getAppFn (lifted.set! valueIndex value)
+  let body := rebuiltOuter (mkApp (innerCont.liftLooseBVars 0 1) (.bvar 0)).headBeta
+  some (mkAppN inner.getAppFn ((innerArgs.set! innerResultIndex outerResult).set! innerContIndex
+    (.lam `y innerAlpha body .default)))
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -684,6 +801,9 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     return .byteSliceGet slice index
   if let some body := uncurryApplication e then
     return ← reify ctx locals (fuel-1) body returning calls expected
+  if calls then
+    if let some inlined ← monomorphiseStep e then
+      return ← reify ctx locals (fuel-1) inlined returning calls expected
   if let .letE _ ty value body _ := e then
     let ty ← scalar ty
     return .bind ty (.ret (← expression ctx fuel value (some ty))) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body returning calls expected)
@@ -873,6 +993,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
     let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
+    if calls then
+      let mut inlinedValue := value.consumeMData
+      let mut changed := false
+      for _ in [:64] do
+        let some next ← monomorphiseStep inlinedValue | break
+        inlinedValue := next.consumeMData
+        changed := true
+      -- A nested bind comes from an inlined body: either this step's, or one
+      -- left in a continuation by an earlier reassociation.
+      if (changed || !(← get).inlined.isEmpty) && (head inlinedValue ``Bind.bind 6 || head inlinedValue ``Aeneas.Std.bind 4) then
+        if let some flat := reassociateBind e inlinedValue then
+          modify fun state => {state with reassociated := true}
+          return ← reify ctx locals (fuel-1) flat returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
@@ -1365,6 +1498,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
     if (← read).borrowedText && (← borrowedTextCall used).isSome then
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
+    if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -2030,7 +2164,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) (scalarEnumMatch := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) (scalarEnumMatch := false)
+    (inlineRecordCalls := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2092,6 +2227,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         if borrowedText && (← borrowedTextCall used).isSome then
           unless validName used.toString do throwError "invalid borrowed text source name"
           textCalls := textCalls ++ [used]
+        -- Unfolded by the source proof like a text alias.
+        if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2111,7 +2248,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,moduleText.toName,inlineRecordCalls⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2260,7 +2397,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+    let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
+    let simps := [program] ++ callRules.flatten ++ inlinedRules ++
+      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2402,6 +2541,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let privateStrLiterals := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-str-literals"
   let args := if privateStrLiterals then args.dropLast else args
+  -- `--inline-record-calls` inlines source calls given record literals (the
+  -- checker reads record results, not record parameters of helpers).
+  let inlineRecordCalls := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--inline-record-calls"
+  let args := if inlineRecordCalls then args.dropLast else args
   let scalarEnumMatch := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--scalar-enum-match"
   let args := if scalarEnumMatch then args.dropLast else args
@@ -2478,6 +2622,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
       (privateEnumMatch := privateEnumMatch || scalarEnumMatch) (scalarEnumMatch := scalarEnumMatch)
+      (inlineRecordCalls := inlineRecordCalls)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
       (privateOptionalU32Match := privateOptionalU32Match)
   let [moduleText, rootText, output, certificate, reference] := args
