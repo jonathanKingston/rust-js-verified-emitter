@@ -72,9 +72,62 @@ fn pipeline(f: &Declaration) -> Result<bool> {
     )
 }
 
+// The closed exporter proves a specialized Copy choice against the
+// original call. No generic data or dictionaries cross into the runtime.
+fn word_choice(f: &Declaration) -> bool {
+    let ty = f.result.core();
+    matches!(ty, U32 | c::Type::I32 | c::Type::Bool)
+        && matches!(f.parameters.as_slice(), [flag, left, right]
+            if flag.core() == c::Type::Bool && left.core() == ty && right.core() == ty)
+        && f.body
+            == serde_json::json!([
+                "branch",
+                ["param", 0],
+                ["ret", ["param", 1]],
+                ["ret", ["param", 2]]
+            ])
+}
+
 fn direct(f: &Declaration) -> Result<()> {
-    if pipeline(f)? {
+    if word_choice(f) || pipeline(f)? {
         return Ok(());
+    }
+    if f.result.core() == c::Type::I32 {
+        let neg = serde_json::json!(["negate", ["param", 0]]);
+        if matches!(f.parameters.as_slice(), [x] if x.core() == c::Type::I32)
+            && let ("bind", [ty, branch, tail]) = parts(&f.body)?
+            && let ("branch", [condition, yes, no]) = parts(branch)?
+            && let ("not", [eq]) = parts(condition)?
+            && let ("equal", [left, literal]) = parts(eq)?
+            && let ("signed_literal", [n]) = parts(literal)?
+            && n.as_i64().is_some_and(|x| i32::try_from(x).is_ok())
+            && ty == "unit"
+            && *left == serde_json::json!(["param", 0])
+            && *yes == serde_json::json!(["ret", ["unit"]])
+            && *no == serde_json::json!(["assert_fail"])
+            && *tail == serde_json::json!(["ret", ["param", 0]])
+        {
+            return Ok(());
+        }
+        match f.parameters.as_slice() {
+            [x] if x.core() == c::Type::I32 && f.body == neg => return Ok(()),
+            [x, n] if x.core() == c::Type::I32 && matches!(n.core(), U32 | c::Type::I32) => {
+                if let ("bind", [ty, first, tail]) = parts(&f.body)? {
+                    let ("shift_left" | "shift_right", [value, count]) = parts(tail)? else {
+                        return Err(SHAPE.into());
+                    };
+                    if ty == "i32"
+                        && *first == neg
+                        && *value == serde_json::json!(["local", 0])
+                        && *count == serde_json::json!(["param", 1])
+                    {
+                        return Ok(());
+                    }
+                    return Err(SHAPE.into());
+                }
+            }
+            _ => {}
+        }
     }
     if let ("shift_left" | "shift_right", [value, count]) = parts(&f.body)? {
         // Shift counts may have a different signedness from the value.
@@ -234,6 +287,114 @@ impl Lower<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn word_choice_checks_both_arms_and_the_exact_signature() {
+        let roots = ["Fixture.select".to_string()];
+        for ty in ["bool", "u32", "i32"] {
+            let raw = json!({"version":1,"functions":[{"name":"Fixture.select",
+                "parameters":["bool",ty,ty],"result":ty,
+                "body":["branch",["param",0],["ret",["param",1]],["ret",["param",2]]]}]});
+            let program = lower(&serde_json::to_vec(&raw).unwrap(), &roots).unwrap();
+            program
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap();
+            for (path, bad) in [
+                ("/parameters/0", json!("i32")),
+                ("/parameters/1", json!("u8")),
+                ("/parameters/2", json!("u8")),
+                ("/result", json!("u8")),
+                ("/body/1", json!(["param", 1])),
+                ("/body/2", json!(["ret", ["param", 2]])),
+                ("/body/3", json!(["ret", ["param", 1]])),
+                ("/body/2", json!(["call", "Fixture.select", []])),
+            ] {
+                let mut altered = raw.clone();
+                *altered["functions"][0].pointer_mut(path).unwrap() = bad;
+                assert!(
+                    lower(&serde_json::to_vec(&altered).unwrap(), &roots).is_err(),
+                    "{path}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checked_negation_is_fallible_and_only_its_bound_value_feeds_the_shift() {
+        let roots = ["Test.f".to_owned()];
+        let trap = c::ExecutionError::Trap(c::Trap::Overflow);
+        let neg = json!(["negate", ["param", 0]]);
+        let function = |params: Value, body: Value| {
+            serde_json::to_vec(&json!({"version":1,"functions":[{"name":"Test.f",
+                "parameters":params,"result":"i32","body":body}]}))
+            .unwrap()
+        };
+        let validate = |bytes: &[u8]| {
+            assert!(super::super::lower(bytes, &roots).is_err());
+            lower(bytes, &roots)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap()
+        };
+        let direct = validate(&function(json!(["i32"]), neg.clone()));
+        for x in [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX] {
+            assert_eq!(
+                direct.execute(&[c::Value::I32(x)]),
+                x.checked_neg().map(c::Value::I32).ok_or(trap.clone())
+            );
+        }
+        for tag in ["shift_left", "shift_right"] {
+            let body = json!(["bind", "i32", neg, [tag, ["local", 0], ["param", 1]]]);
+            for count in ["u32", "i32"] {
+                let f = validate(&function(json!(["i32", count]), body.clone()));
+                for x in [i32::MIN, -15, 0, 15, i32::MAX] {
+                    for n in [0u32, 1, 31, 32, u32::MAX] {
+                        let expected = x.checked_neg().and_then(|v| {
+                            if tag == "shift_right" {
+                                v.checked_shr(n)
+                            } else {
+                                v.checked_shl(n)
+                            }
+                        });
+                        let arg = if count == "i32" {
+                            c::Value::I32(n as i32)
+                        } else {
+                            c::Value::UInt {
+                                ty: c::UInt::U32,
+                                value: n.into(),
+                            }
+                        };
+                        assert_eq!(
+                            f.execute(&[c::Value::I32(x), arg]),
+                            expected.map(c::Value::I32).ok_or(trap.clone())
+                        );
+                    }
+                }
+            }
+            for (path, replacement) in [
+                ("/1", json!("u32")),
+                ("/2/0", json!("bit_not")),
+                ("/2/1", json!(["param", 1])),
+                ("/3/1", json!(["param", 0])),
+                ("/3/2", json!(["local", 0])),
+            ] {
+                let mut bad = body.clone();
+                *bad.pointer_mut(path).unwrap() = replacement;
+                assert!(
+                    lower(&function(json!(["i32", "u32"]), bad), &roots).is_err(),
+                    "{path}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn checked_word_steps_preserve_failure_order_and_unsigned_results() {

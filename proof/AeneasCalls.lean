@@ -18,6 +18,7 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
       | _, _ => .fail .undef
   | .arithmetic op a b => evalArithmetic op (evalExpr params locals a) (evalExpr params locals b)
+  | .negate a => evalNegate (evalExpr params locals a)
   | .shift op a b => evalShift op (evalExpr params locals a) (evalExpr params locals b)
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef

@@ -15,9 +15,10 @@ const wrapping = process.argv[6] === '--wrapping';
 const methods = process.argv[6] === '--checked';
 const chain = process.argv[6] === '--chain';
 const returns = process.argv[6] === '--returns';
-assert.equal(process.argv.length, returns ? 8 : wrapping || methods || chain ? 7 : 6);
+const negate = process.argv[6] === '--negate';
+assert.equal(process.argv.length, returns ? 8 : wrapping || methods || chain || negate ? 7 : 6);
 const [stage, bundle, bin, out] = process.argv.slice(2, 6).map(v => resolve(v));
-const {check, names, samples} = returns ? optionResults
+const {check, names, samples} = negate ? words.negation : returns ? optionResults
   : chain ? words.chain : methods ? words.checked : wrapping ? words.wrapping : words;
 const source = wrapping || methods ? 'wrapping_checked' : 'bit_ops';
 const file = name => join(out, name);
@@ -32,7 +33,33 @@ function retained(group, name) {
   assert.equal(entries.length, 1);
   return entries[0].rust;
 }
-if (returns) {
+if (negate) {
+  rust = save(file('signed.rs'), [retained('isolated', 'numbers_9'), retained('audit', 'neg_shift'), retained('audit', 'explicit_if')].join('\n'));
+  driver = save(file('signed_native.rs'), `mod signed;
+use std::panic;
+fn main() {
+    panic::set_hook(Box::new(|_| {}));
+    for line in std::io::stdin().lines() {
+        let line = line.unwrap();
+        let args: Vec<_> = line.split_whitespace().collect();
+        let x = args[1].parse().unwrap();
+        let result = match &args[..] {
+            ["sneg", _] => panic::catch_unwind(|| signed::sneg(x)),
+            ["explicit_if", _] => panic::catch_unwind(|| signed::explicit_if(x)),
+            ["neg_shift", _, n] => {
+                let n = n.parse().unwrap();
+                panic::catch_unwind(|| signed::neg_shift(x, n))
+            }
+            _ => panic!("unexpected native request"),
+        };
+        match result {
+            Ok(v) => println!("{v}"),
+            Err(_) => println!("panic"),
+        }
+    }
+}
+`);
+} else if (returns) {
   // Exercise the unmodified declarations together. The inventory also
   // selects each independent crate and the mixed module separately.
   rust = save(file('operations.rs'), [retained('isolated', 'numbers_8'), retained('isolated', 'numbers_11'),
@@ -128,8 +155,8 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
   mkdirSync(dir);
   const unit = load(doc);
   const body = unit.functions[index].body;
-  const node = methods || chain ? body[2][1] : checked ? body : body[1];
-  assert.deepEqual(node, [from, ['param', 0], ['param', 1]]);
+  const node = negate ? body[3] : methods || chain ? body[2][1] : checked ? body : body[1];
+  assert.deepEqual(node, [from, [negate ? 'local' : 'param', 0], ['param', 1]]);
   node[0] = to;
   save(join(dir, 'unit.json'), JSON.stringify(unit));
   const forged = mutateProgramCertificate(proof, index, termFrom, termTo,
@@ -148,7 +175,10 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
 }
 
 const signedRemainder = 'signed checked remainder has no Rust agreement at the minimum value';
-if (returns) {
+if (negate) {
+  changeOperation('NegShift', 'neg_shift', 'shift_right', 'shift_left',
+    '.shift .shr', '.shift .shl', true);
+} else if (returns) {
   changeOperation('OptionResult', 'div', 'checked_div', 'checked_add',
     '.checked .div', '.checked .add', false);
 } else if (chain) {
@@ -230,6 +260,9 @@ abbrev wrongShift : HShiftLeft U32 U32 (Result U32) where hShiftLeft a _ := .ok 
 def substitutedShift (a b : U32) : Result U32 :=
   @HShiftLeft.hShiftLeft U32 U32 (Result (UScalar .U32)) wrongShift a b
 def reversedShift (a b : U32) : Result U32 := b <<< a
+abbrev wrongNeg : HNeg I32 (Result I32) where hNeg a := .ok a
+def substitutedNeg (a : I32) : Result I32 :=
+  @HNeg.hNeg I32 (Result (IScalar .I32)) wrongNeg a
 abbrev wrongDivide : HDiv U32 U32 (Result U32) where hDiv a _ := .ok a
 def substitutedDivide (a b : U32) : Result U32 :=
   @HDiv.hDiv U32 U32 (Result (UScalar .U32)) wrongDivide a b
@@ -243,6 +276,7 @@ def stale (a b : U32) : Result U32 := do
   for (const [name, reason] of [
     ['substituted', 'expected an Aeneas bitwise instance'],
     ['substitutedShift', 'expected an Aeneas checked shift instance'],
+    ['substitutedNeg', 'expected the pinned checked i32 negation instance'],
     ['substitutedDivide', 'expected an Aeneas checked u32 arithmetic instance'],
     ['reversedDivide', 'expected direct bitwise operations on i32 or u32 parameters'],
     ['stale', 'expected direct bitwise operations on i32 or u32 parameters'],
@@ -277,6 +311,16 @@ if (returns || methods) {
 const shape = returns ? 'expected direct checked word results' : methods || chain ? 'expected checked word roots with immediate Option consumption'
   : 'expected direct bitwise operations on i32 or u32 parameters';
 function mutations() {
+  if (negate) return [
+    ['inverted-guard', fn => { fn.body[2][1] = fn.body[2][1][1]; }, 2],
+    ['dropped-trap', fn => { fn.body[2][3] = ['ret', ['unit']]; }, 2],
+    ['wide-guard', fn => { fn.body[2][1][1][2] = ['signed_literal', 2147483648]; }, 2],
+    ['unsigned-negate', fn => { fn.parameters[0] = 'u32'; }],
+    ['total-negate', fn => { fn.body = ['ret', fn.body]; }],
+    ['wrong-negate-bind', fn => { fn.body[1] = 'u32'; }, 1],
+    ['reused-input', fn => { fn.body[3][1] = ['param', 0]; }, 1],
+    ['out-of-scope', fn => { fn.body[3][1] = ['local', 1]; }, 1],
+  ];
   if (returns) return [
     ['wrong-payload', fn => { fn.result.option = 'i32'; }],
     ['wide-addend', fn => { fn.body[1][2] = ['literal', 4294967296]; }],

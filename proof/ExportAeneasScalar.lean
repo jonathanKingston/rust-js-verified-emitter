@@ -162,6 +162,9 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if policy.realReads && e == mkConst ``UInt64 then return .f64
   if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
+  -- A checked negation binds the concrete IScalar instance result.
+  if policy.wordBits && e == mkApp (mkConst ``Aeneas.Std.IScalar) (mkConst ``Aeneas.Std.IScalarTy.I32) then
+    return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
   if ← isDefEq e (mkConst ``Bool) then return .bool
@@ -1116,6 +1119,17 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         a[3]! == mkApp (mkConst ``Aeneas.Std.instHModIScalarResult) width do
       throwError "expected the pinned signed i32 remainder instance"
     return .signedRem (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  if (← read).wordBits && head e ``Aeneas.Std.HNeg.hNeg 4 then
+    let width := mkConst ``Aeneas.Std.IScalarTy.I32
+    let signed := mkConst ``Aeneas.Std.I32
+    let result := mkApp (mkConst ``Aeneas.Std.Result [.zero])
+      (mkApp (mkConst ``Aeneas.Std.IScalar) width)
+    unless expected == some .i32 && a[0]! == signed && a[1]! == result &&
+        a[2]! == mkApp (mkConst ``Aeneas.Std.instHNegIScalarResult) width do
+      throwError "expected the pinned checked i32 negation instance"
+    let operand ← expression ctx fuel a[3]! (some .i32)
+    unless (← operandType ctx operand) == .i32 do throwError "expected an i32 negation operand"
+    return .negate operand
   if (← read).wordBits && (head e ``HMul.hMul 6 || head e ``HDiv.hDiv 6 ||
       head e ``HMod.hMod 6) then
     let width := mkConst ``Aeneas.Std.UScalarTy.U32
@@ -1144,7 +1158,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let width := fun s : Bool => mkConst (if s then ``Aeneas.Std.IScalarTy.I32 else ``Aeneas.Std.UScalarTy.U32)
     let family := mkConst (if signed then ``Aeneas.Std.IScalar else ``Aeneas.Std.UScalar)
     unless expected == some ty && (signed || ty == .u32) && (signedCount || count == .u32) &&
-        a[0]! == operandAlias signed &&
+        (a[0]! == operandAlias signed || (signed && a[0]! == i32Count && a[4]!.isBVar)) &&
         (a[1]! == operandAlias signedCount || a[1]! == i32Count ||
           a[1]! == mkApp (mkConst ``Aeneas.Std.UScalar) (width false)) &&
         a[2]! == mkApp (mkConst ``Aeneas.Std.Result [.zero]) (mkApp family (width signed)) do
@@ -1347,6 +1361,7 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .arithmetic op a b =>
     s!"(.arithmetic .{op.tag} {termExpr a} {termExpr b})"
+  | .negate a => s!"(.negate {termExpr a})"
   | .shift op a b =>
     let tag := match op with | .shl => "shl" | .shr => "shr"
     s!"(.shift .{tag} {termExpr a} {termExpr b})"
@@ -1500,6 +1515,44 @@ private partial def equationBody (callee : Name) (type : Expr) (depth := 0) (lev
       unless lhs.getAppFn == mkConst callee levels && lhs.getAppArgs.toList == (List.range depth).reverse.map Expr.bvar do
         throwError "unfolding equation does not preserve source signature positions"
       return eq.getAppArgs[2]!
+
+-- A direct wrapper forwards exactly its three binders to a scalar
+-- instantiation. Specialize the *kernel equation*, then use the usual
+-- typed reifier. Never evaluate arbitrary dictionaries or unfold a
+-- foreign call. The certificate rewrites both original equations.
+private def specializeCopyChoice (moduleName : Name) (wrapper : Expr) : MetaM (Option (Expr × Name)) := do
+  let .lam _ _ rest .default := wrapper.consumeMData | return none
+  let .lam _ _ rest .default := rest.consumeMData | return none
+  let .lam _ _ body .default := rest.consumeMData | return none
+  let call := body.consumeMData
+  let .const helper [.zero] := call.getAppFn | return none
+  let [ty, instanceArg, flag, left, right] := call.getAppArgs.toList | return none
+  unless [flag, left, right] == [.bvar 2, .bvar 1, .bvar 0] do return none
+  let dictionary ← if ty == mkConst ``Aeneas.Std.U32 then pure ``Aeneas.Std.core.marker.CopyU32
+    else if ty == mkConst ``Aeneas.Std.I32 then pure ``Aeneas.Std.core.marker.CopyI32
+    else if ty == mkConst ``Bool then pure ``Aeneas.Std.core.marker.CopyBool
+    else return none
+  let refuse := "expected a direct scalar Copy choice"
+  unless instanceArg == mkConst dictionary && validName helper.toString do throwError refuse
+  let env ← getEnv
+  let some owner := env.getModuleIdxFor? helper | throwError refuse
+  unless env.header.moduleNames[owner.toNat]? == some moduleName do throwError refuse
+  let info ← getConstInfo helper
+  let some eqn ← getUnfoldEqnFor? helper (nonRec := true) | throwError refuse
+  let theoremInfo ← getConstInfo eqn
+  unless info.levelParams.length == 1 && theoremInfo.levelParams.length == 1 &&
+      validName eqn.toString do throwError refuse
+  let signature := info.type.instantiateLevelParams info.levelParams [.zero]
+  let .forallE _ sort tail .implicit := signature.consumeMData | throwError refuse
+  unless sort == mkSort (.succ .zero) do throwError refuse
+  let .forallE _ copyTy _ .default := (tail.instantiate1 ty).consumeMData | throwError refuse
+  unless copyTy == mkApp (mkConst ``Aeneas.Std.core.marker.Copy [.zero]) ty do throwError refuse
+  let equation := theoremInfo.type.instantiateLevelParams theoremInfo.levelParams [.zero]
+  let fn ← equationBody helper equation 0 [.zero]
+  unless ← isDefEq (← inferType fn) signature do throwError refuse
+  let specialized := (mkApp2 fn ty instanceArg).headBeta
+  unless ← isDefEq (← inferType specialized) (← inferType wrapper) do throwError refuse
+  return some (specialized, eqn)
 
 private inductive SourceLoopShape where
   | leaf (sourceType : Expr) (irType : Scalar)
@@ -1776,6 +1829,7 @@ private structure ClosedDeclaration where
   matchers : List Name
   textCalls : List Name
   loopInfo : Option SourceLoopProof
+  choiceEquation : Option Name
 
 -- A structural pair here represents the *successful* state transition.
 -- Its effectful interpretation still requires a separate Rust place witness.
@@ -2703,6 +2757,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
   let (rule,children) ← match tree with
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .arithmetic _ a b => pure ("encode_arithmetic_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .negate a => pure ("encode_negate_bytes", [← bytesExpr a])
     | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .signedRem a b => pure ("encode_signedRem_bytes", [← bytesExpr a, ← bytesExpr b])
@@ -3110,7 +3165,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       else do
         pure (← equationBody callee theoremInfo.type, info.type)
       unless ← isDefEq (← inferType body) signatureType do throwError "source unfolding signature mismatch"
+      let choice ← if wordBits then specializeCopyChoice moduleText.toName body else pure none
+      let body := (choice.map Prod.fst).getD body
       let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body signatureType
+      if choice.isSome then
+        unless loopInfo.isNone && [.u32, .i32, .bool].contains result &&
+            params == [.bool, result, result] &&
+            (tree matches .branch (.atom (.param 0)) (.ret (.param 1)) (.ret (.param 2))) do
+          throwError "expected a direct scalar Copy choice"
       let mut matchers := []
       let mut textCalls := []
       for used in body.getUsedConstants do
@@ -3120,7 +3182,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
-      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
+      if choice.isSome && !matchers.isEmpty then
+        throwError "expected a direct scalar Copy choice"
+      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo, choice.map Prod.snd⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
         if let some requested := requestedHosts.find? (·.functionName == dependency) then
@@ -3297,9 +3361,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     for entry in entries do
       let ty := entry.result
       unless entry.loopInfo.isNone do throw refuse
-      if wordPipeline entry then continue
+      if entry.choiceEquation.isSome || wordPipeline entry then continue
       unless ty == .u32 || ty == .i32 do throw refuse
       match entry.tree with
+      | .bind .unit (.branch (.atom (.not (.equal (.param 0) (.signedLiteral ..))))
+          (.ret .unit) .assertFail) (.ret (.param 0)) =>
+        unless ty == .i32 && entry.parameters == [.i32] do throw refuse
+      | .negate (.param 0) =>
+        unless ty == .i32 && entry.parameters == [.i32] do throw refuse
+      | .bind .i32 (.negate (.param 0)) (.shift _ (.local 0) (.param 1)) =>
+        unless ty == .i32 && (entry.parameters == [.i32, .u32] ||
+          entry.parameters == [.i32, .i32]) do throw refuse
       | .shift _ (.param 0) (.param 1) =>
         unless entry.parameters == [ty, .u32] || entry.parameters == [ty, .i32] do throw refuse
       | .ret (.wrap op (.param 0) (.param 1)) =>
@@ -3488,9 +3560,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       (match entry.tree with
+       | .negate .. => ["evalNegate"]
        | .shift .. => ["evalShift"]
        | .arithmetic .. => ["evalArithmetic"]
-       | .bind .. => if wordBits then ["evalShift", "evalArithmetic"] else []
+       | .bind .. => if wordBits then ["evalShift", "evalArithmetic", "evalNegate"] else []
        | .ret (.wrap ..) => ["evalWrapping"]
        | _ => []) ++
       codecNames ++ observationRules ++
@@ -3544,7 +3617,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       -- Use metadata-based delta expansion, avoiding unstable auxiliary names
       -- in generated simp syntax. Every resulting proof is kernel checked.
       let unfold := if entry.matchers.isEmpty then
-          "  conv_rhs => rw [_root_." ++ entry.equation.toString ++ "]\n"
+          let equations := entry.equation :: entry.choiceEquation.toList
+          let names := equations.map fun eqn => "_root_." ++ eqn.toString
+          "  conv_rhs => rw [" ++ String.intercalate ", " names ++ "]\n"
         else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
       let (domain, facts, room) ← if frontRemoval then do
           let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")

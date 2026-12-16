@@ -173,6 +173,11 @@ theorem encode_arithmetic_bytes (op : U32Op) (a b : ScalarExpr) :
 
 #print axioms encode_arithmetic_bytes
 
+theorem encode_negate_bytes (a : ScalarExpr) :
+    encode (.negate a) = "[\"negate\"," ++ encodeExpr a ++ "]" := rfl
+
+#print axioms encode_negate_bytes
+
 theorem encode_shift_bytes (op : ShiftOp) (a b : ScalarExpr) :
     encode (.shift op a b) =
       "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl

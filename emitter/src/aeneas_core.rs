@@ -1195,6 +1195,23 @@ impl Lower<'_> {
                 let result = self.push(&mut out, c::Operation::Numeric(numeric));
                 self.finish_value(index, result, &frame, exit)
             }
+            ("negate", [a]) if matches!(self.features, Features::WordBits) => {
+                let exit = mode.value()?;
+                let (right, ty) = self.expression(a, &frame, &mut out)?;
+                if ty != c::Type::I32 {
+                    return Err("checked negation requires i32".into());
+                }
+                // Match LLBC's fallible zero subtraction. On MIN the
+                // current block traps before a following shift can run.
+                let left = self.push(&mut out, c::Operation::Literal(c::Value::I32(0)));
+                let op = c::Numeric::CheckedI32 {
+                    op: c::Arithmetic::Sub,
+                    left,
+                    right,
+                };
+                let result = self.push(&mut out, c::Operation::Numeric(op));
+                self.finish_value(index, result, &frame, exit)
+            }
             (tag @ ("shift_left" | "shift_right"), [a, b])
                 if matches!(self.features, Features::WordBits) =>
             {
@@ -1468,6 +1485,8 @@ impl Lower<'_> {
             ("bind", [ty, value, body]) => {
                 let ty: Scalar = if matches!(self.features, Features::CheckedWords) {
                     checked_words::ty(ty)?
+                } else if matches!(self.features, Features::WordBits) && ty == "i32" {
+                    Scalar::Named(Primitive::I32)
                 } else if matches!(self.features, Features::GuardedRemainder)
                     && ty == &serde_json::json!({"option":"i32"})
                 {
@@ -2069,7 +2088,7 @@ fn lower_document(
                     render_replay::check_operand(value, remaining)?;
                 }
             }
-            ("shift_left" | "shift_right" | "mul" | "div" | "rem", [_, _])
+            ("negate", [_]) | ("shift_left" | "shift_right" | "mul" | "div" | "rem", [_, _])
                 if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])

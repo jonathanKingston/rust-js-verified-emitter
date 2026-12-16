@@ -247,8 +247,15 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(checkedWord.models).sort(),Object.keys(arithmeticWord.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(checkedWord[k],arithmeticWord[k],k);
+ const negateWord=JSON.parse(readFileSync(new URL('./fixtures/negation-word-loop-replay.json',import.meta.url)));
+ assert.equal(negateWord.previousSha256,'8c49a27ddb47782d5850d4269e119e18103dc5e6ec6de5771c4c348e4acd2d34');
+ assert.equal(negateWord.previousSha256,hash(readFileSync(new URL('./fixtures/checked-method-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(negateWord.models).sort(),Object.keys(checkedWord.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(negateWord[k],checkedWord[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),checkedWord.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),negateWord.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(negateWord.models[model].sourceSha256,checkedWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(checkedWord.models[model].sourceSha256,arithmeticWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(arithmeticWord.models[model].sourceSha256,wrappingWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(wrappingWord.models[model].sourceSha256,directShift.models[model].sourceSha256,model);

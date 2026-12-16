@@ -207,6 +207,7 @@ inductive Tree where
   | add (left right : ScalarExpr)
   | sub (left right : ScalarExpr)
   | arithmetic (op : U32Op) (left right : ScalarExpr)
+  | negate (operand : ScalarExpr)
   | shift (op : ShiftOp) (left right : ScalarExpr)
   | branch (condition : Condition) (yes no : Tree)
   | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
@@ -244,6 +245,7 @@ end
 
 def equalValues : Value → Value → Option Bool
   | .unit _, .unit _ => some true
+  | .signed x, .signed y => some (decide (x = y))
   | .uint x, .uint y => some (x == y)
   | .byte x, .byte y => some (x == y)
   | .usize x, .usize y => some (x == y)
@@ -618,6 +620,12 @@ def evalArithmetic (op : U32Op) (left right : Option Value) : Result Value :=
     | .rem => do return .uint (← x % y)
   | _, _ => .fail .undef
 
+/-- Negation is fallible at the signed minimum. -/
+def evalNegate (operand : Option Value) : Result Value :=
+  match operand with
+  | some (.signed x) => do return .signed (← -. x)
+  | _ => .fail .undef
+
 /-- Checked shifts are computations. A bad count must fail before JS
     can mask it. Interpret both count types using the pinned operations. -/
 def evalShift (op : ShiftOp) (left right : Option Value) : Result Value :=
@@ -650,6 +658,7 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
       | _, _ => .fail .undef
   | .arithmetic op a b => evalArithmetic op (evalExpr params locals a) (evalExpr params locals b)
+  | .negate a => evalNegate (evalExpr params locals a)
   | .shift op a b => evalShift op (evalExpr params locals a) (evalExpr params locals b)
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
@@ -883,6 +892,7 @@ def encode : Tree → String
   | .signedRem a b => "[\"signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .trySignedRem a b => "[\"try_signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .arithmetic op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .negate a => "[\"negate\"," ++ encodeExpr a ++ "]"
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .sub a b => "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"

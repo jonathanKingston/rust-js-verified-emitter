@@ -196,6 +196,16 @@ reject it. The native integer oracle cannot observe the sign of zero.
 The JS checks use `Object.is` for all results, including 38 negative zeros
 from multiplication, division and remainder.
 
+The same opt-in path checks unary `-x` on `i32` and a following shift
+whose left input is exactly that result. The evaluator uses the pinned
+fallible negation instance. Core subtracts from zero with overflow checks.
+For example, `(-x) >> n` panics at `i32::MIN` before evaluating the shift,
+even when the count is zero. The [signed cases](../tools/aeneas_word_bits_cases.mjs)
+also exercise an assertion that excludes a single signed literal before
+returning the original argument. This covers ordinary negation only.
+The separate `wrapping_neg` and `checked_neg` methods still require
+source equations.
+
 The same opt-in profile admits the ten direct `u32` and `i32` wrapping
 add, subtract, multiply and shift definitions from the pinned library.
 The [wrapping fixture](../tools/wrapping_checked.rs) selects only those
@@ -262,6 +272,24 @@ one own `value` property, including when that value is zero. Overflow in
 ordinary addition still panics. The tests exercise both manifest choices,
 malformed operands, signed minimum divided by minus one, a forged method
 with consistent document bytes, and mutation of returned objects.
+
+### Scalar choices in generic helpers
+
+With `--closed-calls --word-bits`, a public scalar wrapper may pass its
+three arguments in order to a local generic function. The first value
+is a boolean. The others share one concrete type, either u32, i32 or
+boolean. The original call must use that type's canonical Aeneas Copy
+dictionary. The exporter specializes the helper's actual unfolding
+equation and requires a direct choice between the two supplied values.
+The source proof rewrites both equations. The reader accepts the typed
+branch without exposing a dictionary in the JavaScript interface.
+
+The [original wrappers](../tools/generics.rs) pass through the normal
+Core branches. [Controls](../tools/fixtures/ChoiceControls.lean) cover
+dictionary replacement, foreign helper ownership, argument order and
+a reversed definition. This covers three wrappers in the generics
+workload. Trait calls, generic records and the rest of that module
+require separate work.
 
 ### Checked arithmetic on live record fields
 

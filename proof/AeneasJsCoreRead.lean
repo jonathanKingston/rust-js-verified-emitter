@@ -706,6 +706,7 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
   | .signedRem .., _, _, _, _, h, _ => by simp [readT] at h
   | .trySignedRem .., _, _, _, _, h, _ => by simp [readT] at h
   | .arithmetic .., _, _, _, _, h, _ => by simp [readT] at h
+  | .negate .., _, _, _, _, h, _ => by simp [readT] at h
   | .shift .., _, _, _, _, h, _ => by simp [readT] at h
   | .vectorRemoveFront .., _, _, _, _, h, _ => by simp [readT] at h
   | .vectorAppend .., _, _, _, _, h, _ => by simp [readT] at h

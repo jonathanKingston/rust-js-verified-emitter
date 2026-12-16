@@ -53,6 +53,7 @@ theorem evalCalls_eq (calls : CallResolver) (P : List Value) :
   | .signedRem .., _, _, h => by simp [toTree] at h
   | .trySignedRem .., _, _, h => by simp [toTree] at h
   | .arithmetic .., _, _, h => by simp [toTree] at h
+  | .negate .., _, _, h => by simp [toTree] at h
   | .shift .., _, _, h => by simp [toTree] at h
   | .vectorRemoveFront .., _, _, h => by simp [toTree] at h
   | .vectorAppend .., _, _, h => by simp [toTree] at h
@@ -145,6 +146,7 @@ theorem evalCalls_eq_read (calls : CallResolver) (P : List Value) :
   | .signedRem .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .trySignedRem .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .arithmetic .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
+  | .negate .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .shift .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .vectorRemoveFront .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h
   | .vectorAppend .., _, _, _, _, h => by simp [AeneasJsCoreRead.readT] at h

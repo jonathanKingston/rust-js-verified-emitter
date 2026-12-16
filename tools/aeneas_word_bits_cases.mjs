@@ -17,6 +17,7 @@ function wordCases(names, shifts, checkedCounts) {
     if (name === 'low_byte' || name === 'even') return ['u32'];
     if (name === 'pack') return ['u32', 'u32'];
     if (name === 'checked_twice') return ['i32', 'i32'];
+    if (name === 'sneg' || name === 'explicit_if') return ['i32'];
     return shifts[name] ?? Array(name.startsWith('not_') ? 1 : 2).fill(name.slice(-3));
   }
 
@@ -65,7 +66,8 @@ function wordCases(names, shifts, checkedCounts) {
       const badCount = checkedCounts && Boolean(shifts[name]) && (args[1] < 0 || args[1] >= 32);
       const overflow = name === 'mul_u32' && BigInt(args[0]) * BigInt(args[1]) > 0xffffffffn;
       const zero = (name === 'div_u32' || name === 'rem_u32') && args[1] === 0;
-      const failed = badCount || overflow || zero;
+      const negation = (name === 'sneg' || name === 'neg_shift') && args[0] === -2147483648;
+      const failed = badCount || overflow || zero || negation || (name === 'explicit_if' && args[0] === 0);
       if ((results[i] === 'panic') !== failed) throw Error('unexpected native result ' + i);
       if (failed) {
         try { api[name](...args); } catch (e) {
@@ -132,3 +134,4 @@ const methods = ['u32', 'i32'].flatMap(ty =>
     .map(op => 'checked_' + op + '_' + ty));
 export const checked = wordCases(methods, {}, false);
 export const chain = wordCases(['checked_twice'], {}, false);
+export const negation = wordCases(['sneg', 'neg_shift', 'explicit_if'], {neg_shift: ['i32', 'u32']}, true);
