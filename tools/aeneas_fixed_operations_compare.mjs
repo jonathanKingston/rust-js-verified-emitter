@@ -5,6 +5,7 @@ import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, sav
 import * as optionInputs from './aeneas_option_input_cases.mjs';
 import * as nestedOptions from './aeneas_nested_option_cases.mjs';
 import * as optionArithmetic from './aeneas_option_arithmetic_cases.mjs';
+import * as enumResults from './aeneas_enum_results_cases.mjs';
 import * as mixed from './aeneas_mixed_reads_cases.mjs';
 import {receivers} from './aeneas_effect_companion_cases.mjs';
 import {companions} from './aeneas_companion_cases.mjs';
@@ -76,6 +77,7 @@ async function replay(directory, module, {check, names, lateInvalid}) {
 await replay('aeneas-option-inputs', 'Optional', optionInputs);
 await replay('aeneas-nested-options', 'Optional', nestedOptions);
 await replay('aeneas-option-arithmetic', 'Optional', optionArithmetic);
+await replay('aeneas-enum-results', 'Conversions', enumResults);
 await replay('aeneas-mixed-reads', 'Mixed', mixed);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, 'Companion', cases);
 await replay('aeneas-promoted-choices', 'Promoted', promoted);

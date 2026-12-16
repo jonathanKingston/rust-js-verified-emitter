@@ -1308,6 +1308,7 @@ time (
         check node "$2/tools/aeneas_option_inputs.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-option-inputs"
         check node "$2/tools/aeneas_option_inputs.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-nested-options" --nested
         check node "$2/tools/aeneas_option_inputs.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-option-arithmetic" --arithmetic "$1/dist/scalar.mjs"
+        check node "$2/tools/aeneas_enum_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-enum-results" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_mixed_reads.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-mixed-reads" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_companions.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_companions.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures" "$1/dist/scalar.mjs" --live

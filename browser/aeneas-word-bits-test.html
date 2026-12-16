@@ -4,6 +4,7 @@
 import * as optionInputs from '../tools/aeneas_option_input_cases.mjs';
 import * as nestedOptions from '../tools/aeneas_nested_option_cases.mjs';
 import * as optionArithmetic from '../tools/aeneas_option_arithmetic_cases.mjs';
+import * as enumResults from '../tools/aeneas_enum_results_cases.mjs';
 import * as mixed from '../tools/aeneas_mixed_reads_cases.mjs';
 import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
 import {companions} from '../tools/aeneas_companion_cases.mjs';
@@ -36,7 +37,8 @@ await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, inva
 await replay('aeneas-option-inputs', optionInputs, {valid: 15, malformed: 28, histories: 16});
 await replay('aeneas-nested-options', nestedOptions, {valid: 9, malformed: 20, histories: 4, cuts: 13});
 await replay('aeneas-option-arithmetic', optionArithmetic, {valid: 5, panics: 2, malformed: 14, histories: 6});
+await replay('aeneas-enum-results', enumResults, {valid: 22, panics: 1, invalid: 22});
 await replay('aeneas-mixed-reads', mixed, {valid: 42, invalid: 36, histories: 32});
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS';
 </script>

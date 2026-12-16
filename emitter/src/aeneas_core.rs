@@ -8,6 +8,7 @@ pub(crate) use text_values::{lower as lower_text_values, moves as bound_text_val
 pub(crate) mod checked_words;
 mod fresh_records;
 pub(crate) use fresh_records::lower as lower_fresh_records;
+pub(crate) mod enum_results;
 mod fresh_vectors;
 pub(crate) mod front_removal;
 mod guarded_remainder;
@@ -157,12 +158,26 @@ impl OptionPayload {
 #[serde(untagged, deny_unknown_fields)]
 enum Scalar {
     Named(Primitive),
-    Record { record: usize },
-    Vector { vector: Element },
-    OptionalRecord { optional_record: usize },
-    Enumeration { r#enum: usize },
-    Option { option: OptionPayload },
-    Result { result: [OptionPayload; 2] },
+    Record {
+        record: usize,
+    },
+    Vector {
+        vector: Element,
+    },
+    OptionalRecord {
+        optional_record: usize,
+    },
+    Enumeration {
+        r#enum: usize,
+    },
+    #[serde(skip)]
+    EnumResult(usize),
+    Option {
+        option: OptionPayload,
+    },
+    Result {
+        result: [OptionPayload; 2],
+    },
 }
 fn result_layout([ok, err]: [OptionPayload; 2]) -> c::ResultType {
     c::ResultType::new(
@@ -184,6 +199,7 @@ impl Scalar {
                 c::Type::OptionalRecord(c::RecordId(optional_record))
             }
             Self::Enumeration { r#enum } => c::Type::Enum(c::EnumId(r#enum)),
+            Self::EnumResult(id) => c::Type::Result(enum_results::layout(c::EnumId(id))),
             Self::Option { option } => c::Type::Option(option.core()),
             Self::Result { result } => c::Type::Result(result_layout(result)),
         }
@@ -303,6 +319,7 @@ enum Features<'a> {
     SignedCasts,
     WordBits,
     CheckedWords,
+    EnumResults,
     GuardedRemainder,
     OptionValues,
     RecordOptions,
@@ -328,6 +345,7 @@ impl Features<'_> {
                 | Self::CheckedWords
                 | Self::OptionValues
                 | Self::RecordOptions
+                | Self::EnumResults
         )
     }
 
@@ -345,6 +363,7 @@ impl Features<'_> {
                 | Self::GuardedRemainder
                 | Self::OptionValues
                 | Self::RecordOptions
+                | Self::EnumResults
                 | Self::LiveUpdates
         )
     }
@@ -388,6 +407,12 @@ impl Lower<'_> {
             .checked_sub(1)
             .ok_or("scalar expression budget exceeded")?;
         match parts(v)? {
+            ("enum_result_ok", [id, value]) if matches!(self.features, Features::EnumResults) => {
+                self.enum_result(id, Some(value), frame, out)
+            }
+            ("enum_result_err", [id]) if matches!(self.features, Features::EnumResults) => {
+                self.enum_result(id, None, frame, out)
+            }
             ("enum_literal", [id, tag]) => {
                 let id = usize::try_from(id.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
@@ -1424,8 +1449,15 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch { condition, yes, no }
             }
+            ("match_enum_result", [id, tags, subject, ok, err])
+                if matches!(self.features, Features::EnumResults) =>
+            {
+                self.match_enum_result((id, tags, subject), (ok, err), &frame, &mut out, mode)?
+            }
             ("match_enum", [layout, subject, arms])
-                if self.features.hosted() || backend_js::COMPACT_CONTROL =>
+                if self.features.hosted()
+                    || backend_js::COMPACT_CONTROL
+                    || matches!(self.features, Features::EnumResults) =>
             {
                 let id = usize::try_from(layout.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
@@ -1490,6 +1522,8 @@ impl Lower<'_> {
             ("bind", [ty, value, body]) => {
                 let ty: Scalar = if matches!(self.features, Features::CheckedWords) {
                     checked_words::ty(ty)?
+                } else if matches!(self.features, Features::EnumResults) {
+                    enum_results::ty(ty)?
                 } else if matches!(self.features, Features::WordBits) && ty == "i32" {
                     Scalar::Named(Primitive::I32)
                 } else if matches!(self.features, Features::GuardedRemainder)
@@ -2067,7 +2101,17 @@ fn lower_document(
                 dependencies(yes, remaining - 1, found, features)?;
                 dependencies(no, remaining - 1, found, features)?;
             }
-            ("match_enum", [_, _, arms]) if features.hosted() || backend_js::COMPACT_CONTROL => {
+            ("match_enum_result", [_, _, _, yes, no])
+                if matches!(features, Features::EnumResults) =>
+            {
+                dependencies(yes, remaining - 1, found, features)?;
+                dependencies(no, remaining - 1, found, features)?;
+            }
+            ("match_enum", [_, _, arms])
+                if features.hosted()
+                    || backend_js::COMPACT_CONTROL
+                    || matches!(features, Features::EnumResults) =>
+            {
                 for (_, arm) in enum_match_arms(arms)? {
                     dependencies(arm, remaining - 1, found, features)?;
                 }
@@ -2144,6 +2188,10 @@ fn lower_document(
             }
         }
         index += 1;
+    }
+    if matches!(features, Features::EnumResults) && doc.functions.iter().map(|f| &f.name).ne(&order)
+    {
+        return Err("unexpected or unreachable enum Result helper".into());
     }
     if let Some(replay) = replay {
         replay.check_reachable(doc, &order)?;
