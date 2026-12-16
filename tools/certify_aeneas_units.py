@@ -41,7 +41,7 @@ FIXTURES = [
     ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
      ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
     ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
-     ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32"]),
+     ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32", "pack"]),
     ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
      ["wrapping_add_u32", "wrapping_sub_u32"]),
     ("ConstItems", "tools/const_items.rs", "const_items", "ConstItemsSource",

@@ -651,6 +651,8 @@ the rest of the tree (`chkB_shift_sound`): a count of 32 or more is an
 `integerOverflow` failure in Aeneas and a panic in JavaScript, and below 32
 `shift_js` proves the JavaScript value equal to Aeneas's. The fuzzer adds `<<`
 to the boundary grid and its precedence cases; `<<=` and `>>` stay rejected.
-Certified: `shl_u32` and `shr_u32` in `tools/bit_ops.rs`. The edits move the
-guard to 33, turn `<<` into `>>>` and back, and drop the `>>> 0`. A count of
-another type (`x << 16` is an `i32` count in Aeneas) is still refused.
+Certified: `shl_u32`, `shr_u32` and `pack` in `tools/bit_ops.rs`. The edits
+move the guard to 33, turn `<<` into `>>>` and back, and drop the `>>> 0`. A
+literal count is typed `i32` by Aeneas (`x << 16` is `x <<< 16#i32`); the
+exporter reads a literal below 32 as a `u32` literal, and the certificate's
+`source_eq` proves the two shifts equal. Other `i32` counts are still refused.
