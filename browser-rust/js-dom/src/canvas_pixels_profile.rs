@@ -79,6 +79,38 @@ pub mod canvas_pixels {
         host::pixel_write(image.raw, offset, r, g, b, a)
     }
 
+    /// Replace a complete RGBA8 frame without retaining the borrowed bytes.
+    pub fn copy_rgba(image: &ImageData, bytes: &[u8]) -> bool {
+        if bytes.len() != byte_length(image) as usize {
+            return false;
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            if !set_rgba(
+                image,
+                i as u32,
+                bytes[i] as f64,
+                bytes[i + 1] as f64,
+                bytes[i + 2] as f64,
+                bytes[i + 3] as f64,
+            ) {
+                return false;
+            }
+            i += 4;
+        }
+        true
+    }
+
+    /// Resize the backing canvas. This clears its pixels.
+    pub fn resize(context: &Context, width: u32, height: u32) -> bool {
+        if !valid_size(width, height) {
+            return false;
+        }
+        host::pixel_width(context.raw, width);
+        host::pixel_height(context.raw, height);
+        true
+    }
+
     pub fn release_image(image: ImageData) {
         host::pixel_release(image.raw);
     }

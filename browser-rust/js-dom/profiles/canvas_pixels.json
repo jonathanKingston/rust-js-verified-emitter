@@ -22,6 +22,8 @@
       "on": {"member": [{"handle": 0}, "data"]}, "method": "set",
       "args": [{"array": [{"arg": 2}, {"arg": 3}, {"arg": 4}, {"arg": 5}]}, {"arg": 1}]
     }}}},
+    "pixel_width": {"args": ["u32", "u32"], "op": {"set": {"on": {"member": [{"handle": 0}, "canvas"]}, "key": "width", "value": {"arg": 1}}}},
+    "pixel_height": {"args": ["u32", "u32"], "op": {"set": {"on": {"member": [{"handle": 0}, "canvas"]}, "key": "height", "value": {"arg": 1}}}},
     "pixel_release": {"args": ["u32"], "op": {"release": 0}},
     "pixel_status": {"args": ["&str", "&str"], "guarded": true, "op": {"set": {
       "on": {"call": {"on": {"global": "document"}, "method": "getElementById", "args": [{"arg": 0}]}},
