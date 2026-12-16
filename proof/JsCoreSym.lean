@@ -59,6 +59,14 @@ def helper? (fn : Function) : Option Op :=
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
       else none
     else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
+    else none
   | _, _ => none
 
 /-- An entry guard, in the shapes the emitters print. -/

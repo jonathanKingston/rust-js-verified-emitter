@@ -586,6 +586,32 @@ checks as any other call. Closures with several captures (a tuple), closures
 passed to a generic `F: Fn*` parameter and the `Option` combinators are not
 read yet.
 
+`u32` division and remainder are certified. JsCore parses `*` (an exact
+product: a result beyond `2^53` is stuck rather than rounded) and
+`Math.floor(a / b)` (a quotient of two safe non-negative integers with a
+positive divisor; anything else is stuck), and `/` only inside it. The
+executor reads the default emitter's `$u32_div` and `$u32_rem` (a throw when
+the divisor is `0`, then the quotient or `%`) as checked operations that panic
+on a zero divisor, as Aeneas's `/` and `%` on `U32` fail. The exporter reads
+`HDiv` and `HMod` on `U32` as `Tree.div` and `Tree.rem`, whose `source_eq`
+cases use `UScalar.div_spec` and `rem_spec`. `$u32_mul` is not read yet.
+
+An inlined callee may now take several steps (`let r = x % 2;` then a branch
+returning `Some(x / 2)` or `None`): each bound value is one checked step, and
+the caller's rest runs after the callee's last local. A callee arm that
+returns a checked operation directly (`return $u32_div(x, 2)` once inlined)
+reads as `let y = x / 2; return y`, as a tail call does. This certifies
+`tools/iterators.rs`'s `classify`, `halves` and `parity_code`, which call
+`half` and `parity`. Aeneas cannot translate that file whole (other functions
+use iterator adapters it lacks), so each of these exports is translated with
+only what it calls (`AENEAS_PER_EXPORT`). Their edits add a division made a
+remainder and a changed divisor.
+
+A bound value may also be a branch of such steps, a panic or a failed
+`assert!`, and Aeneas's `if !e { A } else { B }` checks against JavaScript's
+`if (e) B else A`. This certifies `branching`'s `both` and `either`, whose
+right operand calls a function that asserts.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports

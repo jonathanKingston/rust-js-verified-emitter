@@ -16,6 +16,7 @@ export: Charon starts from that function, so the module holds it and what it
 calls, and imports SCALAR_MJS (the Lean-generated scalar runtime). Every listed
 export must be certified against its Aeneas tree in the same way, and the edits
 in DEFAULT_MUTATIONS must be refuted.
+Fixtures in AENEAS_PER_EXPORT are also translated by Aeneas one export at a time.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
 import json
@@ -36,7 +37,7 @@ FIXTURES = [
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
-     ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
+     ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
@@ -54,10 +55,15 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
      ["direct", "captured", "chained", "picked"]),
+    ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "Closures"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "Closures", "Iterators"}
+
+# Default-emitter fixtures that Aeneas cannot translate whole (other functions use
+# iterator adapters it lacks): each export is translated with only what it calls.
+AENEAS_PER_EXPORT = {"Iterators"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -106,6 +112,8 @@ DEFAULT_MUTATIONS = {
     "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
     "subtract made add": (r"\$sub\(", "$add("),
     "comparison flipped": (r"\$lt\(", "$gt("),
+    "division made remainder": (r"\$u32_div\(", "$u32_rem("),
+    "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
 }
 
 
@@ -133,14 +141,16 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
-def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=()):
+def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=(), start=None):
     """Compile `source` with Charon and Aeneas and export each listed function's tree.
-    Returns the LLBC and the Lean environment that sees the artifacts."""
+    With `start`, only that function and what it calls. Returns the LLBC and the Lean
+    environment that sees the artifacts."""
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
     llbc = out / f"{name}.llbc"
+    only = [f"--start-from=crate::{start}"] if start else []
     run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
-         f"--dest-file={llbc}", "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
+         *only, f"--dest-file={llbc}", "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
          "-C", "overflow-checks=on", root / source], rust_env)
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
     run(["lean", "-DwarningAsError=true", f"--root={out}", "-o", out / f"{name}.olean", out / f"{name}.lean"], env)
@@ -206,17 +216,24 @@ def main():
     for name, source, crate, namespace, exports, *_ in FIXTURES:
         if name not in DEFAULT_EMITTER:
             continue
-        out = out_root / name
-        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
-        runtime = out / "scalar.mjs"
-        runtime.write_bytes(scalar.read_bytes())
-        extra = [("./scalar.mjs", runtime)]
+        per_export = name in AENEAS_PER_EXPORT
+        if not per_export:
+            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports)
         for fn in exports:
-            # The export and what it calls, as compile_crate.sh would compile a crate holding only those.
-            llbc = out / f"{fn}.llbc"
-            run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
-                 f"--start-from=crate::{fn}", f"--dest-file={llbc}", "--", f"--crate-name={crate}",
-                 "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / source], rust_env)
+            if per_export:
+                # Aeneas too sees only the export and what it calls.
+                out = out_root / name / fn
+                llbc, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, [fn], start=fn)
+            else:
+                # The export and what it calls, as compile_crate.sh would compile a crate holding only those.
+                out = out_root / name
+                llbc = out / f"{fn}.llbc"
+                run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+                     f"--start-from=crate::{fn}", f"--dest-file={llbc}", "--", f"--crate-name={crate}",
+                     "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / source], rust_env)
+            runtime = out / "scalar.mjs"
+            runtime.write_bytes(scalar.read_bytes())
+            extra = [("./scalar.mjs", runtime)]
             bindings = out / f"{fn}.bindings.json"
             bindings.write_text(json.dumps({"exports": {fn: fn}, "imports": {}}))
             js = out / f"{fn}.mjs"
