@@ -34,6 +34,45 @@ class AeneasUnitTests(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError, "certificate generation failed"):
                         units.driver(out, {}, out, "flip", out / "flip.mjs")
 
+    def test_default_mutation_certifies_fresh_imports_and_preserves_positive_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            js, runtime, proof = out / "flip.mjs", out / "scalar.mjs", out / "Gflip.lean"
+            js.write_text("original")
+            runtime.write_bytes(b"runtime\n")
+            proof.write_text("positive")
+
+            def fake_run(cmd, env, check):
+                self.assertFalse(check)
+                if "--run" in cmd:
+                    spec, edited, include, scalar, copy, scalar_include = cmd[-6:]
+                    self.assertEqual((spec, include, scalar, scalar_include),
+                                     ("flip.mjs", "flip.mjs", "./scalar.mjs", "scalar.mjs"))
+                    self.assertNotEqual(edited.parent, out)
+                    self.assertEqual(edited.read_text(), "changed")
+                    self.assertEqual(copy, edited.with_name("scalar.mjs"))
+                    self.assertEqual(copy.read_bytes(), runtime.read_bytes())
+                    edited.with_name(proof.name).write_text(
+                        "theorem e0_flip_checks : AeneasJsCoreCheck.chkT tab\n"
+                        "    args = true := by\n  decide +kernel\n")
+                    return subprocess.CompletedProcess(cmd, 0, "Aeneas exports certified: 1 (flip); not certified: 0.\n", "")
+                cert = cmd[-1]
+                self.assertNotEqual(cert.parent, out)
+                message = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
+                           "  AeneasJsCoreCheck.chkT tab args = true\nis false\n")
+                return subprocess.CompletedProcess(cmd, 1, message, "")
+
+            args = (out, {}, out, "edit", "flip", js, "original", "changed", [("./scalar.mjs", runtime)])
+            with patch.object(units, "run", side_effect=fake_run), redirect_stdout(io.StringIO()):
+                units.refuted(*args)
+            with patch.object(units, "run", return_value=subprocess.CompletedProcess([], -9, "", "")):
+                with self.assertRaisesRegex(AssertionError, "certificate generation failed"):
+                    units.refuted(*args)
+            self.assertEqual(js.read_text(), "original")
+            self.assertEqual(runtime.read_bytes(), b"runtime\n")
+            self.assertEqual(proof.read_text(), "positive")
+            self.assertEqual(set(out.iterdir()), {js, runtime, proof})
+
     def test_only_translation_failures_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / "Gflip.lean"
