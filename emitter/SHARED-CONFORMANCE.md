@@ -235,7 +235,21 @@ parameters using one Boolean parameter. The [exporter](../proof/ExportAeneasScal
 checks this form before writing either artifact. The ordinary exporter
 continues to reject public borrowed results.
 
-For both groups select `checked_rust_text` in the manifest and invoke
+The [returned views fixture](../tools/aeneas_text_projections.mjs) selects
+`pass` and `norm` from the original `returned_views.rs` with Charon's
+`--start-from`. Use `--closed-calls --source-target64 HEADER SOURCE.llbc MODULE.lean
+--borrowed-text --string-choices` and supply the linked Lean and original
+LLBC bytes in `source_artifacts`. For these unary functions the [Rust
+witness](src/compilation/string_arguments/moves.rs) checks the shared input
+and output lifetimes and the precise origin of the view. The functional
+body must agree on direct return or one trim. Core copies the final contents.
+The trim lemma assumes valid UTF-8 and a result fitting the model's u32 bound.
+The [two mixed modules](../tools/aeneas_view_offsets.mjs) also return the
+result of an independent checked u32 offset in a separate export.
+Both frontends must agree on its argument, literal and operator.
+An offset alone cannot authorize a text profile.
+
+For all three groups select `checked_rust_text` in the manifest and invoke
 `scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs --text-values` or
 `scalar-unit-check --text-values aeneas INPUT MANIFEST`. This opts into
 the same string validation and diagnostics as the production interface.

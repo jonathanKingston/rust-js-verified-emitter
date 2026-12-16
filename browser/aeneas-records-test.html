@@ -6,6 +6,7 @@
 <script type="importmap">{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}</script>
 <script type="module">
 import {check as checkTextMove} from '../tools/aeneas_text_moves_cases.mjs';
+import {check as checkTextView, checkOffset as checkViewOffset} from '../tools/aeneas_text_projections_cases.mjs';
 import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
 import {checkFreshRecord} from '../tools/aeneas_fresh_record_checks.mjs';
 import {checkStaticText} from '../tools/aeneas_static_text_checks.mjs';
@@ -114,6 +115,13 @@ try {
     checkRemainder((await import('../target/browser-fixtures/aeneas-records/guarded-rem/'+name+'.mjs')).mod_signed);
   for (const name of ['legacy','owned','llbc','ordinary','compact'])
     checkRemainder((await import('../target/browser-fixtures/aeneas-records/checked-rem/'+name+'.mjs')).checked_rem_i32,true);
+  const views = new URL('../target/browser-fixtures/aeneas-text-projections/', import.meta.url);
+  const viewRows = await (await fetch(new URL('rows.stdout', views))).text();
+  for (const name of ['reference', 'llbc', 'aeneas'])
+    checkTextView(await import(new URL(name + '.mjs', views)), viewRows);
+  for (const name of ['reference', 'llbc', 'aeneas'])
+    for (const root of ['pass', 'norm'])
+      checkViewOffset(await import(new URL(root + '/' + name + '.mjs', views)), root, viewRows);
   const moves = new URL('../target/browser-fixtures/aeneas-text-moves/', import.meta.url);
   const textRows = await (await fetch(new URL('rows.stdout', moves))).text();
   for (const name of ['reference', 'llbc', 'aeneas'])

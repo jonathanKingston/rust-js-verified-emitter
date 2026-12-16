@@ -25,8 +25,8 @@ fn returned(body: &Value) -> Result<usize> {
 }
 
 // A returned String could also be a mutable receiver's final state.
-// Admit the owned ABI only after the original declaration and move have
-// been checked independently by the caller against this bound source.
+// Bind the complete source here. The caller checks every owned move
+// or returned shared view against its original declaration and dataflow.
 pub(crate) fn moves(
     bytes: &[u8],
     roots: &[String],
@@ -44,6 +44,16 @@ pub(crate) fn moves(
     }
     let source =
         super::source_provenance::bound_source(doc.source_target.as_ref(), Some(artifacts))?;
+    for decl in &doc.functions {
+        if matches!(decl.result, super::Scalar::Named(super::Primitive::Str)) {
+            let ("ret" | "str_trim", [input]) = parts(&decl.body)? else {
+                return Err(BAD.into());
+            };
+            if parameter(input)? != 0 {
+                return Err(BAD.into());
+            }
+        }
+    }
     let program = super::lower_scalar_document(doc, roots, super::Features::Scalar)?;
     Ok((program, source))
 }
@@ -106,6 +116,30 @@ mod tests {
     use serde_json::json;
 
     const POLICY: &[u8] = br#"{"roots":["right","left"],"exports":[{"name":"r","function":0},{"name":"l","function":1}],"boundary":"checked_rust_text"}"#;
+
+    #[test]
+    fn unary_returns_need_the_original_shared_loan() {
+        let policy=br#"{"roots":["x"],"exports":[{"name":"x","function":0}],"boundary":"checked_rust_text"}"#;
+        let compile = |body: serde_json::Value| {
+            let json = json!({"version":1,"functions":[{"name":"x","parameters":["str"],"result":"str","body":body}]});
+            compile_text_values(json.to_string().as_bytes(), policy)
+        };
+        for expr in [
+            json!(["ret", ["param", 0]]),
+            json!(["str_trim", ["param", 0]]),
+            json!(["ret", ["param", 1]]),
+            json!(["str_trim", ["local", 0]]),
+            json!(["str_is_empty", ["param", 0]]),
+            json!([
+                "bind",
+                "str",
+                ["str_trim", ["param", 0]],
+                ["ret", ["local", 0]]
+            ]),
+        ] {
+            assert!(compile(expr).is_err());
+        }
+    }
 
     #[test]
     fn order_is_selected_by_manifest_and_arms_keep_parameter_identity() {
