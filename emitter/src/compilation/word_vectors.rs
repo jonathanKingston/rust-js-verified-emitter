@@ -132,6 +132,79 @@ fn root_actions(
     Ok(actions)
 }
 
+fn check_row_name(
+    source: &l::Source,
+    ty: &serde_json::Value,
+    root: &str,
+    nominal: &str,
+    error: &'static str,
+) -> Result<(), String> {
+    let t = &source.translated;
+    let (decl, _) = nominals::product(source, ty)?;
+    let (namespace, _) = root.split_once('.').ok_or(error)?;
+    if !decl.item_meta.attr_info.public
+        || !matches!(decl.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
+        || crate::aeneas_core::qualified_rust_path(namespace, &t.crate_name, &decl.item_meta.name)
+            .as_deref()
+            != Some(nominal)
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+// Check the functional projection or fresh row against the original
+// operation, nominal Rust type, loan ends and drops before using live objects.
+fn check_rows(
+    source: &l::Source,
+    roots: &[String],
+    reads: &[crate::aeneas_core::LiveVector],
+) -> Result<(), String> {
+    use crate::aeneas_core::LiveReceiver;
+    const ABI: &str =
+        "Aeneas row operation disagrees with the Rust vector, projection or initializer";
+    if !reads
+        .iter()
+        .any(|v| matches!(v.receiver, LiveReceiver::Row { .. }))
+    {
+        return Ok(());
+    }
+    let names = super::payloads::result_roots(roots)?;
+    let witnesses = root_actions(source, &names, l::option_schema::identify(source)?)?;
+    if witnesses.len() != reads.len() || roots.len() != reads.len() {
+        return Err(ABI.into());
+    }
+    for ((root, name), (read, (kind, action, shape))) in
+        roots.iter().zip(names).zip(reads.iter().zip(witnesses))
+    {
+        let LiveReceiver::Row { nominal, row } = &read.receiver else {
+            return Err(ABI.into());
+        };
+        let Shape::Row(witness) = shape else {
+            return Err(ABI.into());
+        };
+        if read.element != kind || read.action != action || row != &witness {
+            return Err(ABI.into());
+        }
+        let caller = source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .find(|d| selected(d, &name))
+            .ok_or(ABI)?;
+        let input = &caller.signature["inputs"][0]["Untagged"];
+        let vector = if action == Action::PushBorrowed {
+            &input["Ref"][1]["Untagged"]
+        } else {
+            input
+        };
+        let ty = &vector["Adt"]["generics"]["types"][0];
+        check_row_name(source, ty, root, nominal, ABI)?;
+    }
+    Ok(())
+}
+
 /// One exported binding for each authenticated direct read. Caller-provided
 /// hosts, hidden helpers and alternative result layouts are outside this mode.
 pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
@@ -141,11 +214,12 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
     {
         return Err(ROOT.into());
     }
-    let actions = crate::aeneas_core::live_index::lower(
+    let (source, actions) = crate::aeneas_core::live_index::lower(
         input,
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
     )?;
+    check_rows(&source, &manifest.roots, &actions)?;
     live_unit(manifest, actions)
 }
 
@@ -174,6 +248,26 @@ pub fn compile_front_removal(input: &[u8], spec: &[u8]) -> Result<Unit, String> 
     if (*item != plan.item) || *action != plan.action {
         return Err(ABI.into());
     }
+    // root_actions validates the exact LLBC signature, loans and body.
+    // A move and a mutable borrow both yield Action::Remove. Only the
+    // borrowed form returns the updated vector in the functional product.
+    let t = &source.translated;
+    let caller = t
+        .fun_decls
+        .iter()
+        .flatten()
+        .find(|d| selected(d, &names[0]))
+        .ok_or(ABI)?;
+    use crate::aeneas_core::front_removal::Receiver;
+    let ty = &caller.signature["inputs"][0]["Untagged"];
+    let receiver = match (ty.get("Ref"), ty.get("Adt")) {
+        (Some(loan), None) if loan[2] == "Mut" => Receiver::Mutable,
+        (None, Some(_)) => Receiver::Owned,
+        _ => return Err(ABI.into()),
+    };
+    if receiver != plan.receiver {
+        return Err(ABI.into());
+    }
     let entry = Entry::typed(
         export.name.clone(),
         plan.action,
@@ -184,27 +278,7 @@ pub fn compile_front_removal(input: &[u8], spec: &[u8]) -> Result<Unit, String> 
     let entry = match (plan.row, shape) {
         (None, Shape::Direct) => entry,
         (Some((nominal, row)), Shape::Row(witness)) if &row == witness => {
-            let t = &source.translated;
-            let caller = t
-                .fun_decls
-                .iter()
-                .flatten()
-                .find(|d| selected(d, &names[0]))
-                .ok_or(ABI)?;
-            let (decl, _) = nominals::product(&source, &caller.signature["output"])?;
-            let (namespace, _) = root.split_once('.').ok_or(ABI)?;
-            if !decl.item_meta.attr_info.public
-                || !matches!(decl.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
-                || crate::aeneas_core::qualified_rust_path(
-                    namespace,
-                    &t.crate_name,
-                    &decl.item_meta.name,
-                )
-                .as_ref()
-                    != Some(&nominal)
-            {
-                return Err(ABI.into());
-            }
+            check_row_name(&source, &caller.signature["output"], root, &nominal, ABI)?;
             entry.with_row(row)?
         }
         _ => return Err(ABI.into()),
@@ -263,6 +337,14 @@ pub fn compile_live_updates(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
     )?;
+    use crate::aeneas_core::live_updates::Schedules;
+    let updates = match updates {
+        Schedules::Rows(actions) => {
+            check_rows(&source, &manifest.roots, &actions)?;
+            return live_unit(manifest, actions);
+        }
+        Schedules::Scalars(updates) => updates,
+    };
     // Only top-level roots in one selected extraction namespace. Rust
     // resolution below checks crate, locality, visibility and uniqueness.
     let mut namespace = None;
@@ -325,6 +407,7 @@ fn live_unit(
             LiveReceiver::Field(field) => entry.with_vector_field(field.clone())?,
             LiveReceiver::Optional(value) => entry.with_optional_vector(*value)?,
             LiveReceiver::Direct => entry,
+            LiveReceiver::Row { row, .. } => entry.with_row(row.clone())?,
         });
     }
     Ok(Unit(entries))

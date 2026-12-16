@@ -1899,6 +1899,22 @@ private def resultInputBody (records : Array RecordInfo) (entry : ClosedDeclarat
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
 -- It does not authorize copying the array at the JavaScript boundary.
+private def liveRowLayout (layout : RecordInfo) : Bool :=
+  layout.complete && !layout.erased && !layout.product &&
+    layout.fields.all (fun f => (f.ty == .u32 || f.ty == .bool) &&
+      !f.label.isEmpty && f.label != "__proto__")
+
+-- The selected row is read before projecting its field. Keep the local
+-- explicit so that an index failure cannot evaluate the projection.
+private def liveRowRead (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let [layout] := records.toList | return false
+  let [.vector (.record 0)] := entry.parameters | return false
+  let .bind (.record 0) (.vectorIndex (.record 0) (.param 0) (.cast .usize (.literal k)))
+      (.ret (.field 0 slot (.local 0))) := entry.tree | return false
+  let some field := layout.fields[slot]? | return false
+  return entry.loopInfo.isNone && k.val < 4294967295 && entry.result == field.ty &&
+    liveRowLayout layout
+
 private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
   if let [.option (.vector element)] := entry.parameters then
     let .matchOption (.param 0) (.ret fallback)
@@ -1976,6 +1992,12 @@ private def liveUpdateSteps (element : VectorElement) (slot : Nat) :
 private def frontRemovePushes (records : Array RecordInfo) (entry : ClosedDeclaration) : Option Nat := do
   guard entry.loopInfo.isNone
   let .vector item :: args := entry.parameters | none
+  if let .bind (.record 0) (.vectorRemoveFront .u32 0 (.param 0))
+      (.ret (.field 0 0 (.local 0))) := entry.tree then
+    let [product] := records.toList | none
+    guard (entry.result == .u32 && item == .u32 && args.isEmpty && product.product &&
+      product.fields.toList.map (·.ty) == [.u32, .vector .u32])
+    return 0
   let .record id := entry.result | none
   let some product := records[id]? | none
   guard (product.product && product.fields.toList.map (·.ty) == [elementScalar item, .vector item])
@@ -1984,6 +2006,9 @@ private def frontRemovePushes (records : Array RecordInfo) (entry : ClosedDeclar
       (.vectorRemoveFront .u32 ret (.local 0)) =>
     guard (id == 0 && records.size == 1 && ret == id)
     return 1
+  | .u32, [], .vectorRemoveFront .u32 ret (.param 0) =>
+    guard (id == 0 && records.size == 1 && ret == id)
+    return 0
   | .record row, [], .vectorRemoveFront (.record actual) ret (.param 0) =>
     let some record := records[row]? | none
     guard (id == 1 && row == 0 && records.size == 2 && ret == id && row == actual && !record.product && !record.erased && record.complete &&
@@ -1991,7 +2016,25 @@ private def frontRemovePushes (records : Array RecordInfo) (entry : ClosedDeclar
     return 0
   | _, _, _ => none
 
-private def liveUpdateCount (entry : ClosedDeclaration) : Option Nat := do
+-- A new nominal row has one evaluated scalar argument. The remaining
+-- fields are pure literals. The Rust witness supplies the mutable loan.
+private def liveRowAppend (records : Array RecordInfo) (entry : ClosedDeclaration) : Option Nat := do
+  let [layout] := records.toList | none
+  let [.vector (.record 0), argument] := entry.parameters | none
+  let .vectorAppend (.record 0) (.param 0) (.record 0 values) := entry.tree | none
+  guard (entry.loopInfo.isNone && entry.result == .vector (.record 0) &&
+    liveRowLayout layout && values.length == layout.fields.size)
+  guard ((values.filter (fun v => v matches .param 1)).length == 1)
+  guard ((layout.fields.toList.zip values).all fun (field, value) =>
+    match value with
+    | .param 1 => argument == field.ty
+    | .literal _ => field.ty == .u32
+    | .boolean _ => field.ty == .bool
+    | _ => false)
+  return 1
+
+private def liveUpdateCount (records : Array RecordInfo) (entry : ClosedDeclaration) : Option Nat := do
+  if !records.isEmpty then return ← liveRowAppend records entry
   let .vector element :: args := entry.parameters | none
   guard ((element == .u32 || element == .bool || element == .i32) && entry.result == .vector element &&
     entry.loopInfo.isNone && args.all (· == elementScalar element))
@@ -2819,8 +2862,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       throw (IO.userError "expected a checked vector front removal")
   if liveUpdate then
     unless sourceTarget.isSome && !privateProductResults && vectorAppend &&
-        hosted.isEmpty && records.isEmpty && enums.isEmpty && entries.length == roots.length &&
-        entries.all (fun entry => (liveUpdateCount entry).isSome) do
+        hosted.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.all (fun entry => (liveUpdateCount records entry).isSome) do
       throw (IO.userError "expected closed live vector transfers or push chains")
   if realReads then
     unless liveIndex && records.isEmpty && entries.all (fun f =>
@@ -2834,7 +2877,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   if liveIndex then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
         enums.isEmpty && entries.length == roots.length &&
-        (realReads || entries.all (liveIndexBody records)) do
+        (realReads || entries.all (liveIndexBody records) || entries.all (liveRowRead records)) do
       throw (IO.userError "expected a closed live vector read with a checked u32 selector")
   if ownedLiterals then
     -- Permit only a fresh owned String from a closed Str, and an
@@ -3177,7 +3220,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")
           pure (liveUpdateProof n)
         else if liveUpdate then do
-          let some count := liveUpdateCount entry | throw (IO.userError "missing push schedule")
+          let some count := liveUpdateCount records entry | throw (IO.userError "missing push schedule")
           pure (liveUpdateProof count)
         else pure ("","",[])
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++ domain ++
@@ -3186,9 +3229,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unfold ++ facts ++
         (if frontRemoval then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
-          let frontLaw := if room.isEmpty then "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
-            else "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
-          "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
+          let lemmas := String.intercalate "," (room ++ simps)
+          match entry.tree with
+          | .bind (.record 0) (.vectorRemoveFront .u32 0 (.param 0)) (.ret (.field 0 0 (.local 0))) =>
+            -- Unfold the two evaluators' definitionally equal field matches.
+            "  simpa [evalWith," ++ lemmas ++ "] using! AeneasFrontRemoval.ownedFront .u32 0 Value.uint p0\n"
+          | _ =>
+            let frontLaw := match entry.tree with
+              | .vectorRemoveFront .u32 0 (.param 0) => "AeneasFrontRemoval.front .u32 0 Value.uint p0"
+              | .vectorRemoveFront (.record 0) 1 (.param 0) => "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
+              | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
+            "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
         else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then

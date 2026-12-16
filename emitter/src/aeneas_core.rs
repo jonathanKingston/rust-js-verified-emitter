@@ -42,6 +42,10 @@ pub(crate) enum LiveReceiver {
     Direct,
     Field(String),
     Optional(c::word_vectors::Absent),
+    Row {
+        nominal: String,
+        row: c::word_vectors::Row,
+    },
 }
 
 pub(crate) struct LiveVector {
@@ -190,6 +194,22 @@ struct Field<T = Scalar> {
 struct Record<T = Scalar> {
     name: String,
     fields: Vec<Field<T>>,
+}
+impl Record {
+    fn live_fields(&self) -> Option<Vec<(String, c::word_vectors::Element)>> {
+        use c::word_vectors::Element as Item;
+        self.fields
+            .iter()
+            .map(|field| {
+                let ty = match field.ty {
+                    Scalar::Named(Primitive::U32) => Item::U32,
+                    Scalar::Named(Primitive::Bool) => Item::Bool,
+                    _ => return None,
+                };
+                Some((field.name.clone(), ty))
+            })
+            .collect()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -985,7 +1005,19 @@ impl Lower<'_> {
                 if out[first_operand..]
                     .iter()
                     .any(|instruction| !match self.features {
-                        Features::LiveUpdates => false,
+                        Features::LiveUpdates => {
+                            matches!(element, c::VectorElement::Record(_))
+                                && matches!(
+                                    instruction.operation,
+                                    c::Operation::Record { .. }
+                                        | c::Operation::Literal(
+                                            c::Value::UInt {
+                                                ty: c::UInt::U32,
+                                                ..
+                                            } | c::Value::Bool(_)
+                                        )
+                                )
+                        }
                         Features::HostedValues => matches!(
                             instruction.operation,
                             c::Operation::VectorEmpty(c::VectorElement::UInt(c::UInt::U32))
@@ -1603,6 +1635,32 @@ fn lower_scalars(
     lower_scalar_document(document(bytes)?, roots, features)
 }
 
+fn validate_live_vectors(
+    doc: Document,
+    roots: &[String],
+    features: Features<'_>,
+    what: &str,
+) -> Result<()> {
+    let program = lower_scalar_document(doc, roots, features)?;
+    let exports = roots
+        .iter()
+        .enumerate()
+        .map(|(id, name)| c::Export {
+            name: name.clone(),
+            function: c::FunctionId(id),
+        })
+        .collect();
+    c::CompilationUnit::validate_with_records(
+        program.functions,
+        exports,
+        c::Boundary::CheckedRustScalars,
+        c::PointerWidth::Bits64,
+        program.records,
+    )
+    .map_err(|e| format!("functional vector {what}: {e}"))?;
+    Ok(())
+}
+
 fn lower_scalar_document(
     doc: Document,
     roots: &[String],
@@ -1950,7 +2008,11 @@ fn lower_document(
                 if matches!(features, Features::RenderReplay | Features::LiveUpdates) =>
             {
                 render_replay::check_operand(vector, remaining)?;
-                render_replay::check_operand(value, remaining)?;
+                if matches!(features, Features::LiveUpdates) && parts(value)?.0 == "record" {
+                    live_updates::initializers(value)?;
+                } else {
+                    render_replay::check_operand(value, remaining)?;
+                }
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])

@@ -348,7 +348,7 @@ Check its source, callee and exact document obligations with Lean before
 using `scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs --live-vector-reads`.
 The manifest must supply the original source artifacts and the
 `checked_rust_scalars` boundary. The compiler checks the target width
-and both artifact hashes. LLBC supplies source provenance only. The
+and both artifact hashes. LLBC supplies source provenance for these reads. The
 [functional reader](src/aeneas_core/live_index.rs) checks the selected
 dataflow and builds the same live Core read schedule used by LLBC. The
 ordinary and private commands keep their prior admission rules.
@@ -364,6 +364,41 @@ paths even if the earlier compiler would return it. The
 outputs against the frozen compiler, including reentry through the same
 proxy. The generator, the source of arbitrary input documents and JS
 execution remain outside these model proofs.
+
+### Aeneas field reads from indexed rows
+
+The same opt-in read command accepts a group of independent roots like
+[`x[0].tag` and `x[1].active`](../tools/cli_equivalence/record_vectors/values.rs).
+Each consumes a vector of the same nominal record, checks one literal
+index below `u32::MAX`, then projects one Boolean or u32 field. All fields
+must be public and have either of those types. Other roots, writes and
+mixed scalar modules are outside this form.
+
+The source and byte claims cover the stable vector, lookup and projection.
+The [Rust witness](src/compilation/word_vectors.rs) additionally checks
+the original move, borrow, drop, layout, selector and selected field.
+The [runtime comparisons](../tools/aeneas_row_read_checks.mjs) check
+repeated getters, shared row identity, a replacement row, shrinking length
+and the exact prefixes before exceptions. The shared paths reject a
+malformed late field value that the old emitter returns.
+
+### Aeneas appends of freshly constructed rows
+
+Use `--live-vector-updates` on both sides for a group of roots like
+[`add` and `add_flag`](../tools/cli_equivalence/record_vectors/values.rs).
+Each appends one fresh nominal row to a mutable vector. One field
+receives the function's one u32 or Boolean argument. Every other field
+is a literal of its declared type. The Charon witness must agree on
+the mutable reborrow, scalar copy, aggregate layout, field values,
+push target and releases. Mixed groups and computed fields refuse.
+
+The source equation requires room for the append at the u32 length
+limit. The callee and exact document claims have no capacity premise.
+The [browser comparisons](../tools/aeneas_row_append_checks.mjs)
+exercise aliasing, fresh row identity, a replaced push method, and
+exceptions before and after a store. As with reads, a getter can return
+different values to separate range tests. The shared paths reject an
+invalid first value even when later reads would pass the old guard.
 
 ### Direct f64 vector reads
 
@@ -435,10 +470,16 @@ writes in Node and Chromium against the frozen emitter.
 ### Removing the first element through Aeneas
 
 Use `--live-front-removal` on both commands. This accepts a single public
-root with a mutable vector and a literal zero index. It handles a single
-u32 push followed by removal from that updated vector, or direct removal
-of a flat, nominal row with Boolean and u32 fields. Other indices,
-additional operations and other element types remain outside this mode.
+root with a literal zero index. On a mutable vector it handles a single
+u32 push followed by removal from that updated vector, direct removal of
+a u32, or direct removal of a flat, nominal row with Boolean and u32 fields.
+The [word fixture](../tools/cli_equivalence/word_removal.rs) checks
+both `shift(&mut Vec<u32>)` and the owned `take(Vec<u32>)`. The borrowed
+root returns an item and an ordered remainder in the functional model.
+The owned root projects only the item. The checker rejects exchanging
+these two source roles even though both target the same splice.
+Other indices, additional operations and other element types remain outside
+this mode.
 
 The [linker](../tools/aeneas_front_removal.mjs) retains the original
 extraction and replaces the pinned external declaration with the existing
@@ -452,9 +493,10 @@ removal. The push case requires the initial length to be below 2^32 − 1.
 
 The [functional reader](src/aeneas_core/front_removal.rs) checks the
 product and vector version. The [LLBC witness](src/compilation/word_vectors.rs)
-independently supplies the mutable borrow, nominal field layout and call
+independently supplies the move or mutable borrow, nominal field layout and call
 order before emitting a live update. JavaScript returns the removed item
-and mutates the original receiver. The [Node and Chromium comparisons](../tools/aeneas_front_removal_checks.mjs)
+and mutates the original receiver in both cases. The owned Rust caller cannot
+observe the moved vector after the call. The [Node and Chromium comparisons](../tools/aeneas_front_removal_checks.mjs)
 check method receivers, duplicate row identity, reentry, changing lengths
 and exception prefixes. Those are runtime observations. The stable
 equations make no claim about arbitrary JavaScript effects.

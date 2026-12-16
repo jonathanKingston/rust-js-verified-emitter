@@ -5,6 +5,8 @@ export const groups = {
   optionalFlags: ['optional_bool_vector', ['first','next']],
   pushFront: ['push_remove', ['update']],
   rowFront: ['row_removal', ['front']],
+  wordFront: ['word_removal', ['shift']],
+  ownedFront: ['word_removal', ['take']],
   realReads: ['numeric_vectors', ['real_read','real_first']],
   signedReads: ['numeric_vectors', ['signed_read','signed_first']],
   signedWrites: ['numeric_vectors', ['signed_put','signed_pack','signed_pass']],
@@ -13,14 +15,16 @@ export const groups = {
   index: ['vector_index', ['lookup','at','shared']],
   paired: ['paired_reads', ['sum','difference']],
   field: ['vector_field', ['head','enabled']],
+  rowWrites: ['record_vectors/values', ['add','add_flag']],
+  rows: ['record_vectors/values', ['tags','active']],
   transfers: ['bool_vectors', ['moved','put','pack']],
   pushes: ['ordered_pushes', ['append','reorder','repeat','four']],
 };
 export function selection(key) {
   const [stem,names] = groups[key];
   if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
-  const update = key === 'transfers' || key === 'pushes' || key === 'signedWrites';
-  const removal = key === 'pushFront' || key === 'rowFront';
+  const update = key === 'rowWrites' || key === 'transfers' || key === 'pushes' || key === 'signedWrites';
+  const removal = key === 'pushFront' || key === 'rowFront' || key === 'wordFront' || key === 'ownedFront';
   const real = key === 'realReads';
   const signed = key === 'signedReads' || key === 'signedWrites';
   return {

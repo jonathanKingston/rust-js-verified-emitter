@@ -3,6 +3,8 @@ import {copyFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {absent,hash,load,matchPair,moduleAt,pair,root,run,save,success} from './cli_parity/checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
+import {rowAppendChecks} from './aeneas_row_append_checks.mjs';
+import {rowReadChecks} from './aeneas_row_read_checks.mjs';
 import {arrayChecks} from './aeneas_fixed_array_checks.mjs';
 import {removalChecks} from './aeneas_front_removal_checks.mjs';
 import {realChecks} from './aeneas_real_vector_checks.mjs';
@@ -46,7 +48,7 @@ for (const key of Object.keys(groups)){
   }
   const modules=await Promise.all(['reference','llbc','aeneas'].map(s=>moduleAt(file(s+'.mjs'))));
   const observe=removal?removalChecks:real?realChecks:optional?optionalChecks:signed?signedChecks:update?updateChecks:liveChecks;
-  const checks=fixed?arrayChecks(...modules):observe(key,...modules);
+  const checks=fixed?arrayChecks(...modules):key==='rowWrites'?rowAppendChecks(...modules):key==='rows'?rowReadChecks(...modules):observe(key,...modules);
   checked.groups[key]={checks,pairs:Object.fromEntries(['reference','llbc','aeneas']
     .map(s=>[s,pair(file(s+'.mjs')).map(hash)]))};
   console.log('Indexed collections',key,checks);

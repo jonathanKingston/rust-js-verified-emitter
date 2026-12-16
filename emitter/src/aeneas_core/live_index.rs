@@ -14,13 +14,20 @@ fn literal_lookup(tree: &Value, tag: &str, receiver: &Value) -> Result<u32> {
     let ("vector_index", [item, base, index]) = parts(tree)? else {
         return Err(READ.into());
     };
+    if item != tag || base != receiver {
+        return Err(READ.into());
+    }
+    literal_usize(index)
+}
+
+fn literal_usize(index: &Value) -> Result<u32> {
     let ("cast", [target, operand]) = parts(index)? else {
         return Err(READ.into());
     };
     let ("literal", [k]) = parts(operand)? else {
         return Err(READ.into());
     };
-    if item != tag || base != receiver || target != "usize" {
+    if target != "usize" {
         return Err(READ.into());
     }
     k.as_u64()
@@ -160,8 +167,60 @@ fn separate(decl: Declaration<SignedType, Parameter>) -> Result<(Declaration, Op
     ))
 }
 
+fn row_read(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
+    use core_ir::word_vectors::{Row, RowOp};
+    let [row] = records else {
+        return Err(READ.into());
+    };
+    let ("bind", [ty, read, body]) = parts(&decl.body)? else {
+        return Err(READ.into());
+    };
+    let ("vector_index", [item, receiver, index]) = parts(read)? else {
+        return Err(READ.into());
+    };
+    let ("ret", [value]) = parts(body)? else {
+        return Err(READ.into());
+    };
+    let ("field", [owner, field, local]) = parts(value)? else {
+        return Err(READ.into());
+    };
+    if ty != &json!({"record": 0})
+        || item != ty
+        || receiver != &json!(["param", 0])
+        || owner != 0
+        || local != &json!(["local", 0])
+    {
+        return Err(READ.into());
+    }
+    let slot = field
+        .as_u64()
+        .and_then(|i| usize::try_from(i).ok())
+        .ok_or(READ)?;
+    let selected = row.fields.get(slot).ok_or(READ)?;
+    if selected.ty.core() != decl.result.core() {
+        return Err(READ.into());
+    }
+    let fields = row.live_fields().ok_or(READ)?;
+    Ok(LiveVector {
+        element: fields[slot].1,
+        action: Action::Read(literal_usize(index)?),
+        receiver: LiveReceiver::Row {
+            nominal: row.name.clone(),
+            row: Row {
+                fields,
+                operation: RowOp::Field(slot),
+            },
+        },
+    })
+}
+
 fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
     match decl.parameters.as_slice() {
+        [
+            Scalar::Vector {
+                vector: Element::Record { record: 0 },
+            },
+        ] => row_read(decl, records),
         [Scalar::Record { record }] => {
             let [field] = records.get(*record).ok_or(READ)?.fields.as_slice() else {
                 return Err(READ.into());
@@ -239,7 +298,7 @@ pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     source: Option<&SourceArtifacts>,
-) -> Result<Vec<LiveVector>> {
+) -> Result<(crate::llbc::Source, Vec<LiveVector>)> {
     // Preserve the exact document for the existing strict deserializer.
     // In particular, never parse a private envelope and relabel it.
     let inner = input
@@ -261,7 +320,7 @@ pub(crate) fn lower(
     {
         return Err(READ.into());
     }
-    source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+    let rust = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
     let mut actions = Vec::with_capacity(roots.len());
     let mut functions = Vec::with_capacity(roots.len());
     for raw in doc.functions {
@@ -281,7 +340,7 @@ pub(crate) fn lower(
         hosts: doc.hosts,
         source_target: doc.source_target,
     };
-    validate(doc, roots, actions)
+    Ok((rust, validate(doc, roots, actions)?))
 }
 
 // The pinned extraction leaves F64 as an implicit type variable. This
@@ -355,12 +414,16 @@ pub(crate) fn lower_f64(
 }
 
 fn validate(doc: Document, roots: &[String], actions: Vec<LiveVector>) -> Result<Vec<LiveVector>> {
-    let profile = c::PointerWidth::Bits64;
     let used = doc
         .functions
         .iter()
         .filter_map(|decl| match decl.parameters.first() {
-            Some(Scalar::Record { record }) => Some(*record),
+            Some(
+                Scalar::Record { record }
+                | Scalar::Vector {
+                    vector: Element::Record { record },
+                },
+            ) => Some(*record),
             _ => None,
         })
         .collect::<BTreeSet<_>>();
@@ -369,23 +432,7 @@ fn validate(doc: Document, roots: &[String], actions: Vec<LiveVector>) -> Result
     }
     // Validate every vector operation (including the projected Some arm)
     // and nominal layout before constructing the live word schedules.
-    let program = lower_scalar_document(doc, roots, Features::LiveReads)?;
-    let exports = roots
-        .iter()
-        .enumerate()
-        .map(|(id, name)| c::Export {
-            name: name.clone(),
-            function: c::FunctionId(id),
-        })
-        .collect();
-    c::CompilationUnit::validate_with_records(
-        program.functions,
-        exports,
-        c::Boundary::CheckedRustScalars,
-        profile,
-        program.records,
-    )
-    .map_err(|e| format!("functional vector read: {e}"))?;
+    validate_live_vectors(doc, roots, Features::LiveReads, "read")?;
     Ok(actions)
 }
 #[cfg(test)]
@@ -472,6 +519,45 @@ mod tests {
             }
         }
         assert!(constant_action(&get(u32::MAX), "u32").is_err());
+    }
+
+    #[test]
+    fn indexed_row_projection_requires_the_exact_bound_row_and_field_type() {
+        let records: Vec<Record> = serde_json::from_value(json!([{
+            "name":"Sample.Point", "fields":[{"name":"x","ty":"u32"},{"name":"enabled","ty":"bool"}]
+        }]))
+        .unwrap();
+        let input = json!({
+            "name":"Sample.read", "parameters":[{"vector":{"record":0}}], "result":"bool",
+            "body":["bind", {"record":0},
+                ["vector_index",{"record":0},["param",0],["cast","usize",["literal",4294967294_u64]]],
+                ["ret",["field",0,1,["local",0]]]]
+        });
+        let read = |value: Value| plan(&serde_json::from_value(value).unwrap(), &records);
+        let valid = read(input.clone()).unwrap();
+        assert_eq!(valid.action, Action::Read(u32::MAX - 1));
+        assert_eq!(valid.element, Item::Bool);
+        let LiveReceiver::Row { nominal, row } = valid.receiver else {
+            panic!("expected a row")
+        };
+        assert_eq!(nominal, "Sample.Point");
+        assert_eq!(row.operation, c::word_vectors::RowOp::Field(1));
+        for (ptr, replacement) in [
+            ("/result", json!("u32")),
+            ("/body/1/record", json!(1)),
+            ("/body/2/1/record", json!(1)),
+            ("/body/2/3/1", json!("u32")),
+            ("/body/2/3/2/1", json!(u32::MAX)),
+            ("/body/2/3/2/1", json!(1_u64 << 32)),
+            ("/body/2/3/2/1", json!(u64::MAX)),
+            ("/body/3/1/1", json!(1)),
+            ("/body/3/1/2", json!(2)),
+            ("/body/3/1/3/1", json!(1)),
+        ] {
+            let mut forged = input.clone();
+            *forged.pointer_mut(ptr).unwrap() = replacement;
+            assert!(read(forged).is_err(), "admitted {ptr}");
+        }
     }
 
     #[test]

@@ -1,6 +1,14 @@
 <!doctype html><meta charset="utf-8"><title>Indexed collection checks</title>
 <p id="result">Checking private arrays and live vectors…</p>
 <script type="module">
+import {rowAppendChecks} from '../tools/aeneas_row_append_checks.mjs';
+import {rowReadChecks} from '../tools/aeneas_row_read_checks.mjs';
+import * as rows_reference from '../target/browser-fixtures/aeneas-records/live-index/rows/reference.mjs';
+import * as rows_llbc from '../target/browser-fixtures/aeneas-records/live-index/rows/llbc.mjs';
+import * as rows_aeneas from '../target/browser-fixtures/aeneas-records/live-index/rows/aeneas.mjs';
+import * as rowWrites_reference from '../target/browser-fixtures/aeneas-records/live-index/rowWrites/reference.mjs';
+import * as rowWrites_llbc from '../target/browser-fixtures/aeneas-records/live-index/rowWrites/llbc.mjs';
+import * as rowWrites_aeneas from '../target/browser-fixtures/aeneas-records/live-index/rowWrites/aeneas.mjs';
 import {liveChecks} from '../tools/aeneas_live_index_checks.mjs';
 import * as offsetsLegacy from '../target/browser-fixtures/aeneas-records/live-index/offsets/reference.mjs';
 import * as offsetsLLBC from '../target/browser-fixtures/aeneas-records/live-index/offsets/llbc.mjs';
@@ -40,6 +48,12 @@ import * as optionalFlagsReference from '../target/browser-fixtures/aeneas-recor
 import * as optionalFlagsLlbc from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/llbc.mjs';
 import * as optionalFlagsAeneas from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/aeneas.mjs';
 import {removalChecks} from '../tools/aeneas_front_removal_checks.mjs';
+import * as ownedFront_reference from '../target/browser-fixtures/aeneas-records/live-index/ownedFront/reference.mjs';
+import * as ownedFront_llbc from '../target/browser-fixtures/aeneas-records/live-index/ownedFront/llbc.mjs';
+import * as ownedFront_aeneas from '../target/browser-fixtures/aeneas-records/live-index/ownedFront/aeneas.mjs';
+import * as wordFront_reference from '../target/browser-fixtures/aeneas-records/live-index/wordFront/reference.mjs';
+import * as wordFront_llbc from '../target/browser-fixtures/aeneas-records/live-index/wordFront/llbc.mjs';
+import * as wordFront_aeneas from '../target/browser-fixtures/aeneas-records/live-index/wordFront/aeneas.mjs';
 import * as rowFront_reference from '../target/browser-fixtures/aeneas-records/live-index/rowFront/reference.mjs';
 import * as rowFront_llbc from '../target/browser-fixtures/aeneas-records/live-index/rowFront/llbc.mjs';
 import * as rowFront_aeneas from '../target/browser-fixtures/aeneas-records/live-index/rowFront/aeneas.mjs';
@@ -54,6 +68,10 @@ const target=document.querySelector('#result');
 try {
   optionalChecks('optionalWords',optionalWordsReference,optionalWordsLlbc,optionalWordsAeneas);
   optionalChecks('optionalFlags',optionalFlagsReference,optionalFlagsLlbc,optionalFlagsAeneas);
+  rowAppendChecks(rowWrites_reference,rowWrites_llbc,rowWrites_aeneas);
+  rowReadChecks(rows_reference,rows_llbc,rows_aeneas);
+  removalChecks('ownedFront',ownedFront_reference,ownedFront_llbc,ownedFront_aeneas);
+  removalChecks('wordFront',wordFront_reference,wordFront_llbc,wordFront_aeneas);
   removalChecks('rowFront',rowFront_reference,rowFront_llbc,rowFront_aeneas);
   removalChecks('pushFront',pushFront_reference,pushFront_llbc,pushFront_aeneas);
   realChecks('realReads',realLegacy,realLlbc,realAeneas);
@@ -66,6 +84,6 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

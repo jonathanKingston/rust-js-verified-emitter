@@ -61,9 +61,17 @@ test('closed matcher proofs expand metadata before simplification without auxili
  assert(exporter.includes(String.raw`unfold ++ facts ++
         (if frontRemoval then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
-          let frontLaw := if room.isEmpty then "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
-            else "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
-          "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
+          let lemmas := String.intercalate "," (room ++ simps)
+          match entry.tree with
+          | .bind (.record 0) (.vectorRemoveFront .u32 0 (.param 0)) (.ret (.field 0 0 (.local 0))) =>
+            -- Unfold the two evaluators' definitionally equal field matches.
+            "  simpa [evalWith," ++ lemmas ++ "] using! AeneasFrontRemoval.ownedFront .u32 0 Value.uint p0\n"
+          | _ =>
+            let frontLaw := match entry.tree with
+              | .vectorRemoveFront .u32 0 (.param 0) => "AeneasFrontRemoval.front .u32 0 Value.uint p0"
+              | .vectorRemoveFront (.record 0) 1 (.param 0) => "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
+              | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
+            "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
         else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
