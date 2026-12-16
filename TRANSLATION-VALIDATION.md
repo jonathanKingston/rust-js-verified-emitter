@@ -560,6 +560,12 @@ The exporter reads `r.unwrap()` and `r.expect(..)` as a match on `r` whose
 `r.unwrap_or(d)` as a match returning the payload or `d`; the checker needs no
 change.
 
+`recover` in `tools/result_try.rs` (fixture `ResultTry`) matches a
+`Result` and then a literal inside the `Ok` arm. The printer writes 1000 as
+`1e3`, so the JsCore parser accepts an unsigned decimal exponent of at most
+two digits, still bounded by `2^53`; signed and fractional exponents stay
+rejected (`tools/js_core_fuzz.mjs`). An extra edit bumps the exponent.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
