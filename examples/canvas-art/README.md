@@ -61,11 +61,26 @@ For interactive review, run
 `python3 -m http.server --bind 127.0.0.1 --directory target/canvas-art 8000`
 and open `/candidate/dither/` or `/candidate/glitch/` on that local server.
 
-## Costs to review
+## Pixel transfer and costs
 
 The candidate loads three extra same-origin modules on each fresh page.
-Luma currently crosses the byte boundary as a vector converted into a
-typed array. Glitch copies a whole RGBA frame through checked per-pixel
-writes. These operations increased repeated sample render times in local
-Chromium testing. A future bulk transfer interface would need explicit
-rules for byte lengths and whether the browser can retain the buffer.
+Dither uses one packed RGBA word per pixel read or write, with red in
+the high byte. Its luma vector still becomes a typed array for the kernel.
+Glitch copies a complete frame synchronously. The browser holds no
+reference to the borrowed bytes after the copy.
+
+The byte-copy import is opt-in. Public byte slices require a Uint8Array.
+The generated guard rejects proxies before inspecting properties and
+rejects a shadowed length before reading it. Ordinary typed subarrays
+keep their byte offset and length. Internally, the compiler tracks its own
+Vec<u8> allocations and takes a typed snapshot at the copy boundary.
+The canvas-pixels Rust fixture checks a vector with transparent pixels
+and rejects both short and long frames without repainting.
+
+An earlier 6.5-second timeout on the first Glitch JS VM download remains
+unexplained. An independent 32-save rerun passed. Further cold-start
+checks intermittently timed out on both the original draft and this
+revision. Traces on both reached canvas.toBlob without an encoding
+callback before the deadline. The PNG download routine is unchanged.
+Both full 160-download comparisons passed. Keep the original timeout
+and check cold saves separately from warm frame timings.

@@ -36,13 +36,12 @@ pub fn read_luma(w: u32, h: u32) -> Vec<u8> {
     if let Some(image) = frame {
         let mut i = 0;
         while i < w * h * 4 {
-            let Some(r) = channel(&image, i) else { break };
-            let Some(g) = channel(&image, i + 1) else {
+            let Some(pixel) = rgba_word(&image, i) else {
                 break;
             };
-            let Some(b) = channel(&image, i + 2) else {
-                break;
-            };
+            let r = pixel >> 24;
+            let g = (pixel >> 16) & 255;
+            let b = (pixel >> 8) & 255;
             luma.push(((54 * r + 183 * g + 19 * b + 128) >> 8) as u8);
             i += 4;
         }
@@ -55,12 +54,8 @@ fn ink(image: &ImageData, mask: &[u8]) -> bool {
     let mut i = 0;
     while i < mask.len() {
         let offset = (i as u32) * 4;
-        let ok = if mask[i] != 0 {
-            set_rgba(image, offset, 37.0, 67.0, 60.0, 255.0)
-        } else {
-            set_rgba(image, offset, 248.0, 239.0, 217.0, 255.0)
-        };
-        if !ok {
+        let color = if mask[i] != 0 { 0x25433cff } else { 0xf8efd9ff };
+        if !set_rgba_word(image, offset, color) {
             return false;
         }
         i += 1;
