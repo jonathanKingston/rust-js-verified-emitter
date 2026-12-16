@@ -531,6 +531,24 @@ a failed `assert!` (`assertFail`) to a JavaScript throw, in `chkT`, `chkS` and
 `chkB`, and a bound `panic` to a throw in `chkB`. The edit for these modules
 drops the first `break` out of a join, so the code falls into the next check.
 
+`tools/aeneas_result_fixture.rs` gives `or_zero`, `code` and `either`, which
+match on a Rust `Result<u32, u8>` or `Result<bool, bool>` built by a helper.
+The Aeneas model has `Scalar.result`, `Value.resOk`/`resErr`, `resultOk` and
+`resultErr` expressions and a `matchResult` tree whose arms bind the payload
+as the next local; the exporter reads `Ok`, `Err` and two-armed `match`es on
+them, and the source certificate splits each `Result` the source binds
+(`scalar_result_finish`). Result parameters, record fields and loop states are
+refused. The emitter prints a private result as `[true, x]` or `[false, e]`,
+tests `r[0]` and reads the payload as `r[1]`. On each path the executor knows
+which array an inlined helper returned, so it reads `r[0]` as a literal and
+`!true`/`!false` as literals too (`litBool`), and runs only the taken arm. The
+checker knows whether a local is `Ok(s)` or `Err(s)` and checks `match` as the
+arm taken. The edits for these modules make an `Ok` an `Err`, invert the
+`r[0]` test, and read the tag where the payload is. Results do not cross the
+export boundary yet.
+
+`certify_aeneas_units.py --only Results` checks one fixture on its own.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports

@@ -28,6 +28,8 @@ inductive Scalar where
   | enumResult (id : Nat)
   | option (payload : Scalar)
   | i32
+  /-- Rust `Result<T, E>` with scalar payloads. -/
+  | result (ok err : Scalar)
   deriving Repr, Inhabited, BEq
 inductive Value where
   | unit (value : Unit)
@@ -48,6 +50,8 @@ inductive Value where
   | optNone
   | optSome (value : Value)
   | signed (value : I32)
+  | resOk (value : Value)
+  | resErr (value : Value)
 
 def encodeOptionalRecord (id : Nat) (encode : α → Value) : Option α → Value
   | none => .optionalRecord id none
@@ -139,6 +143,9 @@ inductive ScalarExpr where
   | enumTag (id : Nat) (value : ScalarExpr)
   | none (payload : Scalar)
   | some (value : ScalarExpr)
+  -- `Ok(value)` and `Err(value)`; each names the type of the other arm.
+  | resultOk (err : Scalar) (value : ScalarExpr)
+  | resultErr (ok : Scalar) (value : ScalarExpr)
   /-- `left op right` on two `u32` operands. -/
   | word (op : WordOp) (left right : ScalarExpr)
   /-- `left.wrapping_add(right)` or `left.wrapping_sub(right)` on `u32`. -/
@@ -185,6 +192,8 @@ inductive Tree where
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   -- The some arm binds the payload as the next local.
   | matchOption (subject : ScalarExpr) (none some : Tree)
+  -- Each arm binds its payload as the next local.
+  | matchResult (subject : ScalarExpr) (ok err : Tree)
   | shift (op : ShiftOp) (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
@@ -333,6 +342,8 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       | _ => none
   | .none _ => some .optNone
   | .some value => do return .optSome (← evalExpr params locals value)
+  | .resultOk _ value => do return .resOk (← evalExpr params locals value)
+  | .resultErr _ value => do return .resErr (← evalExpr params locals value)
   | .word op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
       | _, _ => none
@@ -483,6 +494,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some .optNone => evalWith params locals no
       | some (.optSome value) => evalWith params (locals ++ [value]) yes
       | _ => .fail .undef
+  | .matchResult subject ok err => match evalExpr params locals subject with
+      | some (.resOk value) => evalWith params (locals ++ [value]) ok
+      | some (.resErr value) => evalWith params (locals ++ [value]) err
+      | _ => .fail .undef
   | .shift op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← op.apply x y) | _, _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
@@ -525,11 +540,17 @@ def encodeScalar : Scalar → String
   | .optionalRecord id => "{\"optional_record\":" ++ toString id ++ "}"
   | .enumResult id => "{\"enum_result\":" ++ toString id ++ "}"
   | .option payload => "{\"option\":" ++ encodeScalar payload ++ "}"
+  | .result ok err => "{\"result\":[" ++ encodeScalar ok ++ "," ++ encodeScalar err ++ "]}"
 
 -- Source values of `Option T`, given the value codec of the payload.
 def encodeOption {α : Type} (payload : α → Value) : Option α → Value
   | Option.none => .optNone
   | Option.some value => .optSome (payload value)
+
+-- Source values of `Result T E`, given the value codecs of both payloads.
+def encodeResult {α β : Type} (ok : α → Value) (err : β → Value) : core.result.Result α β → Value
+  | .Ok value => .resOk (ok value)
+  | .Err value => .resErr (err value)
 
 
 -- A literal carries the Rust UTF-8 bytes independent of JSON string escaping.
@@ -595,6 +616,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .enumTag id value => "[\"enum_tag\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
   | .none payload => "[\"none\"," ++ encodeScalar payload ++ "]"
   | .some value => "[\"some\"," ++ encodeExprRuntime value ++ "]"
+  | .resultOk err value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExprRuntime value ++ "]"
+  | .resultErr ok value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ encodeExprRuntime value ++ "]"
   | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .wrap op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .complement a => "[\"bit_not\"," ++ encodeExprRuntime a ++ "]"
@@ -635,6 +658,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun id _ value => "[\"enum_tag\"," ++ toString id ++ "," ++ value ++ "]")
     (fun payload => "[\"none\"," ++ encodeScalar payload ++ "]")
     (fun _ value => "[\"some\"," ++ value ++ "]")
+    (fun err _ value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ value ++ "]")
+    (fun ok _ value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ value ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun _ a => "[\"bit_not\"," ++ a ++ "]")
@@ -681,6 +706,7 @@ def encode : Tree → String
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
   | .matchOption subject no yes => "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]"
+  | .matchResult subject ok err => "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]"
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
@@ -762,6 +788,15 @@ theorem match_encoded_option {α : Type} (params locals : List Value) (subject :
 theorem option_equality_is_not_admitted (value : Value) :
     equalValues .optNone value = none := by cases value <;> rfl
 
+-- Result evaluator law: either arm sees its payload as the next local.
+theorem match_encoded_result {α β : Type} (params locals : List Value) (subject : ScalarExpr)
+    (okCodec : α → Value) (errCodec : β → Value) (value : core.result.Result α β) (ok err : Tree)
+    (evaluated : evalExpr params locals subject = some (encodeResult okCodec errCodec value)) :
+    evalWith params locals (.matchResult subject ok err) = match value with
+      | .Ok payload => evalWith params (locals ++ [okCodec payload]) ok
+      | .Err payload => evalWith params (locals ++ [errCodec payload]) err := by
+  cases value <;> simp [evalWith, evaluated, encodeResult]
+
 theorem empty_tag_injective (a b : Nat) (equal : Value.record a [] = Value.record b []) : a = b := by
   cases equal
   rfl
@@ -788,5 +823,6 @@ end AeneasScalar
 #print axioms AeneasScalar.unit_eta
 #print axioms AeneasScalar.match_encoded_option
 #print axioms AeneasScalar.option_equality_is_not_admitted
+#print axioms AeneasScalar.match_encoded_result
 
 #print axioms AeneasScalar.empty_tag_injective

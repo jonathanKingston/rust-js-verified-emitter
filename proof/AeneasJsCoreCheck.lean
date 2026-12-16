@@ -66,6 +66,9 @@ inductive Ent where
   | some_ (s : SExpr)
   /-- A record with a record field (nested records). -/
   | nested (r : NRec)
+  /-- Rust's `Ok` and `Err` of a scalar. Which one is known on this path. -/
+  | ok_ (s : SExpr)
+  | err_ (s : SExpr)
   deriving DecidableEq, Repr
 
 /-- The JavaScript operator of a Rust bitwise operator. -/
@@ -219,6 +222,8 @@ def readR (penv : List SExpr) (env : List Ent) (e : AExpr) : Option Ent :=
   | .local i => env[i]?
   | .none _ => some .none_
   | .some a => return .some_ (← readE penv env a)
+  | .resultOk _ a => return .ok_ (← readE penv env a)
+  | .resultErr _ a => return .err_ (← readE penv env a)
   | _ => (readE penv env e).map Ent.scalar
 
 /-- A JavaScript expression and an Aeneas value it stands for. -/
@@ -240,6 +245,8 @@ def EntRel (ctx : Ctx) (JL : List Value) : Ent → AValue → Prop
   | .none_, v => v = .optNone
   | .some_ s, v => ∃ x, v = .optSome x ∧ Den ctx JL s x
   | .nested r, v => NRel ctx JL r v
+  | .ok_ s, v => ∃ x, v = .resOk x ∧ Den ctx JL s x
+  | .err_ s, v => ∃ x, v = .resErr x ∧ Den ctx JL s x
 
 def ParamsRel (ctx : Ctx) (JL : List Value) (penv : List SExpr) (P : List AValue) : Prop :=
   ∀ (i : Nat) v s, P[i]? = some v → penv[i]? = some s → Den ctx JL s v
@@ -584,6 +591,14 @@ theorem readR_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     cases hva : AeneasScalar.evalExpr P L a <;> simp [hva, Pure.pure] at hv
     subst hv
     exact ⟨_, rfl, readE_sound ctx P JL penv env L hP hL a _ hs _ hva⟩
+  all_goals try (
+    rename_i a
+    cases hs : readE penv env a <;> simp [hs] at hr
+    subst hr
+    simp only [AeneasScalar.evalExpr, Bind.bind, Option.bind] at hv
+    cases hva : AeneasScalar.evalExpr P L a <;> simp [hva, Pure.pure] at hv
+    subst hv
+    exact ⟨_, rfl, readE_sound ctx P JL penv env L hP hL a _ hs _ hva⟩)
   · cases hs : readE penv env e <;> simp [hs] at hr
     subst hr
     exact readE_sound ctx P JL penv env L hP hL e _ hs v hv
@@ -613,6 +628,7 @@ def Ent.below (b : Nat) : Ent → Bool
   | .some_ s => AeneasJsCoreCheck.below b s
   -- Nested records are only returned, never carried out of a loop.
   | .nested _ => false
+  | .ok_ s | .err_ s => AeneasJsCoreCheck.below b s
 
 theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
     ∀ s, below X.length s = true → evalE ctx (X ++ Y) s = evalE ctx X s := by
@@ -674,6 +690,9 @@ theorem entRel_append {r : Ent} {v : AValue} (X : List Value) (h : EntRel ctx JL
     obtain ⟨x, rfl, hx⟩ := h
     exact ⟨x, rfl, den_append X hx⟩
   | nested r => exact nRel_append X h
+  | ok_ s | err_ s =>
+    obtain ⟨x, rfl, hx⟩ := h
+    exact ⟨x, rfl, den_append X hx⟩
 
 theorem entRel_prefix {r : Ent} {v : AValue} (X : List Value) (hb : r.below JL.length = true)
     (h : EntRel ctx (JL ++ X) r v) : EntRel ctx JL r v := by
@@ -692,6 +711,9 @@ theorem entRel_prefix {r : Ent} {v : AValue} (X : List Value) (hb : r.below JL.l
     obtain ⟨x, rfl, hx⟩ := h
     exact ⟨x, rfl, den_prefix X hb hx⟩
   | nested r => simp [Ent.below] at hb
+  | ok_ s | err_ s =>
+    obtain ⟨x, rfl, hx⟩ := h
+    exact ⟨x, rfl, den_prefix X hb hx⟩
 
 theorem paramsRel_append {penv : List SExpr} {P : List AValue} (X : List Value)
     (h : ParamsRel ctx JL penv P) : ParamsRel ctx (JL ++ X) penv P :=
@@ -958,6 +980,12 @@ def chkT (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) :
   | env, n, .matchOption (.local i) no yes, j => match env[i]? with
     | some .none_ => chkT tab cal penv fs env n no j
     | some (.some_ s) => chkT tab cal penv fs (env ++ [.scalar s]) n yes j
+    | _ => false
+  -- A match on a result whose arm is known on this path (the JavaScript
+  -- `r[0]` test was decided when the callee was inlined).
+  | env, n, .matchResult (.local i) ok err, j => match env[i]? with
+    | some (.ok_ s) => chkT tab cal penv fs (env ++ [.scalar s]) n ok j
+    | some (.err_ s) => chkT tab cal penv fs (env ++ [.scalar s]) n err j
     | _ => false
   -- A function that returns a call checks as `let x = call; return x`.
   | env, n, .call f args, j =>
@@ -2065,7 +2093,7 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SE
   | .matchEnum .., _, h | .matchEnumResult .., _, h | .matchOptionalU32 .., _, h
   | .matchOptionalRecord .., _, h | .bind .., _, h | .panic, _, h | .assertFail, _, h | .call .., _, h
   | .byteSliceGet .., _, h | .vectorIndex .., _, h | .vectorAppend .., _, h | .text .., _, h
-  | .loop .., _, h | .matchOption .., _, h => by simp [chkLeafB] at h
+  | .loop .., _, h | .matchOption .., _, h | .matchResult .., _, h => by simp [chkLeafB] at h
 
 theorem afterCall_sound {α : Type} {Q : α → Outcome → Prop} {JL : List Value} {env : List Ent} {L : List AValue}
     {K : List Ent → Nat → Tree → Bool} {g : AValue → Result α} (hL : LocalsRel ctx JL env L)
@@ -2240,6 +2268,27 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List SExpr) (env : List
     · rename_i s
       obtain ⟨x, rfl, hx⟩ := hr
       exact chkT_sound yes penv (env ++ [.scalar s]) JL P (L ++ [x]) j fs h hP
+        (localsRel_push hL (show EntRel ctx JL (.scalar s) x from hx)) hF
+  | .matchResult subj ok err, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
+    cases subj <;> try (simp [chkT] at h; done)
+    rename_i i
+    simp only [chkT] at h
+    simp only [AeneasScalar.evalCalls, AeneasScalar.evalExpr]
+    cases hv : L[i]? with
+    | none => exact sim_undef _ _ _
+    | some v =>
+    cases he : env[i]? with
+    | none => simp [he] at h
+    | some r =>
+    have hr := hL.2 i v r hv he
+    cases r <;> simp only [he] at h <;> try (simp at h; done)
+    · rename_i s
+      obtain ⟨x, rfl, hx⟩ := hr
+      exact chkT_sound ok penv (env ++ [.scalar s]) JL P (L ++ [x]) j fs h hP
+        (localsRel_push hL (show EntRel ctx JL (.scalar s) x from hx)) hF
+    · rename_i s
+      obtain ⟨x, rfl, hx⟩ := hr
+      exact chkT_sound err penv (env ++ [.scalar s]) JL P (L ++ [x]) j fs h hP
         (localsRel_push hL (show EntRel ctx JL (.scalar s) x from hx)) hF
 
   | .matchEnum id subj arms, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
@@ -2535,6 +2584,7 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
   | .vectorAppend .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .text .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .matchOption .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
+  | .matchResult .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
 end
 
 end
@@ -2793,6 +2843,12 @@ theorem evalWith_eq (P : List AValue) : ∀ (L : List AValue) (t : AeneasScalar.
     cases o with
     | none => rfl
     | some v => cases v <;> first | rfl | exact evalWith_eq P _ yes
+  | L, .matchResult subj ok err => by
+    simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+    generalize AeneasScalar.evalExpr P L subj = o
+    cases o with
+    | none => rfl
+    | some v => cases v <;> first | rfl | exact evalWith_eq P _ ok | exact evalWith_eq P _ err
 
 theorem evalStepWith_eq (P : List AValue) : ∀ (L : List AValue) (s : AeneasScalar.LoopStep),
     AeneasScalar.evalStepWith P L s = AeneasScalar.evalStepCalls noCalls P L s
