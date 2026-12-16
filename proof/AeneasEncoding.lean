@@ -156,6 +156,7 @@ theorem encode_matchResult_bytes (subject : ScalarExpr) (ok err : Tree) :
     encode (.matchResult subject ok err) = "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_signedRem_bytes (a b : ScalarExpr) : encode (.signedRem a b) = "[\"signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_matchEnum_bytes (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree)) :
     encode (.matchEnum id subject arms) =

@@ -190,6 +190,31 @@ and source equations and exact functional document bytes. Native, Core,
 JavaScript and declaration comparisons are separate evidence. Neither
 extraction nor the resulting JavaScript bytes are proved by these equations.
 
+### Guarding signed remainder with Charon
+
+The pinned Aeneas operation returns zero for `i32::MIN % -1`. Rust
+panics. The [signed remainder test](../tools/aeneas_guarded_rem.mjs)
+checks that counterexample in Lean and runs the original `numbers_10`
+input from the [comparison inventory](../tools/cli_equivalence/inventory/isolated.jsonl).
+For example, `-23 % 7` returns `-2`, `-6 % 3` returns positive zero and
+a zero divisor panics. Both Core interpreters distinguish division by zero
+from overflow. JavaScript exposes the existing Rust panic in both cases.
+
+Use `--closed-calls --source-target64 HEADER LLBC LEAN --signed-remainder`
+for export, then pass both bound artifacts and `--signed-remainder` to
+the Aeneas interpreter or emitter. Only a single public direct remainder
+of two ordered i32 parameters is supported. The ordinary Aeneas format
+continues to refuse it. The [consumer](src/aeneas_core/guarded_remainder.rs)
+requires the corresponding Charon body to return that same checked
+operation through scalar copies. It lowers the functional document to
+the shared checked Core instruction. No LLBC body is substituted.
+
+Lean checks the original functional equation and callee, the guarded
+equation and the exact functional document bytes. The guard changes
+only the overflow pair. The Rust witness recognizer, extraction, Core
+lowering and emitted JavaScript still rely on separate checks. This
+route needs both inputs.
+
 ### Aeneas text at the public value boundary
 
 Use `--closed-calls --borrowed-text` with the checked external definitions

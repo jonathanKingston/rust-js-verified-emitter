@@ -5,6 +5,7 @@
 <span hidden id="count"></span>
 <script type="importmap">{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}</script>
 <script type="module">
+import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
 import {checkFreshRecord} from '../tools/aeneas_fresh_record_checks.mjs';
 import {checkStaticText} from '../tools/aeneas_static_text_checks.mjs';
 import * as aeneas from '../target/browser-fixtures/aeneas-records/aeneas.mjs';
@@ -101,6 +102,8 @@ try {
     checkStaticText(await import('../target/browser-fixtures/aeneas-records/static-text/dist/'+name+'.mjs'),document.getElementById('count'));
   for (const name of ['legacy','selected','llbc','ordinary','compact'])
     checkFreshRecord((await import('../target/browser-fixtures/aeneas-records/fresh-records/'+name+'.mjs')).select);
+  for (const name of ['legacy','owned','llbc','ordinary','compact'])
+    checkRemainder((await import('../target/browser-fixtures/aeneas-records/guarded-rem/'+name+'.mjs')).mod_signed);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);

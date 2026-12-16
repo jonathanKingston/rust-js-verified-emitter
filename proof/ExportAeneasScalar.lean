@@ -60,6 +60,7 @@ private structure ExportContext where
   textResults : Bool := false
   realReads : Bool := false
   frontRemove : Option Name := none
+  signedRem : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -148,7 +149,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if e == mkConst ``Unit then return .unit
   let policy ← read
   if policy.realReads && e == mkConst ``UInt64 then return .f64
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedCasts || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -1005,6 +1006,14 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless ← isDefEq alpha binderType do throwError "functional bind signature mismatch"
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
+  if (← read).signedRem && head e ``HMod.hMod 6 then
+    let word := mkConst ``Aeneas.Std.I32
+    let width := mkConst ``Aeneas.Std.IScalarTy.I32
+    unless (← isDefEq a[0]! word) && (← isDefEq a[1]! word) &&
+        (← isDefEq a[2]! (mkApp (mkConst ``Aeneas.Std.Result [.zero]) word)) &&
+        a[3]! == mkApp (mkConst ``Aeneas.Std.instHModIScalarResult) width do
+      throwError "expected the pinned signed i32 remainder instance"
+    return .signedRem (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
       throwError "checked arithmetic is currently limited to u32"
@@ -1172,6 +1181,7 @@ mutual
 private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
+  | .signedRem a b => s!"(.signedRem {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
@@ -2436,6 +2446,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
   let (rule,children) ← match tree with
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .signedRem a b => pure ("encode_signedRem_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorRemoveFront _ _ vector => pure ("encode_vectorRemoveFront_bytes", [← bytesExpr vector])
@@ -2647,7 +2658,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
-    (staticText := false) (freshRecords := false) : IO UInt32 := do
+    (staticText := false) (freshRecords := false) (signedRem := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2759,7 +2770,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2845,6 +2856,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         enums.isEmpty && entries.all scalarOptionValue &&
         entries.all (fun entry => some entry.result == (entries.head?).map (·.result)) do
       throw (IO.userError "expected a direct or conditional scalar Option result")
+  if signedRem then
+    let refuse := IO.userError "expected a direct signed word remainder with two ordered arguments"
+    let [entry] := entries | throw refuse
+    unless sourceTarget.isSome && roots.length == 1 && hosted.isEmpty && records.isEmpty &&
+        enums.isEmpty && entry.parameters == [.i32,.i32] && entry.result == .i32 &&
+        entry.loopInfo.isNone do throw refuse
+    let .signedRem (.param 0) (.param 1) := entry.tree | throw refuse
   if signedCasts then
     let refuse := IO.userError "expected a direct signed i32 to u32 cast"
     unless entries.length == roots.length && hosted.isEmpty &&
@@ -3096,6 +3114,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
+    if signedRem then
+      proofs := proofs ++
+        "theorem checked_eq0 (p0 p1 : I32) : guardSignedRem p0 p1 " ++
+        "(evalCalls calls [Value.signed p0,Value.signed p1] [] program0) = checkedSignedRem p0 p1 := by\n" ++
+        "  rw [source_eq0]\n  exact guardSignedRem_spec p0 p1\n#print axioms checked_eq0\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.
     let lemmaName := s!"program_bytes{i}"
@@ -3119,8 +3142,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let encapsulated := privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if freshRecords then "{\"fresh_aeneas_record\":"
+  let encapsulated := signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
+  let resultEnvelope := if signedRem then "{\"guarded_signed_rem\":"
+    else if freshRecords then "{\"fresh_aeneas_record\":"
     else if frontRemoval then "{\"live_aeneas_remove_front\":"
     else if realReads then "{\"live_aeneas_f64_index\":"
     else if textResults then "{\"live_aeneas_text_result\":"
@@ -3166,6 +3190,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--signed-remainder"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (signedRem := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--fresh-records"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

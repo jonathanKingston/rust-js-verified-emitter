@@ -166,6 +166,30 @@ pub fn compile_option_values(input: &[u8], manifest: &[u8]) -> Result<Compilatio
     )
 }
 
+/// Paired input only. The public Rust trap is not implied by the
+/// unguarded Aeneas source equation at i32::MIN % -1.
+pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != 1
+        || manifest.exports[0].function != 0
+    {
+        return Err("signed remainder requires one checked scalar export".into());
+    }
+    let files = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("signed remainder requires source_artifacts")?;
+    let program = aeneas_core::lower_guarded_remainder(input, &manifest.roots, files)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )
+}
+
 /// Closed fixed-width signed casts, with source and byte proofs checked separately.
 pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;

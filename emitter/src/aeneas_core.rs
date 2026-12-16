@@ -9,10 +9,12 @@ mod fresh_records;
 pub(crate) use fresh_records::lower as lower_fresh_records;
 mod fresh_vectors;
 pub(crate) mod front_removal;
+mod guarded_remainder;
 pub(crate) mod live_index;
 pub(crate) mod option_results;
 mod option_values;
 pub(crate) mod result_inputs;
+pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
 pub(crate) mod text_results;
@@ -270,6 +272,7 @@ enum Features<'a> {
     FreshVectors,
     LiveReads,
     SignedCasts,
+    GuardedRemainder,
     OptionValues,
     HostedValues,
     StaticText,
@@ -297,6 +300,7 @@ impl Features<'_> {
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
+                | Self::GuardedRemainder
                 | Self::OptionValues
                 | Self::LiveUpdates
         )
@@ -1085,6 +1089,20 @@ impl Lower<'_> {
                     arguments,
                 })
             }
+            ("signed_rem", [a, b]) if matches!(self.features, Features::GuardedRemainder) => {
+                let exit = mode.value()?;
+                let (left, _) = self.expression(a, &frame, &mut out)?;
+                let (right, _) = self.expression(b, &frame, &mut out)?;
+                let result = self.push(
+                    &mut out,
+                    c::Operation::Numeric(c::Numeric::CheckedI32 {
+                        op: c::Arithmetic::Rem,
+                        left,
+                        right,
+                    }),
+                );
+                self.finish_value(index, result, &frame, exit)
+            }
             (tag @ ("add" | "sub"), [a, b]) => {
                 let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
@@ -1856,6 +1874,7 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
+            ("signed_rem", [_, _]) if matches!(features, Features::GuardedRemainder) => {}
             ("word_array_get", [_, _])
                 if matches!(features, Features::BoundScalar | Features::StaticText) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
