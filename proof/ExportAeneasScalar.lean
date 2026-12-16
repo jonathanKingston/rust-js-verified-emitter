@@ -785,6 +785,10 @@ private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
   if let .proj structName index inst := fn then
     return ← fieldOf structName index inst args
   let .const callee _ := fn | return none
+  -- The linked vector operation lives in the source module and has a
+  -- type parameter. Keep the call intact so reify checks its definition,
+  -- allocator, receiver and index before interpreting the operation.
+  if (← read).frontRemove == some callee then return none
   let env ← getEnv
   if let some projection := env.getProjectionFnInfo? callee then
     if projection.fromClass || args.size <= projection.numParams then return none
