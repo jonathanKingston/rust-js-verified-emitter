@@ -10,6 +10,14 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
+literal. The exporter reads it as that literal and the source proof unfolds it. -/
+private def literalConst? (declName : Name) : MetaM (Option Expr) := do
+  let some (.defnInfo info) := (← getEnv).find? declName | return none
+  let v := info.value.consumeMData
+  if info.levelParams.isEmpty && (head v ``Aeneas.Std.U32.ofNat 2 || head v ``Aeneas.Std.U8.ofNat 2 ||
+      v == mkConst ``Bool.true || v == mkConst ``Bool.false) then return some v
+  return none
 private structure RecordField where
   label : String
   projection : Name
@@ -626,6 +634,8 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       unless a.size == ctor.numFields do throwError "functional ctor field count"
       let layout := (← getRecords)[id]!
       return .record id (← a.toList.zipIdx.mapM (fun (arg,index) => expression ctx (fuel-1) arg (some layout.fields[index]!.ty)))
+    if a.isEmpty then
+      if let some value ← literalConst? declName then return ← expression ctx (fuel-1) value expected
   throwError "unsupported scalar expression: {repr e}"
 private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar proposition depth exceeded"
@@ -1530,6 +1540,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
     if (← read).borrowedText && (← borrowedTextCall used).isSome then
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
+    if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -2771,6 +2782,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         if borrowedText && (← borrowedTextCall used).isSome then
           unless validName used.toString do throwError "invalid borrowed text source name"
           textCalls := textCalls ++ [used]
+        -- Unfolded by the source proof like a text alias.
+        if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
