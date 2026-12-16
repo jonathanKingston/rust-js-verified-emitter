@@ -479,6 +479,12 @@ def verify_collections(bundle, rust_env, temp):
          "tools/collections_native.rs", "-o", native], env=rust_env)
     run(["node", "tools/collections.mjs", native, output])
 
+    output = emit_fixture("mut_string", bundle, rust_env, temp)
+    native = temp / "mut-string-native"
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/mut_string_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/mut_string.mjs", native, output])
+
 
 @timed("closures and Option combinators")
 def verify_closures(bundle, rust_env, temp):

@@ -39,6 +39,7 @@ FIXTURES = [
      ["boundary", "grouped", "returning", "looping", "local"]),
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
+    ("MutString", "tools/mut_string.rs", "mut_string", "MutStringSource", ["append", "decorate"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
      ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
@@ -71,7 +72,7 @@ FIXTURES = [
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
+DEFAULT_EMITTER = {"MutString", "DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -127,6 +128,7 @@ EQUIVALENT = {
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
 DEFAULT_MUTATIONS = {
+    "string append dropped": (r"(\w+\.value = \w+\.value) \+ \w+, undefined", r"\1, undefined"),
     "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
     "step changed": (r"\$sub\((\w+), 1\)", r"$sub(\1, 2)"),
     "checked add dropped": (r"\$add\((\w+), 1\)", r"\1"),
