@@ -448,7 +448,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
   -- meaning against the instance that provided the constructor tags.
   -- The generic observer `@read_discriminant E U32 inst x` that newer Aeneas
   -- prints, where `inst` is the instance the enum was admitted with.
-  if head e ``Aeneas.Std.Discriminant.read_discriminant 4 then
+  if (← read).payloadEnums && head e ``Aeneas.Std.Discriminant.read_discriminant 4 then
     let args := e.getAppArgs
     let .enumeration id ← scalar args[0]! | throwError "functional enum observer requires a checked fieldless enum"
     let info := (← getEnums)[id]!
@@ -1793,7 +1793,7 @@ private def optionalRecordDecoderDefinitions (records : Array RecordInfo) (ids :
       s!"#print axioms {optional}_roundtrip\n#print axioms {optional}_sound\n"
   return code
 
-private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
+private def enumCodecDefinitions (enums : Array EnumInfo) (literalTags : Bool := false) : String := Id.run do
   let mut code := ""
   for id in [:enums.size] do
     let info := enums[id]!
@@ -1803,7 +1803,9 @@ private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
       s!"def readEnum{id} (value : EnumType{id}) : U32 := " ++
       s!"@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value\n" ++
       s!"theorem enum_tag{id} (value : EnumType{id}) : evalEnumTag {id} (encodeEnum{id} value) = some (Value.uint (readEnum{id} value)) := by simp [evalEnumTag, encodeEnum{id}, readEnum{id}]\n" ++
-      s!"theorem enum_tag_literal{id} (tag : U32) : evalEnumTag {id} (Value.enumeration {id} tag) = some (Value.uint tag) := by simp [evalEnumTag]\n"
+      (if literalTags then
+        s!"theorem enum_tag_literal{id} (tag : U32) : evalEnumTag {id} (Value.enumeration {id} tag) = some (Value.uint tag) := by simp [evalEnumTag]\n"
+      else "")
     for index in [:info.constructors.size] do
       let (constructor,tag) := info.constructors[index]!
       code := code ++ s!"def enumSource{id}_{tag} : EnumType{id} := _root_.{constructor}\n" ++
@@ -2436,7 +2438,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     decodedEnums.flatMap (fun id => (enumDecoderName id ++ "_roundtrip") ::
       (List.range enums[id]!.constructors.size).map (enumLiteralDecoderName id)) ++
     decodedOptions.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
-  let codecs := enumCodecDefinitions enums ++
+  let codecs := enumCodecDefinitions enums scalarEnumMatch ++
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
@@ -2479,7 +2481,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         | throw (IO.userError "missing checked resolver declaration")
       pure [s!"calls_lookup{index}", s!"callDecoder{index}"]
     let observationRules := (List.range enums.size).flatMap (fun id =>
-      [s!"enum_tag{id}", s!"enum_tag_literal{id}", s!"readEnum{id}"])
+      [s!"enum_tag{id}"] ++ (if scalarEnumMatch then [s!"enum_tag_literal{id}"] else []) ++ [s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
@@ -2542,7 +2544,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       -- exactly, so every argument list either fails or runs the program (the
       -- checker's FnsOk).
       let payloadParam := fun (plan : ParameterPlan) => plan.checks.any fun check =>
-        check.decoder.startsWith "decodePayload" || check.decoder.startsWith "decodePrivateEnum"
+        check.decoder.startsWith "decodePayload" || (scalarEnumMatch && check.decoder.startsWith "decodePrivateEnum")
       if parameters.any payloadParam && parameters.all (fun plan => payloadParam plan || plan.checks.isEmpty) &&
           entry.parameters.all (fun ty => match ty with | .record id => !records[id]!.variants.isEmpty | _ => true) then
         let binderNames := parameters.zipIdx.map fun (plan, j) => if payloadParam plan then s!"p{j}raw" else s!"p{j}"
