@@ -129,9 +129,10 @@ jobs:
     # a broken earlier job can never show this check as passed.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
     runs-on: ubuntu-24.04
-    # Allow for fresh proof generation plus the new retirement checks.
-    # Individual proof budgets and process timeouts remain fixed.
-    timeout-minutes: 180
+    # Main run 49659454926 reached the 180-minute limit while tests were
+    # still passing. Leave headroom for the full suite; individual proof and
+    # subprocess budgets remain fixed.
+    timeout-minutes: 240
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
