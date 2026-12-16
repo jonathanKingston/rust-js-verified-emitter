@@ -213,6 +213,10 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       unless success == .string && failure == .u32 do
         throwError "expected a Rust Result with owned text and a u32 error"
       return .result success failure
+    -- Only the checked word residual may wrap a second scalar Result.
+    -- The complete continuation shape is checked by nestedWordResult below.
+    if policy.scalarResults && success == .result .u32 .bool && failure == .u32 then
+      return .result success failure
     -- The explicit input and scalar result profiles also admit a unit success.
     if (policy.resultInputs || policy.scalarResults) && success == .unit && (failure == .u32 || failure == .bool) then
       return .result success failure
@@ -847,11 +851,12 @@ private def literalSubscript (kind : String) (e : Expr) : ExportM ScalarExpr := 
 -- only the pinned Try.branch and identity FromResidual for two u32 payloads.
 -- The original control-flow value and result binder are hidden from the
 -- successful continuation. No user-defined conversions can be skipped.
-private def wordTryContinuation (alpha beta value body : Expr) : ExportM Expr := do
+private def wordTryContinuation (alpha beta value body : Expr) (nested : Bool) : ExportM Expr := do
   let word := mkConst ``Aeneas.Std.U32
   let result := mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]
   let residual := mkApp2 result (mkConst ``Aeneas.Std.Never) word
-  let data := mkApp2 result word word
+  let successType := if nested then mkApp2 result word (mkConst ``Bool) else word
+  let data := mkApp2 result successType word
   let flow := mkApp2 (mkConst ``Aeneas.Std.core.ops.control_flow.ControlFlow [.zero,.zero]) residual word
   let branch := mkApp3 (mkConst ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch [.zero,.zero]) word word (.bvar 0)
   unless alpha == flow && beta == data && value.consumeMData == branch do
@@ -882,7 +887,7 @@ private def wordTryContinuation (alpha beta value body : Expr) : ExportM Expr :=
       let identity := mkApp (mkConst ``Aeneas.Std.core.convert.FromSame [.zero]) word
       let convert := mkConst ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual
         [.zero,.zero,.zero]
-      unless arm.consumeMData == mkApp5 convert word word word identity (.bvar 0) do
+      unless arm.consumeMData == mkApp5 convert successType word word identity (.bvar 0) do
         throwError "expected unchanged word Result residual"
       failure := true
     else throwError "unexpected control-flow constructor"
@@ -1288,12 +1293,14 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     if (← read).scalarResults && head value.consumeMData ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
       let some (.local index,.result .u32 .u32) :: outer := ctx
         | throwError "expected freshly bound word Result"
-      unless index+1 == locals && expected == some (.result .u32 .u32) &&
+      let nested := expected == some (.result (.result .u32 .bool) .u32)
+      let success : Scalar := if nested then .result .u32 .bool else .u32
+      unless index+1 == locals && expected == some (.result success .u32) &&
           head e ``Aeneas.Std.bind 4 do throwError "expected direct word Result continuation"
-      let arm ← wordTryContinuation alpha a[1]! value body
+      let arm ← wordTryContinuation alpha a[1]! value body nested
       let next ← reify (some (.local locals,.u32) :: none :: none :: outer)
         (locals+1) (fuel-1) arm false calls expected
-      return .matchResult (.local index) next (.ret (.resultErr .u32 (.local locals)))
+      return .matchResult (.local index) next (.ret (.resultErr success (.local locals)))
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
   if (← read).signedRem && head e ``HMod.hMod 6 then
@@ -2349,6 +2356,20 @@ private def scalarRecovery (entries : List ClosedDeclaration) (entry : ClosedDec
     | return false
   let .add (.local 1) (.literal _) := bad | return false
   return entry.loopInfo.isNone && entry.parameters == [.u32, .u32] && entry.result == .u32 &&
+    entries.any (fun f => f.callee == callee && scalarResultBody f && f.parameters == entry.parameters &&
+      f.result == .result .u32 .u32)
+
+-- A failed producer returns the original word residual. Only a successful
+-- payload can enter the comparison and construct either inner variant.
+private def nestedWordResult (entries : List ClosedDeclaration) (entry : ClosedDeclaration) : Bool := Id.run do
+  let .bind (.result .u32 .u32) (.call callee [.param 0, .param 1])
+      (.matchResult (.local 0) good (.ret (.resultErr (.result .u32 .bool) (.local 1)))) := entry.tree
+    | return false
+  let .branch (.atom (.equal (.local 1) (.literal _)))
+      (.ret (.resultOk .u32 (.resultErr .u32 (.boolean _))))
+      (.ret (.resultOk .u32 (.resultOk .bool (.local 1)))) := good | return false
+  return entry.loopInfo.isNone && entry.parameters == [.u32, .u32] &&
+    entry.result == .result (.result .u32 .bool) .u32 &&
     entries.any (fun f => f.callee == callee && scalarResultBody f && f.parameters == entry.parameters &&
       f.result == .result .u32 .u32)
 
@@ -3721,7 +3742,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isNone && hosted.isEmpty && records.isEmpty && enums.isEmpty &&
         entries.any scalarResultBody &&
         (entries.take roots.length).all (fun e => scalarResultBody e || scalarOffset e ||
-          scalarRecovery entries e || scalarTryChain entries e) &&
+          scalarRecovery entries e || scalarTryChain entries e || nestedWordResult entries e) &&
         (entries.drop roots.length).all scalarResultBody do
       throw (IO.userError "expected a direct or arithmetic scalar Rust Result")
   if optionResults then
@@ -4119,13 +4140,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           "Aeneas.Std.bind_ok," ++
           "Aeneas.Std.bind_assoc,bind_tc_eq]\n" ++
           "    case Err => rfl\n"
-        else if scalarResults && scalarRecovery entries entry then
+        else if scalarResults && (scalarRecovery entries entry || nestedWordResult entries entry) then
           "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
           ",evalCalls,evalArguments,evalExpr,equalValues,evalCondition,Bool.beq_eq_decide_eq," ++
           "pure_tc_eq,bind_tc_eq,UScalar.eq_equiv_bv_eq,AeneasScalar.encodeResult," ++
           "Aeneas.Std.bind_assoc,Aeneas.Std.bind_ok]\n" ++
           "  refine congrArg (Aeneas.Std.bind _) (funext fun v => ?_)\n" ++
-          "  cases v <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+          "  cases v <;> scalar_finish [" ++ String.intercalate "," (simps ++
+            if nestedWordResult entries entry then
+              ["Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
+               "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"]
+            else []) ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && !scalarOffset entry) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||
