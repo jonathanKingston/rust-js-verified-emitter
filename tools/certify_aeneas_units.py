@@ -1,6 +1,7 @@
-"""Certify Aeneas fixture units emitted by the compact-control emitter with the generic checker.
+"""Certify Aeneas fixture units with the generic checker, as emitted by the
+compact-control emitter and by the default emitter.
 
-usage: certify_aeneas_units.py ROOT BUNDLE OUT EMITTER [--only NAME[,NAME...]]
+usage: certify_aeneas_units.py ROOT BUNDLE OUT EMITTER DEFAULT_EMITTER_PATH SCALAR_MJS [--only NAME[,NAME...]]
 
 For each fixture below, compiles the Rust source with Charon and Aeneas,
 exports each listed function with proof/RunAeneasScalar.lean, emits it with
@@ -8,6 +9,14 @@ EMITTER (the compact-control scalar-unit-emit) and runs
 proof/ValidateAeneasJsMain.lean. Every listed export must be certified and its
 certificate must pass Lean's kernel. Then each applicable edit in MUTATIONS is
 applied to each module, and the kernel must refute the edited certificate.
+
+Each fixture in DEFAULT_EMITTER is instead emitted by DEFAULT_EMITTER_PATH
+(llbc-emit-js, as tools/compile_crate.sh compiles a user's crate), one module per
+export: Charon starts from that function, so the module holds it and what it
+calls, and imports SCALAR_MJS (the Lean-generated scalar runtime). Every listed
+export must be certified against its Aeneas tree in the same way, and the edits
+in DEFAULT_MUTATIONS must be refuted.
+
 --only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
@@ -26,6 +35,15 @@ FIXTURES = [
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
      ["boundary", "grouped", "returning", "looping", "local"]),
+    ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
+     ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
+    ("Branching", "tools/branching.rs", "branching", "BranchingSource",
+     ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
+    ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
+     ["comparison_order", "false_only"]),
+    ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
+    ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u32", "ge_u32", "not", "outside", "clamp"]),
     ("Enums", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["zero", "empty_filter", "owned_zero", "refuse_drop"]),
     ("Unsigned", "tools/aeneas_unsigned_fixture.rs", "aeneas_unsigned_fixture", "UnsignedSource",
@@ -46,6 +64,13 @@ FIXTURES = [
     ("PayloadEnum", "tools/payload_enum.rs", "payload_enum", "PayloadSource",
      ["tagged_size", "shape"], ["--scalar-enum-match"]),
 ]
+
+# Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot"}
+
+# Default-emitter exports whose edits are not run: refuting a false claim about
+# nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
+NO_MUTATIONS = {"nested"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -100,6 +125,17 @@ EQUIVALENT = {
     ("TryFrom", "remapped", "result payload slot"),
 }
 
+# The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
+DEFAULT_MUTATIONS = {
+    "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
+    "step changed": (r"\$sub\((\w+), 1\)", r"$sub(\1, 2)"),
+    "checked add dropped": (r"\$add\((\w+), 1\)", r"\1"),
+    "negation dropped": (r"= !\((\w+)\);", r"= \1;"),
+    "literal changed": (r"(\bv\d+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
+    "condition negated": (r"if \((v\d+)\) \{", r"if (!\1) {"),
+    "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
+}
+
 
 def payload_views(llbc, unit):
     """The payload enum a unit's root returns, shown as the Rust enum the LLBC declares:
@@ -131,11 +167,15 @@ def run(cmd, env=None, check=True):
     return result
 
 
-def driver(root, env, out, fn, js):
+def driver(root, env, out, fn, js, extra=()):
+    """Write the certificate for export `fn` of module `js`, which imports the modules in `extra`."""
     certificate = out / f"G{fn}.lean"
+    modules = [js.name, js, js.name]
+    for spec, file in extra:
+        modules += [spec, file, file.name]
     result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean", f"G{fn}",
                   certificate, f"{fn}Artifact", out / f"{fn}Artifact.lean", out / f"{fn}.json",
-                  out / f"{fn}.manifest.json", js.name, js.name, js, js.name], env, check=False)
+                  out / f"{fn}.manifest.json", js.name, *modules], env, check=False)
     return result, certificate
 
 
@@ -144,71 +184,114 @@ def kernel(env, out, certificate):
                 certificate], env, check=False)
 
 
+def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=()):
+    """Compile `source` with Charon and Aeneas and export each listed function's tree.
+    Returns the LLBC and the Lean environment that sees the artifacts."""
+    out.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
+    llbc = out / f"{name}.llbc"
+    run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+         f"--dest-file={llbc}", "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
+         "-C", "overflow-checks=on", root / source], rust_env)
+    run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
+    run(["lean", "-DwarningAsError=true", f"--root={out}", "-o", out / f"{name}.olean", out / f"{name}.lean"], env)
+    for fn in exports:
+        unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
+        run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
+             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
+        run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
+             "-o", out / f"{fn}Artifact.olean", artifact], env)
+        manifest = {"roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
+                    "boundary": "checked_rust_scalars"}
+        views = payload_views(llbc, unit)
+        if views:
+            manifest["payload_views"] = views
+        (out / f"{fn}.manifest.json").write_text(json.dumps(manifest))
+    return llbc, env
+
+
+def certify(root, env, out, label, fn, js, extra=()):
+    result, certificate = driver(root, env, out, fn, js, extra)
+    if result.returncode != 0 or f"certified: 1 ({fn})" not in result.stdout:
+        raise AssertionError(f"{label} was not certified\n{result.stdout}\n{result.stderr}")
+    checked = kernel(env, out, certificate)
+    if checked.returncode != 0:
+        raise AssertionError(f"{label} certificate failed\n{checked.stdout[-3000:]}")
+    print(f"{label}: certified", flush=True)
+
+
+def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
+    """The kernel must refute the certificate of the edited module."""
+    js.write_text(mutated)
+    try:
+        result, certificate = driver(root, env, out, fn, js, extra)
+        if result.returncode == 0:
+            checked = kernel(env, out, certificate)
+            if checked.returncode == 0 or not KERNEL_REJECTION.search(checked.stdout + checked.stderr):
+                raise AssertionError(f"{fn} mutation {label} was not refused by the kernel\n"
+                                     f"{checked.stdout[-3000:]}")
+    finally:
+        js.write_text(text)
+    print(f"  {label}: refused", flush=True)
+
+
 def main():
-    root, bundle, out_root, emitter = map(Path, sys.argv[1:5])
+    root, bundle, out_root, emitter, default_emitter, scalar = map(Path, sys.argv[1:7])
     only = None
-    if sys.argv[5:6] == ["--only"] and len(sys.argv) == 7:
-        only = set(sys.argv[6].split(","))
+    if sys.argv[7:8] == ["--only"] and len(sys.argv) == 9:
+        only = set(sys.argv[8].split(","))
         unknown = only - {fixture[0] for fixture in FIXTURES}
         if unknown:
             raise SystemExit(f"unknown fixtures: {', '.join(sorted(unknown))}")
-    elif len(sys.argv) != 5:
+    elif len(sys.argv) != 7:
         raise SystemExit(__doc__)
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
     for name, source, crate, namespace, exports, *flags in FIXTURES:
-        if only is not None and name not in only:
+        if name in DEFAULT_EMITTER or (only is not None and name not in only):
             continue
-        flags = flags[0] if flags else []
         out = out_root / name
-        out.mkdir(parents=True, exist_ok=True)
-        env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
-        llbc = out / f"{name}.llbc"
-        run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
-             f"--dest-file={llbc}", "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
-             "-C", "overflow-checks=on", root / source], rust_env)
-        run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
-        run(["lean", "-DwarningAsError=true", f"--root={out}", "-o", out / f"{name}.olean", out / f"{name}.lean"], env)
+        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, *flags)
         for fn in exports:
-            unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
-            run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-                 f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
-            run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
-                 "-o", out / f"{fn}Artifact.olean", artifact], env)
-            manifest = {"roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
-                        "boundary": "checked_rust_scalars"}
-            views = payload_views(llbc, unit)
-            if views:
-                manifest["payload_views"] = views
-            (out / f"{fn}.manifest.json").write_text(json.dumps(manifest))
             js = out / f"{fn}.mjs"
-            run([emitter, "aeneas", unit, out / f"{fn}.manifest.json", js])
-            result, certificate = driver(root, env, out, fn, js)
-            if result.returncode != 0 or f"certified: 1 ({fn})" not in result.stdout:
-                raise AssertionError(f"{name}.{fn} was not certified\n{result.stdout}\n{result.stderr}")
-            checked = kernel(env, out, certificate)
-            if checked.returncode != 0:
-                raise AssertionError(f"{name}.{fn} certificate failed\n{checked.stdout[-3000:]}")
+            run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js])
+            certify(root, env, out, f"{name}.{fn}", fn, js)
             certified += 1
-            print(f"{name}.{fn}: certified", flush=True)
             text = js.read_text()
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0 or (name, fn, label) in EQUIVALENT:
                     continue
-                js.write_text(mutated)
-                try:
-                    result, certificate = driver(root, env, out, fn, js)
-                    if result.returncode == 0:
-                        checked = kernel(env, out, certificate)
-                        if checked.returncode == 0 or not KERNEL_REJECTION.search(checked.stdout + checked.stderr):
-                            raise AssertionError(f"{name}.{fn} mutation {label} was not refused by the kernel\n"
-                                                 f"{checked.stdout[-3000:]}")
-                finally:
-                    js.write_text(text)
+                refuted(root, env, out, label, fn, js, text, mutated)
                 refused += 1
-                print(f"  {label}: refused", flush=True)
+    for name, source, crate, namespace, exports, *_ in FIXTURES:
+        if name not in DEFAULT_EMITTER or (only is not None and name not in only):
+            continue
+        out = out_root / name
+        _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
+        runtime = out / "scalar.mjs"
+        runtime.write_bytes(scalar.read_bytes())
+        extra = [("./scalar.mjs", runtime)]
+        for fn in exports:
+            # The export and what it calls, as compile_crate.sh would compile a crate holding only those.
+            llbc = out / f"{fn}.llbc"
+            run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+                 f"--start-from=crate::{fn}", f"--dest-file={llbc}", "--", f"--crate-name={crate}",
+                 "--crate-type=lib", "--edition=2024", "-C", "overflow-checks=on", root / source], rust_env)
+            bindings = out / f"{fn}.bindings.json"
+            bindings.write_text(json.dumps({"exports": {fn: fn}, "imports": {}}))
+            js = out / f"{fn}.mjs"
+            run([default_emitter, llbc, js, bindings])
+            certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
+            certified += 1
+            text = js.read_text()
+            for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
+                mutated, count = re.subn(pattern, replacement, text, count=1)
+                if count == 0:
+                    continue
+                refuted(root, env, out, label, fn, js, text, mutated, extra)
+                refused += 1
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)
 
 
