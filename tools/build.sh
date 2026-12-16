@@ -1146,6 +1146,7 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoop.olean" "$2/proof/AeneasLoop.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreScalarFuel.olean" "$2/proof/JsCoreScalarFuel.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreCheck.olean" "$2/proof/AeneasJsCoreCheck.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreDecide.olean" "$2/proof/JsCoreDecide.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"

@@ -68,13 +68,12 @@ FIXTURES = [
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot"}
 
-# Default-emitter exports whose edits are not run: refuting a false claim about
-# nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
-NO_MUTATIONS = {"nested"}
-
+# Both closed claims use the same kernel proof, with no elaborator retry.
+# Only a mismatch at the expected decidable proposition is a refusal.
 KERNEL_REJECTION = re.compile(
-    r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
-    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)", re.S)
+    r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
+    r"argument has type\s+true = true\s+but function has type\s+"
+    r"decide\s*\((Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -123,6 +122,19 @@ DEFAULT_MUTATIONS = {
 }
 
 
+def default_edits(name, fn, text):
+    edits = {}
+    for label, (pattern, replacement) in DEFAULT_MUTATIONS.items():
+        edited, count = re.subn(pattern, replacement, text, count=1)
+        if count:
+            edits[label] = edited
+    if (name, fn) == ("DefaultLoops", "nested"):
+        missing = {"loop bound", "step changed", "checked add dropped", "condition negated"} - edits.keys()
+        if missing:
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    return edits.items()
+
+
 def run(cmd, env=None, check=True):
     result = subprocess.run([str(c) for c in cmd], env=env, capture_output=True, text=True)
     if check and result.returncode != 0:
@@ -138,7 +150,8 @@ def driver(root, env, out, fn, js, extra=()):
     modules = [js.name, js, js.name]
     for spec, file in extra:
         modules += [spec, file, file.name]
-    result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean", f"G{fn}",
+    result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean",
+                  "--direct-kernel", f"G{fn}",
                   certificate, f"{fn}Artifact", out / f"{fn}Artifact.lean", out / f"{fn}.json",
                   out / f"{fn}.manifest.json", js.name, *modules], env, check=False)
     expected = f"Aeneas exports certified: 1 ({fn}); not certified: 0.\n"
@@ -165,10 +178,12 @@ def require_kernel_refusal(checked, certificate, label):
     for i, failure in enumerate(failures):
         number = int(failure[2])
         end = failures[i + 1].start() if i + 1 < len(failures) else len(diagnostic)
-        if (Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines)
-                or not re.fullmatch(r"theorem e0_\w+_(?:computes|checks) :.*", lines[number - 3])
-                or lines[number - 1].strip() != "decide +kernel"
-                or not KERNEL_REJECTION.search(diagnostic[failure.end():end])):
+        if Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines):
+            raise AssertionError(f"{label}: unexpected proof failure site\n{diagnostic}")
+        claim = re.fullmatch(r"theorem e0_\w+_(computes|checks) :.*", lines[number - 3])
+        mismatch = KERNEL_REJECTION.match(diagnostic[failure.end():end])
+        if (lines[number - 1].strip() != "decide_closed_kernel" or not claim or not mismatch
+                or (claim[1] == "computes") != mismatch[1].startswith("Option.map")):
             raise AssertionError(f"{label}: expected a kernel refutation of the translation\n{diagnostic}")
 
 
@@ -275,10 +290,7 @@ def main():
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
             certified += 1
             text = js.read_text()
-            for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
-                mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0:
-                    continue
+            for label, mutated in default_edits(name, fn, text):
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused += 1
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)

@@ -593,14 +593,19 @@ neither a loop nor a single step (`rhs` binds a checked unit, then returns).
 
 Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, and a constant returned in
-place of the result. They are not run on `nested`: refuting a false claim about two
-nested loops makes the kernel exhaust memory, and the loop edits are covered
-by the single-loop exports.
+place of the result. The nested-loop fixture requires all four applicable
+edits. A change to the generated JavaScript that makes one of the edits
+miss its target fails the suite.
 
-Every certificate sets `maxHeartbeats`: when the kernel refutes a
-`decide +kernel` claim, Lean's elaborator reduces the claim again only to word
-its error, which can use all memory. With the cap it stops early and reports
-the kernel's error.
+The unit suite asks the driver for `--direct-kernel` on both original and
+edited modules. For the closed execution and translation claims,
+[JsCoreDecide](proof/JsCoreDecide.lean) builds the same decidable proof as
+`decide +kernel` and submits it to Lean’s kernel. It reports a failed check
+directly. This avoids evaluating the rejected claim again in the elaborator
+to format the error. The proof statements, source bindings, byte checks and
+resource limits are unchanged. The harness requires a kernel mismatch at
+the intended claim. A process or resource failure invalidates the run even
+when the output also contains a mismatch.
 
 ### The scanner build
 
