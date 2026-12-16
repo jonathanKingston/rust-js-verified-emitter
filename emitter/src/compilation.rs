@@ -12,6 +12,7 @@ pub use bounded_bytes::compile_bounded_bytes;
 mod mixed;
 pub use mixed::emit_mixed;
 pub mod named_callbacks;
+mod offsets;
 pub mod payloads;
 mod record_input;
 pub use record_input::{RecordInput, record_root};

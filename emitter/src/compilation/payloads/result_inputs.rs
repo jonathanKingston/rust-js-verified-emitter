@@ -16,7 +16,24 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
     checked(source, profile, manifest, None)
 }
 
-pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
+pub struct AeneasInputs {
+    receivers: Inputs,
+    offsets: Option<super::super::offsets::Offsets>,
+}
+
+impl AeneasInputs {
+    pub fn emit(&self) -> Result<(String, String)> {
+        let Some(offsets) = &self.offsets else {
+            return self.receivers.emit();
+        };
+        let module = backend_js::ClosedModule::new(c::PointerWidth::Bits64)
+            .with_results(&self.receivers.0)
+            .map_err(|e| e.to_string())?;
+        offsets.finish(module, self.receivers.declarations()?)
+    }
+}
+
+pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<AeneasInputs> {
     const INVALID: &str = "expected ordered scalar Rust Result roots";
     let mut manifest = checked_manifest(spec)?;
     if !matches!(manifest.boundary, super::super::BoundarySpec::Scalars)
@@ -29,11 +46,17 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
     {
         return Err(INVALID.into());
     }
-    let (source, layouts, plans) = crate::aeneas_core::result_inputs::lower(
+    let crate::aeneas_core::result_inputs::Selected {
+        source,
+        layouts,
+        receivers: plans,
+        offsets,
+    } = crate::aeneas_core::result_inputs::lower(
         input,
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
     )?;
+    let offsets = super::super::offsets::Offsets::split(&source, &mut manifest, offsets)?;
     manifest.roots = super::result_roots(&manifest.roots)?;
     let profile = c::PointerWidth::Bits64;
     let Inputs(witnesses) = checked(source, profile, manifest, Some(&layouts))?.ok_or(INVALID)?;
@@ -50,7 +73,10 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
             &layouts.records,
         )?);
     }
-    Ok(Inputs(entries))
+    Ok(AeneasInputs {
+        receivers: Inputs(entries),
+        offsets,
+    })
 }
 
 fn checked(

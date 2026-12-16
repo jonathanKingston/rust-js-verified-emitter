@@ -67,6 +67,24 @@ enum Shape {
     Optional(Absent),
 }
 
+pub(super) fn public_root<'a>(
+    source: &'a l::Source,
+    name: &str,
+) -> Result<&'a l::Declaration, String> {
+    let t = &source.translated;
+    let mut candidates = t.fun_decls.iter().flatten().filter(|d| selected(d, name));
+    let d = candidates.next().ok_or(ROOT)?;
+    if candidates.next().is_some()
+        || !nominals::closed_local(d)
+        || !d.item_meta.attr_info.public
+        || d.body.as_object().is_none_or(|m| m.len() != 1)
+        || !matches!(d.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
+    {
+        return Err(ROOT.into());
+    }
+    Ok(d)
+}
+
 fn root_actions(
     source: &l::Source,
     roots: &[String],
@@ -96,16 +114,7 @@ fn root_actions(
     let intrinsics = Intrinsics::identify(source)?;
     let mut actions = vec![];
     for name in roots {
-        let mut candidates = t.fun_decls.iter().flatten().filter(|d| selected(d, name));
-        let d = candidates.next().ok_or(ROOT)?;
-        if candidates.next().is_some()
-            || !nominals::closed_local(d)
-            || !d.item_meta.attr_info.public
-            || d.body.as_object().is_none_or(|m| m.len() != 1)
-            || !matches!(d.item_meta.name.as_slice(),[l::PathPart::Ident{ident:(krate,a)},l::PathPart::Ident{ident:(_,b)}] if krate==&t.crate_name && a==0 && b==0)
-        {
-            return Err(ROOT.into());
-        }
+        let d = public_root(source, name)?;
         actions.push(if let Some(element) = intrinsics.word_element(d) {
             (
                 element,
@@ -237,21 +246,55 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
 /// A pure pair does not grant access to a live vector. Match the selected
 /// Rust caller, ordered pushes, removal, loans and nominal row before emitting.
 pub fn compile_front_removal(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
-    const ABI: &str = "Aeneas removal disagrees with the Rust vector or call order";
-    let manifest = checked_manifest(spec)?;
-    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+    let (unit, offsets) = checked_removal(input, spec)?;
+    if offsets.is_some() {
         return Err(ROOT.into());
+    }
+    Ok(unit)
+}
+
+pub fn emit_front_removal(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
+    let (unit, offsets) = checked_removal(input, spec)?;
+    let Some(offsets) = offsets else {
+        return unit.emit();
     };
+    let module = backend_js::ClosedModule::new(core_ir::PointerWidth::Bits64)
+        .with_vectors(&unit.0)
+        .map_err(|e| e.to_string())?;
+    offsets.finish(module, unit.declarations()?)
+}
+
+fn checked_removal(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(Unit, Option<super::offsets::Offsets>), String> {
+    const ABI: &str = "Aeneas removal disagrees with the Rust vector or call order";
+    let mut manifest = checked_manifest(spec)?;
     if !matches!(manifest.boundary, BoundarySpec::Scalars)
-        || export.function != 0
-        || !backend_js::is_binding_name(&export.name)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i || !backend_js::is_binding_name(&e.name))
     {
         return Err(ROOT.into());
     }
+    let crate::aeneas_core::front_removal::Selected {
+        source,
+        removal: plan,
+        offsets,
+    } = crate::aeneas_core::front_removal::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let offsets = super::offsets::Offsets::split(&source, &mut manifest, offsets)?;
+    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+        return Err(ROOT.into());
+    };
     backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
     let names = super::payloads::result_roots(&manifest.roots)?;
-    let (source, plan) =
-        crate::aeneas_core::front_removal::lower(input, root, manifest.source_artifacts.as_ref())?;
     let witnesses = root_actions(&source, &names, l::option_schema::identify(&source)?)?;
     let [(item, action, shape)] = witnesses.as_slice() else {
         return Err(ABI.into());
@@ -294,7 +337,7 @@ pub fn compile_front_removal(input: &[u8], spec: &[u8]) -> Result<Unit, String> 
         }
         _ => return Err(ABI.into()),
     };
-    Ok(Unit(vec![entry]))
+    Ok((Unit(vec![entry]), offsets))
 }
 
 /// Reconcile the specialized functional read with its concrete Rust type.

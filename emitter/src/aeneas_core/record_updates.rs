@@ -345,7 +345,7 @@ pub(crate) fn lower(
         {
             return Err(ROOT.into());
         }
-        if flat
+        if (flat || paired)
             && matches!(decl.parameters.as_slice(),[arg] if arg.core()==WORD)
             && decl.result.core() == WORD
         {

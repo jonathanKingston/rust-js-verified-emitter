@@ -3218,8 +3218,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   unless validName moduleText && !roots.isEmpty && roots.all validName && roots.eraseDups.length == roots.length do
     throw (IO.userError "invalid/duplicate closed scalar roots")
   let removeName ← if frontRemoval then do
-    let [root] := roots | throw (IO.userError "expected one front removal")
+    let root :: rest := roots | throw (IO.userError "expected one front removal")
     let [ns, _] := root.splitOn "." | throw (IO.userError "expected a root in its original namespace")
+    for other in rest do
+      let [owner, _] := other.splitOn "." | throw (IO.userError "expected a root in its original namespace")
+      unless owner == ns do throw (IO.userError "expected a root in its original namespace")
     pure (some (ns ++ ".alloc.vec.Vec.remove").toName)
   else pure none
   unsafe enableInitializersExecution
@@ -3320,8 +3323,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         records.all (fun r => r.complete && !r.erased && r.fields.all (fun f => sliceWord f.ty)) do
       throw (IO.userError "expected bounded 32-bit byte-slice functions")
   if frontRemoval then
-    unless entries.length == 1 && sourceTarget.isSome && hosted.isEmpty && enums.isEmpty &&
-        entries.all (fun e => (frontRemovePushes records e).isSome) do
+    let removals := entries.filter (fun e => !scalarOffset e)
+    unless entries.length == roots.length && removals.length == 1 &&
+        sourceTarget.isSome && hosted.isEmpty && enums.isEmpty &&
+        removals.all (fun e => (frontRemovePushes records e).isSome) do
       throw (IO.userError "expected a checked vector front removal")
   if liveUpdate then
     unless sourceTarget.isSome && !privateProductResults && vectorAppend &&
@@ -3402,7 +3407,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       throw (IO.userError "expected a conditional borrowed text Rust Result")
   if resultInputs then
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
-        records.all flatResultRecord && enums.isEmpty && entries.all (resultInputBody records) do
+        records.all flatResultRecord && enums.isEmpty && entries.any (resultInputBody records) &&
+        entries.all (fun e => resultInputBody records e || scalarOffset e) do
       throw (IO.userError "expected a direct scalar Rust Result match")
   if optionResults then
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
@@ -3508,8 +3514,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         entries.all (fun e => wrappingStore records e || scalarOffset e) do
       throw (IO.userError "expected a wrapping word field increment with optional scalar offsets")
   if livePair then
-    unless sourceTarget.isSome && !privateProductResults && roots.length == 1 &&
-        entries.length == 1 && hosted.isEmpty && enums.isEmpty && entries.all (pairUpdate records) do
+    let updates := entries.filter (fun e => !scalarOffset e)
+    unless sourceTarget.isSome && !privateProductResults && entries.length == roots.length &&
+        updates.length == 1 && hosted.isEmpty && enums.isEmpty && updates.all (pairUpdate records) do
       throw (IO.userError "expected one checked pair of updated record states or a word and updated state")
   if textStores then
     let refuse := IO.userError "expected a borrowed string copied into one owned field"
@@ -3741,7 +3748,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           let names := equations.map fun eqn => "_root_." ++ eqn.toString
           "  conv_rhs => rw [" ++ String.intercalate ", " names ++ "]\n"
         else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
-      let (domain, facts, room) ← if frontRemoval then do
+      let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do
           let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")
           pure (liveUpdateProof n)
         else if liveUpdate then do
@@ -3752,7 +3759,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
         unfold ++ facts ++
-        (if frontRemoval then
+        (if frontRemoval && !scalarOffset entry then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
           let lemmas := String.intercalate "," (room ++ simps)
           match entry.tree with
@@ -3766,7 +3773,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
         else if checkedWords then checkedProof entry simps
-        else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
+        else if (resultInputs && !scalarOffset entry) || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"

@@ -1132,6 +1132,25 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Independent scalar exports beside live operations
+
+The live profiles `--result-inputs`, `--live-front-removal` and
+`--live-pair-updates` also accept independent checked offsets. The
+[selection check](src/compilation/offsets.rs) keeps the original positions
+and names when composing Result and removal exports. Mutable product
+updates reuse the existing record compilation unit. Only a removal can
+receive its vector length assumption. The original Charon body still
+authorizes each live effect, including move versus mutable borrow.
+
+The [live cases](../tools/aeneas_effect_companion_cases.mjs) check
+reentrant payload reads, a changing vector length, removal through an
+alias and a separate read after the setter. Injected exceptions must
+preserve identity and all earlier writes. Five pairs each include three
+cases where a validated accessor or splice later produces an invalid
+value. Both shared routes reject those values. The original emitter
+can return them or panic during later arithmetic. The replay records
+that difference separately from agreement on valid inputs.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

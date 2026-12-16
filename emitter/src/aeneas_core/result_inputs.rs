@@ -457,11 +457,18 @@ impl Plan {
     }
 }
 
+pub(crate) struct Selected {
+    pub source: crate::llbc::Source,
+    pub layouts: Layouts,
+    pub receivers: Vec<Plan>,
+    pub offsets: BTreeMap<usize, c::Function>,
+}
+
 pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
-) -> Result<(crate::llbc::Source, Layouts, Vec<Plan>)> {
+) -> Result<Selected> {
     let bytes = input
         .strip_prefix(br#"{"live_aeneas_result_input":"#)
         .and_then(|s| s.strip_suffix(b"}"))
@@ -479,10 +486,26 @@ pub(crate) fn lower(
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
     let layouts = Layouts::read(roots, doc.records)?;
-    let plans = doc
-        .functions
-        .into_iter()
-        .map(|d| Plan::read(d, &layouts))
-        .collect::<Result<_>>()?;
-    Ok((source, layouts, plans))
+    let mut receivers = Vec::new();
+    let mut offsets = BTreeMap::new();
+    for (i, d) in doc.functions.into_iter().enumerate() {
+        // Classify by signature. A failed match must never be retried as a
+        // scalar body, even when its return type is u32.
+        if matches!(d.parameters.as_slice(), [Shape::Scalar(Leaf::U32)])
+            && matches!(d.result, Shape::Scalar(Leaf::U32))
+        {
+            offsets.insert(i, offset::lower(d.name, d.body).map_err(|_| INVALID)?);
+        } else {
+            receivers.push(Plan::read(d, &layouts)?);
+        }
+    }
+    if receivers.is_empty() {
+        return Err(INVALID.into());
+    }
+    Ok(Selected {
+        source,
+        layouts,
+        receivers,
+        offsets,
+    })
 }

@@ -74,6 +74,39 @@ pub(super) fn companion(f: &super::Declaration) -> bool {
         && matches!(literal(&f.body, 0), Ok(Some(_)))
 }
 
+/// The reader has already matched the one-argument u32 signature.
+/// Reuse ordinary functional lowering only for the closed offset grammar.
+pub(super) fn lower(name: String, body: serde_json::Value) -> super::Result<Function> {
+    use super::{Declaration, Document, Features, Primitive, Scalar, lower_scalar_document};
+    let word = Scalar::Named(Primitive::U32);
+    let decl = Declaration {
+        name: name.clone(),
+        parameters: vec![word],
+        result: word,
+        body,
+    };
+    if !companion(&decl) {
+        return Err("expected a checked u32 offset".into());
+    }
+    let unit = lower_scalar_document(
+        Document {
+            version: 1,
+            functions: vec![decl],
+            records: vec![],
+            enums: vec![],
+            hosts: vec![],
+            source_target: None,
+        },
+        &[name],
+        Features::Scalar,
+    )?;
+    let [f]: [Function; 1] = unit
+        .functions
+        .try_into()
+        .map_err(|_| "expected a closed offset")?;
+    Ok(f)
+}
+
 pub(crate) fn role(body: &Function) -> Option<(Arithmetic, u32)> {
     let [block] = body.blocks.as_slice() else {
         return None;
@@ -124,4 +157,43 @@ pub(crate) fn role(body: &Function) -> Option<(Arithmetic, u32)> {
         return None;
     }
     Some((op, u32::try_from(value).ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{lower, role};
+    use core_ir::{Arithmetic, Operation, Overflow};
+    use serde_json::json;
+
+    #[test]
+    fn only_independent_checked_offsets_survive_lowering() {
+        for (tag, op) in [("add", Arithmetic::Add), ("sub", Arithmetic::Sub)] {
+            for n in [0, 1, u32::MAX] {
+                let mut f =
+                    lower("M.step".into(), json!([tag, ["param", 0], ["literal", n]])).unwrap();
+                assert_eq!(role(&f), Some((op, n)));
+                let Operation::Binary { overflow, .. } = &mut f.blocks[0].instructions[1].operation
+                else {
+                    panic!("expected checked binary operation")
+                };
+                *overflow = Overflow::Wrapping;
+                assert_eq!(role(&f), None);
+            }
+        }
+    }
+
+    #[test]
+    fn reject_bad_width_cross_calls_and_receiver_dependencies() {
+        for body in [
+            json!(["add", ["param", 1], ["literal", 1]]),
+            json!(["sub", ["param", 0], ["literal", -1]]),
+            json!(["add", ["param", 0], ["literal", 4_294_967_296u64]]),
+            json!(["sub", ["literal", 1], ["param", 0]]),
+            json!(["add", ["param", 0], ["local", 0]]),
+            json!(["mul", ["param", 0], ["literal", 1]]),
+            json!(["call", "M.receiver", [["param", 0]]]),
+        ] {
+            assert!(lower("M.step".into(), body.clone()).is_err(), "{body}");
+        }
+    }
 }

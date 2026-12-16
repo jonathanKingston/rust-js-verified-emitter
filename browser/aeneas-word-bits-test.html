@@ -1,16 +1,19 @@
 <!doctype html><meta charset="utf-8"><title>Fixed-width bitwise operators</title>
 <p id="result">Checking signed and unsigned bit patterns…</p>
 <script type="module">
+import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
 import {companions} from '../tools/aeneas_companion_cases.mjs';
 import * as optionResults from '../tools/aeneas_checked_returns_cases.mjs';
 import * as copyChoices from '../tools/aeneas_copy_choices_cases.mjs';
 import * as signedMatches from '../tools/aeneas_signed_matches_cases.mjs';
 import * as words from '../tools/aeneas_word_bits_cases.mjs';
-async function replay(dir, {check}, counts) {
+async function replay(dir, {check,lateInvalid}, counts) {
   const base = new URL('../target/browser-fixtures/' + dir + '/', import.meta.url);
   const native = await (await fetch(new URL('rows.stdout', base))).text();
   for (const name of ['reference', 'llbc', 'aeneas']) {
-    const result = check(await import(new URL(name + '.mjs', base)), native);
+    const module = await import(new URL(name + '.mjs', base));
+    const result = check(module, native);
+    if (lateInvalid) lateInvalid(module, name === 'reference');
     for (const [key, n] of Object.entries(counts)) {
       if (result[key] !== n) throw Error(dir + ': incomplete ' + key + ' replay for ' + name);
     }
@@ -26,6 +29,6 @@ await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, si
 await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
 await replay('aeneas-wrapping-neg', words.wrappingNeg, {valid: 22, panics: 0, invalid: 22, signedZero: 1, negativeResults: 0});
 await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, invalid: 11, signedZero: 1, negativeResults: 0});
-for (const cases of companions) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS';
+for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS';
 </script>

@@ -58,8 +58,10 @@ test('broader source cohort keeps exhaustive contexts and mandatory causal/refus
 test('closed matcher proofs expand metadata before simplification without auxiliary-name syntax',()=>{
  const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then'));assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ entry.callee'));
  assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));
+ assert(exporter.includes('let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do'),
+   'only a removal receives the vector room premise');
  assert(exporter.includes(String.raw`unfold ++ facts ++
-        (if frontRemoval then
+        (if frontRemoval && !scalarOffset entry then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
           let lemmas := String.intercalate "," (room ++ simps)
           match entry.tree with
@@ -73,11 +75,12 @@ test('closed matcher proofs expand metadata before simplification without auxili
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
         else if checkedWords then checkedProof entry simps
-        else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
+        else if (resultInputs && !scalarOffset entry) || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
-        else sourceProofTactic entry.tree program (room ++ simps)) ++`));
+        else sourceProofTactic entry.tree program (room ++ simps)) ++`),
+   'expand matchers first and keep scalar offsets independent of removal and Result proof tactics');
  assert(!exporter.includes('linter.auxLemma false'));
 });
 

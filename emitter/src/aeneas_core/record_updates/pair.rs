@@ -15,7 +15,16 @@ struct PairDocument {
 pub(super) fn read(input: &[u8]) -> Result<Document> {
     let envelope: PairDocument = serde_json::from_slice(input).map_err(|_| SHAPE)?;
     let doc = envelope.live_aeneas_pair;
-    if doc.version != 1 || doc.functions.len() != 1 || doc.records.len() != 2 {
+    if doc.version != 1
+        || doc.functions.len() > 256
+        || doc.records.len() != 2
+        || doc
+            .functions
+            .iter()
+            .filter(|f| !offset::companion(f))
+            .count()
+            != 1
+    {
         return Err(SHAPE.into());
     }
     Ok(doc)

@@ -19,24 +19,43 @@ pub(crate) struct Removal {
     pub row: Option<(String, Row)>,
 }
 
+pub(crate) struct Selected {
+    pub source: crate::llbc::Source,
+    pub removal: Removal,
+    pub offsets: BTreeMap<usize, c::Function>,
+}
+
 pub(crate) fn lower(
     input: &[u8],
-    root: &str,
+    roots: &[String],
     source: Option<&SourceArtifacts>,
-) -> Result<(crate::llbc::Source, Removal)> {
+) -> Result<Selected> {
     let inner = input
         .strip_prefix(br#"{"live_aeneas_remove_front":"#)
         .and_then(|s| s.strip_suffix(b"}"))
         .ok_or(BODY)?;
     let doc: Document =
         serde_json::from_slice(inner).map_err(|e| format!("Aeneas front removal JSON: {e}"))?;
-    let [f] = doc.functions.as_slice() else {
-        return Err(BODY.into());
-    };
-    if doc.version != 1 || f.name != root || !doc.hosts.is_empty() || !doc.enums.is_empty() {
+    if doc.version != 1
+        || roots.is_empty()
+        || roots.len() > 256
+        || doc.functions.iter().map(|f| &f.name).ne(roots)
+        || !doc.hosts.is_empty()
+        || !doc.enums.is_empty()
+    {
         return Err(BODY.into());
     }
-    let rust = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+    let mut receiver = None;
+    let mut offsets = BTreeMap::new();
+    for (i, f) in doc.functions.into_iter().enumerate() {
+        if offset::companion(&f) {
+            offsets.insert(i, offset::lower(f.name, f.body)?);
+        } else if receiver.replace(f).is_some() {
+            return Err(BODY.into());
+        }
+    }
+    let f = receiver.ok_or(BODY)?;
     let (receiver, id) = match f.result {
         Scalar::Record { record } => (Receiver::Mutable, record),
         Scalar::Named(Primitive::U32) => (Receiver::Owned, 0),
@@ -143,5 +162,9 @@ pub(crate) fn lower(
         }
         _ => return Err(BODY.into()),
     };
-    Ok((rust, removal))
+    Ok(Selected {
+        source,
+        removal,
+        offsets,
+    })
 }

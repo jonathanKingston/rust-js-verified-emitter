@@ -129,16 +129,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if path.extension().is_none_or(|ext| ext != "mjs") {
             return Err("expected .mjs output".into());
         }
-        let unit = if flag == "--live-front-removal" {
-            compilation::word_vectors::compile_front_removal(&input, &manifest)?
+        let (js, types) = if flag == "--live-front-removal" {
+            compilation::word_vectors::emit_front_removal(&input, &manifest)?
         } else if flag == "--live-f64-reads" {
-            compilation::word_vectors::compile_f64_reads(&input, &manifest)?
+            compilation::word_vectors::compile_f64_reads(&input, &manifest)?.emit()?
         } else if flag == "--live-vector-reads" {
-            compilation::word_vectors::compile_live_aeneas(&input, &manifest)?
+            compilation::word_vectors::compile_live_aeneas(&input, &manifest)?.emit()?
         } else {
-            compilation::word_vectors::compile_live_updates(&input, &manifest)?
+            compilation::word_vectors::compile_live_updates(&input, &manifest)?.emit()?
         };
-        let (js, types) = unit.emit()?;
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
             (path.to_owned(), js),
