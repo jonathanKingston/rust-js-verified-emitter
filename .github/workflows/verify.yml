@@ -4,8 +4,11 @@ name: Verify compiler
 # stacked PRs and drafts too), every push to main and manual dispatch:
 # - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
 #   tooling unit tests, for fast feedback.
-# - "Pinned Linux verification" (~85 min full gate): starts once quick checks
+# - "Pinned Linux verification" (~2 h full gate): starts once quick checks
 #   pass. Docs-only changes skip both tiers.
+# - "Proof area (...)": a pull request whose changes all belong to proof areas
+#   has its dependency closure checked with pinned Lean before using the area
+#   instead of the full gate. This fast path is only used on PRs.
 on:
   pull_request:
   push:
@@ -74,6 +77,8 @@ jobs:
     name: Quick checks
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    outputs:
+      route: ${{ steps.plan.outputs.route }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -130,6 +135,19 @@ jobs:
       - name: Install pinned Rust and Lean toolchains
         run: bash tools/setup_ci.sh --quick "$RUNNER_TEMP/compiler-toolchains"
 
+      - name: Plan proof verification using pinned Lean
+        id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          route=$(python3 tools/ci_areas.py "$EVENT" "$BASE_SHA" "$HEAD_SHA")
+          case "$route" in full|browser-proofs) ;; *) exit 1 ;; esac
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+
       - name: Check Rust formatting and lints
         run: bash tools/lint_rust.sh
 
@@ -142,7 +160,9 @@ jobs:
           python3 tools/validate.py lean-models
 
       - name: Test validation tooling
-        run: python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
 
       - name: Test the Aeneas fixture scheduler
         run: python3 -m unittest discover -s tools -p 'test_certify_fixture_parallel.py' -v
@@ -150,12 +170,66 @@ jobs:
       - name: Run tooling unit tests
         run: node --test tools/*.test.mjs
 
+  areas:
+    name: Proof area (browser-proofs)
+    needs: [changes, quick]
+    if: needs.changes.outputs.code == 'true' && needs.quick.result == 'success' && needs.quick.outputs.route == 'browser-proofs' && needs.changes.outputs.site == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Check out a clean source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.12
+
+      - name: Restore pinned toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler-toolchains/downloads
+          key: toolchain-downloads-quick-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup_ci.sh', 'rust-toolchain.toml', 'lean-toolchain') }}
+
+      - name: Restore Cargo dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Install pinned Rust and Lean toolchains
+        run: bash tools/setup_ci.sh --quick "$RUNNER_TEMP/compiler-toolchains"
+
+      - name: Install locked npm dependencies
+        run: npm ci --include=dev
+
+      - name: Check the proof area
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          bash tools/proof_areas/browser-proofs.sh standalone
+
   verify:
     name: Pinned Linux verification
     needs: [changes, quick, site]
-    # Docs or site presentation can skip this job only after passing the
-    # applicable website checks. The separate verdict checks every job result.
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true' || (needs.changes.outputs.site == 'true' && needs.site.result != 'success')) }}
+    # If classification or the website check fails, retain the full diagnostic job.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.full == 'true' && (needs.quick.outputs.route != 'browser-proofs' || needs.changes.outputs.site == 'true')) || (needs.changes.outputs.site == 'true' && needs.site.result != 'success')) }}
     runs-on: ubuntu-24.04
     # Main run 49659454926 reached the 180-minute limit while tests were
     # still passing. Leave headroom for the full suite; individual proof and
@@ -268,7 +342,9 @@ jobs:
           python3 tools/prepare_proof.py "$AENEAS_DIR"
 
       - name: Test validation tooling
-        run: python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
 
       - name: Run the complete verification suite
         shell: bash
@@ -375,7 +451,7 @@ jobs:
 
   merge-gate:
     name: Vetch merge gate
-    needs: [changes, quick, verify, site]
+    needs: [changes, quick, areas, verify, site]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -392,6 +468,8 @@ jobs:
           FULL: ${{ needs.changes.outputs.full }}
           QUICK: ${{ needs.quick.result }}
           PINNED: ${{ needs.verify.result }}
+          ROUTE: ${{ needs.quick.outputs.route }}
+          AREA_RESULT: ${{ needs.areas.result }}
           SITE: ${{ needs.changes.outputs.site }}
           WEBSITE: ${{ needs.site.result }}
-        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$SITE" "$WEBSITE"
+        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$ROUTE" "$AREA_RESULT" "$SITE" "$WEBSITE"
