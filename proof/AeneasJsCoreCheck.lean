@@ -771,6 +771,10 @@ def tailBind (n : Nat) : Tree → Tree
   | .arith op a b => .bind op a b (.ret (.local n))
   | j => j
 
+/-- `p` holds of the rest `j` as written, or of `j` with a tail checked operation read
+as a bind (`tailBind`), which evaluates alike. -/
+def tbOr (n : Nat) (p : Tree → Bool) (j : Tree) : Bool := p j || p (tailBind n j)
+
 /-- A single checked step, a return or a panic, or a branch between such trees: a
 value that binds exactly one local on every path. -/
 def isStep : AeneasScalar.Tree → Bool
@@ -805,14 +809,15 @@ def chkLeafB (tab : Tab) (penv : List SExpr) (fs : List SExpr) (env : List Ent) 
     eqc (readE penv env a) sa && eqc (readE penv env b) sb &&
       K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
   -- A callee that branches: the emitter inlines it, so the caller's rest runs in each arm
-  -- (an arm the caller returns from directly, `return a / b`, reads as a bind then return).
+  -- (as written, or, where the caller returns a checked operation directly, `return a / b`,
+  -- as a bind then return).
   | .branch c y no, .branch c' y' n', K =>
-    (chkC penv env c c' && chkLeafB tab penv fs env n y (tailBind n y') K &&
-      chkLeafB tab penv fs env n no (tailBind n n') K) ||
+    (chkC penv env c c' && tbOr n (chkLeafB tab penv fs env n y · K) y' &&
+      tbOr n (chkLeafB tab penv fs env n no · K) n') ||
     -- Aeneas's `if !e { A } else { B }` checks as JavaScript's `if (e) B else A`.
     (match c with
-      | .atom (.not e) => chkC penv env (.atom e) c' && chkLeafB tab penv fs env n y (tailBind n n') K &&
-          chkLeafB tab penv fs env n no (tailBind n y') K
+      | .atom (.not e) => chkC penv env (.atom e) c' && tbOr n (chkLeafB tab penv fs env n y · K) n' &&
+          tbOr n (chkLeafB tab penv fs env n no · K) y'
       | _ => false)
   | .panic, .panic, _ => true
   | .assertFail, .panic, _ => true
@@ -962,8 +967,7 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
         | none => false
       | _ => false) ||
     (match tab.fns f, readEs penv env args with
-      | some t, some penv' => chkLeafB tab penv' fs [] n t j (afterCall env K) ||
-          chkLeafB tab penv' fs [] n t (tailBind n j) (afterCall env K)
+      | some t, some penv' => tbOr n (chkLeafB tab penv' fs [] n t · (afterCall env K)) j
       | _, _ => false)
   | _, _, _ => false
 end
@@ -1587,6 +1591,14 @@ theorem evalT_tailBind (c : Ctx) (L : List Value) (j : Tree) :
     rcases hc (evalE c L a) (evalE c L b) with ⟨v, hv⟩ | hv | hv <;> rw [hv] <;> simp [evalE]
   | _ => rfl
 
+
+theorem tbOr_spec {L : List Value} {p : Tree → Bool} {j : Tree} (h : tbOr L.length p j = true) :
+    ∃ j0, p j0 = true ∧ ∀ c, evalT c L j0 = evalT c L j := by
+  simp only [tbOr, Bool.or_eq_true] at h
+  rcases h with h | h
+  · exact ⟨j, h, fun _ => rfl⟩
+  · exact ⟨_, h, fun c => evalT_tailBind c L j⟩
+
 theorem sim_congr_ev {x : Result α} {o1 o2 : Nat → Outcome} (h : Sim lax Q x o1) (he : Ev fun f => o2 f = o1 f) :
     Sim lax Q x o2 := by
   refine ⟨fun v hv => ?_, fun e hx c => ?_⟩
@@ -2003,13 +2015,15 @@ theorem stepB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SExpr
     · have ev := branch_cond hP hL hc hb
       cases b
       · simp only [Bool.false_eq_true, ite_false]
-        refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK no _ hs.2 hn) ⟨0, fun f _ => ?_⟩
+        obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL) hn
+        refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK no _ hs.2 h0) ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
-        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+        rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
       · simp only [ite_true]
-        refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK y _ hs.1 hy) ⟨0, fun f _ => ?_⟩
+        obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL) hy
+        refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK y _ hs.1 h0) ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
-        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+        rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
     · split at h
       · rename_i e
         simp only [Bool.and_eq_true] at h
@@ -2017,13 +2031,15 @@ theorem stepB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SExpr
         have ev := branch_cond hP hL hc (cond_not hb)
         cases b
         · simp only [Bool.false_eq_true, ite_false]
-          refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK no _ hs.2 hn) ⟨0, fun f _ => ?_⟩
+          obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL) hn
+          refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK no _ hs.2 h0) ⟨0, fun f _ => ?_⟩
           show evalT _ _ _ = _
-          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+          rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
         · simp only [ite_true]
-          refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK y _ hs.1 hy) ⟨0, fun f _ => ?_⟩
+          obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL) hy
+          refine sim_congr_ev (stepB_sound penv env JL P L K g fs hP hL hF hK y _ hs.1 h0) ⟨0, fun f _ => ?_⟩
           show evalT _ _ _ = _
-          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+          rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
       · simp at h
   | .matchEnum .., _, hs, _ | .matchEnumResult .., _, hs, _
   | .matchOptionalU32 .., _, hs, _ | .matchOptionalRecord .., _, hs, _ | .bind .., _, hs, _
@@ -2055,13 +2071,15 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SE
     · have ev := branch_cond hP hL hc hb
       cases b
       · simp only [Bool.false_eq_true, ite_false]
-        refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ hn hP hL hF) ⟨0, fun f _ => ?_⟩
+        obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL0 ++ Y) hn
+        refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ h0 hP hL hF) ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
-        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+        rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
       · simp only [ite_true]
-        refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ hy hP hL hF) ⟨0, fun f _ => ?_⟩
+        obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL0 ++ Y) hy
+        refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ h0 hP hL hF) ⟨0, fun f _ => ?_⟩
         show evalT _ _ _ = _
-        rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+        rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
     · split at h
       · rename_i e
         simp only [Bool.and_eq_true] at h
@@ -2069,13 +2087,15 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (penv : List SE
         have ev := branch_cond hP hL hc (cond_not hb)
         cases b
         · simp only [Bool.false_eq_true, ite_false]
-          refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ hn hP hL hF) ⟨0, fun f _ => ?_⟩
+          obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL0 ++ Y) hn
+          refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK no Y env L _ h0 hP hL hF) ⟨0, fun f _ => ?_⟩
           show evalT _ _ _ = _
-          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+          rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
         · simp only [ite_true]
-          refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ hy hP hL hF) ⟨0, fun f _ => ?_⟩
+          obtain ⟨j0, h0, e0⟩ := tbOr_spec (L := JL0 ++ Y) hy
+          refine sim_congr_ev (chkLeafB_sound penv JL0 vs K g fs hK y Y env L _ h0 hP hL hF) ⟨0, fun f _ => ?_⟩
           show evalT _ _ _ = _
-          rw [evalT_branch_at f c' y' n' ev, evalT_tailBind]; rfl
+          rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
       · simp at h
   | .bind ty v k, Y, env, L, j, h, hP, hL, hF => by
     simp only [chkLeafB, Bool.and_eq_true] at h
@@ -2536,11 +2556,7 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
       | some vs =>
         have F := readEs_sound ctx P JL penv env L hP hL args penv' hr vs hv
         -- The rest is checked as written, or with a tail checked operation read as a bind.
-        obtain ⟨j0, h0, hj0⟩ : ∃ j0, chkLeafB tab penv' fs [] JL.length t j0 (afterCall env K) = true ∧
-            ∀ c : Ctx, evalT c JL j0 = evalT c JL j := by
-          rcases Bool.or_eq_true _ _ ▸ h with h | h
-          · exact ⟨j, h, fun _ => rfl⟩
-          · exact ⟨_, h, fun c => evalT_tailBind c JL j⟩
+        obtain ⟨j0, h0, hj0⟩ := tbOr_spec (L := JL) h
         have out := chkLeafB_sound tab calls ctx penv' JL vs _ g fs (afterCall_sound tab ctx hL hK) t []
           [] [] _ (by simpa using h0) (by simpa using paramsRel_of_forall2 F) (by simpa using ⟨rfl, fun i v e hv _ => by simp at hv⟩)
           (by simpa using hF)
