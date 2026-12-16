@@ -1210,6 +1210,16 @@ the payload. The unchanged `nested` function returns `{ err: 3 }` for
 inner packing helper. The helper follows all source functions, including
 a private producer when the consumer is the only selected export.
 
+For a checked `From<u32>` conversion, the exporter resolves the source
+dictionary and checks the selected implementation as a private callee.
+The error arm passes the original word to that callee. The admitted
+implementation adds a literal with overflow checking, then constructs a
+single-field nominal record. The unchanged `widen(1, 4)` returns
+`{ err: { code: 4 } }`. The conversion in `widen(0, u32::MAX)` overflows,
+while `widen(u32::MAX, 0)` succeeds without invoking the converter.
+If a nested Result shares this module, its private packing layout follows
+the source record. The two layouts have distinct identities.
+
 The [direct examples](../tools/aeneas_scalar_results_fixture.rs) exercise
 two layouts in one module, including `{ ok: undefined }`. The emitter
 uses Core's checked Result and the same two-slot elimination and typed
@@ -1222,7 +1232,7 @@ checks stale bytes and coherent changes to a constructor, literal or second call
 The public emitter validates the typed document and ordered selection.
 The proof runs separately. Neither that certificate nor the runtime
 comparisons establish general preservation through Oxc. This mode
-refuses Result parameters, other nested layouts, host calls and custom residual conversions.
+refuses Result parameters, other nested layouts, host calls and other residual conversions.
 
 ### Mixed reads and edits of the same record
 

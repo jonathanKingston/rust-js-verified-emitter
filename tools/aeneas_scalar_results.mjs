@@ -40,7 +40,9 @@ if (direct) {
     {name:roots[1], parameters:['bool'], result:{result:['unit','u32']},
      body:['branch', a, yes('u32', ['unit']), no('unit', ['literal',3])]},
   ]});
-} else assert.deepEqual(unit, {version: 1, functions: [{
+} else assert.deepEqual(unit, {version: 1, records: [
+  {name:'Difference.Wide', fields:[{name:'code',ty:'u32'}]},
+], functions: [{
   name: roots[0], parameters: ['u32','u32'], result: {result:['u32','u32']},
   body: ['branch', ['less', a, b],
     ['bind', 'u32', ['sub', b, a], returned('result_err')],
@@ -68,9 +70,18 @@ if (direct) {
         ['ret',['result_ok','u32',['result_err','u32',['boolean',true]]]],
         ['ret',['result_ok','u32',['result_ok','bool',['local',1]]]]],
       ['ret',['result_err',{result:['u32','bool']},['local',1]]]]],
+}, {
+  name: roots[4], parameters: ['u32','u32'], result: {result:['u32',{record:0}]},
+  body: ['bind', {result:['u32','u32']}, ['call', roots[0], [a, b]],
+    ['match_result', ['local',0], ['ret',['result_ok',{record:0},['local',1]]],
+      ['bind',{record:0},['call','Difference.Wide.Insts.CoreConvertFromU32.from',[['local',1]]],
+        ['ret',['result_err','u32',['local',2]]]]]],
+}, {
+  name: 'Difference.Wide.Insts.CoreConvertFromU32.from', parameters: ['u32'], result: {record:0},
+  body: ['bind','u32',['add',a,['literal',1]],['ret',['record',0,[['local',0]]]]],
 }]});
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
-function complete(label, path, mode, count = names.length) {
+function complete(label, path, mode, count = unit.functions.length) {
   const result = kernel(label, path);
   requireClosedCompletion(result, read(path), label, count, mode);
   for (const [, axioms] of result.stdout.matchAll(/depends on axioms: \[([^\]]*)\]/g))
@@ -87,6 +98,8 @@ if (!direct) {
   for (const [name, reason] of [
     ['convert', 'expected unchanged word Result residual'],
     ['nestedConvert', 'expected unchanged word Result residual'],
+    ['otherInstance', 'word conversion is outside the selected instance'],
+    ['replacedInput', 'expected original residual at word conversion'],
     ['replace', 'expected unchanged word Result residual'],
     ['changedSubject', 'expected immediate word Result branch'],
   ]) {
@@ -95,6 +108,8 @@ if (!direct) {
   }
   f.run('subtract', 'lean', f.exportArgs('WordTryControls', ['WordTryControls.subtract'], 'subtract', [flag]));
   complete('subtract-proof', file('subtract.lean'), 'whole', 2);
+  f.run('bump', 'lean', f.exportArgs('WordTryControls', ['WordTryControls.bump'], 'bump', [flag]));
+  complete('bump-proof', file('bump.lean'), 'whole', 3);
 }
 
 // Flip the constructor or change a literal without changing its type. Change
@@ -104,7 +119,7 @@ const wrong = file('wrong');
 mkdirSync(wrong);
 const before = direct ? '["literal",3]' : '"result_err"';
 const after = direct ? '["literal",4]' : '"result_ok"';
-assert.equal(read(doc).split(before).length, direct ? 2 : 6);
+assert.equal(read(doc).split(before).length, direct ? 2 : 7);
 save(join(wrong, 'unit.json'), read(doc).replace(before, after));
 const forged = direct
   ? mutateProgramCertificate(proof, 1, '.literal ⟨3, by decide⟩', '.literal ⟨4, by decide⟩', before, after)
@@ -150,6 +165,19 @@ if (!direct) {
   complete('coherent-nested', save(join(nested, 'Bytes.lean'), withoutSourceProofs(flagProof)), 'callee-only');
   const changedFlag = save(join(nested, 'Changed.lean'), flagProof);
   falseClaim(kernel('changed-nested', changedFlag), 'changed nested error', changedFlag, 'source_eq3');
+
+  // Keep every byte consistent with the forged converter. The source
+  // failure must be on the actual private implementation, not its caller.
+  const conversion = file('conversion');
+  mkdirSync(conversion);
+  const oldOffset = '["literal",1]', newOffset = '["literal",2]';
+  assert.equal(read(doc).split(oldOffset).length, 2);
+  save(join(conversion, 'unit.json'), read(doc).replace(oldOffset, newOffset));
+  const bumped = mutateProgramCertificate(proof, 5, '.literal ⟨1, by decide⟩',
+    '.literal ⟨2, by decide⟩', oldOffset, newOffset);
+  complete('coherent-offset', save(join(conversion, 'Bytes.lean'), withoutSourceProofs(bumped)), 'callee-only');
+  const offsetProof = save(join(conversion, 'Changed.lean'), bumped);
+  falseClaim(kernel('changed-offset', offsetProof), 'changed private conversion', offsetProof, 'source_eq5');
 }
 
 const selection = {roots, exports: names.map((name, i) => ({name, function: i})), boundary: 'checked_rust_scalars'};
@@ -213,6 +241,23 @@ for (const [label, edit] of direct ? [
   ['nested-flag', (_, u) => { u.functions[3].body[3][2][2][1][2][2] = ['boolean',1]; }],
   ['nested-capture', (_, u) => { u.functions[3].body[3][2][3][1][2][2] = b; }],
   ['nested-branch', (_, u) => { u.functions[3].body[3][2][1][1] = ['local',0]; }],
+  ['missing-row', (_, u) => { delete u.records; }],
+  ['empty-row-list', (_, u) => { u.records = []; }],
+  ['null-row-list', (_, u) => { u.records = null; }],
+  ['second-row', (_, u) => { u.records.push(u.records[0]); }],
+  ['foreign-row', (_, u) => { u.records[0].name = 'Other.Wide'; }],
+  ['wrong-field', (_, u) => { u.records[0].fields[0].ty = 'bool'; }],
+  ['wrong-error-record', (_, u) => { u.functions[4].result.result[1].record = 1; }],
+  ['converted-ok', (_, u) => { u.functions[4].body[3][2][1][2] = a; }],
+  ['replaced-residual', (_, u) => { u.functions[4].body[3][3][2][2][0] = b; }],
+  ['dropped-conversion', (_, u) => { u.functions[4].body[3][3] = ['ret',['result_err','u32',['local',1]]]; }],
+  ['wrong-converter', (_, u) => { u.functions[4].body[3][3][2][1] = roots[0]; }],
+  ['unchecked-conversion', (_, u) => { u.functions[5].body[2][0] = 'wrapping_add'; }],
+  ['wrong-conversion-argument', (_, u) => { u.functions[5].body[2][1] = b; }],
+  ['out-of-range-offset', (_, u) => { u.functions[5].body[2][2][1] = 2 ** 32; }],
+  ['wrong-conversion-field', (_, u) => { u.functions[5].body[3][1][2][0] = a; }],
+  ['wrong-conversion-role', (_, u) => { u.functions[5].name = 'Difference.Wide.Insts.Other.from'; }],
+  ['missing-conversion', (_, u) => { u.functions.pop(); }],
   ['indirect-chain', (_, u) => { u.functions[2].body[2][1] = roots[2]; }],
   ['unknown-helper', (_, u) => { u.functions[2].body[3][2][2][1] = 'Difference.other'; }],
   ['orphan', (_, u) => { u.functions.push({...u.functions[0], name:'Difference.orphan'}); }],
@@ -267,6 +312,25 @@ if (!direct) {
   assert.deepEqual(selected.nested(7, 4), {ok:{ok:3}});
   only.aeneas_scalar_results.functions.pop();
   reject('nested-missing-producer', only, single);
+
+  for (const [stem, rootName, name] of [['converted', roots[4], 'widen'], ['bump', 'WordTryControls.bump', 'bump']]) {
+    if (stem === 'converted') {
+      f.run(stem, 'lean', f.exportArgs('Difference', [rootName], stem, [flag]));
+      complete(stem + '-proof', file(stem + '.lean'), 'whole', 3);
+      assert.deepEqual(load(file(stem + '.json')).aeneas_scalar_results, {
+        version:1, records:unit.records, functions:[unit.functions[4],unit.functions[0],unit.functions[5]],
+      });
+    }
+    const spec = {roots:[rootName], exports:[{name, function:0}], boundary:selection.boundary};
+    const dest = file(stem + '.mjs');
+    absent(pair(dest));
+    f.run(stem + '-emit', emit, ['aeneas', file(stem + '.json'), save(file(stem + '.spec.json'), spec), dest, flag]);
+    const api = await moduleAt(dest);
+    assert.deepEqual(Object.keys(api), [name]);
+    assert.deepEqual(api[name](1, 4), stem === 'bump' ? {err:{reason:10}} : {err:{code:4}});
+    assert.deepEqual(api[name](0xffffffff, 0), {ok:0xffffffff});
+    assert.throws(() => api[name](0, 0xffffffff), {name:'Error', message:'Rust panic'});
+  }
 }
 
 const bindings = save(file('bindings.json'), {export_only: names});

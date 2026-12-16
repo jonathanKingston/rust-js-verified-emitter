@@ -14,18 +14,18 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit> {
     }
     let scalar_results::Lowered {
         inner_pack,
+        mut records,
         mut functions,
         observers,
     } = scalar_results::lower(input, &manifest.roots)?;
-    let mut records = vec![];
     let mut sums = BTreeMap::new();
     let mut packers = Vec::new();
     // Use the same typed two-slot elimination as the LLBC nested
     // Result path. No synthetic helper may shadow a source declaration.
     if let Some(function) = inner_pack {
         let layout = scalar_results::inner_layout();
-        let record = scalar_results::INNER;
-        if function.0 != functions.len() || record.0 != records.len() {
+        let record = RecordId(records.len());
+        if function.0 != functions.len() {
             return Err("invalid nested Result packing order".into());
         }
         records.push(c::RecordLayout {

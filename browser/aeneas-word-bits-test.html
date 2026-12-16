@@ -41,7 +41,7 @@ await replay('aeneas-nested-options', nestedOptions, {valid: 9, malformed: 20, h
 await replay('aeneas-option-arithmetic', optionArithmetic, {valid: 5, panics: 2, malformed: 14, histories: 6});
 await replay('aeneas-enum-results', enumResults, {valid: 22, panics: 1, invalid: 22});
 await replay('aeneas-direct-results', scalarResults.direct, {valid: 10, signedZero: 1, invalid: 12});
-await replay('aeneas-scalar-results', scalarResults, {valid: 1300, panics: 124, first: 450, second: 309, signedZero: 17, invalid: 99});
+await replay('aeneas-scalar-results', scalarResults, {valid: 1400, panics: 125, first: 450, second: 309, signedZero: 21, invalid: 121});
 await replay('aeneas-sections', sections, {valid: 64, invalid: 30, histories: 6, cuts: 99});
 await replay('aeneas-mixed-reads', mixed, {valid: 42, invalid: 36, histories: 32});
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);

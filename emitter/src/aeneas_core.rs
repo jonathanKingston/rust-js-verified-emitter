@@ -324,7 +324,7 @@ enum Features<'a> {
     WordBits,
     CheckedWords,
     EnumResults,
-    ScalarResults(Option<c::FunctionId>),
+    ScalarResults(Option<scalar_results::InnerPack>),
     GuardedRemainder,
     OptionValues,
     RecordOptions,

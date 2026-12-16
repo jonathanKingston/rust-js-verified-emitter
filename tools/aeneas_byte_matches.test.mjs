@@ -88,14 +88,17 @@ test('closed matcher proofs expand metadata before simplification without auxili
           "Aeneas.Std.bind_ok," ++
           "Aeneas.Std.bind_assoc,bind_tc_eq]\n" ++
           "    case Err => rfl\n"
-        else if scalarResults && (scalarRecovery entries entry || nestedWordResult entries entry) then
+        else if scalarResults && (scalarRecovery entries entry || nestedWordResult entries entry ||
+            convertedWordResult entries entry) then
           "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
-          ",evalCalls,evalArguments,evalExpr,equalValues,evalCondition,Bool.beq_eq_decide_eq," ++
-          "pure_tc_eq,bind_tc_eq,UScalar.eq_equiv_bv_eq,AeneasScalar.encodeResult," ++
+          ",evalCalls,evalArguments,evalExpr," ++
+          (if convertedWordResult entries entry then "pure_tc_eq,bind_tc_eq,"
+           else "equalValues,evalCondition,Bool.beq_eq_decide_eq,pure_tc_eq,bind_tc_eq,UScalar.eq_equiv_bv_eq,") ++
+          "AeneasScalar.encodeResult," ++
           "Aeneas.Std.bind_assoc,Aeneas.Std.bind_ok]\n" ++
           "  refine congrArg (Aeneas.Std.bind _) (funext fun v => ?_)\n" ++
           "  cases v <;> scalar_finish [" ++ String.intercalate "," (simps ++
-            if nestedWordResult entries entry then
+            if nestedWordResult entries entry || convertedWordResult entries entry then
               ["Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
                "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"]
             else []) ++ "]\n"

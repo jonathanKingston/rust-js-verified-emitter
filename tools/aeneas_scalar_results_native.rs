@@ -36,7 +36,20 @@ fn main() {
                 Ok(Err(flag)) => ("ok", "err", flag.to_string()),
                 Err(n) => ("err", "", n.to_string()),
             };
-            println!(r#"[{a},{b},"{tag}",{n},{recovered},"{outer}","{inner}",{payload}]"#);
+            let widened = match std::panic::catch_unwind(|| result_try::widen(a, b)) {
+                Ok(Ok(value)) => format!(r#"{{"ok":{value}}}"#),
+                Ok(Err(error)) => format!(r#"{{"err":{{"code":{}}}}}"#, error.code),
+                Err(payload) => {
+                    assert_eq!(
+                        payload.downcast_ref::<&str>(),
+                        Some(&"attempt to add with overflow")
+                    );
+                    r#""panic""#.into()
+                }
+            };
+            println!(
+                r#"[{a},{b},"{tag}",{n},{recovered},"{outer}","{inner}",{payload},{widened}]"#
+            );
             for c in inputs {
                 let (tag, value) = match std::panic::catch_unwind(|| result_try::chain(a, b, c)) {
                     Ok(Ok(n)) => ("ok", n),

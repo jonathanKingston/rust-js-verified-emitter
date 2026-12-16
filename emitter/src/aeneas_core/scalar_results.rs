@@ -15,7 +15,18 @@ struct Envelope {
 #[serde(deny_unknown_fields)]
 struct Arithmetic {
     version: u32,
+    #[serde(default, deserialize_with = "error_record")]
+    records: Option<Record>,
     functions: Vec<Declaration<Output, String>>,
+}
+
+// Absence is the original scalar envelope. An explicit null, an empty
+// list or any second layout cannot stand in for the source error type.
+fn error_record<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Record>, D::Error> {
+    let [record] = <[Record; 1]>::deserialize(d)?;
+    Ok(Some(record))
 }
 
 #[derive(Deserialize)]
@@ -23,6 +34,8 @@ struct Arithmetic {
 enum Output {
     Data { result: [String; 2] },
     Nested { result: (Inner, String) },
+    Converted { result: (String, ErrorType) },
+    Error(ErrorType),
     Scalar(String),
 }
 
@@ -32,9 +45,18 @@ struct Inner {
     result: [String; 2],
 }
 
-// No source records are admitted in this profile. Only an inner
-// Result crossing into another payload uses the first packed record.
-pub(crate) const INNER: c::RecordId = c::RecordId(0);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorType {
+    record: usize,
+}
+
+// Allocate the private Result layout after any nominal source record.
+#[derive(Clone, Copy)]
+pub(super) struct InnerPack {
+    function: c::FunctionId,
+    record: c::RecordId,
+}
 
 pub(crate) fn inner_layout() -> c::ResultType {
     c::ResultType::new(
@@ -43,9 +65,9 @@ pub(crate) fn inner_layout() -> c::ResultType {
     )
 }
 
-fn nested_layout() -> c::ResultType {
+fn nested_layout(record: c::RecordId) -> c::ResultType {
     c::ResultType::new(
-        c::ResultPayload::Value(c::OptionPayload::Record(INNER)),
+        c::ResultPayload::Value(c::OptionPayload::Record(record)),
         c::ResultPayload::Value(c::OptionPayload::UInt(c::UInt::U32)),
     )
 }
@@ -71,23 +93,31 @@ pub(super) fn constructor(
     tag: &str,
     other: &Value,
     ty: c::Type,
-    pack: Option<c::FunctionId>,
+    pack: Option<InnerPack>,
 ) -> Result<(c::ResultType, c::ResultArm, Option<c::FunctionId>)> {
     if let c::Type::Result(inner) = ty {
         if tag != "result_ok" || other != "u32" || inner != inner_layout() {
             return Err(INVALID.into());
         }
+        let pack = pack.ok_or(INVALID)?;
         return Ok((
-            nested_layout(),
+            nested_layout(pack.record),
             c::ResultArm::Ok,
-            Some(pack.ok_or(INVALID)?),
+            Some(pack.function),
         ));
     }
     if tag == "result_err" && *other == json!({"result":["u32","bool"]}) {
         if pack.is_none() || ty != c::Type::UInt(c::UInt::U32) {
             return Err(INVALID.into());
         }
-        return Ok((nested_layout(), c::ResultArm::Err, None));
+        return Ok((
+            nested_layout(pack.ok_or(INVALID)?.record),
+            c::ResultArm::Err,
+            None,
+        ));
+    }
+    if tag == "result_ok" && *other == json!({"record":0}) && ty == c::Type::UInt(c::UInt::U32) {
+        return Ok((converted_layout(), c::ResultArm::Ok, None));
     }
     let opposite = payload(leaf(other.as_str().ok_or(INVALID)?)?.core())?;
     let value = payload(ty)?;
@@ -315,7 +345,75 @@ fn nested(tree: &Value) -> Result<&str> {
     Ok(callee)
 }
 
+fn converted_layout() -> c::ResultType {
+    c::ResultType::new(
+        c::ResultPayload::Value(c::OptionPayload::UInt(c::UInt::U32)),
+        c::ResultPayload::Value(c::OptionPayload::Record(c::RecordId(0))),
+    )
+}
+
+// The call belongs to the Err arm, after the producer. It reads exactly
+// that arm's payload, and its successful return is the only error value.
+fn conversion_roles(tree: &Value) -> Result<(&str, &str)> {
+    let ResultStep {
+        callee,
+        args,
+        ok,
+        err,
+    } = step(tree, 0)?;
+    let ("bind", [layout, call, tail]) = parts(err)? else {
+        return Err(INVALID.into());
+    };
+    let ("call", [converter, input]) = parts(call)? else {
+        return Err(INVALID.into());
+    };
+    if args != [json!(["param", 0]), json!(["param", 1])]
+        || *ok != json!(["ret",["result_ok",{"record":0},["local",1]]])
+        || *layout != json!({"record":0})
+        || *input != json!([["local", 1]])
+        || *tail != json!(["ret", ["result_err", "u32", ["local", 2]]])
+    {
+        return Err(INVALID.into());
+    }
+    Ok((callee, converter.as_str().ok_or(INVALID)?))
+}
+
+// Mirror the pinned Aeneas dictionary path: the implementation is
+// a member of the particular nominal error's instance namespace.
+fn conversion_owner(record: &str, converter: &str) -> bool {
+    let Some((instance, _)) = converter.rsplit_once('.') else {
+        return false;
+    };
+    let Some((owner, _)) = instance.rsplit_once('.') else {
+        return false;
+    };
+    owner.strip_suffix(".Insts") == Some(record)
+        && converter.split('.').all(|s| {
+            !s.is_empty()
+                && !s.as_bytes()[0].is_ascii_digit()
+                && s.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
+        })
+}
+
+fn checked_conversion(body: &Value) -> Result<()> {
+    let ("bind", [ty, add, tail]) = parts(body)? else {
+        return Err(INVALID.into());
+    };
+    let ("add", [input, offset]) = parts(add)? else {
+        return Err(INVALID.into());
+    };
+    if ty != "u32"
+        || *input != json!(["param", 0])
+        || !literal(offset)
+        || *tail != json!(["ret", ["record", 0, [["local", 0]]]])
+    {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
 pub(crate) struct Lowered {
+    pub(crate) records: Vec<c::RecordLayout>,
     pub(crate) inner_pack: Option<c::FunctionId>,
     pub(crate) functions: Vec<c::Function>,
     pub(crate) observers: BTreeSet<usize>,
@@ -338,22 +436,36 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
     {
         return Err(INVALID.into());
     }
+    let records: Vec<_> = doc.records.into_iter().collect();
+    if let Some(layout) = records.first() {
+        let [field] = layout.fields.as_slice() else {
+            return Err(INVALID.into());
+        };
+        if !matches!(field.ty, Scalar::Named(Primitive::U32)) {
+            return Err(INVALID.into());
+        }
+    }
     let mut functions = vec![];
     let mut has_result = false;
     let mut inner_pack = None;
-    let after_source = c::FunctionId(doc.functions.len());
+    let pack = InnerPack {
+        function: c::FunctionId(doc.functions.len()),
+        record: c::RecordId(records.len()),
+    };
     let mut observers = BTreeSet::new();
     // Match the resolver's root-first traversal. A trailing declaration
     // must be a producer reached from a checked observer.
     let mut order = roots.to_vec();
     let mut producers = BTreeSet::new();
     let mut direct_producers = BTreeSet::new();
-    let mut register = |name: &str| {
+    let mut converters = BTreeSet::new();
+    let mut checked_converters = BTreeSet::new();
+    let mut register = |name: &str, roles: &mut BTreeSet<String>| {
         let name = name.to_owned();
         if !order.contains(&name) {
             order.push(name.clone());
         }
-        producers.insert(name);
+        roles.insert(name);
     };
     for f in doc.functions {
         let parameters = f
@@ -363,6 +475,49 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
             .collect::<Result<_>>()?;
         let output = match f.result {
             Output::Data { ref result } => result,
+            Output::Converted {
+                result: (ok, error),
+            } => {
+                let row = records.first().ok_or(INVALID)?;
+                if functions.len() >= roots.len()
+                    || f.parameters != ["u32", "u32"]
+                    || ok != "u32"
+                    || error.record != 0
+                {
+                    return Err(INVALID.into());
+                }
+                let (producer, converter) = conversion_roles(&f.body)?;
+                if !conversion_owner(&row.name, converter) {
+                    return Err(INVALID.into());
+                }
+                register(producer, &mut producers);
+                register(converter, &mut converters);
+                functions.push(Declaration {
+                    name: f.name,
+                    parameters,
+                    result: Scalar::DataResult(converted_layout()),
+                    body: f.body,
+                });
+                continue;
+            }
+            Output::Error(error) => {
+                if functions.len() < roots.len()
+                    || f.parameters != ["u32"]
+                    || error.record != 0
+                    || !converters.contains(&f.name)
+                {
+                    return Err(INVALID.into());
+                }
+                checked_conversion(&f.body)?;
+                checked_converters.insert(f.name.clone());
+                functions.push(Declaration {
+                    name: f.name,
+                    parameters,
+                    result: Scalar::Record { record: 0 },
+                    body: f.body,
+                });
+                continue;
+            }
             Output::Nested { result: (ok, err) } => {
                 if functions.len() >= roots.len()
                     || f.parameters != ["u32", "u32"]
@@ -371,12 +526,12 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
                 {
                     return Err(INVALID.into());
                 }
-                register(nested(&f.body)?);
-                inner_pack = Some(after_source);
+                register(nested(&f.body)?, &mut producers);
+                inner_pack = Some(pack);
                 functions.push(Declaration {
                     name: f.name,
                     parameters,
-                    result: Scalar::DataResult(nested_layout()),
+                    result: Scalar::DataResult(nested_layout(pack.record)),
                     body: f.body,
                 });
                 continue;
@@ -392,7 +547,7 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
                     return Err(INVALID.into());
                 }
                 if !offset::companion(&scalar) {
-                    register(observer(&scalar)?);
+                    register(observer(&scalar)?, &mut producers);
                     observers.insert(functions.len());
                 }
                 functions.push(scalar);
@@ -409,7 +564,7 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
                 return Err(INVALID.into());
             }
             for name in chain(&f.body, arity)? {
-                register(name);
+                register(name, &mut producers);
             }
             functions.push(Declaration {
                 name: f.name,
@@ -458,6 +613,8 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
         });
     }
     if !has_result
+        || converters.is_empty() != records.is_empty()
+        || converters != checked_converters
         || !producers.is_subset(&direct_producers)
         || functions.iter().map(|f| &f.name).ne(&order)
     {
@@ -475,16 +632,16 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
     let doc = Document {
         version: doc.version,
         functions,
-        records: vec![],
+        records,
         enums: vec![],
         hosts: vec![],
         source_target: None,
     };
-    let functions =
-        lower_scalar_document(doc, roots, Features::ScalarResults(inner_pack))?.functions;
+    let program = lower_scalar_document(doc, roots, Features::ScalarResults(inner_pack))?;
     Ok(Lowered {
-        inner_pack,
-        functions,
+        records: program.records,
+        inner_pack: inner_pack.map(|p| p.function),
+        functions: program.functions,
         observers,
     })
 }
