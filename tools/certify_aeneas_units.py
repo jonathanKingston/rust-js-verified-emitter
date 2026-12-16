@@ -43,6 +43,7 @@ FIXTURES = [
      ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["comparison_order", "false_only"]),
+    ("DecimalStep", "tools/decimal_step.rs", "decimal_step", "DecimalStepSource", ["decimal_step"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
     ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u32", "ge_u32", "not", "outside", "clamp"]),
@@ -71,15 +72,15 @@ FIXTURES = [
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "DecimalStep"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
 NO_MUTATIONS = {"nested"}
 
-# Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
-# has `f64` constants, which Aeneas refuses).
-PER_EXPORT_AENEAS = {"ConstItems"}
+# Use the export's LLBC for both the Aeneas model and default JS. ConstItems
+# also needs this because the complete file contains unsupported f64 constants.
+PER_EXPORT_AENEAS = {"ConstItems", "DecimalStep"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -253,6 +254,18 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
             certified.append(fn)
             text = js.read_text()
+            if name == "DecimalStep":
+                # The generic certificate proves agreement. Also require totality
+                # and the decimal specification of the same generated Rust model.
+                run(["lean", "-DwarningAsError=true", root / "proof/DecimalStepSpec.lean"], env)
+                for label, old, new in [
+                    ("digit offset", "$add(48,", "$add(49,"),
+                    ("u32 guard", "value > 0xffffffff", "value > 0xfffffffe"),
+                ]:
+                    if text.count(old) != 1:
+                        raise AssertionError(f"{fn}: expected one {label} mutation site")
+                    refuted(root, env, out, label, fn, js, text, text.replace(old, new), extra)
+                    refused.append([fn, label])
             for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
