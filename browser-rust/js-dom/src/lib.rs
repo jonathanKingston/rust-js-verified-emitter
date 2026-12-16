@@ -1,7 +1,7 @@
 //! Small DOM surface for the Charon LLBC JavaScript backend.
 
 #[cfg(feature = "tab-audio-host")]
-pub mod tab_audio;
+include!("web_media_profile.rs");
 
 /// A node handle valid within the current browser callback.
 pub struct Element {

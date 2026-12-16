@@ -7,8 +7,11 @@ table or JavaScript bridge.
 `tab_audio.json` is the profile for the music visualizer. It covers the
 browser picker, media tracks, Web Audio, and the page callbacks the app
 implements. It expects the existing local `live-stage.mjs` renderer.
-It is opt-in, and does not change the ordinary DOM bindings.
+`tab-audio` is the opt-in build profile, not a public browser interface
+name. Capture, streams, tracks and Web Audio are exposed in separate API
+modules. The visualizer-specific callback and renderer wiring is separate
+in `tab_audio_runtime`. Ordinary DOM bindings are unchanged.
 
 When changing a profile, regenerate the Rust module with
-`browser-host-bindgen browser-rust/js-dom/profiles/tab_audio.json --rust-declarations browser-rust/js-dom/src/tab_audio.rs`.
+`browser-host-bindgen browser-rust/js-dom/profiles/tab_audio.json --rust-declarations browser-rust/js-dom/src/tab_audio_imports.rs`.
 The shared demo builder checks that the declarations and profile agree.

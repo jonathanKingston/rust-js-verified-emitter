@@ -551,7 +551,8 @@ fn compiler_bindings(input: &Path, output: &Path, host: &str) -> Result<(), Stri
             [&host[..], &format!("binding_{symbol}")].map(str::to_owned),
         );
     }
-    let bindings = serde_json::json!({"export_only":m.exports,"imports":imports});
+    let bindings =
+        serde_json::json!({"export_only":m.exports,"imports":imports,"stable_host_imports":true});
     fs::write(
         output,
         serde_json::to_vec_pretty(&bindings).map_err(|e| e.to_string())?,
@@ -651,7 +652,7 @@ mod tests {
     #[test]
     fn tab_audio_web_crate_exports_match_its_profile() {
         let profile = include_str!("../../../browser-rust/js-dom/profiles/tab_audio.json");
-        let module = include_str!("../../../browser-rust/js-dom/src/tab_audio.rs");
+        let module = include_str!("../../../browser-rust/js-dom/src/tab_audio_imports.rs");
         let profile = serde_json::from_str(profile).unwrap();
         assert_eq!(rust_declarations(&profile).unwrap(), module);
         generate(&profile).unwrap();

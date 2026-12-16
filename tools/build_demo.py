@@ -58,8 +58,8 @@ def extract_web_profile(charon, temp, source, crate, profile, declarations, llbc
     web = temp / "web"
     (web / "src").mkdir(parents=True)
     shutil.copyfile(WEB_CRATE / "Cargo.toml", web / "Cargo.toml")
-    shutil.copyfile(declarations, web / "src" / f"{profile}.rs")
-    (web / "src" / "lib.rs").write_text(f"pub mod {profile};\n")
+    shutil.copyfile(declarations, web / "src" / f"{profile}_imports.rs")
+    shutil.copyfile(WEB_CRATE / "src" / "web_media_profile.rs", web / "src" / "lib.rs")
     app = temp / "app"
     (app / "src").mkdir(parents=True)
     shutil.copyfile(source, app / "src" / "lib.rs")
@@ -134,7 +134,7 @@ def build(args):
             run(executable, browser_manifest, "--rust-declarations", staged_rust)
             # Maintainers own this API. Verify its checked-in declaration module
             # agrees with the profile used to generate the browser host.
-            declarations = WEB_CRATE / "src" / f"{web_profile}.rs"
+            declarations = WEB_CRATE / "src" / f"{web_profile}_imports.rs"
             publish([(staged_rust, declarations)], check=True)
             extract_web_profile(charon, temp, source, crate, web_profile, staged_rust, llbc, extraction_env)
         else:

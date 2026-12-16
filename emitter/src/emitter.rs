@@ -666,7 +666,67 @@ struct Module {
 struct Emission {
     helpers: BTreeSet<Helper>,
     imports: Vec<(Id, String)>,
+    stable_imports: BTreeMap<String, String>,
     owned_guards: BTreeMap<Id, String>,
+}
+
+impl Emission {
+    fn import_host(
+        &mut self,
+        id: Id,
+        stable: bool,
+        symbol: &str,
+        module: &str,
+        imported: &str,
+    ) -> Result<String> {
+        let imported = identifier(imported)?;
+        let line = |alias: &str| {
+            format!(
+                "import {{ {imported} as {alias} }} from {};",
+                js_string(module)
+            )
+        };
+        if stable {
+            let alias = format!("$host_{}", identifier(symbol)?);
+            self.stable_imports
+                .entry(alias.clone())
+                .or_insert_with(|| line(&alias));
+            return Ok(alias);
+        }
+        let alias = format!("$host{id}");
+        if !self.imports.iter().any(|(old, _)| *old == id) {
+            self.imports.push((id, line(&alias)));
+        }
+        Ok(alias)
+    }
+}
+
+#[cfg(test)]
+mod host_import_names {
+    use super::Emission;
+
+    #[test]
+    fn stable_imports_ignore_declaration_ids_and_discovery_order() {
+        let mut a = Emission::default();
+        let mut b = Emission::default();
+        let add = |e: &mut Emission, id, symbol| {
+            e.import_host(id, true, symbol, "./host.mjs", symbol)
+                .unwrap()
+        };
+        assert_eq!(add(&mut a, 19, "read"), "$host_read");
+        assert_eq!(add(&mut a, 92, "load"), "$host_load");
+        add(&mut b, 3, "load");
+        add(&mut b, 8, "read");
+        add(&mut b, 9, "read");
+        assert_eq!(a.stable_imports, b.stable_imports);
+        let names: Vec<_> = a.stable_imports.keys().map(String::as_str).collect();
+        assert_eq!(names, ["$host_load", "$host_read"]);
+        assert_eq!(
+            a.import_host(19, false, "read", "./host.mjs", "read")
+                .unwrap(),
+            "$host19"
+        );
+    }
 }
 
 pub struct EmittedModule {
@@ -1126,6 +1186,7 @@ impl Module {
             .imports
             .into_iter()
             .map(|(_, value)| value)
+            .chain(emission.stable_imports.into_values())
             .chain(
                 emission
                     .helpers
@@ -2450,22 +2511,13 @@ impl<'a> FunctionEmitter<'a> {
                     "checked host import must preserve its symbol for {name:?}"
                 ));
             }
-            let alias = format!("$host{}", decl.def_id);
-            if !self
-                .emission
-                .imports
-                .iter()
-                .any(|(id, _)| *id == decl.def_id)
-            {
-                self.emission.imports.push((
-                    decl.def_id,
-                    format!(
-                        "import {{ {} as {alias} }} from {};",
-                        identifier(imported)?,
-                        js_string(module)
-                    ),
-                ));
-            }
+            let alias = self.emission.import_host(
+                decl.def_id,
+                self.module.bindings.stable_host_imports,
+                &external.symbol,
+                module,
+                imported,
+            )?;
             return Ok(format!("{alias}({joined})"));
         }
         if meta.is_local {
