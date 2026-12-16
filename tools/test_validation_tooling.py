@@ -45,6 +45,7 @@ class AeneasUnitTests(unittest.TestCase):
             def fake_run(cmd, env, check):
                 self.assertFalse(check)
                 if "--run" in cmd:
+                    self.assertIn("--direct-kernel", cmd)
                     spec, edited, include, scalar, copy, scalar_include = cmd[-6:]
                     self.assertEqual((spec, include, scalar, scalar_include),
                                      ("flip.mjs", "flip.mjs", "./scalar.mjs", "scalar.mjs"))
@@ -54,12 +55,13 @@ class AeneasUnitTests(unittest.TestCase):
                     self.assertEqual(copy.read_bytes(), runtime.read_bytes())
                     edited.with_name(proof.name).write_text(
                         "theorem e0_flip_checks : AeneasJsCoreCheck.chkT tab\n"
-                        "    args = true := by\n  decide +kernel\n")
+                        "    args = true := by\n  decide_closed_kernel\n")
                     return subprocess.CompletedProcess(cmd, 0, "Aeneas exports certified: 1 (flip); not certified: 0.\n", "")
                 cert = cmd[-1]
                 self.assertNotEqual(cert.parent, out)
-                message = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
-                           "  AeneasJsCoreCheck.chkT tab args = true\nis false\n")
+                message = (f"{cert}:3:2: error: (kernel) application type mismatch\n"
+                           "  id (Eq.refl true)\nargument has type\n  true = true\n"
+                           "but function has type\n  decide (AeneasJsCoreCheck.chkT tab args = true) = true\n")
                 return subprocess.CompletedProcess(cmd, 1, message, "")
 
             args = (out, {}, out, "edit", "flip", js, "original", "changed", [("./scalar.mjs", runtime)])
@@ -77,15 +79,20 @@ class AeneasUnitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / "Gflip.lean"
             cert.write_text("theorem e0_flip_checks : AeneasJsCoreCheck.chkT tab\n"
-                            "    args = true := by\n  decide +kernel\n")
-            error = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
-                     "  AeneasJsCoreCheck.chkT tab args = true\nis false\n")
-            def check(code, message):
-                units.require_kernel_refusal(subprocess.CompletedProcess([], code, message, ""),
+                            "    args = true := by\n  decide_closed_kernel\n")
+            error = (f"{cert}:3:2: error: (kernel) application type mismatch\n"
+                     "  id (Eq.refl true)\nargument has type\n  true = true\n"
+                     "but function has type\n  decide (AeneasJsCoreCheck.chkT tab args = true) = true\n")
+            def check(code, message, stderr=""):
+                units.require_kernel_refusal(subprocess.CompletedProcess([], code, message, stderr),
                                              cert, "flip")
             check(1, error)
+            with self.assertRaises(AssertionError):
+                check(1, error, "excessive memory consumption detected at 'interpreter'")
             for code, message in [
                 (0, error), (-9, error), (124, error), (1, error + "out of memory"),
+                (1, error.replace("chkT", "other")), (1, error.replace("Eq.refl true", "Eq.refl false")),
+                (1, error.replace("AeneasJsCoreCheck.chkT", "Option.map Tree.canon (symExport)")),
                 (1, error.replace(":3:2:", ":1:2:")), (1, error.replace("Gflip", "Other")),
                 (1, error + f"{cert}:5:2: error: unrelated\n"),
             ]:

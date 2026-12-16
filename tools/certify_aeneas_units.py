@@ -71,9 +71,12 @@ DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "Com
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
 NO_MUTATIONS = {"nested"}
 
+# Both closed claims use the same kernel proof, with no elaborator retry.
+# Only a mismatch at the expected decidable proposition is a refusal.
 KERNEL_REJECTION = re.compile(
-    r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
-    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)", re.S)
+    r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
+    r"argument has type\s+true = true\s+but function has type\s+"
+    r"decide\s*\((Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -183,7 +186,8 @@ def driver(root, env, out, fn, js, extra=()):
     modules = [js.name, js, js.name]
     for spec, file in extra:
         modules += [spec, file, file.name]
-    result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean", f"G{fn}",
+    result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean",
+                  "--direct-kernel", f"G{fn}",
                   certificate, f"{fn}Artifact", out / f"{fn}Artifact.lean", out / f"{fn}.json",
                   out / f"{fn}.manifest.json", js.name, *modules], env, check=False)
     expected = f"Aeneas exports certified: 1 ({fn}); not certified: 0.\n"
@@ -211,17 +215,20 @@ def require_kernel_refusal(checked, certificate, label, *, guard=None, require_g
     for i, failure in enumerate(failures):
         number = int(failure[2])
         end = failures[i + 1].start() if i + 1 < len(failures) else len(diagnostic)
-        if (Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines)
-                or lines[number - 1].strip() != "decide +kernel"):
+        if Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines):
             raise AssertionError(f"{label}: unexpected proof failure site\n{diagnostic}")
+        tactic = lines[number - 1].strip()
         theorem = lines[number - 3]
         message = diagnostic[failure.end():end]
-        if (guard is not None
+        if (tactic == "decide +kernel" and guard is not None
                 and theorem == f"theorem e0_{guard}_guard : AeneasJsCoreCheck.guardedLiteral"
                 and GUARD_REJECTION.search(message)):
             guard_refused = True
-        elif not (re.fullmatch(r"theorem e0_\w+_(?:computes|checks) :.*", theorem)
-                  and KERNEL_REJECTION.search(message)):
+            continue
+        claim = re.fullmatch(r"theorem e0_\w+_(computes|checks) :.*", theorem)
+        mismatch = KERNEL_REJECTION.match(message)
+        if (tactic != "decide_closed_kernel" or not claim or not mismatch
+                or (claim[1] == "computes") != mismatch[1].startswith("Option.map")):
             raise AssertionError(f"{label}: expected a kernel refutation of the translation\n{diagnostic}")
     if require_guard and not guard_refused:
         raise AssertionError(f"{label}: guard disagreement was not proved")
