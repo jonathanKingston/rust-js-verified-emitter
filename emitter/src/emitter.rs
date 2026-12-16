@@ -669,7 +669,13 @@ struct Emission {
     owned_guards: BTreeMap<Id, String>,
 }
 
-pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
+pub struct EmittedModule {
+    pub js: String,
+    pub declarations: String,
+    pub export_arities: BTreeMap<String, usize>,
+}
+
+pub fn emit(source: Source, bindings: Bindings) -> Result<EmittedModule> {
     if source.charon_version != "0.1.336" || source.translated.preset != "Aeneas" {
         return Err("expected Charon 0.1.336 with the Aeneas LLBC preset".into());
     }
@@ -1034,7 +1040,7 @@ impl Module {
             .collect()
     }
 
-    fn emit(&self) -> Result<(String, String)> {
+    fn emit(&self) -> Result<EmittedModule> {
         if let Some(root) = &self.bindings.scalar_core_root
             && self
                 .functions
@@ -1054,7 +1060,7 @@ impl Module {
         let mut outputs = Vec::new();
         let mut declarations = Vec::new();
         let mut exports = Vec::new();
-        let mut export_names = BTreeSet::new();
+        let mut export_arities = BTreeMap::new();
         for decl in self
             .functions
             .values()
@@ -1088,7 +1094,8 @@ impl Module {
             {
                 let export =
                     identifier(self.bindings.exports.get(name).map_or(name, String::as_str))?;
-                if !export_names.insert(export) {
+                let arity = decode::<Signature>(&decl.signature)?.inputs.len();
+                if export_arities.insert(export.to_owned(), arity).is_some() {
                     return Err(format!("duplicate JS export {export:?}"));
                 }
                 exports.push(format!("{} as {export}", self.function_name(decl)?));
@@ -1130,10 +1137,11 @@ impl Module {
             .chain([format!("export {{ {} }};", exports.join(", "))])
             .collect::<Vec<_>>()
             .join("\n\n");
-        Ok((
-            format!("{BANNER}{code}\n"),
-            format!("{BANNER}{}\n", declarations.join("\n")),
-        ))
+        Ok(EmittedModule {
+            js: format!("{BANNER}{code}\n"),
+            declarations: format!("{BANNER}{}\n", declarations.join("\n")),
+            export_arities,
+        })
     }
 }
 

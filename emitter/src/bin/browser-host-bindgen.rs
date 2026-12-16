@@ -386,6 +386,56 @@ fn run(input: &Path, output: &Path) -> Result<(), String> {
     fs::write(output, generate(&m)?).map_err(|e| e.to_string())
 }
 
+fn callback_calls(m: &Manifest) -> impl Iterator<Item = (&str, usize)> {
+    std::iter::once((m.entry.as_str(), 0)).chain(m.bindings.values().flat_map(|binding| {
+        match &binding.op {
+            Op::Listen { callback, args, .. } | Op::Frame { callback, args } => {
+                [Some((callback.as_str(), args.len())), None]
+            }
+            Op::Promise {
+                ok,
+                err,
+                args,
+                retain_result,
+                ..
+            } => [
+                Some((ok.as_str(), args.len() + usize::from(*retain_result))),
+                Some((err.as_str(), args.len() + 1)),
+            ],
+            _ => [None, None],
+        }
+        .into_iter()
+        .flatten()
+    }))
+}
+
+fn check_callback_arities(m: &Manifest, actual: &BTreeMap<String, usize>) -> Result<(), String> {
+    for (name, forwarded) in callback_calls(m) {
+        match actual.get(name) {
+            None => {
+                return Err(format!(
+                    "browser callback {name:?} is not an emitted Rust export"
+                ));
+            }
+            Some(expected) if *expected != forwarded => {
+                return Err(format!(
+                    "browser callback {name:?} forwards {forwarded} argument(s) but its Rust export takes {expected}"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_files(input: &Path, exports: &Path) -> Result<(), String> {
+    let read =
+        |path: &Path| fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    let m = serde_json::from_str(&read(input)?).map_err(|e| e.to_string())?;
+    let actual = serde_json::from_str(&read(exports)?).map_err(|e| e.to_string())?;
+    check_callback_arities(&m, &actual)
+}
+
 fn compiler_bindings(input: &Path, output: &Path, host: &str) -> Result<(), String> {
     let m: Manifest = serde_json::from_str(&fs::read_to_string(input).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -431,12 +481,15 @@ fn main() {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     let result = match &args[..] {
         [input, output] => run(Path::new(input), Path::new(output)),
+        [input, flag, exports] if flag == "--check-exports" => {
+            check_files(Path::new(input), Path::new(exports))
+        }
         [input, flag, output, host] if flag == "--bindings" => {
             compiler_bindings(Path::new(input), Path::new(output), &host.to_string_lossy())
         }
         _ => {
             eprintln!(
-                "usage: browser-host-bindgen MANIFEST.json OUTPUT.mjs | MANIFEST.json --bindings OUTPUT.json HOST.mjs"
+                "usage: browser-host-bindgen MANIFEST.json OUTPUT.mjs | MANIFEST.json --bindings OUTPUT.json HOST.mjs | MANIFEST.json --check-exports ARITIES.json"
             );
             std::process::exit(2);
         }
@@ -485,5 +538,44 @@ mod tests {
         assert!(call < resolution);
         assert!(output.contains("core.failed(...values, keep(error))"));
         assert!(output.ends_with("core.mount();\n"));
+    }
+    #[test]
+    fn actual_export_arities_cover_entry_events_frames_and_promise_paths() {
+        let mut m: Manifest = serde_json::from_str(r#"{
+          "core":"./core.mjs","entry":"mount",
+          "bindings":{
+            "listen":{"args":1,"result":"handle","op":{"listen":{"on":{"handle":0},"event":"ended","callback":"ended","args":[{"arg":0}],"once":true}}},
+            "frame":{"args":0,"op":{"frame":{"callback":"frame","args":[]}}},
+            "open":{"args":1,"op":{"promise":{"value":{"literal":null},"ok":"opened","err":"failed","args":[{"arg":0}],"retain_result":true}}}
+          }
+        }"#).unwrap();
+        let arities = [
+            ("mount", 0),
+            ("ended", 1),
+            ("frame", 0),
+            ("opened", 2),
+            ("failed", 2),
+        ]
+        .into_iter()
+        .map(|(name, n)| (name.to_owned(), n))
+        .collect::<BTreeMap<_, _>>();
+        check_callback_arities(&m, &arities).unwrap();
+        for name in arities.keys() {
+            let mut wrong = arities.clone();
+            *wrong.get_mut(name).unwrap() += 1;
+            assert!(
+                check_callback_arities(&m, &wrong)
+                    .unwrap_err()
+                    .contains(name)
+            );
+        }
+        let Op::Promise { args, .. } = &mut m.bindings.get_mut("open").unwrap().op else {
+            unreachable!()
+        };
+        args.clear();
+        assert_eq!(
+            check_callback_arities(&m, &arities).unwrap_err(),
+            "browser callback \"opened\" forwards 1 argument(s) but its Rust export takes 2"
+        );
     }
 }

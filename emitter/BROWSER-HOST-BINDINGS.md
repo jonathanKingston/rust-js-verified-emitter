@@ -29,7 +29,11 @@ cargo build --locked --manifest-path emitter/Cargo.toml --bin llbc-emit-js --bin
 
 Use the shared command with your pinned Charon and those binaries. For a
 browser module, the build infers the LLBC imports and exports from the browser
-manifest unless an explicit `--bindings` file is supplied.
+manifest unless an explicit `--bindings` file is supplied. Either way, the
+builder checks the entry point and every event, frame and promise callback
+against the actual arities exported by the compiler before writing either
+generated module. This checks argument counts, not the semantic types or
+ordering of forwarded arguments.
 
 ```sh
 python3 tools/build_demo.py path/source.rs path/app-core.mjs \

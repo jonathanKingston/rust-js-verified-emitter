@@ -100,7 +100,13 @@ def build(args):
                 bindings = temp / "bindings.json"
                 run(executable, browser_manifest, "--bindings", bindings, browser_output.name)
             outputs.append((staged_browser, browser_output))
-        run(emitter, llbc, staged, bindings.resolve(strict=True))
+        bindings = bindings.resolve(strict=True)
+        if browser_manifest:
+            arities = temp / "export-arities.json"
+            run(emitter, llbc, staged, bindings, "--export-arities", arities)
+            run(executable, browser_manifest, "--check-exports", arities)
+        else:
+            run(emitter, llbc, staged, bindings)
         publish(outputs, args.check)
 
 
