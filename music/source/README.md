@@ -1,15 +1,18 @@
 # Tab audio
 
-`tab_audio.rs` owns capture admission, session state, cancellation, and the
-button and status text. Vetch compiles it to `../tab-audio-core.mjs`. The
-site's browser binding module supplies the picker and Web Audio methods, owns
-their handles, and forwards native callbacks. It does not record or export
-shared audio. The existing file mixer is separate.
+The Rust controller in `tab_audio.rs` owns the picker, capture rules, playback
+state, and controls. `browser-bindings.json` only lists platform operations.
+Vetch generates both `../tab-audio-core.mjs` and `../tab-audio-host.mjs`.
+The existing file mixer and spectrum renderer are unchanged.
 
-To rebuild, use Charon e24d723784bbaf54f33165d3b50ef1fe056de168 and build
-`llbc-emit-js` from Vetch 486b6c86950802aa24cb4a4275bc08f0b8386467 with
-`cargo build --locked --manifest-path emitter/Cargo.toml --bin llbc-emit-js`.
-Set `CHARON` and `VETCH_EMITTER` to the absolute executable paths and run
-`bash music/source/build.sh` (`--check` compares the generated file).
-Run `node --test music/tab-audio.test.mjs` to test the emitted controller
-through browser API stand-ins.
+Use Vetch [cd0b3321](https://github.com/jonathanKingston/vetch/commit/cd0b332118ebf5c6daa8d59f38dacce07f54086a)
+with its pinned Charon and build `llbc-emit-js` and `browser-host-bindgen`.
+Set `CHARON` and `VETCH_EMITTER` to those absolute executable paths.
+From the Pages checkout, run the shared tool in the compiler checkout:
+
+```sh
+python3 /path/to/vetch/tools/build_demo.py music/source/tab_audio.rs music/tab-audio-core.mjs \
+  --browser-bindings music/source/browser-bindings.json --browser-output music/tab-audio-host.mjs
+```
+
+Add `--check` to verify both generated modules without rewriting either.

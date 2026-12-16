@@ -1,18 +1,11 @@
 import {exampleTracks} from './example.mjs';
 import {createLiveStage} from './live-stage.mjs';
-import {bindTabAudio} from './tab-audio-browser.mjs';
 import {createWaveformOverview} from './waveform-overview.mjs';
 const $=s=>document.querySelector(s), tracks=[], timeline=$('#seek'), play=$('#play'), save=$('#export'), status=$('#status');
 const overview=createWaveformOverview($('#overview'),{onSeek:seek});
 const stage=createLiveStage($('#spectrum'));
 let isExample=true;
 let audio, position=0, beganAt=null, active=[], frame, mixAnalyser;
-let tabAnalyser=null, tabFrame;
-const shareTab=$('#share-tab'), tabStatus=$('#tab-audio-status');
-function drawTab(){
- stage.update(tabAnalyser,true);
- tabFrame=requestAnimationFrame(drawTab);
-}
 const duration=()=>Math.max(0,...tracks.map(t=>t.buffer.duration));
 const seconds=()=>beganAt===null?position:normal(audio.currentTime-beganAt,duration());
 const gain=t=>((tracks.some(x=>x.solo.checked)&&!t.solo.checked)||t.mute.checked)?0:10**(Number(t.gain.value)/20);
@@ -22,11 +15,9 @@ function refresh(){
  const d=duration(), sec=seconds();
  timeline.max=d;timeline.value=sec;
  $('#time').value=sec.toFixed(2)+' / '+d.toFixed(2)+' s';
- timeline.disabled=d===0;
- play.disabled=save.disabled=d===0||tabAnalyser!==null;
- overview.setPlayhead(sec);stage.update(tabAnalyser??mixAnalyser,tabAnalyser!==null||beganAt!==null);
- $('#stage-title').textContent=tabAnalyser?'Tab spectrum':'Mix spectrum';
- $('#stage-state').textContent=tabAnalyser?'Live tab':beganAt!==null?'Playing':d?(isExample?'Example ready':'Mix ready'):'Add tracks';
+ play.disabled=timeline.disabled=save.disabled=d===0;
+ overview.setPlayhead(sec);stage.update(mixAnalyser,beganAt!==null);
+ $('#stage-state').textContent=beganAt!==null?'Playing':d?(isExample?'Example ready':'Mix ready'):'Add tracks';
 }
 function halt(){
  position=seconds();beganAt=null;
@@ -57,10 +48,9 @@ function begin(){
  active=graph(audio,sync,position,mixAnalyser);play.textContent='Pause';tick();
 }
 play.onclick=async()=>{
- if(tabAnalyser)return;
  if(beganAt!==null){halt();return;}
  if(!tracks.length)return;
- play.disabled=true;try{audio??=new AudioContext();await audio.resume();if(tracks.length&&!tabAnalyser)begin();}
+ play.disabled=true;try{audio??=new AudioContext();await audio.resume();if(tracks.length)begin();}
  catch{status.textContent='Playback could not start.';}finally{refresh();}
 };
 function seek(value){const running=beganAt!==null;if(running)halt();position=normal(value,duration());if(running)begin();refresh();}
@@ -115,7 +105,7 @@ function encode(buffer){
  return {raw,scale};
 }
 save.onclick=async()=>{
- let d=duration();if(!d||tabAnalyser)return;
+ let d=duration();if(!d)return;
  save.disabled=true;
  try{
  const ctx=new OfflineAudioContext(2,Math.ceil(d*(audio?.sampleRate??48000)),audio?.sampleRate??48000);
@@ -129,20 +119,3 @@ save.onclick=async()=>{
 document.addEventListener('visibilitychange',()=>{if(!document.hidden && beganAt!==null && seconds()>=duration())halt();});
 
 try{for(const [name,buffer] of exampleTracks())add(name,buffer);redraw();refresh();}catch{isExample=false;status.textContent='Example unavailable. Add audio to start.';}
-
-const capture=bindTabAudio({
- mediaDevices:navigator.mediaDevices,
- createContext:typeof AudioContext==='function'?()=>new AudioContext():null,
- onView({label,disabled,analyser,message}){
-  cancelAnimationFrame(tabFrame);
-  tabAnalyser=analyser;
-  shareTab.disabled=disabled;
-  shareTab.textContent=label;
-  tabStatus.textContent=message;
-  if(analyser && beganAt!==null)halt();
-  refresh();
-  if(analyser)drawTab();
- },
-});
-shareTab.onclick=capture.toggle;
-window.addEventListener('pagehide',capture.cancel);
