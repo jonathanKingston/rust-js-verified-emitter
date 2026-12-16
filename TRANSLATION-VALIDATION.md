@@ -586,6 +586,15 @@ local always evaluate. With it the executor reads `branching`'s `both`,
 yet, because the checker does not yet relate a call to a callee that is
 neither a loop nor a single step (`rhs` binds a checked unit, then returns).
 
+`const_items.rs` gives `capped`, `enabled` and `tier`, which read Rust
+`const` items (`LIMIT`, `ENABLED`, `Tier::TOP`). Aeneas makes each a closed
+irreducible definition whose body is a literal; the exporter reads such a
+constant as its literal, and the source proof unfolds it by its equation. The
+default emitter prints the literal in place. Aeneas refuses the crate's `f64`
+constants, so this fixture is translated one export at a time
+(`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
+`*` and bit operators, which the checker does not read yet.
+
 Its edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, and a constant returned in
 place of the result. They are not run on `nested`: refuting a false claim about two
@@ -666,17 +675,6 @@ checker reads it that way (`complement_js`). Certified from the existing
 fixtures: `not_u32` and `low_byte` in `tools/bit_ops.rs`, and
 `wrapping_add_u32` and `wrapping_sub_u32` in `tools/wrapping_checked.rs`. The
 edits swap `+` for `-`, swap the operands of `-`, and drop the `>>> 0`.
-
-### Literal `const` items
-
-Aeneas turns `const LIMIT: u32 = 10;` into an irreducible definition
-`def LIMIT : U32 := 10#u32`. The exporter reads a reference to such a constant
-(of type `u32` or `bool`, whose value exports as a literal) as that literal,
-and the source certificate unfolds it with Aeneas's `global_simps`. Constants
-whose value needs evaluation (`LIMIT * 2`, `1 << 4`) are still refused.
-`tools/const_items.rs` holds an `f64` constant that Aeneas cannot translate,
-so its fixture entry is extracted with Charon `--start-from` the listed
-exports only (`start-from-exports`). Certified: `capped`, `enabled`, `tier`.
 
 ### Shifts on `u32`
 
