@@ -67,12 +67,18 @@ FIXTURES = [
      ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
       "swapped_left", "swapped_flag", "tiles"],
      ["--inline-record-calls"]),
+    # The default emitter's own monomorphisation (emitter/src/monomorphise.rs).
+    # Struct receivers are not covered here yet: the checker does not read the
+    # default emitter's record objects (`v1.side`) passed to helper functions.
+    ("DefaultGenerics", "tools/generics.rs", "generics", "GenericsModel",
+     ["pick_u32", "pick_bool", "sides_total", "swapped_left", "swapped_flag"],
+     ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "DefaultGenerics"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -126,6 +132,10 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # Charon keeps every method of an impl a module reaches. These exports never
+    # call Rect's overriding `doubled`, the first `+ 1` in their modules.
+    *(("DefaultGenerics", fn, "checked add dropped")
+      for fn in ["sides_total", "swapped_left", "swapped_flag"]),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
@@ -234,7 +244,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
                 refused.append([fn, label])
     else:
         if name not in PER_EXPORT_AENEAS:
-            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports)
+            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports, *flags)
         for fn in exports:
             out = out_root / name
             if name in PER_EXPORT_AENEAS:
@@ -258,7 +268,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             text = js.read_text()
             for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0:
+                if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused.append([fn, label])
