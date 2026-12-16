@@ -1,0 +1,252 @@
+//! A source-bound checked u32 expression reads one or two fields in order.
+//! Retain receiver identity and each observation, even if two parameters
+//! happen to be the same JavaScript object.
+use super::*;
+
+const BAD: &str = "expected matching checked u32 operands and live record reads";
+const ROW: Type = Type::Record(c::RecordId(0));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operand {
+    Argument(usize),
+    Field(usize, usize),
+    Literal(u32),
+}
+#[derive(Debug, PartialEq, Eq)]
+struct Role {
+    op: c::Arithmetic,
+    left: Operand,
+    right: Operand,
+}
+
+fn role(body: &c::Function) -> Result<Role> {
+    let [block] = body.blocks.as_slice() else {
+        return Err(BAD.into());
+    };
+    if !matches!(
+        body.parameters.as_slice(),
+        [ROW] | [ROW, ROW] | [ROW, WORD] | [WORD]
+    ) || body.result != WORD
+        || block
+            .parameters
+            .iter()
+            .map(|(_, ty)| ty)
+            .ne(&body.parameters)
+    {
+        return Err(BAD.into());
+    }
+    let mut words = BTreeMap::new();
+    for (i, &(id, ty)) in block.parameters.iter().enumerate() {
+        if ty == WORD {
+            words.insert(id, Operand::Argument(i));
+        }
+    }
+    let mut reads = vec![];
+    let Some((step, before)) = block.instructions.split_last() else {
+        return Err(BAD.into());
+    };
+    for item in before {
+        let input = match item.operation {
+            Op::RecordField { record, field } => {
+                let i = block
+                    .parameters
+                    .iter()
+                    .position(|p| *p == (record, ROW))
+                    .ok_or(BAD)?;
+                let input = Operand::Field(i, field);
+                reads.push(input);
+                input
+            }
+            Op::Literal(c::Value::UInt {
+                ty: c::UInt::U32,
+                value,
+            }) => Operand::Literal(u32::try_from(value).map_err(|_| BAD)?),
+            _ => return Err(BAD.into()),
+        };
+        if words.insert(item.result, input).is_some() {
+            return Err(BAD.into());
+        }
+    }
+    let Op::Binary {
+        ty: c::UInt::U32,
+        op: op @ (c::Arithmetic::Add | c::Arithmetic::Sub),
+        overflow: c::Overflow::Checked,
+        left,
+        right,
+    } = step.operation
+    else {
+        return Err(BAD.into());
+    };
+    if !matches!(block.terminator,c::Terminator::Return(v) if v==step.result) {
+        return Err(BAD.into());
+    }
+    let left = *words.get(&left).ok_or(BAD)?;
+    let right = *words.get(&right).ok_or(BAD)?;
+    // Do not treat a shared local or a dead read as two property accesses.
+    let valid = match (body.parameters.as_slice(), left, right) {
+        ([ROW], Operand::Field(0, a), Operand::Field(0, b)) => a != b,
+        ([ROW, ROW], Operand::Field(0, _), Operand::Field(1, _)) => true,
+        ([ROW, WORD], Operand::Field(0, _), Operand::Argument(1)) => true,
+        ([WORD], Operand::Argument(0), Operand::Literal(_)) => true,
+        _ => false,
+    };
+    if !valid
+        || reads.iter().copied().ne([left, right]
+            .into_iter()
+            .filter(|v| matches!(v, Operand::Field(..))))
+        || before.len() != reads.len() + usize::from(matches!(right, Operand::Literal(_)))
+    {
+        return Err(BAD.into());
+    }
+    Ok(Role { op, left, right })
+}
+
+pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> Result<LiveUnit> {
+    let n = spec.roots.len();
+    let mut selected = BTreeSet::new();
+    if !matches!(spec.boundary, crate::compilation::BoundarySpec::Scalars)
+        || n == 0
+        || n > 128
+        || spec.exports.len() != n
+        || !spec
+            .exports
+            .iter()
+            .all(|e| e.function < n && selected.insert(e.function))
+    {
+        return Err(BAD.into());
+    }
+    let (program, source, record) = crate::aeneas_core::products::arithmetic(
+        input,
+        &spec.roots,
+        spec.source_artifacts.as_ref(),
+    )?;
+    let namespace = spec.roots[0].split_once('.').ok_or(BAD)?.0.to_owned();
+    spec.roots = result_roots(&spec.roots)?;
+    let mut ctx = prepare(&source, &spec, true)?;
+    if ctx.queue.len() != n
+        || program.functions.len() != n
+        || source
+            .translated
+            .fun_decls
+            .iter()
+            .flatten()
+            .any(|d| d.item_meta.is_extern)
+    {
+        return Err(BAD.into());
+    }
+    for (i, f) in program.functions.iter().enumerate() {
+        let Work::Source(id) = ctx.queue[i] else {
+            return Err(BAD.into());
+        };
+        let d = ctx.function(id)?;
+        let flow = flow::lower(&mut ctx, d, None)?;
+        if f.parameters != flow.parameters || role(f)? != role(&flow)? {
+            return Err(BAD.into());
+        }
+    }
+    if ctx.queue.len() != n
+        || !ctx.sums.is_empty()
+        || !ctx.tuples.is_empty()
+        || ctx.nominal.len() != 1
+        || ctx.records != program.records
+        || !ctx.enums.layouts.is_empty()
+    {
+        return Err(BAD.into());
+    }
+    let (&id, &layout) = ctx.nominal.first_key_value().ok_or(BAD)?;
+    let decl = source
+        .translated
+        .type_decls
+        .get(id)
+        .and_then(Option::as_ref)
+        .ok_or(BAD)?;
+    let name = local_name(&source, &decl.item_meta)?;
+    if layout != c::RecordId(0) || record != format!("{namespace}.{name}") {
+        return Err(BAD.into());
+    }
+    finish(program, spec, Family::Arithmetic)
+}
+
+pub(super) fn specialize(body: &mut c::Function, plan: &mut Plan) -> Result<()> {
+    role(body)?;
+    let block = &mut body.blocks[0];
+    let parent = c::RecordId(0);
+    for (parameter, (_, ty)) in body.parameters.iter_mut().zip(&mut block.parameters) {
+        if *parameter == ROW {
+            *parameter = Type::WireRecord(parent);
+            *ty = *parameter;
+        }
+    }
+    for step in &mut block.instructions {
+        if let Op::RecordField { record, field } = step.operation {
+            step.operation = plan.operation(
+                Observation::Field {
+                    parent,
+                    variant: None,
+                    index: field,
+                },
+                vec![record],
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_binary_operands_require_two_distinct_ordered_reads() {
+        let read = |field, result| c::Instruction {
+            result: Id(result),
+            operation: Op::RecordField {
+                record: Id(0),
+                field,
+            },
+        };
+        let mut body = c::Function {
+            parameters: vec![ROW],
+            result: WORD,
+            blocks: vec![c::Block {
+                parameters: vec![(Id(0), ROW)],
+                instructions: vec![
+                    read(0, 1),
+                    read(1, 2),
+                    c::Instruction {
+                        result: Id(3),
+                        operation: Op::Binary {
+                            ty: c::UInt::U32,
+                            op: c::Arithmetic::Sub,
+                            overflow: c::Overflow::Checked,
+                            left: Id(1),
+                            right: Id(2),
+                        },
+                    },
+                ],
+                terminator: c::Terminator::Return(Id(3)),
+            }],
+        };
+        let expected = Role {
+            op: c::Arithmetic::Sub,
+            left: Operand::Field(0, 0),
+            right: Operand::Field(0, 1),
+        };
+        assert_eq!(role(&body).unwrap(), expected);
+        // The subtraction is unchanged but its getters would run in reverse.
+        body.blocks[0].instructions.swap(0, 1);
+        assert!(role(&body).is_err());
+        body.blocks[0].instructions.swap(0, 1);
+        // A dead read remains observable. A repeated field is not a second
+        // independent source field either.
+        body.blocks[0].instructions.insert(1, read(0, 4));
+        assert!(role(&body).is_err());
+        body.blocks[0].instructions.remove(1);
+        body.blocks[0].instructions[1] = read(0, 2);
+        assert!(role(&body).is_err());
+        body.blocks[0].instructions[1] = read(1, 2);
+        assert_eq!(role(&body).unwrap(), expected);
+        body.blocks[0].terminator = c::Terminator::Return(Id(1));
+        assert!(role(&body).is_err());
+    }
+}

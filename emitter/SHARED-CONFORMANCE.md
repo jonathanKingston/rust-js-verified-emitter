@@ -126,6 +126,7 @@ comparisons for the original workload. This inventory reports no timings.
 
 ### Aeneas read-only field decisions
 
+Without companion source artifacts, the command
 `scalar-unit-emit aeneas INPUT SELECTION OUTPUT.mjs --live-products` admits a
 flat record of booleans and u32s as the sole argument to each selected root.
 For a record containing i32 fields the whole body must directly return
@@ -157,6 +158,32 @@ the correspondence to the Rust pass and JS printing open. The
 properties and thrown identities. A functional value does not certify the
 source borrowing mode or any writeback. This path supplies no mutable
 reference, returned alias, host or callback authority.
+
+### Checked arithmetic on live record fields
+
+Supply the original Charon and Lean files with the checked 64-bit source
+header and select `--live-products`. With this binding the
+[arithmetic reader](src/compilation/payloads/live/functional/arithmetic.rs)
+compares the closed functional and LLBC operations, including the order of
+each receiver and field, the operator and the checked u32 inputs. The
+module has one public flat record of booleans and u32s. It may add or
+subtract two distinct word fields on one receiver, a word on each of two
+receivers in argument order, or a word and a scalar argument. Independent
+checked word offsets can share the module. Every root must be exported.
+Repeated reads from the same formal and field, writes and calls are outside
+this profile. Production selection stays unchanged.
+
+The [fixture](../tools/aeneas_field_arithmetic.mjs) checks the five actual
+source and callee equations, exact document and two coherent forgeries.
+The [browser cases](../tools/aeneas_field_arithmetic_cases.mjs) exercise
+two formals aliasing one object, reentry, checked overflow and every
+exception prefix. After a successful guard the old emitter can coerce
+a malformed getter result in arithmetic. Both shared paths reject it.
+Three such controls are tracked separately from the native cases.
+The [model](../proof/LiveFunctionalFields.lean) proves ordered reads,
+failure prefixes and stable agreement for two fields after validation.
+It assumes the checked operator. The LLBC schedule check, its connection
+to the pure source, and JavaScript printing remain outside that proof.
 
 ### Aeneas fresh vector results
 
