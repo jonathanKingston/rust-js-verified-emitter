@@ -569,6 +569,49 @@ rejected (`tools/js_core_fuzz.mjs`). An extra edit bumps the exponent.
 
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
+#### The default emitter
+
+The same script certifies the output of the default emitter, `llbc-emit-js`,
+which is what `tools/compile_crate.sh` gives a user. For each fixture named in
+`DEFAULT_EMITTER` it compiles one module per listed export: Charon starts from
+that function (`--start-from`), so the module holds it and what it calls, and
+imports the Lean-generated `scalar.mjs`. (The default emitter refuses a crate
+when any of its functions is outside its subset, and a small module keeps the
+certificate's parse proof cheap.) Every listed export must get a
+kernel-checked certificate against the tree Aeneas exports for the same Rust
+function. The fixtures are `tools/default_emitter_fixture.rs` (branches and
+checked arithmetic, and the loop shapes of `aeneas_loop_fixture.rs`: rotated
+state, a negated flag, a `switch`, calls in a loop, a dead checked add and
+nested loops) and the existing compiler fixtures `branching.rs`,
+`guard_order.rs` (`comparison_order`, `false_only`), `checked_add.rs` and
+`compare_not.rs` (its `u32` and `bool` exports), as far as the checker reads
+them.
+
+The default emitter writes a loop as `$loopN: while (true)` whose body ends in
+`continue $loopN` or `break $loopN`, with the locals the loop body never
+assigns left as mutable `let` slots. The executor used to mark those slots
+constant for the loop; after an inner loop, the outer loop could then no
+longer assign them. It now pins them instead (every iteration must leave them
+unchanged), which is the same claim, so nested loops read. `symLoop` takes the
+names to generalise as an argument, and its soundness proof was already
+stated for any choice.
+
+Before `throw new Error("Rust panic")` the default emitter stores the panic
+message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
+string literal as an unknown value (`havoc`, which stands for any value), and
+a local holding one may be copied; neither may be used as a scalar. Its
+soundness case is immediate, since a string literal and a read of a bound
+local always evaluate. With it the executor reads `branching`'s `both`,
+`either` and `classify`, whose panics carry messages; they are not certified
+yet, because the checker does not yet relate a call to a callee that is
+neither a loop nor a single step (`rhs` binds a checked unit, then returns).
+
+Its edits are a loop bound or step changed, a checked add dropped, a negation
+dropped, a literal changed, a condition negated, and a constant returned in
+place of the result. They are not run on `nested`: refuting a false claim about two
+nested loops makes the kernel exhaust memory, and the loop edits are covered
+by the single-loop exports.
+
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word
 its error, which can use all memory. With the cap it stops early and reports

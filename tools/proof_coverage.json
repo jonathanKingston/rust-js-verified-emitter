@@ -1,5 +1,5 @@
 {
-  "certified_percent": 16.7,
+  "certified_percent": 25.7,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -39,17 +39,10 @@
     "tools/branching.rs": [
       "both",
       "classify",
-      "different_bool",
-      "different_u32",
-      "either",
-      "equal_bool",
-      "equal_u32"
+      "either"
     ],
     "tools/byte_index.rs": [
       "read_byte"
-    ],
-    "tools/checked_add.rs": [
-      "checked_add"
     ],
     "tools/closures.rs": [
       "bumped",
@@ -88,15 +81,10 @@
       "without_spaces"
     ],
     "tools/compare_not.rs": [
-      "clamp",
-      "ge_u32",
       "ge_usize",
       "gt_usize",
-      "le_u32",
       "le_u8",
-      "lt_u8",
-      "not",
-      "outside"
+      "lt_u8"
     ],
     "tools/const_items.rs": [
       "capped",
@@ -124,8 +112,6 @@
       "tiles"
     ],
     "tools/guard_order.rs": [
-      "comparison_order",
-      "false_only",
       "guard_order",
       "other_slice"
     ],
@@ -174,7 +160,6 @@
       "describe",
       "guarded",
       "nested",
-      "recover",
       "span",
       "widen"
     ],
@@ -219,10 +204,7 @@
       "checked",
       "half_expect",
       "half_or",
-      "half_unwrap",
-      "parse_expect",
-      "parse_or",
-      "parse_unwrap"
+      "half_unwrap"
     ],
     "tools/wrapping_checked.rs": [
       "checked_add_i32",
