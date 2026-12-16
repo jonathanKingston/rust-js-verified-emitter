@@ -13,6 +13,8 @@ mod guarded_remainder;
 pub(crate) mod live_index;
 pub(crate) mod option_results;
 mod option_values;
+mod owned_literals;
+mod promoted_choices;
 pub(crate) mod result_inputs;
 pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
@@ -269,6 +271,7 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 enum Features<'a> {
     Scalar,
     BoundScalar,
+    PromotedText,
     FreshVectors,
     LiveReads,
     SignedCasts,
@@ -288,7 +291,11 @@ impl Features<'_> {
     fn is_scalar(self) -> bool {
         matches!(
             self,
-            Self::Scalar | Self::BoundScalar | Self::SignedCasts | Self::OptionValues
+            Self::Scalar
+                | Self::BoundScalar
+                | Self::PromotedText
+                | Self::SignedCasts
+                | Self::OptionValues
         )
     }
 
@@ -297,6 +304,7 @@ impl Features<'_> {
             self,
             Self::Scalar
                 | Self::BoundScalar
+                | Self::PromotedText
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
@@ -471,7 +479,9 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::U8),
                 ))
             }
-            ("str_literal", [bytes]) if self.features.hosted() => {
+            ("str_literal", [bytes])
+                if self.features.hosted() || matches!(self.features, Features::PromotedText) =>
+            {
                 let bytes = bytes
                     .as_array()
                     .ok_or("expected UTF-8 byte array for Str literal")?;
@@ -1551,6 +1561,18 @@ pub(crate) fn lower_with_profile(
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
 ) -> Result<(crate::compilation::Program, c::PointerWidth)> {
+    if bytes.starts_with(owned_literals::PREFIX) {
+        return Ok((
+            owned_literals::lower(bytes, roots, artifacts)?,
+            c::PointerWidth::Bits64,
+        ));
+    }
+    if bytes.starts_with(promoted_choices::PREFIX) {
+        return Ok((
+            promoted_choices::lower(bytes, roots, artifacts)?,
+            c::PointerWidth::Bits64,
+        ));
+    }
     let features = if artifacts.is_some() {
         Features::BoundScalar
     } else {

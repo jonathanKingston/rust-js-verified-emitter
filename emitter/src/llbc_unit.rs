@@ -185,7 +185,7 @@ impl LoweredLlbc<'_> {
     }
 }
 
-fn source_records<'source>(
+pub(crate) fn source_records<'source>(
     source: &'source l::Source,
     profile: c::PointerWidth,
     witnesses: &[ResolvedCapability],

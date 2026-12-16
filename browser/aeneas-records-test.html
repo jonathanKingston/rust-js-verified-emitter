@@ -6,6 +6,8 @@
 <script type="importmap">{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}</script>
 <script type="module">
 import {check as checkTextMove} from '../tools/aeneas_text_moves_cases.mjs';
+import * as promoted from '../tools/aeneas_promoted_choices_cases.mjs';
+import * as owned from '../tools/aeneas_owned_literals_cases.mjs';
 import * as fields from '../tools/aeneas_field_arithmetic_cases.mjs';
 import {check as checkTextView, checkOffset as checkViewOffset} from '../tools/aeneas_text_projections_cases.mjs';
 import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
@@ -123,6 +125,19 @@ try {
   for (const name of ['reference', 'llbc', 'aeneas'])
     for (const root of ['pass', 'norm'])
       checkViewOffset(await import(new URL(root + '/' + name + '.mjs', views)), root, viewRows);
+  for (const [dir, test] of [
+    ['aeneas-promoted-choices', promoted], ['aeneas-owned-literals', owned],
+  ]) {
+    const path = new URL('../target/browser-fixtures/' + dir + '/', import.meta.url);
+    const rows = await (await fetch(new URL('rows.stdout', path))).text();
+    for (const name of ['reference', 'llbc', 'aeneas']) {
+      const counts = test.check(await import(new URL(name + '.mjs', path)), rows);
+      const complete = test === promoted
+        ? counts.valid === 2 && counts.malformed === 9
+        : counts.valid === 4 && counts.histories === 1;
+      if (!complete) throw Error('incomplete literal replay ' + dir);
+    }
+  }
   const arithmetic = new URL('../target/browser-fixtures/aeneas-field-arithmetic/', import.meta.url);
   const arithmeticRows = await (await fetch(new URL('rows.stdout', arithmetic))).text();
   for (const name of ['reference', 'llbc', 'aeneas']) {

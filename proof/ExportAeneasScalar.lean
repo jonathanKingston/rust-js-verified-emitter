@@ -2684,7 +2684,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) (liveIndex := false)
+    (signedFields := false) (stringChoices := false) (promotedChoices := false)
+    (ownedLiterals := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
@@ -2704,6 +2705,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     throw (IO.userError "private optional record requires --private-product-results")
   if privateStrLiterals && !(borrowedText && privateProductResults) then
     throw (IO.userError "private str literals require --borrowed-text and --private-product-results")
+  let privateStrLiterals := privateStrLiterals || promotedChoices || ownedLiterals
   -- `--scalar-enum-match` admits field-less enum matches in a plain scalar unit,
   -- for the compact-control emitter and the generic checker.
   if privateEnumMatch && !privateProductResults && !scalarEnumMatch then
@@ -2834,6 +2836,39 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         enums.isEmpty && entries.length == roots.length &&
         (realReads || entries.all (liveIndexBody records)) do
       throw (IO.userError "expected a closed live vector read with a checked u32 selector")
+  if ownedLiterals then
+    -- Permit only a fresh owned String from a closed Str, and an
+    -- optional non-generic single-field record returning that value.
+    let refuse := IO.userError "expected a closed promoted String and optional record constructor"
+    unless sourceTarget.isSome && borrowedText && !privateProductResults &&
+        !roots.isEmpty && (entries.take roots.length).map (·.callee) == roots &&
+        enums.isEmpty && hosted.isEmpty && entries.all (fun e =>
+          e.parameters.isEmpty && e.loopInfo.isNone) do throw refuse
+    let [maker] := entries.filter (fun e => e.result == .string) | throw refuse
+    let .text .toOwned (.strLiteral ..) := maker.tree | throw refuse
+    if entries.length == 1 then
+      unless records.isEmpty do throw refuse
+    else
+      let [wrap] := entries.filter (fun e => e.result == .record 0) | throw refuse
+      let .bind .string (.call target []) (.ret (.record 0 [.local 0])) := wrap.tree | throw refuse
+      let [record] := records.toList | throw refuse
+      let [field] := record.fields.toList | throw refuse
+      unless entries.length == 2 && target == maker.callee && record.complete &&
+          !record.product && !record.erased && field.ty == .string do throw refuse
+  if promotedChoices then
+    -- Only immutable UTF-8 operands can flow through this local. Its sole
+    -- consumer is an authenticated private call returning a scalar.
+    let refuse := IO.userError "expected a closed promoted text choice and scalar consumer"
+    unless sourceTarget.isSome && borrowedText && !privateProductResults &&
+        records.isEmpty && enums.isEmpty && hosted.isEmpty && roots.length == 1 do throw refuse
+    let [caller, consumer] := entries | throw refuse
+    let .bind .str (.branch (.atom (.param 0))
+        (.ret (.strLiteral ..)) (.ret (.strLiteral ..)))
+        (.call target [.local 0, .literal _]) := caller.tree | throw refuse
+    unless caller.parameters == [.bool] && caller.result == .u32 && caller.loopInfo.isNone &&
+        target == consumer.callee && consumer.parameters == [.str, .u32] &&
+        consumer.result == .u32 && consumer.loopInfo.isNone &&
+        (consumer.tree matches .ret (.param 1)) do throw refuse
   if stringChoices then
     -- Public projections copy immutable contents. A direct view may pass
     -- through the pinned trim model. Choices must select an input unchanged.
@@ -3198,8 +3233,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         AeneasSourceTarget.term target ++ " " ++ layouts ++ " " ++ enumLayoutTerms enums ++
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
-  let encapsulated := signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if signedRem then "{\"guarded_signed_rem\":"
+  let encapsulated := ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
+  let resultEnvelope := if ownedLiterals then "{\"aeneas_owned_literals\":"
+    else if promotedChoices then "{\"aeneas_promoted_choices\":"
+    else if signedRem then "{\"guarded_signed_rem\":"
     else if freshRecords then "{\"fresh_aeneas_record\":"
     else if frontRemoval then "{\"live_aeneas_remove_front\":"
     else if realReads then "{\"live_aeneas_f64_index\":"
@@ -3261,6 +3298,16 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       "--bounded-byte-slices32", header, source, leanModule] := args then
     let target ← AeneasSourceTarget.loadSlice32 moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--borrowed-text", "--owned-literals"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (borrowedText := true) (ownedLiterals := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--borrowed-text", "--promoted-choices"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (borrowedText := true) (promotedChoices := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--borrowed-text", "--text-results"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

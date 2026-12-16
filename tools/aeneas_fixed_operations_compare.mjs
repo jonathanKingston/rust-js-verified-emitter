@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, save, success} from './cli_parity/checks.mjs';
+import * as promoted from './aeneas_promoted_choices_cases.mjs';
+import * as owned from './aeneas_owned_literals_cases.mjs';
 import * as fields from './aeneas_field_arithmetic_cases.mjs';
 
 assert.equal(process.argv.length, 5);
@@ -44,4 +46,6 @@ async function replay(directory, module, {check, names, lateInvalid}) {
   console.log(directory, 'against native Rust, reference, LLBC and Aeneas', proof.result);
 }
 
+await replay('aeneas-promoted-choices', 'Promoted', promoted);
+await replay('aeneas-owned-literals', 'Owned', owned);
 await replay('aeneas-field-arithmetic', 'Fields', fields);

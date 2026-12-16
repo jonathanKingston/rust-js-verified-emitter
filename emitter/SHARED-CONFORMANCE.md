@@ -746,6 +746,58 @@ Native, browser and strict declaration tests exercise the eight existing
 guard order and negative zero. These tests do not establish correctness
 of the standard library binding, extraction or JavaScript printing.
 
+### Fresh owned text from a promoted literal
+
+The [unchanged owned-text fixture](../tools/llbc_owned_text_fixture.rs)
+returns a `String` directly or moves it into a new record. The explicit
+`--source-target64 --borrowed-text --owned-literals` path requires one
+closed literal conversion and optionally its zero-argument caller.
+The public result is owned. Each call constructing a record must produce
+a distinct object.
+
+This path still uses Charon evidence. The [quotation check](../tools/aeneas_promoted_printer.mjs)
+ties the broken raw spelling to the original bytes before binding the
+pinned `String::from` model. Lean checks the corrected source, callee
+equations and exact document. The [reader](src/aeneas_core/owned_literals.rs)
+checks the conversion target, global metadata, nominal layout and move.
+It reuses the shared String ownership check for normal and exceptional
+cleanup. Only the Aeneas document supplies Core operations.
+
+The [fixture](../tools/aeneas_owned_literals.mjs) exercises malformed
+ownership, target, UTF-8 and record witnesses. It checks a coherent
+forgery against the source and stale bytes against the original proof.
+Native, reference, LLBC and Aeneas observations include a write to the
+first returned record followed by a fresh call. Rust extraction, the
+projection, ownership checker and generated JavaScript remain outside
+the Lean theorem.
+
+### A promoted text choice consumed by a private call
+
+The pinned Aeneas printer emits an invalid Lean escape in the
+[original fixture](../tools/llbc_promoted_str_fixture.rs). The
+[projection](../tools/aeneas_promoted_printer.mjs) matches both
+`toStr` operands to the original promoted Charon globals in branch
+order. It checks the exact printer spelling and UTF-8 lengths, then
+quotes the scalar contents for Lean. Raw and corrected modules are
+retained separately. This is an assisted extraction.
+
+With `--source-target64`, `--borrowed-text` and `--promoted-choices`,
+the closed exporter admits a boolean choice of two literal strings
+passed with a u32 literal to a private function returning its second
+argument. The public result is a u32. The
+[reader](src/aeneas_core/promoted_choices.rs) checks the source binding,
+both pointer lengths and the named call. It follows the two paths in
+the typed Charon witness, including the selector, copies and arguments.
+The private helper must return its second parameter. Only the Aeneas
+document supplies the emitted program. The borrow stays private. Both branches return the same word, so runtime observations
+alone cannot distinguish a corrupted string. The
+[checks](../tools/aeneas_promoted_choices.mjs) mutate the literal, the
+source metadata, condition, private helper and scalar argument separately. Lean checks the
+corrected source, both callee roles and exact document bytes. The Rust
+extraction, printer projection and typed Charon comparison remain
+outside that proof. The JavaScript checks compare repeated emission and
+runtime behavior. They provide no general proof about printed JavaScript.
+
 ### Live record updates through Aeneas with a Charon witness
 
 Use the existing closed-call exporter with the checked 64-bit source
