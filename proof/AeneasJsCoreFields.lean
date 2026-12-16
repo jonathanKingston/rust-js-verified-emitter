@@ -28,7 +28,7 @@ def Agrees (model : Result U32) (js : Except Fault (JsCore.Value × Heap)) : Pro
   (∀ r, model = .ok r → ∃ h, js = .ok (.num r.val,h)) ∧
   (∀ err, model = .fail err → js = .error .thrown)
 
-private theorem agrees_answer {model : Result U32} (op : Op) (x y : U32) (h : Heap)
+theorem agrees_answer {model : Result U32} (op : Op) (x y : U32) (h : Heap)
     (same : (do return AeneasScalar.Value.uint (← operation op x y)) =
       (do return AeneasScalar.Value.uint (← model))) :
     Agrees model (answer op h x.val y.val) := by

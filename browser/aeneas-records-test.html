@@ -139,6 +139,19 @@ try {
       if (!complete) throw Error('incomplete literal replay ' + dir);
     }
   }
+  for (const [directory, test, valid, invalid, histories, cuts] of [
+    ['aeneas-field-paths', await import('../tools/aeneas_field_paths_cases.mjs'), 105, 21, 6, 194],
+    ['aeneas-consumed', await import('../tools/aeneas_consumed_cases.mjs'), 12, 10, 1, 6],
+  ]) {
+    const base = new URL('../target/browser-fixtures/' + directory + '/', import.meta.url);
+    const rows = await (await fetch(new URL('rows.stdout', base))).text();
+    for (const name of ['reference', 'llbc', 'aeneas']) {
+      const counts = test.check(await import(new URL(name + '.mjs', base)), rows);
+      if (counts.valid !== valid || counts.invalid !== invalid ||
+          counts.histories !== histories || counts.cuts !== cuts)
+        throw Error('incomplete record replay ' + directory + ' ' + name);
+    }
+  }
   const arithmetic = new URL('../target/browser-fixtures/aeneas-field-arithmetic/', import.meta.url);
   const arithmeticRows = await (await fetch(new URL('rows.stdout', arithmetic))).text();
   for (const name of ['reference', 'llbc', 'aeneas']) {
@@ -165,7 +178,7 @@ try {
   const textRows = await (await fetch(new URL('rows.stdout', moves))).text();
   for (const name of ['reference', 'llbc', 'aeneas'])
     checkTextMove(await import(new URL(name + '.mjs', moves)), textRows);
-  document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
+  document.querySelector('#result').textContent = 'AENEAS RECORDS PASS AND FIELD PATHS AND OWNED DROPS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);
 }

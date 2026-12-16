@@ -28,9 +28,63 @@ enum ResultPlan {
     Transfer,
     Fresh(usize, usize),
     Argument,
+    Choice(usize, usize),
+}
+
+// Keep the two branch projections distinct. Only the selected arm can
+// observe a property, even when a getter throws or changes the receiver.
+fn choice(body: &c::Function) -> Result<ResultPlan> {
+    let [head, first, second] = body.blocks.as_slice() else {
+        return Err(BAD.into());
+    };
+    let [(receiver, ROW), (selector, Type::Bool)] = *head.parameters.as_slice() else {
+        return Err(BAD.into());
+    };
+    let c::Terminator::Branch { condition, yes, no } = &head.terminator else {
+        return Err(BAD.into());
+    };
+    if body.parameters != [ROW, Type::Bool]
+        || body.result != WORD
+        || *condition != selector
+        || !head.instructions.is_empty()
+        || yes.target.0 != 1
+        || no.target.0 != 2
+    {
+        return Err(BAD.into());
+    }
+    let arm = |block: &c::Block, edge: &c::Edge| -> Result<usize> {
+        // LLBC carries the original bool and sometimes one copy. Both
+        // must be the same unused selector. No computed edge arguments.
+        let args = &edge.arguments;
+        if !(2..=3).contains(&args.len())
+            || args[0] != receiver
+            || args[1..].iter().any(|&v| v != selector)
+            || block.parameters.len() != args.len()
+            || block.parameters[0].1 != ROW
+            || block.parameters[1..].iter().any(|p| p.1 != Type::Bool)
+        {
+            return Err(BAD.into());
+        }
+        let [read] = block.instructions.as_slice() else {
+            return Err(BAD.into());
+        };
+        let Op::RecordField { record, field } = read.operation else {
+            return Err(BAD.into());
+        };
+        if record != block.parameters[0].0
+            || !matches!(block.terminator,c::Terminator::Return(v) if v==read.result)
+        {
+            return Err(BAD.into());
+        }
+        Ok(field)
+    };
+    Ok(ResultPlan::Choice(arm(first, yes)?, arm(second, no)?))
 }
 
 fn plan_for(body: &c::Function) -> Result<ResultPlan> {
+    if body.parameters == [ROW, Type::Bool] {
+        return choice(body);
+    }
     let [block] = body.blocks.as_slice() else {
         return Err(BAD.into());
     };
@@ -180,7 +234,7 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
     {
         return Err(BAD.into());
     }
-    let (program, source, record) = crate::aeneas_core::products::arithmetic(
+    let (program, source, names) = crate::aeneas_core::products::arithmetic(
         input,
         &spec.roots,
         spec.source_artifacts.as_ref(),
@@ -205,6 +259,12 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
         };
         let d = ctx.function(id)?;
         let flow = flow::lower(&mut ctx, d, None)?;
+        if nested::matches_role(f, &program.records, &flow, &ctx.records)? {
+            if !d.signature["inputs"][0]["Untagged"]["Adt"].is_object() {
+                return Err(BAD.into());
+            }
+            continue;
+        }
         let plan = plan_for(f)?;
         if f.parameters != flow.parameters
             || f.result != flow.result
@@ -219,23 +279,11 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
     if ctx.queue.len() != n
         || !ctx.sums.is_empty()
         || !ctx.tuples.is_empty()
-        || ctx.nominal.len() != 1
-        || ctx.records != program.records
         || !ctx.enums.layouts.is_empty()
     {
         return Err(BAD.into());
     }
-    let (&id, &layout) = ctx.nominal.first_key_value().ok_or(BAD)?;
-    let decl = source
-        .translated
-        .type_decls
-        .get(id)
-        .and_then(Option::as_ref)
-        .ok_or(BAD)?;
-    let name = local_name(&source, &decl.item_meta)?;
-    if layout != c::RecordId(0) || record != format!("{namespace}.{name}") {
-        return Err(BAD.into());
-    }
+    nested::layouts(&ctx, &namespace, &names, &program.records).map_err(|_| BAD)?;
     finish(program, spec, Family::Arithmetic)
 }
 
@@ -247,24 +295,30 @@ pub(super) fn specialize(body: &mut c::Function, plan: &mut Plan) -> Result<()> 
     if plan_for(body)? == ResultPlan::Transfer {
         return Err(BAD.into());
     }
-    let block = &mut body.blocks[0];
     let parent = c::RecordId(0);
-    for (parameter, (_, ty)) in body.parameters.iter_mut().zip(&mut block.parameters) {
+    let wire = Type::WireRecord(parent);
+    for parameter in &mut body.parameters {
         if *parameter == ROW {
-            *parameter = Type::WireRecord(parent);
-            *ty = *parameter;
+            *parameter = wire;
         }
     }
-    for step in &mut block.instructions {
-        if let Op::RecordField { record, field } = step.operation {
-            step.operation = plan.operation(
-                Observation::Field {
-                    parent,
-                    variant: None,
-                    index: field,
-                },
-                vec![record],
-            );
+    for block in &mut body.blocks {
+        for (_, ty) in &mut block.parameters {
+            if *ty == ROW {
+                *ty = wire;
+            }
+        }
+        for step in &mut block.instructions {
+            if let Op::RecordField { record, field } = step.operation {
+                step.operation = plan.operation(
+                    Observation::Field {
+                        parent,
+                        variant: None,
+                        index: field,
+                    },
+                    vec![record],
+                );
+            }
         }
     }
     Ok(())

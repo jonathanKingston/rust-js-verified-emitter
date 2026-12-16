@@ -1123,6 +1123,10 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreStable.olean" "$2/proof/JsCoreStoreStable.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordReturn.olean" "$2/proof/JsCoreRecordReturn.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreFields.olean" "$2/proof/AeneasJsCoreFields.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCorePathGuard.olean" "$2/proof/JsCorePathGuard.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordPaths.olean" "$2/proof/JsCoreRecordPaths.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordChoice.olean" "$2/proof/JsCoreRecordChoice.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCorePaths.olean" "$2/proof/AeneasJsCorePaths.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreRead.olean" "$2/proof/AeneasJsCoreRead.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasPrivateDecoders.olean" "$2/proof/AeneasPrivateDecoders.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorRemove.olean" "$2/proof/AeneasVectorRemove.lean"
@@ -1291,6 +1295,10 @@ time (
         check node "$2/tools/aeneas_promoted_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-promoted-choices" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_field_arithmetic.mjs" "$1" "$3" "$2/target/emitter/debug" \
             "$2/target/browser-fixtures/aeneas-field-arithmetic" "$1/dist/scalar.mjs"
+        check node "$2/tools/aeneas_field_paths.mjs" "$1" "$3" "$2/target/emitter/debug" \
+            "$2/target/browser-fixtures/aeneas-field-paths" "$1/dist/scalar.mjs"
+        check node "$2/tools/aeneas_consumed.mjs" "$1" "$3" "$2/target/emitter/debug" \
+            "$2/target/browser-fixtures/aeneas-consumed"
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-word-bits"
         check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-negation" --negate
         check node "$2/tools/aeneas_copy_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-copy-choices" "$1/dist/scalar.mjs"

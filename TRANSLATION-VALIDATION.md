@@ -652,6 +652,25 @@ rejected JsCore inputs. An accessor can change a
 value between reads or throw. Those effects remain outside the stable
 source theorem and have separate runtime checks.
 
+#### Conditional and nested field reads
+
+Use `--only Paths` for the [four single exports](tools/aeneas_field_paths.rs).
+The [browser check](tools/aeneas_field_paths.mjs) also certifies the
+reordered four-export module and rejects stale bytes. Both forms use
+the record IDs in the actual source document. For example, the child
+can be declared first in the combined module and second when extracted
+from a nested read alone.
+
+The [conditional checker](proof/JsCoreRecordChoice.lean) resolves the
+Boolean guard, both branch targets and their property reads. The
+[nested checker](proof/JsCoreRecordPaths.lean) follows both parent
+observations, their selected words and the checked operator. Its
+[decoder proof](proof/JsCorePathGuard.lean) covers missing properties
+and invalid children. The [source bridge](proof/AeneasJsCorePaths.lean)
+relates each result to the extracted source equation for stable data
+properties. The live tests separately exercise replacement children,
+shared objects and thrown getters.
+
 #### Live record stores
 
 The [store fixture](tools/aeneas_field_stores.mjs) checks the seven-export

@@ -37,6 +37,8 @@ from test_validation import require_rejection
 FIXTURES = [
     ("Stores", "tools/aeneas_field_stores.rs", "stores", "StoresSource",
      ["put", "reload", "exchange", "reverse", "flip", "copy_tag", "fresh", "ignore", "identity", "plus"]),
+    ("Paths", "tools/aeneas_field_paths.rs", "paths", "PathsSource",
+     ["choose", "plus", "nested", "from_right"]),
     ("Fields", "tools/aeneas_field_arithmetic.rs", "fields", "FieldsSource",
      ["difference", "plus", "across", "offset", "sum"]),
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
@@ -182,11 +184,23 @@ TWO_READ_MUTATIONS = {
 STORE_SOURCE = "tools/aeneas_field_stores.rs"
 STORES = {(STORE_SOURCE, fn) for fn in ("put", "reload", "exchange", "reverse", "flip", "copy_tag")}
 RETURNS = {(STORE_SOURCE, fn) for fn in ("fresh", "ignore", "identity")}
-RECORDS = FIELD_READS | STORES | RETURNS
+PATHS = {("tools/aeneas_field_paths.rs", fn) for fn in ("choose", "nested", "from_right")}
+RECORDS = FIELD_READS | STORES | RETURNS | PATHS
 TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | RECORDS}
 
 
 def record_edits(source, fn):
+    if (source, fn) in PATHS:
+        edits = {key: FIELD_MUTATIONS[key] for key in ("wrong field", "rejects zero")}
+        if fn == "choose":
+            edits["wrong selector type"] = (r'(typeof \$\w+ !== )"boolean"', r'\1"number"')
+            edits["inverted branch"] = (r'if \((\$\w+_argument)\)', r'if (!\1)')
+        else:
+            edits["wrong operator"] = FIELD_MUTATIONS["wrong operator"]
+            edits["wrong parent"] = (r'(_observed = \$\w+_receiver\[")([ab])("\];)',
+                                     lambda m: m[1] + ("b" if m[2] == "a" else "a") + m[3])
+            edits["weakened child guard"] = (r'(Object.hasOwn\(\$\w+_product\["a"\], )"y"', r'\1"x"')
+        return edits
     if (source, fn) in FIELD_READS:
         return FIELD_MUTATIONS if fn == "offset" else TWO_READ_MUTATIONS
     edits = {"null test flipped": MUTATIONS["null test flipped"]}

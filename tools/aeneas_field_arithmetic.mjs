@@ -6,7 +6,7 @@ import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {checkOffsetClaim} from './aeneas_offset_claim.mjs';
 import {absent, hash, load, matchPair, moduleAt, pair, read, refusal, root, save} from './cli_parity/checks.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
-import {requireLeanSuccess} from './lean_rejection.mjs';
+import {checkRecordModule} from './aeneas_record_claim.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {check, names, lateInvalid} from './aeneas_field_arithmetic_cases.mjs';
 
@@ -54,34 +54,7 @@ for (const dest of [js, file('repeat.mjs')]) {
 }
 matchPair(js, file('repeat.mjs'));
 
-// Prove the module consumed by the browser, including the scalar companion.
-// The per-export compact certificates run separately on different bytes.
-{
-  const proof = file('Combined.lean');
-  const selected = selection.exports.map(e => e.name);
-  const driver = f.invoke('combined-driver', 'lean', [...f.kernel, '--run',
-    join(root, 'proof/ValidateAeneasJsMain.lean'), 'AllFields', proof, 'unit',
-    'unit.lean', 'unit.json', 'selection.json', 'aeneas.mjs', 'aeneas.mjs', js, 'aeneas.mjs']);
-  requireLeanSuccess(driver, 'combined module',
-    'Aeneas exports certified: ' + names.length + ' (' + selected.join(', ') + '); not certified: 0.');
-  const text = read(proof);
-  const claims = names.flatMap((name, i) => ['e' + i + '_' + name + '_agrees', 'e' + i + '_' + name + '_rejects']);
-  claims.push('e' + names.indexOf('across') + '_across_shared');
-  for (const claim of ['bytes_match0', 'parses', 'fns_ok', ...claims])
-    assert(text.includes('theorem ' + claim + ' '), claim);
-  // Use the same single-threaded kernel budget as certify_aeneas_units.py
-  // for this five-export JS module. Source and callee checks keep their own.
-  const flags = f.kernel.map(arg => arg === '-M4096' ? '-M8192' : arg);
-  const kernel = (label, path) => f.invoke(label, 'lean', [...flags, path], undefined, out, 300_000);
-  const positive = kernel('combined-kernel', proof);
-  for (const claim of claims)
-    requireLeanSuccess(positive, 'combined module', "'AllFields." + claim + "' depends on axioms:");
-  const dir = file('staleJs');
-  mkdirSync(dir);
-  save(join(dir, 'aeneas.mjs'), read(js) + ' ');
-  const stale = save(join(dir, 'Combined.lean'), text);
-  falseClaim(kernel('combined-stale', stale), 'stale module', stale, 'bytes_match0');
-}
+checkRecordModule(f, out, names, selection, 'AllFields', ['across']);
 
 const bad = 'expected matching checked u32 operands and live record reads';
 for (const [name, edit, message = bad] of [

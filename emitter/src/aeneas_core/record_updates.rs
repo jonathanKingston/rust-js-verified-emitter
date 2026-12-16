@@ -18,6 +18,7 @@ pub(crate) enum Update {
     Flat(Change),
     SignedReplacement,
     TextReplacement,
+    Consume,
     Transfer(u32),
     CheckedWrites(u32, u32),
     BoolReload(usize),
@@ -27,6 +28,17 @@ pub(crate) enum Update {
 }
 
 const WORD: c::Type = c::Type::UInt(c::UInt::U32);
+
+// A pure unit result cannot justify ignoring a Rust destructor. Restrict
+// this role to an owned record of plain words and standard strings. Check
+// the actual drop and its two cleanup paths against the source below.
+fn consumed(decl: &Declaration, records: &[Record]) -> bool {
+    matches!(decl.parameters.as_slice(), [Scalar::Record { record: 0 }])
+        && decl.result.core() == c::Type::Unit
+        && decl.body == json!(["ret", ["unit"]])
+        && matches!(records, [row] if row.fields.iter().any(|f| f.ty.core() == c::Type::String)
+            && row.fields.iter().all(|f| matches!(f.ty.core(), WORD | c::Type::String)))
+}
 
 fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Update)> {
     let [Scalar::Record { record: root }, arg] = decl.parameters.as_slice() else {
@@ -136,6 +148,7 @@ struct Layouts<'a> {
     namespace: &'a str,
     records: &'a [Record],
     flat: bool,
+    consume: bool,
     linked: BTreeMap<usize, l::Id>,
     text: Option<&'a crate::scalar_core::owned_text::Intrinsics>,
 }
@@ -196,7 +209,7 @@ impl Layouts<'_> {
                     if fields.len() == 1
                         && actual["ty"]
                             == json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}) => {}
-                c::Type::String if fields.len() == 1 => {
+                c::Type::String if fields.len() == 1 || self.consume => {
                     let ty: l::Untagged<l::Type> =
                         serde_json::from_value(actual["ty"].clone()).map_err(|_| SCHEMA)?;
                     if !self.text.as_ref().is_some_and(|m| m.is_string(ty.get())) {
@@ -286,8 +299,10 @@ pub(crate) fn lower(
     {
         return Err("standalone updates require an unhosted source".into());
     }
-    let string_args =
-        |d: &Declaration| matches!(d.parameters.as_slice(), [_,arg] if arg.core()==c::Type::Str);
+    let consume = text && !paired && doc.functions.iter().all(|d| consumed(d, &doc.records));
+    let string_args = |d: &Declaration| {
+        consume || matches!(d.parameters.as_slice(), [_,arg] if arg.core()==c::Type::Str)
+    };
     if doc.functions.iter().any(|d| string_args(d) != text) {
         return Err("expected one scalar-boundary export per mutable product root".into());
     }
@@ -313,6 +328,7 @@ pub(crate) fn lower(
         });
     let mut schemas = Layouts {
         flat: flat || paired,
+        consume,
         source: &source,
         namespace,
         records: &doc.records,
@@ -352,7 +368,9 @@ pub(crate) fn lower(
             selected.push((d, None));
             continue;
         }
-        let (root, update) = if flat {
+        let (root, update) = if consume {
+            (c::RecordId(0), Update::Consume)
+        } else if flat {
             flat::schedule(decl, &doc.records)?
         } else if paired {
             pair::schedule(decl, &doc.records)?
@@ -361,7 +379,7 @@ pub(crate) fn lower(
         };
         let param = &d.body["Structured"]["locals"]["locals"][1]["ty"];
         let arg = match &update {
-            Update::Flat(Change::OwnedReload) => param,
+            Update::Flat(Change::OwnedReload) | Update::Consume => param,
             _ => &param["Untagged"]["Ref"][1],
         };
         schemas.link(root.0, arg)?;

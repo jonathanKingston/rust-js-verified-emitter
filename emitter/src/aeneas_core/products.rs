@@ -35,28 +35,44 @@ pub(crate) fn arithmetic(
     bytes: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
-) -> Result<(crate::compilation::Program, crate::llbc::Source, String)> {
+) -> Result<(
+    crate::compilation::Program,
+    crate::llbc::Source,
+    Vec<String>,
+)> {
     let doc = document(bytes)?;
-    let [record] = doc.records.as_slice() else {
-        return Err("expected one source-bound arithmetic record".into());
+    let flat = |record: &Record| {
+        !record.fields.is_empty()
+            && record
+                .fields
+                .iter()
+                .all(|f| matches!(f.ty, Scalar::Named(Primitive::Bool | Primitive::U32)))
+    };
+    let parent = |record: &Record, child: usize| {
+        !record.fields.is_empty()
+            && record
+                .fields
+                .iter()
+                .all(|f| matches!(f.ty,Scalar::Record{record} if record==child))
+    };
+    let layout = match doc.records.as_slice() {
+        [leaf] => flat(leaf),
+        [a, b] => (flat(a) && parent(b, 0)) || (flat(b) && parent(a, 1)),
+        _ => false,
     };
     if !doc.hosts.is_empty()
         || !doc.enums.is_empty()
         || doc.functions.iter().map(|d| &d.name).ne(roots)
-        || record.fields.is_empty()
-        || !record
-            .fields
-            .iter()
-            .all(|f| matches!(f.ty, Scalar::Named(Primitive::Bool | Primitive::U32)))
+        || !layout
     {
         return Err("expected closed source-bound record arithmetic".into());
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
-    let name = record.name.clone();
+    let names = doc.records.iter().map(|r| r.name.clone()).collect();
     Ok((
         lower_scalar_document(doc, roots, Features::Scalar)?,
         source,
-        name,
+        names,
     ))
 }
 
