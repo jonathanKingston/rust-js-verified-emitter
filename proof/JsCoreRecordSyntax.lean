@@ -24,8 +24,12 @@ private theorem pairs_sound {f : α → α → Bool} (hf : ∀ a b, f a b = true
 private def expr : Nat → Expr → Expr → Bool
   | 0, _, _ => false
   | _+1, .lit x, .lit y => decide (x = y)
+  | _+1, .undef, .undef => true
+  | _+1, .bool x, .bool y => x == y
   | _+1, .null, .null => true
   | _+1, .var x, .var y => x == y
+  | n+1, .object x [(k,a),(l,b)], .object y [(i,c),(j,d)] =>
+    decide (x = y) && k == i && l == j && expr n a c && expr n b d
   | n+1, .field a k, .field b l => k == l && expr n a b
   | n+1, .call x as, .call y bs => x == y && pairs (expr n) as bs
   | n+1, .isInteger a, .isInteger b => expr n a b
@@ -49,6 +53,9 @@ private theorem expr_sound (n : Nat) (a b : Expr) (h : expr n a b = true) : a = 
 private def stmt : Nat → Stmt → Stmt → Bool
   | 0, _, _ => false
   | _+1, .decl true [(n, some a)], .decl true [(m, some b)] => n == m && expr 32 a b
+  | _+1, .eval a, .eval b => expr 32 a b
+  | _+1, .assign (.field a k) .set x, .assign (.field b l) .set y =>
+      k == l && expr 32 a b && expr 32 x y
   | n+1, .block a, .block b => pairs (stmt n) a b
   | n+1, .branch e a none, .branch f b none => expr 32 e f && stmt n a b
   | n+1, .branch e a (some c), .branch f b (some d) => expr 32 e f && stmt n a b && stmt n c d

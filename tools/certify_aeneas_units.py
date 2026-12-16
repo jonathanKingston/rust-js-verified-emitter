@@ -35,6 +35,8 @@ from test_validation import require_rejection
 
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
+    ("Stores", "tools/aeneas_field_stores.rs", "stores", "StoresSource",
+     ["put", "reload", "exchange", "reverse", "flip", "copy_tag", "fresh", "ignore", "plus"]),
     ("Fields", "tools/aeneas_field_arithmetic.rs", "fields", "FieldsSource",
      ["difference", "plus", "across", "offset", "sum"]),
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
@@ -175,7 +177,42 @@ TWO_READ_MUTATIONS = {
         r"(const \$\w+_value = )(\$\w+_observe\(\$\w+_argument\))"
         r"(;\s*const \$\w+_value = )(\$\w+_observe\(\$\w+_argument\));", r"\1\4\3\2;"),
 }
-TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | FIELD_READS}
+# The original Charon place distinguishes the two exchange orders and
+# separates writes from the two functions that return the same pure terms.
+STORE_SOURCE = "tools/aeneas_field_stores.rs"
+STORES = {(STORE_SOURCE, fn) for fn in ("put", "reload", "exchange", "reverse", "flip", "copy_tag")}
+RETURNS = {(STORE_SOURCE, fn) for fn in ("fresh", "ignore")}
+RECORDS = FIELD_READS | STORES | RETURNS
+TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | RECORDS}
+
+
+def record_edits(source, fn):
+    if (source, fn) in FIELD_READS:
+        return FIELD_MUTATIONS if fn == "offset" else TWO_READ_MUTATIONS
+    edits = {"null test flipped": MUTATIONS["null test flipped"]}
+    if (source, fn) in STORES:
+        edits["wrong store destination"] = (
+            r'(\$\w+_argument\[")(\w+)("\] = )', r'\1other\3')
+        if fn == "reload":
+            edits["read sibling after store"] = (r'(_observed = \$\w+_argument\[")x("\])', r'\1y\2')
+        elif fn == "flip":
+            edits["negation flipped"] = MUTATIONS["negation flipped"]
+        elif fn in ("exchange", "reverse"):
+            edits["writes reordered"] = (
+                r'(\$\w+_argument\["[xy]"\] = \$\w+_value;)(\s*const \$\w+ = void 0;\s*)'
+                r'(\$\w+_argument\["[xy]"\] = \$\w+_value;)', r'\3\2\1')
+        elif fn == "copy_tag":
+            edits["source field changed"] = (r'(_observed = \$\w+_argument\[")tag("\])', r'\1active\2')
+        else:
+            edits["unit made a number"] = MUTATIONS["unit made a number"]
+    elif fn == "fresh":
+        edits["fresh fields swapped"] = (r'(\["x"\]: \$\w+\[)0(\])', r'\g<1>1\2')
+    elif fn == "ignore":
+        edits["returned receiver"] = (
+            r'(function \$\w+_kernel\()(\$\w+)(, \$\w+\) \{\s*return )\$\w+;', r'\1\2\3\2;')
+    else:
+        raise AssertionError(f"no record mutation inventory for {source}/{fn}")
+    return edits
 PRIVATE_TABLES = {("tools/aeneas_literal_bytes.rs", fn) for fn in ("table_const", "table_arg")}
 
 
@@ -328,7 +365,7 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
     target_flags, bindings = target64(out, name, llbc) if source in TARGET64_SOURCES else ([], {})
     for fn in exports:
         move = (source, fn) in TEXT_MOVES
-        bound = source in BYTE_SOURCES or move or (source, fn) in FIELD_READS
+        bound = source in BYTE_SOURCES or move or (source, fn) in RECORDS
         unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
         run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
              f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags,
@@ -350,7 +387,7 @@ def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=Fals
                              f"{checked.stdout}{checked.stderr}")
     if (move or field) and (checked.stderr or "sorryAx" in checked.stdout or any(
             f"'G{fn}.e0_{fn}_{claim}' depends on axioms:" not in checked.stdout
-            for claim in (("agrees", "rejects", "shared") if field and fn == "across" else ("agrees", "rejects")))):
+            for claim in (("agrees", "rejects", "shared") if field and fn in ("across", "copy_tag") else ("agrees", "rejects")))):
         raise AssertionError(f"{label}: incomplete source-bound boundary proof")
     if literal and f"'G{fn}.e0_{fn}_short' depends on axioms:" not in checked.stdout:
         raise AssertionError(f"{label}: short-slice proof missing")
@@ -389,10 +426,11 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             table = (source, fn) in PRIVATE_TABLES
             literal = source in BYTE_SOURCES and not table
             move = (source, fn) in TEXT_MOVES
-            field = (source, fn) in FIELD_READS
+            field = (source, fn) in RECORDS
+            store = (source, fn) in STORES
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", out / f"{fn}.json", out / f"{fn}.manifest.json", js,
-                 *(["--text-values"] if move else []), *(["--live-products"] if field else [])])
+                 *(["--text-values"] if move else []), *(["--live-record-updates" if store else "--live-products"] if field else [])])
             certify(root, env, out, f"{name}.{fn}", fn, js, literal=literal, move=move, field=field)
             certified.append(fn)
             text = js.read_text()
@@ -402,7 +440,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             if move:
                 mutations = TEXT_MUTATIONS
             if field:
-                mutations = FIELD_MUTATIONS if fn == "offset" else TWO_READ_MUTATIONS
+                mutations = record_edits(source, fn)
             for label, (pattern, replacement) in mutations.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:

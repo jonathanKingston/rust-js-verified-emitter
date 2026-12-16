@@ -5,6 +5,7 @@ import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, sav
 import * as promoted from './aeneas_promoted_choices_cases.mjs';
 import * as owned from './aeneas_owned_literals_cases.mjs';
 import * as fields from './aeneas_field_arithmetic_cases.mjs';
+import * as stores from './aeneas_field_stores_cases.mjs';
 
 assert.equal(process.argv.length, 5);
 const [base, pkg, reference] = process.argv.slice(2).map(p => resolve(p));
@@ -40,6 +41,24 @@ async function replay(directory, module, {check, names, lateInvalid}) {
       lateInvalid(await moduleAt(js), key === 'reference');
     }
   }
+  if (check === stores.check) {
+    for (const name of ['fresh', 'ignore']) {
+      const bindings = file(name + '-bindings.json');
+      for (const [route, binary] of [['reference', reference], ['llbc', llbc]]) {
+        const js = file(name + '-' + route + '.mjs');
+        absent(pair(js));
+        success(run(binary, [file(module + '.llbc'), js, bindings], {PATH: ''}), route);
+        if (route === 'reference') matchPair(js, file(name + '-legacy.mjs'));
+      }
+      const ref = await types.surface(file(name + '-reference.mjs'), [name]);
+      for (const route of ['reference', 'llbc', 'aeneas']) {
+        const js = file(name + '-' + route + '.mjs');
+        artifacts[name + '-' + route] = pair(js).map(hash);
+        if (route !== 'reference') types.compare(ref, await types.surface(js, [name]), {[name]: name});
+        assert.equal(stores.byValue(await moduleAt(js), name), name === 'fresh' ? 10 : 8);
+      }
+    }
+  }
   types.check();
   save(file('comparison.json'), {complete: true, reference: hash(reference), llbc: hash(llbc),
     proofReceipt: hash(file('report.json')), artifacts, result: proof.result});
@@ -49,3 +68,4 @@ async function replay(directory, module, {check, names, lateInvalid}) {
 await replay('aeneas-promoted-choices', 'Promoted', promoted);
 await replay('aeneas-owned-literals', 'Owned', owned);
 await replay('aeneas-field-arithmetic', 'Fields', fields);
+await replay('aeneas-field-stores', 'Stores', stores);

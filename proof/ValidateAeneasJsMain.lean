@@ -142,6 +142,139 @@ private def simpleIdentifier (n : String) : Bool :=
   | [] => false
   | c :: cs => (c.isAlpha || c == '_') && cs.all (fun d => d.isAlphanum || d == '_')
 
+/-- The same functional result can describe two exchange orders, a fresh
+    product or a returned state. Take the ordered write hint only from the
+    selected original LLBC body. The Rust reader checks the loan, exact
+    assignments and bindings. This driver is outside the trusted proof. -/
+private def writeHint? (manifest : Json) (callee : String) : Option (List Nat) := do
+  let [_,fn] := callee.splitOn "." | none
+  let artifacts ← (manifest.getObjVal? "source_artifacts").toOption
+  let raw ← (artifacts.getObjValAs? String "llbc").toOption
+  let llbc ← (Json.parse raw).toOption
+  let source ← (llbc.getObjVal? "translated").toOption
+  let crate ← (source.getObjValAs? String "crate_name").toOption
+  let decls ← (source.getObjValAs? (Array Json) "fun_decls").toOption
+  let ident := fun (s : String) => Json.mkObj [("Ident",.arr #[.str s, toJson (0 : Nat)])]
+  let [decl] := decls.toList.filter (fun d =>
+    ((d.getObjVal? "item_meta").bind (·.getObjVal? "name")).toOption ==
+      some (.arr #[ident crate,ident fn])) | none
+  let body ← (decl.getObjVal? "body").toOption
+  let structured ← (body.getObjVal? "Structured").toOption
+  let block ← (structured.getObjVal? "body").toOption
+  let stmts ← (block.getObjValAs? (Array Json) "statements").toOption
+  let mut order := []
+  for stmt in stmts do
+    let kind ← (stmt.getObjVal? "kind").toOption
+    if let .ok (.arr #[lhs,_]) := kind.getObjVal? "Assign" then
+      let target ← (lhs.getObjVal? "kind").toOption
+      if let .ok (.arr #[_,last]) := target.getObjVal? "Projection" then
+        let .arr #[.null,field] ← (last.getObjVal? "Field").toOption | none
+        order := order ++ [← field.getNat?.toOption]
+  return order
+
+/-- Generate an exact wrapper, write schedule, return value and heap
+    theorem for the checked two-field plans. Select by source roles only.
+    A parser or kernel failure is never a successful negative control. -/
+private def storesFor? (art entry exported callee : String) (index : Nat)
+    (unit manifest : Json) (ps : Array Json) (result tree : Json) (direct : Bool) :
+    Option (String × List String) := do
+  let .arr #[.str "ret",expr] := tree | none
+  let some row := ps[0]? | none
+  let i ← (row.getObjValAs? Nat "record").toOption
+  let target ← (unit.getObjVal? "source_target").toOption
+  guard ((target.getObjValAs? Nat "pointer_bytes").toOption == some 8)
+  let records ← (unit.getObjValAs? (Array Json) "records").toOption
+  let record ← records[i]?
+  let ty ← (record.getObjValAs? String "name").toOption
+  let #[fst,snd] ← (record.getObjValAs? (Array Json) "fields").toOption | none
+  let x ← (fst.getObjValAs? String "name").toOption
+  let y ← (snd.getObjValAs? String "name").toOption
+  guard (simpleIdentifier x && simpleIdentifier y && x != y &&
+    (callee.splitOn ".").all simpleIdentifier && (ty.splitOn ".").all simpleIdentifier &&
+    (fst.getObjValAs? String "ty").toOption == some "u32")
+  let tail ← (snd.getObjValAs? String "ty").toOption
+  let writes ← writeHint? manifest callee
+  let param := fun (n : Nat) => Json.arr #[.str "param",toJson n]
+  let field := fun (n k : Nat) => Json.arr #[.str "field",toJson i,toJson k,param n]
+  let pair := fun (a b : Json) => Json.arr #[.str "record",toJson i,.arr #[a,b]]
+  let id := ident index exported
+  let layout := id ++ "_layout"
+  let path := reprStr entry
+  let key := reprStr exported
+  let words := s!"(AeneasJsCoreFields.row p0.{x} p0.{y})"
+  let scalar := "(AeneasJsCoreFields.row p1 p1)"
+  let flagged := fun (p : String) =>
+    s!"(⟨{p}.{x}.val, {p}.{y}, AeneasJsCoreSound.u32_bounds {p}.{x}⟩ : Store.Flagged)"
+  let (edit,argument,encoded,rcv,res,inputs,output,extra) ←
+    if ps == #[row] && tail == "u32" && result == row && expr == pair (field 0 1) (field 0 0) then do
+      let val := s!".record {i} [.uint p0.{y},.uint p0.{x}]"
+      let dst := s!"(Store.swap {words}).obj {layout}"
+      match writes with
+      | [] => some ("fresh","",val,words,"",s!"[{words}.input {layout}]",
+          s!"(.ref 2,[{words}.obj {layout},RecordReturn.packed {words},{dst}])","")
+      | [0,1] | [1,0] =>
+        some ("exchange","",val,words,"",s!"[{words}.input {layout}]",
+          s!"(.undef,[{dst}])",if writes == [1,0] then " true" else " false")
+      | _ => none
+    else if ps == #[row,.str "u32"] && tail == "u32" then do
+      let args := s!"[{words}.input {layout},.num p1.val]"
+      let after := s!"(Store.replace {words} {scalar}).obj {layout}"
+      if result == row && writes == [0] && expr == pair (param 1) (field 0 1) then
+        some ("put"," (p1 : U32)",s!".record {i} [.uint p1,.uint p0.{y}]",words,scalar,args,
+          s!"(.undef,[{after}])","")
+      else if result == .str "u32" && expr == param 1 then
+        match writes with
+        | [0] => some ("reload"," (p1 : U32)",".uint p1",words,scalar,args,
+            s!"(.num p1.val,[{after}])","")
+        | [] => some ("argument"," (p1 : U32)",".uint p1",words,scalar,args,
+            s!"(.num p1.val,[{words}.obj {layout}])","")
+        | _ => none
+      else none
+    else if tail == "bool" && result == row then do
+      let a := flagged "p0"
+      let b := flagged "p1"
+      if ps == #[row] && writes == [1] &&
+          expr == pair (field 0 0) (.arr #[.str "not",field 0 1]) then
+        some ("toggle","",s!".record {i} [.uint p0.{x},.boolean (!p0.{y})]",a,"",
+          s!"[{a}.input {layout}]",s!"(.undef,[(Store.toggle {a}).obj {layout}])","")
+      else if ps == #[row,row] && writes == [0] && expr == pair (field 1 0) (field 0 1) then
+        some ("copy",s!" (p1 : _root_.{ty})",s!".record {i} [.uint p1.{x},.boolean p0.{y}]",a,b,
+          s!"[{a}.input {layout},{b}.input {layout}]",
+          s!"(.undef,[(Store.copy {a} {b}).obj {layout},{b}.obj {layout}])","")
+      else none
+    else none
+  let model := if edit == "fresh" || edit == "argument" then "RecordReturn" else "Store"
+  let kind := if extra.isEmpty then "." ++ edit else "(." ++ edit ++ extra ++ ")"
+  let fuel := if model == "Store" then 44 else 42
+  let form := if edit == "copy" then "across" else if res.isEmpty then "same" else "scalar"
+  let guardName := if model == "Store" then
+      s!"Store.accepted {layout} .{if tail == "bool" then "flag" else "word"}"
+    else s!"RecordEntry.accepted {layout}"
+  let encoder := if result == row then s!"{art}.encodeRecord{i}" else "AeneasScalar.Value.uint"
+  let arg := if argument.isEmpty then "" else " p1"
+  let tactic := if direct then "decide_closed_kernel" else "decide +kernel"
+  let proof :=
+    s!"def {layout} : RecordGuard.Layout := ⟨{reprStr x},{reprStr y},by decide +kernel,by decide +kernel⟩\n\n" ++
+    s!"def {id}_valid : Bool := {model}.validates program {path} {key} {layout} {kind}\n\n" ++
+    s!"theorem {id}_record :\n    {id}_valid = true := by\n  {tactic}\n\n" ++
+    s!"theorem {id}_agrees (p0 : _root_.{ty}){argument} :\n" ++
+    s!"    ((do return {encoder} (← _root_.{callee} p0{arg})) : Result AeneasScalar.Value) = .ok ({encoded}) ∧\n" ++
+    s!"    callExport {fuel} program {path} {key} {inputs} = .ok {output} := by\n" ++
+    s!"  refine ⟨({art}.source_eq{index} p0{arg}).symm.trans ?_, ?_⟩\n" ++
+    s!"  · simp [{art}.program{index}, AeneasScalar.evalCalls, AeneasScalar.evalExpr, {art}.encodeRecord{i}]\n" ++
+    s!"  · exact {model}.stable_{edit} (s := {layout}) {id}_record {rcv}{if res.isEmpty then "" else " " ++ res}\n\n" ++
+    s!"theorem {id}_rejects (inputs : List Input) (bad : {guardName} .{form} inputs = false) :\n" ++
+    s!"    callExport {fuel} program {path} {key} inputs = .error .thrown :=\n" ++
+    s!"  {model}.denies (s := {layout}) ({if model == "Store" then "edit" else "kind"} := {kind}) {id}_record inputs bad\n\n"
+  let claims := [s!"{id}_agrees",s!"{id}_rejects"]
+  if edit != "copy" then return (proof,claims)
+  let shared :=
+    s!"theorem {id}_shared (p0 : _root_.{ty}) :\n" ++
+    s!"    ∃ n, RecordEntry.boundTo program {path} {key} n = true ∧\n" ++
+    s!"      callFunction 44 program {path} n [.ref 0,.ref 0] [{rcv}.obj {layout}] = .ok (.undef,[{rcv}.obj {layout}]) :=\n" ++
+    s!"  Store.shared_copy (s := {layout}) {id}_record {rcv}\n\n"
+  return (proof ++ shared,claims ++ [s!"{id}_shared"])
+
 /-- Select exactly the two-word source shape and its operand positions.
     The generated proof must resolve the decoder, observer(s), helper and
     public entry from the exact JS, then reduce the current source equation. -/
@@ -373,6 +506,7 @@ def main (args : List String) : IO UInt32 := do
   let mut skipped : List String := []
   let mut axioms : List String := []
   let mut needsText := false
+  let mut needsStore := false
   let mut needsRecord := false
   for ex in exports do
     let exported ← IO.ofExcept (ex.getObjValAs? String "name")
@@ -390,6 +524,13 @@ def main (args : List String) : IO UInt32 := do
       certified := certified ++ [exported]
       let id := ident index exported
       axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
+    else if let some (storeProof,claims) := (if multi then
+        storesFor? art entry exported callee index unit manifest ps result tree direct else none) then
+      needsStore := true
+      needsRecord := true
+      body := body ++ storeProof
+      certified := certified ++ [exported]
+      axioms := axioms ++ claims
     else if let some (recordProof,claims) := (if multi then
         recordFor? art entry exported callee index unit ps result tree direct else none) then
       needsRecord := true
@@ -428,6 +569,7 @@ def main (args : List String) : IO UInt32 := do
   let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees else ""
   let certificate :=
     (if direct then "import JsCoreDecide\n" else "") ++
+    (if needsStore then "import JsCoreRecordReturn\n" else "") ++
     (if needsRecord then "import AeneasJsCoreFields\n" else "") ++
     (if needsText then "import JsCoreText\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++

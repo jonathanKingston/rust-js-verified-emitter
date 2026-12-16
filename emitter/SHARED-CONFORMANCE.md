@@ -865,8 +865,8 @@ runtime behavior. They provide no general proof about printed JavaScript.
 Use the existing closed-call exporter with the checked 64-bit source
 target. Select `--live-record-updates` on the Aeneas scalar-unit CLI
 with a scalar boundary and the exact original LLBC and Lean bytes.
-The [reader](src/aeneas_core/record_updates.rs) admits two shapes over
-public records of u32 fields. Both return unit to JavaScript.
+The [reader](src/aeneas_core/record_updates.rs) checks the original
+borrow, field layout and store order. Two existing patterns return unit.
 
 * A nested replacement follows the original child projections after
   validation. Unchanged siblings in the functional result add no live
@@ -888,6 +888,30 @@ A sibling getter returning a malformed word after validation can still
 write that value in the older emitter. Both shared paths reject it
 before writing. General mutation, alias and JavaScript preservation
 remain open. Production selection stays unchanged.
+
+The [flat update reader](src/aeneas_core/record_updates/flat.rs)
+also handles u32 assignment, Boolean toggle, a word copied from a
+shared argument, and a two-word exchange in either order. A by-value
+Rust record can be assigned a word and then read at the same field.
+The live JavaScript ABI makes both operations observable on the caller's
+object. The getter can even return a different word. A separate scalar
+companion must match the original checked u32 offset.
+
+The [field store fixture](../tools/aeneas_field_stores.rs) keeps the
+functional ambiguity visible. Both exchange orders and fresh construction
+return the same extracted fields. Likewise, ignoring the receiver and
+returning the argument gives the same pure value as assignment followed
+by a reload. Only the original by-value construction and unused receiver
+qualify for the corresponding read-only `--live-products` paths.
+The pure result cannot authorize a write or decide its position.
+
+[Translation validation](../TRANSLATION-VALIDATION.md#live-record-stores)
+checks the ordinary JsCore heap and source equations. The
+[runtime controls](../tools/aeneas_field_stores_cases.mjs) separately
+exercise receiver identity, aliases, reentry and exceptions at every
+observed step. Three malformed late reads in the copy case
+(`null`, `-1`, `2 ** 32`) still differ. The original emitter writes
+the observed value, while both shared paths reject it before assignment.
 
 For a direct replacement of the sole field of an i32 record, add
 `--signed-stores` after the source target arguments to the exporter.

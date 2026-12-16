@@ -316,6 +316,15 @@ pub(crate) fn witness_record_update(
             }
             Ok(lower_text_replacement(&plan, root, effects))
         }
+        Update::Flat(change) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.matches_flat(&change) {
+                return Err(
+                    "flat update disagrees with the original borrow, reads or writes".into(),
+                );
+            }
+            Ok(plan.lower(root, effects))
+        }
         Update::SignedReplacement => {
             let plan = word_fields::check(source, d)?;
             if !plan.is_signed_replacement() {

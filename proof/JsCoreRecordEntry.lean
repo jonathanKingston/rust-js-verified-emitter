@@ -78,7 +78,7 @@ def check (p : Program) (path publicName : String) (s : Layout) (form : Form)
 variable {p : Program} {path publicName : String} {s : Layout}
   {form : Form} {k l : Name} {op : Op} {e : Entry}
 
-private theorem word_run {ls : Locals} {q : Name} {b : Value} (hl : lookup ls q = .ok b) (h : Heap) :
+theorem word_run {ls : Locals} {q : Name} {b : Value} (hl : lookup ls q = .ok b) (h : Heap) :
     execStmt 39 p path ls h (guardWord q) =
       if okTy h b .u32 then .ok (.next, ls, h) else .error .thrown := by
   have good : guardTy? ⟨"", [q], [guardWord q]⟩ = some .u32 := by
@@ -214,7 +214,7 @@ private theorem alloc_ok (h : Heap) (arg : Input) (tail : Heap) :
     supported ((allocate h arg).2 ++ tail) (allocate h arg).1 := by
   cases arg <;> simp [supported, allocate, List.append_assoc]
 
-private theorem first_ok (h : Heap) (args : List Input) :
+theorem first_ok (h : Heap) (args : List Input) :
     supported (allocateAll h args).2 (first (allocateAll h args).1) := by
   cases args with
   | nil => trivial
@@ -222,7 +222,7 @@ private theorem first_ok (h : Heap) (args : List Input) :
     obtain ⟨tail, htail⟩ := alloc_all_ext (allocate h arg).2 rest
     simp [allocateAll, first, htail, alloc_ok]
 
-private theorem second_ok (h : Heap) (args : List Input) :
+theorem second_ok (h : Heap) (args : List Input) :
     supported (allocateAll h args).2 (second (allocateAll h args).1) := by
   cases args with
   | nil => trivial
@@ -346,7 +346,7 @@ private theorem read_range (a : Pair) (which : Bool) :
   · exact a.bx
   · exact a.by'
 
-private theorem both (s : Layout) (a b : Pair) (form : Form) :
+theorem both (s : Layout) (a b : Pair) (form : Form) :
     permits s (heap s a b form) form (first (refs b form)) (second (refs b form)) = true := by
   have ne : (s.y == s.x) = false := by simpa using Ne.symm s.different
   have h (x : Int) (hx : 0 ≤ x ∧ x ≤ u32Max) : word (.num x) = true := by

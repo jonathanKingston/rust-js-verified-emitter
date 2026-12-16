@@ -652,6 +652,34 @@ rejected JsCore inputs. An accessor can change a
 value between reads or throw. Those effects remain outside the stable
 source theorem and have separate runtime checks.
 
+#### Live record stores
+
+The [store fixture](tools/aeneas_field_stores.mjs) checks the seven-export
+module used by the browser and a separate series of single-export modules.
+The latter also include the two by-value controls. The driver reads the
+actual source document and emitted module and generates claims checked by
+Lean. A trailing space in the module invalidates the byte claim even if
+the token stream is unchanged. The [parser](proof/JsCoreParse.lean) builds
+the token list in reverse for kernel reduction. Its theorem
+`tokenizeChars_eq_array` proves equality with the forward array accumulator
+on every character list, including lexical failures and newline flags.
+
+[StoreEntry](proof/JsCoreStoreEntry.lean) and
+[StoreWorker](proof/JsCoreStoreWorker.lean) check public binding resolution,
+the wrapper, guards, projections, assignments and return order against
+the parsed program. [StoreStable](proof/JsCoreStoreStable.lean) proves
+the final JsCore heap and return value on ordinary records. The generated
+claims connect the extracted pure result to that run. The copy worker
+also has a same-reference case. There are separate theorems for invalid
+JsCore inputs and [read-only returns](proof/JsCoreRecordReturn.lean).
+
+The original Rust loan and effect order come from a separately checked
+Charon witness. The Aeneas result alone loses that information. The
+[effect model](proof/LiveRecordUpdates.lean) assumes the checked schedule.
+It describes the surviving writes when a getter or setter fails. Native
+JavaScript accessors, proxy traps, the Rust witness checker and extraction
+remain outside the stable JsCore theorem.
+
 #### The default emitter
 
 The same script certifies the output of the default emitter, `llbc-emit-js`,

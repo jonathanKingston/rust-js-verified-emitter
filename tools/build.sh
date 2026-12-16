@@ -1130,6 +1130,11 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordGuard.olean" "$2/proof/JsCoreRecordGuard.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordWorker.olean" "$2/proof/JsCoreRecordWorker.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordEntry.olean" "$2/proof/JsCoreRecordEntry.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreGuard.olean" "$2/proof/JsCoreStoreGuard.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreEntry.olean" "$2/proof/JsCoreStoreEntry.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreWorker.olean" "$2/proof/JsCoreStoreWorker.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreStoreStable.olean" "$2/proof/JsCoreStoreStable.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordReturn.olean" "$2/proof/JsCoreRecordReturn.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreFields.olean" "$2/proof/AeneasJsCoreFields.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreRead.olean" "$2/proof/AeneasJsCoreRead.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasPrivateDecoders.olean" "$2/proof/AeneasPrivateDecoders.lean"
@@ -1297,6 +1302,8 @@ time (
         check node "$2/tools/aeneas_promoted_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-promoted-choices" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_field_arithmetic.mjs" "$1" "$3" "$2/target/emitter/debug" \
             "$2/target/browser-fixtures/aeneas-field-arithmetic" "$1/dist/scalar.mjs"
+        check node "$2/tools/aeneas_field_stores.mjs" "$1" "$3" "$2/target/emitter/debug" \
+            "$2/target/browser-fixtures/aeneas-field-stores" "$1/dist/scalar.mjs"
         check node "$2/tools/aeneas_live_index.mjs" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-records/live-index"
         check node "$2/tools/aeneas_vector_append.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug" --fresh-vectors
         check node "$2/tools/aeneas_text_moves.mjs" "$1" "$3" "$2/target/emitter/debug" \

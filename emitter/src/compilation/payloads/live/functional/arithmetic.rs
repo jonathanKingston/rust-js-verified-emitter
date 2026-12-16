@@ -19,6 +19,67 @@ struct Role {
     right: Operand,
 }
 
+// By-value reconstruction and an untouched receiver can have exactly the
+// same pure trees as an exchange and a store followed by a reload. Neither
+// permits mutation. Match the complete source block, not just its return.
+#[derive(Debug, PartialEq, Eq)]
+enum ResultPlan {
+    Arithmetic(Role),
+    Fresh(usize, usize),
+    Argument,
+}
+
+fn plan_for(body: &c::Function) -> Result<ResultPlan> {
+    let [block] = body.blocks.as_slice() else {
+        return Err(BAD.into());
+    };
+    let c::Terminator::Return(result) = block.terminator else {
+        return Err(BAD.into());
+    };
+    if body.parameters == [ROW, WORD] && body.result == WORD && block.instructions.is_empty() {
+        let [(_, ROW), (input, WORD)] = *block.parameters.as_slice() else {
+            return Err(BAD.into());
+        };
+        return (result == input)
+            .then_some(ResultPlan::Argument)
+            .ok_or_else(|| BAD.into());
+    }
+    if body.result != ROW {
+        return role(body).map(ResultPlan::Arithmetic);
+    }
+    let [(receiver, ROW)] = *block.parameters.as_slice() else {
+        return Err(BAD.into());
+    };
+    let [a, b, out] = block.instructions.as_slice() else {
+        return Err(BAD.into());
+    };
+    let (
+        Op::RecordField {
+            record: first,
+            field: i,
+        },
+        Op::RecordField {
+            record: second,
+            field: j,
+        },
+        Op::Record { record, fields },
+    ) = (&a.operation, &b.operation, &out.operation)
+    else {
+        return Err(BAD.into());
+    };
+    if body.parameters != [ROW]
+        || *first != receiver
+        || *second != receiver
+        || i == j
+        || *record != c::RecordId(0)
+        || fields.as_slice() != [a.result, b.result]
+        || out.result != result
+    {
+        return Err(BAD.into());
+    }
+    Ok(ResultPlan::Fresh(*i, *j))
+}
+
 fn role(body: &c::Function) -> Result<Role> {
     let [block] = body.blocks.as_slice() else {
         return Err(BAD.into());
@@ -140,7 +201,13 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
         };
         let d = ctx.function(id)?;
         let flow = flow::lower(&mut ctx, d, None)?;
-        if f.parameters != flow.parameters || role(f)? != role(&flow)? {
+        let plan = plan_for(f)?;
+        if f.parameters != flow.parameters
+            || f.result != flow.result
+            || plan != plan_for(&flow)?
+            || (!matches!(plan, ResultPlan::Arithmetic(_))
+                && !d.signature["inputs"][0]["Untagged"]["Adt"].is_object())
+        {
             return Err(BAD.into());
         }
     }
@@ -168,7 +235,7 @@ pub(super) fn compile(input: &[u8], mut spec: crate::compilation::Manifest) -> R
 }
 
 pub(super) fn specialize(body: &mut c::Function, plan: &mut Plan) -> Result<()> {
-    role(body)?;
+    plan_for(body)?;
     let block = &mut body.blocks[0];
     let parent = c::RecordId(0);
     for (parameter, (_, ty)) in body.parameters.iter_mut().zip(&mut block.parameters) {

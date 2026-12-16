@@ -104,6 +104,53 @@ impl Plan {
                 Op::Store(0,7,Scalar::Word),Op::Load(0,Scalar::Word)] if (*a,*b)==(first,second))
     }
 
+    pub(super) fn matches_flat(&self, change: &crate::aeneas_core::record_updates::Change) -> bool {
+        use crate::aeneas_core::record_updates::Change;
+        use Scalar::{Bool, Word};
+        if *change == Change::OwnedReload {
+            return self.owned
+                && self.result == U32
+                && matches!(self.argument, Some(Argument::Scalar(Word)))
+                && matches!(self.ops.as_slice(),
+                    [Op::Store(a, 1, Word), Op::Load(b, Word)] if a == b);
+        }
+        if self.owned || self.result != c::Type::Unit {
+            return false;
+        }
+        match (*change, self.argument, self.ops.as_slice()) {
+            (Change::Set(i), Some(Argument::Scalar(Word)), [Op::Store(a, 1, Word), Op::Unit]) => {
+                i == *a
+            }
+            (
+                Change::Toggle(i),
+                None,
+                [
+                    Op::Load(a, Bool),
+                    Op::Not(1),
+                    Op::Store(b, 2, Bool),
+                    Op::Unit,
+                ],
+            ) => i == *a && i == *b,
+            (
+                Change::Copy { from, to },
+                Some(Argument::Shared),
+                [Op::LoadSource(a, Word), Op::Store(b, 2, Word), Op::Unit],
+            ) => from == *a && to == *b,
+            (
+                Change::Swap(i, j),
+                None,
+                [
+                    Op::Load(a, Word),
+                    Op::Load(b, Word),
+                    Op::Store(c, 2, Word),
+                    Op::Store(d, 1, Word),
+                    Op::Unit,
+                ],
+            ) => *a == *c && *b == *d && ((*a == i && *b == j) || (*a == j && *b == i)),
+            _ => false,
+        }
+    }
+
     pub(super) fn is_signed_replacement(&self) -> bool {
         !self.owned
             && self.result == c::Type::Unit

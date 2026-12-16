@@ -9,6 +9,7 @@ import {check as checkTextMove} from '../tools/aeneas_text_moves_cases.mjs';
 import * as promoted from '../tools/aeneas_promoted_choices_cases.mjs';
 import * as owned from '../tools/aeneas_owned_literals_cases.mjs';
 import * as fields from '../tools/aeneas_field_arithmetic_cases.mjs';
+import * as stores from '../tools/aeneas_field_stores_cases.mjs';
 import {check as checkTextView, checkOffset as checkViewOffset} from '../tools/aeneas_text_projections_cases.mjs';
 import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
 import {checkFreshRecord} from '../tools/aeneas_fresh_record_checks.mjs';
@@ -146,6 +147,19 @@ try {
     if (counts.valid !== 105 || counts.invalid !== 34 || counts.histories !== 5 || counts.cuts !== 65)
       throw Error('incomplete live field arithmetic replay');
     fields.lateInvalid(api, name === 'reference');
+  }
+  const writes = new URL('../target/browser-fixtures/aeneas-field-stores/', import.meta.url);
+  const writeRows = await (await fetch(new URL('rows.stdout', writes))).text();
+  for (const name of ['reference', 'llbc', 'aeneas']) {
+    const api = await import(new URL(name + '.mjs', writes));
+    const counts = stores.check(api, writeRows);
+    if (counts.valid !== 132 || counts.invalid !== 39 || counts.histories !== 7 || counts.cuts !== 79)
+      throw Error('incomplete live field store replay');
+    stores.lateInvalid(api, name === 'reference');
+    for (const fn of ['fresh', 'ignore']) {
+      const pure = await import(new URL(fn + '-' + name + '.mjs', writes));
+      if (stores.byValue(pure, fn) !== (fn === 'fresh' ? 10 : 8)) throw Error('by-value trace ' + fn);
+    }
   }
   const moves = new URL('../target/browser-fixtures/aeneas-text-moves/', import.meta.url);
   const textRows = await (await fetch(new URL('rows.stdout', moves))).text();

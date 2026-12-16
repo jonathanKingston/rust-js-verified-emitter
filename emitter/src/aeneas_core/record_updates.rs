@@ -5,6 +5,8 @@ use super::*;
 use crate::{compilation::Program, llbc as l};
 use serde_json::json;
 
+mod flat;
+pub(crate) use flat::Change;
 mod pair;
 
 const BODY: &str = "expected one nested word update or a sibling copy and replacement";
@@ -13,6 +15,7 @@ const SCHEMA: &str = "functional product does not match the original Rust record
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
+    Flat(Change),
     SignedReplacement,
     TextReplacement,
     Transfer(u32),
@@ -130,6 +133,7 @@ struct Layouts<'a> {
     source: &'a l::Source,
     namespace: &'a str,
     records: &'a [Record],
+    flat: bool,
     linked: BTreeMap<usize, l::Id>,
     text: Option<&'a crate::scalar_core::owned_text::Intrinsics>,
 }
@@ -182,6 +186,8 @@ impl Layouts<'_> {
                 return Err(SCHEMA.into());
             }
             match field.ty.core() {
+                c::Type::Bool
+                    if self.flat && actual["ty"] == json!({"Untagged":{"Scalar":"Bool"}}) => {}
                 WORD if actual["ty"]
                     == json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}}) => {}
                 c::Type::I32
@@ -295,7 +301,16 @@ pub(crate) fn lower(
     } else {
         None
     };
+    let flat = !paired
+        && !text
+        && !doc.records.is_empty()
+        && doc.records.iter().all(|r| {
+            r.fields
+                .iter()
+                .all(|field| matches!(field.ty.core(), WORD | c::Type::Bool))
+        });
     let mut schemas = Layouts {
+        flat,
         source: &source,
         namespace,
         records: &doc.records,
@@ -328,14 +343,27 @@ pub(crate) fn lower(
         {
             return Err(ROOT.into());
         }
-        let (root, update) = if paired {
+        if flat
+            && matches!(decl.parameters.as_slice(),[arg] if arg.core()==WORD)
+            && decl.result.core() == WORD
+        {
+            selected.push((d, None));
+            continue;
+        }
+        let (root, update) = if flat {
+            flat::schedule(decl, &doc.records)?
+        } else if paired {
             pair::schedule(decl, &doc.records)?
         } else {
             schedule(decl, &doc.records)?
         };
-        let arg = &d.body["Structured"]["locals"]["locals"][1]["ty"]["Untagged"]["Ref"][1];
+        let param = &d.body["Structured"]["locals"]["locals"][1]["ty"];
+        let arg = match &update {
+            Update::Flat(Change::OwnedReload) => param,
+            _ => &param["Untagged"]["Ref"][1],
+        };
         schemas.link(root.0, arg)?;
-        selected.push((d, root, update));
+        selected.push((d, Some((root, update))));
     }
     if schemas.linked.len() + usize::from(paired) != doc.records.len() {
         return Err(SCHEMA.into());
@@ -348,13 +376,13 @@ pub(crate) fn lower(
         .any(|r| r.fields.iter().any(|f| f.ty.core() == c::Type::I32))
         && selected
             .iter()
-            .any(|(_, _, op)| *op != Update::SignedReplacement)
+            .any(|(_, entry)| !matches!(entry, Some((_, Update::SignedReplacement))))
     {
         return Err(BODY.into());
     }
     let pure = lower_scalar_document(doc, roots, Features::BoundScalar)?;
     let mut records = pure.records;
-    c::CompilationUnit::validate_with_records(
+    let checked = c::CompilationUnit::validate_with_records(
         pure.functions,
         roots
             .iter()
@@ -384,7 +412,12 @@ pub(crate) fn lower(
         roots: vec![],
         capabilities: vec![],
     };
-    for (decl, root, update) in selected {
+    for ((decl, entry), functional) in selected.into_iter().zip(checked.functions()) {
+        let Some((root, update)) = entry else {
+            flat::offset(&source, decl, functional.ir())?;
+            functions.push(functional.ir().clone());
+            continue;
+        };
         let function = c::FunctionId(functions.len());
         abi.roots.push(function);
         let mut effects = crate::external_core::Effects {
