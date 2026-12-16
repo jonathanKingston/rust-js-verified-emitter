@@ -942,18 +942,25 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   const pushed=key==='pushFront',row=key==='rowFront',product=row?1:0,item=row?{record:0}:'u32';
   if(!pushed)refusedExport('Live.second',[mode],'expected remove at zero');
   else {
-   // Rebuild the real, still-opaque declaration under its original module
-   // name with a matching source header. Only the model linkage is missing.
-   const unbound=file('unbound');mkdirSync(unbound);
-   const raw=save(join(unbound,'IndexInput.lean'),read(file('Pristine.lean')));
-   const context={LEAN_PATH:unbound+':'+process.env.LEAN_PATH};
-   const staged=invoke('unbound-source','lean',[...args,'--root='+unbound,
-      '-o',join(unbound,'IndexInput.olean'),raw],context);
-   success(staged,'unbound source');
-   const header=save(join(unbound,'target.json'),{...load(targetArgs[1]),
-     lean_sha256:hash(raw),lean_bytes:Buffer.byteLength(read(raw))});
-   refusedExport(roots[0],[mode],'expected linked Vec::remove definition','Unlinked',
-     ['--source-target64',header,targetArgs[2],raw],context);
+   // Recompile under the original name and refresh the digests. Neither
+   // an opaque declaration nor an implementation that silently forces
+   // index zero is the pinned polymorphic operation.
+   const changed=replaceUnique(read(file('IndexInput.lean')),'@AeneasVectorRemove.removeOwned T',
+     'fun v _ => @AeneasVectorRemove.removeOwned T v 0#usize','changed removal linkage');
+   for(const [folder,tag,body,reason] of [
+    ['unbound','Unlinked',read(file('Pristine.lean')),'expected linked Vec::remove definition'],
+    ['fixed-index','FixedIndex',changed,'unexpected Vec::remove linkage'],
+   ]){
+    const dir=file(folder);mkdirSync(dir);
+    const raw=save(join(dir,'IndexInput.lean'),body);
+    const context={LEAN_PATH:dir+':'+process.env.LEAN_PATH};
+    const staged=invoke(folder+'-source','lean',[...args,'--root='+dir,
+       '-o',join(dir,'IndexInput.olean'),raw],context);
+    success(staged,folder+' source');
+    const header=save(join(dir,'target.json'),{...load(targetArgs[1]),
+      lean_sha256:hash(raw),lean_bytes:Buffer.byteLength(read(raw))});
+    refusedExport(roots[0],[mode],reason,tag,['--source-target64',header,targetArgs[2],raw],context);
+   }
   }
   const term='.vectorRemoveFront '+(row?'(.record 0)':'.u32')+' ';
   const start=JSON.stringify(['vector_remove_front',item]).slice(0,-1)+',';
