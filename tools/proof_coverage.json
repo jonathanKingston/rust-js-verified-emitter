@@ -1,5 +1,5 @@
 {
-  "certified_percent": 29.0,
+  "certified_percent": 30.2,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -93,10 +93,7 @@
     "tools/generics.rs": [
       "make_pair",
       "pick_i32",
-      "repeated",
-      "swapped_flag",
-      "swapped_left",
-      "tiles"
+      "repeated"
     ],
     "tools/guard_order.rs": [
       "guard_order",
