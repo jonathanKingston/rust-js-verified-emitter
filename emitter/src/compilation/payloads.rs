@@ -10,6 +10,7 @@ pub mod option_results;
 mod question;
 pub mod result_inputs;
 mod results;
+pub mod scalar_results;
 mod schema;
 
 use super::{checked_llbc, checked_manifest};

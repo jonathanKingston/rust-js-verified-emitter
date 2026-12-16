@@ -472,6 +472,12 @@ jobs:
             target/browser-fixtures/aeneas-option-arithmetic/comparison.json
             target/browser-fixtures/aeneas-enum-results/report.json
             target/browser-fixtures/aeneas-enum-results/comparison.json
+            target/browser-fixtures/aeneas-direct-results/report.json
+            target/browser-fixtures/aeneas-direct-results/comparison.json
+            target/browser-fixtures/aeneas-scalar-results/report.json
+            target/browser-fixtures/aeneas-scalar-results/comparison.json
+            target/browser-fixtures/aeneas-companion-fun/report.json
+            target/browser-fixtures/aeneas-companion-fun/comparison.json
             target/browser-fixtures/aeneas-mixed-reads/report.json
             target/browser-fixtures/aeneas-mixed-reads/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json

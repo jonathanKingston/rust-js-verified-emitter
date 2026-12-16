@@ -1,0 +1,119 @@
+// Read the same native rows in Node and Chromium. Rust integers have a
+// single zero, so exercise JavaScript's two signs separately at the ABI.
+export const names = ['checked_sub', 'recover', 'chain'];
+export function check(api, native) {
+  if (Object.keys(api).sort().join() !== [...names].sort().join()) throw Error('unexpected exports');
+  const seen = new Set();
+  function observe(a, b, tag, n) {
+    const v = api.checked_sub(a, b);
+    if (Object.getPrototypeOf(v) !== Object.prototype || Reflect.ownKeys(v).join() !== tag ||
+        !Object.is(v[tag], n)) throw Error('wrong Result for ' + a + ', ' + b);
+  }
+  const inputs = [0, 1, 2, 7, 0x7fffffff, 0x80000000, 0xfffffc17, 0xfffffc18, 0xfffffffe, 0xffffffff];
+  const triples = new Set();
+  let first = 0, second = 0, overflow = 0;
+  function chain(a, b, c, tag, n) {
+    let v;
+    try { v = api.chain(a, b, c); } catch (e) {
+      if (tag !== 'panic' || e.constructor !== Error || e.message !== 'Rust panic') throw e;
+      return;
+    }
+    if (tag === 'panic' || Object.getPrototypeOf(v) !== Object.prototype ||
+        Reflect.ownKeys(v).join() !== tag || !Object.is(v[tag], n)) throw Error('wrong chained Result');
+  }
+  let panics = 0;
+  function recover(a, b) {
+    try { return api.recover(a, b); } catch (e) {
+      if (e.constructor !== Error || e.message !== 'Rust panic') throw e;
+      return 'panic';
+    }
+  }
+  for (const line of native.trim().split('\n')) {
+    const row = JSON.parse(line);
+    if (typeof row[2] === 'number') {
+      const [a, b, c, tag, n] = row;
+      const key = a + '/' + b + '/' + c;
+      if (row.length !== 5 || ![a, b, c].every(v => inputs.includes(v)) || triples.has(key))
+        throw Error('invalid native triple');
+      triples.add(key);
+      const x = a - b, y = x - c;
+      const arm = x < 0 || y < 0 ? 'err' : x + y > 0xffffffff ? 'panic' : 'ok';
+      const value = x < 0 ? -x : y < 0 ? -y : arm === 'panic' ? 0 : x + y;
+      if (tag !== arm || n !== value) throw Error('invalid native chain ' + key);
+      chain(a, b, c, tag, n);
+      if (x < 0) first++;
+      else if (y < 0) second++;
+      else if (arm === 'panic') overflow++;
+      continue;
+    }
+    const [a, b, tag, n, recovered] = row;
+    const key = a + '/' + b;
+    if (!inputs.includes(a) || !inputs.includes(b) || seen.has(key) ||
+        tag !== (a < b ? 'err' : 'ok') || n !== Math.abs(a - b)) throw Error('invalid native row');
+    seen.add(key);
+    observe(a, b, tag, n);
+    const value = tag === 'err' ? n + 1000 : n === 0 ? 100 : n;
+    if (recovered !== (value > 0xffffffff ? 'panic' : value) ||
+        !Object.is(recover(a, b), recovered)) throw Error('wrong Result match for ' + key);
+    if (recovered === 'panic') panics++;
+  }
+  if (seen.size !== inputs.length ** 2) throw Error('missing input pairs');
+  if (triples.size !== inputs.length ** 3 || first !== 450 || second !== 309 || overflow !== 115)
+    throw Error('missing chain cases');
+  chain(-0, 0, 0, 'ok', -0);
+  chain(0, -0, -0, 'ok', 0);
+  chain(-0, -0, 1, 'err', 1);
+  chain(-0, 1, 0, 'err', 1);
+  observe(-0, 0, 'ok', -0);
+  observe(0, -0, 'ok', 0);
+  observe(-0, -0, 'ok', 0);
+  observe(-0, 1, 'err', 1);
+  observe(1, -0, 'ok', 1);
+  if (panics !== 9 || recover(-0, 0) !== 100 || recover(0, -0) !== 100 ||
+      recover(-0, 1) !== 1001 || recover(1, -0) !== 1) throw Error('Result match boundaries');
+  let invalid = 0;
+  for (const bad of [-1, 2 ** 32, 1.5, NaN, Infinity, undefined, null, '8', 8n, true, {}]) {
+    for (const name of names) for (const args of name === 'chain'
+      ? [[bad, 0, 0], [0, bad, 0], [0, 1, bad]] : [[bad, 0], [0, bad]]) {
+      try { api[name](...args); } catch (error) {
+        if (error.constructor !== RangeError || error.message !== 'Expected a Rust u32') throw error;
+        invalid++;
+        continue;
+      }
+      throw Error('accepted invalid u32');
+    }
+  }
+  return {valid: seen.size * 2 + triples.size, panics: panics + overflow, first, second, signedZero: 13, invalid};
+}
+
+// Paired direct returns exercise different Result layouts in the same module.
+export const direct = {
+  names: ['pair', 'fun'],
+  check(api, native) {
+    if (Object.keys(api).sort().join() !== 'fun,pair') throw Error('unexpected direct exports');
+    const seen = new Set();
+    for (const row of native.trim().split('\n')) {
+      const [name, args, tag, value] = JSON.parse(row);
+      const key = JSON.stringify([name, args]);
+      if (seen.has(key) || !['ok', 'err'].includes(tag)) throw Error('bad native row');
+      seen.add(key);
+      const actual = api[name](...args);
+      const expected = name === 'fun' && tag === 'ok' ? undefined : value;
+      if (Reflect.ownKeys(actual).join() !== tag || !Object.is(actual[tag], expected))
+        throw Error('direct Result mismatch ' + key);
+    }
+    if (seen.size !== 10 || !Object.is(api.pair(-0, true).ok, -0)) throw Error('missing direct results');
+    let invalid = 0;
+    for (const bad of [undefined, null, 0, 1, 'true', {}]) {
+      for (const call of [() => api.fun(bad), () => api.pair(1, bad)]) {
+        try { call(); } catch (error) {
+          if (error.constructor !== TypeError || error.message !== 'Expected a Rust bool') throw error;
+          invalid++;
+          continue;
+        }
+        throw Error('accepted invalid bool');
+      }
+    }
+    return {valid: seen.size, signedZero: 1, invalid};
+  },
+};

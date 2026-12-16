@@ -29,6 +29,10 @@ function profile(family, name, live) {
       error:'expected a direct scalar Rust Result match',
     };
   }
+  if (name === 'fun') return {
+    flag:'--scalar-results', envelope:'aeneas_scalar_results',
+    error:'expected a direct or arithmetic scalar Rust Result',
+  };
   if (family === 'text') return {
     flag:'--text-values', mode:'--borrowed-text',
     error:'expected closed text operations or shared string choices',
@@ -74,7 +78,7 @@ for (const {family, name, directory, names, check, expected, lateInvalid} of liv
   }
   const target = live ? target64(f, file, module) : undefined;
   const modes = live ? [...target.flags,flag] : [mode ?? flag];
-  if (live || flag === '--word-bits') {
+  if (live || flag === '--word-bits' || flag === '--scalar-results') {
     const refused = f.invoke('offset-only','lean',f.exportArgs(module, [roots[1]], 'offset-only', modes));
     f.refused(refused, error, 'uncaught exception: ', file('offset-only'), ['.json','.lean']);
   }
@@ -119,7 +123,7 @@ for (const {family, name, directory, names, check, expected, lateInvalid} of liv
     const invalid = text ? [['identity', fn => fn.body = ['ret',['param',0]]]] : malformed;
     invalid.push(['only', (_, functions) => functions.shift()]);
     for (const [label, change] of invalid) {
-      const bad = load(doc), functions = bad.functions;
+      const bad = load(doc), functions = unwrap(bad).functions;
       change(functions[1], functions);
       const altered = save(file(label + '.json'), JSON.stringify(bad));
       const spec = save(file(label + '-selection.json'), select(functions.map(x => x.name)));

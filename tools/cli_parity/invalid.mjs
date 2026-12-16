@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -31,6 +31,7 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
   }
   direct('option-inputs-llbc',host,roots.host,{flags:['--option-inputs'],reason:unitUsage});
   direct('enum-results-llbc',host,roots.host,{flags:['--enum-results'],reason:unitUsage});
+  direct('scalar-results-llbc',host,roots.host,{flags:['--scalar-results'],reason:unitUsage});
   direct('checked-words-llbc',host,roots.host,{flags:['--checked-words'],reason:unitUsage});
   direct('text-values-llbc',host,roots.host,{flags:['--text-values'],reason:unitUsage});
   direct('signed-remainder-llbc',host,roots.host,{flags:['--signed-remainder'],reason:unitUsage});
@@ -44,6 +45,9 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
     ['enum-results-mixed',['--enum-results','--checked-words']],
     ['enum-results-host',['--host-bindings',policy,'--enum-results']],
     ['enum-results-repeated',['--enum-results','--enum-results']],
+    ['scalar-results-mixed',['--scalar-results','--checked-words']],
+    ['scalar-results-host',['--host-bindings',policy,'--scalar-results']],
+    ['scalar-results-repeated',['--scalar-results','--scalar-results']],
     ['checked-words-mixed',['--checked-words','--word-bits']],
     ['checked-words-host',['--checked-words','--host-bindings',policy]],
     ['text-values-host',['--text-values','--host-bindings',policy]],
