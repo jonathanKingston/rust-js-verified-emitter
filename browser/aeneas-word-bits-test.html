@@ -14,5 +14,7 @@ async function replay(dir, {check}, counts) {
 }
 await replay('aeneas-word-bits', words, {valid: 2029, panics: 500, invalid: 374, signedZero: 103, negativeResults: 38});
 await replay('aeneas-wrapping-words', words.wrapping, {valid: 1342, panics: 0, invalid: 220, signedZero: 91, negativeResults: 0});
+await replay('aeneas-checked-words', words.checked, {valid: 1093, panics: 0, invalid: 198, signedZero: 84, negativeResults: 18});
+await replay('aeneas-checked-chain', words.chain, {valid: 125, panics: 0, invalid: 22, signedZero: 21, negativeResults: 0});
 document.querySelector('#result').textContent = 'WORD BITS PASS';
 </script>

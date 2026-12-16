@@ -96,6 +96,17 @@ def ShiftOp.tag : ShiftOp → String
   | .shl => "shift_left"
   | .shr => "shift_right"
 
+inductive CheckedOp where
+  | add | sub | mul | div | rem
+  deriving Repr, BEq
+
+def CheckedOp.tag : CheckedOp → String
+  | .add => "checked_add"
+  | .sub => "checked_sub"
+  | .mul => "checked_mul"
+  | .div => "checked_div"
+  | .rem => "checked_rem"
+
 inductive WrapOp where
   | add | sub | mul | shl | shr
   deriving Repr
@@ -168,6 +179,7 @@ inductive ScalarExpr where
   | resultOk (err : Scalar) (value : ScalarExpr)
   | resultErr (ok : Scalar) (value : ScalarExpr)
   | word (op : WordOp) (left right : ScalarExpr)
+  | checked (op : CheckedOp) (left right : ScalarExpr)
   | wrap (op : WrapOp) (left right : ScalarExpr)
   | complement (value : ScalarExpr)
   deriving Repr
@@ -333,6 +345,35 @@ def evalWrapping : WrapOp → Option Value → Option Value → Option Value
   | .shr, some (.signed x), some (.uint y) => some (.signed (core.num.I32.wrapping_shr x y))
   | _, _, _ => none
 
+-- Source values of `Option T`, given the value codec of the payload.
+def encodeOption {α : Type} (payload : α → Value) : Option α → Value
+  | Option.none => .optNone
+  | Option.some value => .optSome (payload value)
+
+/-- A checked method returns an ordinary Option, including on failure.
+    The outer Option indicates whether the interpreter admits the operation.
+    The pinned signed remainder disagrees with Rust at MIN and -1. -/
+def evalChecked : CheckedOp → Option Value → Option Value → Option Value
+  | .add, some (.uint x), some (.uint y) =>
+    some (encodeOption Value.uint (U32.checked_add x y))
+  | .sub, some (.uint x), some (.uint y) =>
+    some (encodeOption Value.uint (U32.checked_sub x y))
+  | .mul, some (.uint x), some (.uint y) =>
+    some (encodeOption Value.uint (U32.checked_mul x y))
+  | .div, some (.uint x), some (.uint y) =>
+    some (encodeOption Value.uint (U32.checked_div x y))
+  | .rem, some (.uint x), some (.uint y) =>
+    some (encodeOption Value.uint (U32.checked_rem x y))
+  | .add, some (.signed x), some (.signed y) =>
+    some (encodeOption Value.signed (I32.checked_add x y))
+  | .sub, some (.signed x), some (.signed y) =>
+    some (encodeOption Value.signed (I32.checked_sub x y))
+  | .mul, some (.signed x), some (.signed y) =>
+    some (encodeOption Value.signed (I32.checked_mul x y))
+  | .div, some (.signed x), some (.signed y) =>
+    some (encodeOption Value.signed (I32.checked_div x y))
+  | _, _, _ => none
+
 def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .unit => some (.unit ())
   | .strLiteral text bound => some (.str (Aeneas.Std.toStr text bound))
@@ -394,6 +435,7 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
       | some (.signed x), some (.signed y) => some (.signed (op.applySigned x y))
       | _, _ => none
+  | .checked op a b => evalChecked op (evalExpr params locals a) (evalExpr params locals b)
   | .wrap op a b => evalWrapping op (evalExpr params locals a) (evalExpr params locals b)
   | .complement a => match evalExpr params locals a with
       | some (.uint x) => some (.uint (~~~x))
@@ -701,11 +743,6 @@ def encodeScalar : Scalar → String
   | .option payload => "{\"option\":" ++ encodeScalar payload ++ "}"
   | .result ok err => "{\"result\":[" ++ encodeScalar ok ++ "," ++ encodeScalar err ++ "]}"
 
--- Source values of `Option T`, given the value codec of the payload.
-def encodeOption {α : Type} (payload : α → Value) : Option α → Value
-  | Option.none => .optNone
-  | Option.some value => .optSome (payload value)
-
 -- Source values of `Result T E`, given the value codecs of both payloads.
 def encodeResult {α β : Type} (ok : α → Value) (err : β → Value) : core.result.Result α β → Value
   | .Ok value => .resOk (ok value)
@@ -778,6 +815,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .signedLiteral n _ => "[\"signed_literal\"," ++ toString n ++ "]"
   | .resultOk err value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExprRuntime value ++ "]"
   | .resultErr ok value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ encodeExprRuntime value ++ "]"
+  | .checked op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .wrap op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .complement a => "[\"bit_not\"," ++ encodeExprRuntime a ++ "]"
@@ -821,6 +859,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun n _ => "[\"signed_literal\"," ++ toString n ++ "]")
     (fun err _ value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ value ++ "]")
     (fun ok _ value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ value ++ "]")
+    (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun _ a => "[\"bit_not\"," ++ a ++ "]")

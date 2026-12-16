@@ -92,15 +92,21 @@ impl Method {
     }
 
     fn name(name: &str) -> Option<Self> {
+        match name {
+            "wrapping_neg" => Some(Self::Neg),
+            "checked_neg" => Some(Self::CheckedNeg),
+            _ => Self::checked_binary(name).or_else(|| Self::wrapping_binary(name)),
+        }
+    }
+
+    pub(crate) fn checked_binary(name: &str) -> Option<Self> {
         Some(match name {
-            "wrapping_neg" => Self::Neg,
-            "checked_neg" => Self::CheckedNeg,
             "checked_add" => Self::Checked(Arithmetic::Add),
             "checked_sub" => Self::Checked(Arithmetic::Sub),
             "checked_mul" => Self::Checked(Arithmetic::Mul),
             "checked_div" => Self::Checked(Arithmetic::Div),
             "checked_rem" => Self::Checked(Arithmetic::Rem),
-            _ => return Self::wrapping_binary(name),
+            _ => return None,
         })
     }
 }

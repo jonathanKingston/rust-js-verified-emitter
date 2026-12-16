@@ -151,6 +151,9 @@ theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
 theorem encodeExpr_word_bytes (op : WordOp) (a b : ScalarExpr) :
     encodeExpr (.word op a b) =
       "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_checked_bytes (op : CheckedOp) (a b : ScalarExpr) :
+    encodeExpr (.checked op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encodeExpr_wrap_bytes (op : WrapOp) (a b : ScalarExpr) :
     encodeExpr (.wrap op a b) =
       "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
@@ -276,6 +279,7 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_some_bytes
 #print axioms encode_matchOption_bytes
 #print axioms encodeExpr_word_bytes
+#print axioms encodeExpr_checked_bytes
 #print axioms encodeExpr_wrap_bytes
 #print axioms encodeExpr_complement_bytes
 #print axioms encodeExpr_resultOk_bytes

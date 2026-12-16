@@ -4,9 +4,11 @@ import {join, resolve} from 'node:path';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, save, success} from './cli_parity/checks.mjs';
 import * as words from './aeneas_word_bits_cases.mjs';
 
-const wrapping = process.argv[5] === '--wrapping';
-assert.equal(process.argv.length, wrapping ? 6 : 5);
-const {check, names} = wrapping ? words.wrapping : words;
+const profile = process.argv[5];
+const suite = new Map([[undefined, words], ['--wrapping', words.wrapping],
+  ['--checked', words.checked], ['--chain', words.chain]]).get(profile);
+assert(suite && process.argv.length === (profile ? 6 : 5));
+const {check, names} = suite;
 const [out, pkg, reference] = process.argv.slice(2, 5).map(p => resolve(p));
 const file = p => join(out, p);
 const proof = load(file('report.json'));

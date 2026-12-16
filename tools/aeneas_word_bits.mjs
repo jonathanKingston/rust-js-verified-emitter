@@ -6,27 +6,76 @@ import {join, resolve} from 'node:path';
 import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
-import {requireLeanRejection} from './lean_rejection.mjs';
+import {requireKernelFalseClaim, requireLeanRejection} from './lean_rejection.mjs';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, root, save} from './cli_parity/checks.mjs';
 import * as words from './aeneas_word_bits_cases.mjs';
 
 const wrapping = process.argv[6] === '--wrapping';
-assert.equal(process.argv.length, wrapping ? 7 : 6);
+const methods = process.argv[6] === '--checked';
+const chain = process.argv[6] === '--chain';
+assert.equal(process.argv.length, wrapping || methods || chain ? 7 : 6);
 const [stage, bundle, bin, out] = process.argv.slice(2, 6).map(v => resolve(v));
-const {check, names, samples} = wrapping ? words.wrapping : words;
-const source = wrapping ? 'wrapping_checked' : 'bit_ops';
+const {check, names, samples} = chain ? words.chain : methods ? words.checked : wrapping ? words.wrapping : words;
+const source = wrapping || methods ? 'wrapping_checked' : 'bit_ops';
 const file = name => join(out, name);
 mkdirSync(out);
 const f = functionalFixture({root, stage, bundle, out, lean: 'lean', integrated: true});
 const roots = names.map(name => 'BitSource.' + name);
-f.receipt.extraction = f.extract('WordBits', 'BitSource', join(root, 'tools/' + source + '.rs'));
-const flag = '--word-bits';
+let rust = join(root, 'tools/' + source + '.rs');
+let driver = join(root, 'tools/' + source + '_native.rs');
+if (chain) {
+  // Keep the extracted crate identical to the retained public CLI case.
+  const entries = read(join(root, 'tools/cli_equivalence/inventory/audit.jsonl')).trim().split('\n')
+    .map(line => JSON.parse(line)).filter(row => row.name === 'checked_twice');
+  assert.equal(entries.length, 1);
+  rust = save(file('chain.rs'), entries[0].rust);
+  driver = save(file('chain_native.rs'), `mod chain;
+fn main() {
+    for line in std::io::stdin().lines() {
+        let line = line.unwrap();
+        let mut args = line.split_whitespace();
+        assert_eq!(args.next(), Some("checked_twice"));
+        let x = args.next().unwrap().parse().unwrap();
+        let n = args.next().unwrap().parse().unwrap();
+        assert!(args.next().is_none());
+        println!("{}", chain::checked_twice(x, n));
+    }
+}
+`);
+}
+f.receipt.extraction = f.extract('WordBits', 'BitSource', rust);
+const flag = methods || chain ? '--checked-words' : '--word-bits';
+const declarations = methods ? [...roots, 'BitSource.or_zero', 'BitSource.found'] : roots;
 const doc = file('unit.json'), cert = file('unit.lean');
 f.run('export', 'lean', f.exportArgs('WordBits', roots, 'unit', [flag]));
 const proof = read(cert);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
-requireClosedCompletion(kernel('positive', cert), proof, 'word operations', names.length);
-assert.deepEqual(load(doc).functions.map(fn => fn.name), roots);
+requireClosedCompletion(kernel('positive', cert), proof, 'word operations', declarations.length);
+assert.deepEqual(load(doc).functions.map(fn => fn.name), declarations);
+
+// Changing the first bind of the two-stage method produces one failed
+// source equation per branch. Require all three and no other error.
+function rejectedChain(outcome, label, path) {
+  const diagnostic = requireKernelFalseClaim(outcome, label);
+  const errors = [...diagnostic.matchAll(/^(.+?\.lean):(\d+):\d+: error(?:\([^)]*\))?: (.*)$/gm)];
+  const cases = ['none', 'some.none', 'some.some'];
+  assert.equal(errors.length, cases.length, label);
+  assert.equal([...diagnostic.matchAll(/\berror(?:\([^)]*\))?: /g)].length, cases.length);
+  const lines = read(path).split('\n');
+  for (const [i, row] of errors.entries()) {
+    const [, source, number, reason] = row;
+    assert.equal(source, path);
+    assert.match(reason, /^Tactic .apply. failed: could not unify the conclusion of the term$/);
+    const line = Number(number);
+    assert.equal([...lines.slice(0, line).join('\n').matchAll(/^theorem (\w+)\b/gm)].at(-1)[1], 'source_eq0');
+    assert(lines[line - 1].trimStart().startsWith(i === 0
+      ? '| none => scalar_finish ' : '| some y => cases nextResult : I32.checked_mul y p0 <;> scalar_finish '));
+    const part = diagnostic.slice(row.index, errors[i + 1]?.index);
+    assert.deepEqual([...part.matchAll(/^case (\S+)$/gm)].map(m => m[1]), [cases[i]]);
+    assert(part.includes('p0.checked_sub p1'));
+    assert(part.includes('first : p0.checked_add p1 = ' + (i === 0 ? 'none' : 'some y')));
+  }
+}
 
 // Prove the modified document in isolation before checking the original
 // declaration. Both coherent forgeries and stale documents must fail.
@@ -37,7 +86,7 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
   mkdirSync(dir);
   const unit = load(doc);
   const body = unit.functions[index].body;
-  const node = checked ? body : body[1];
+  const node = methods || chain ? body[2][1] : checked ? body : body[1];
   assert.deepEqual(node, [from, ['param', 0], ['param', 1]]);
   node[0] = to;
   save(join(dir, 'unit.json'), JSON.stringify(unit));
@@ -45,16 +94,62 @@ function changeOperation(name, root, from, to, termFrom, termTo, checked) {
     JSON.stringify(from), JSON.stringify(to));
   const bytes = withoutSourceProofs(forged);
   requireClosedCompletion(kernel(name + '-coherent', save(join(dir, 'Coherent.lean'), bytes)),
-    bytes, 'coherent ' + name + ' mutation', names.length, 'callee-only');
+    bytes, 'coherent ' + name + ' mutation', declarations.length, 'callee-only');
   for (const [label, text, claim] of [
     [name + 'Forgery', forged, 'source_eq' + index], [name + 'Stale', proof, 'json_matches'],
   ]) {
     const path = save(join(dir, label + '.lean'), text);
-    falseClaim(kernel(label, path), label, path, claim);
+    const result = kernel(label, path);
+    if (chain && label === 'ChainForgery') rejectedChain(result, label, path);
+    else falseClaim(result, label, path, claim);
   }
 }
 
-if (wrapping) {
+const signedRemainder = 'signed checked remainder has no Rust agreement at the minimum value';
+if (chain) {
+  changeOperation('Chain', 'checked_twice', 'checked_add', 'checked_sub',
+    '.checked .add', '.checked .sub', false);
+  const outer = load(doc).functions[0].body;
+  assert.deepEqual(outer[2][1], ['checked_add', ['param', 0], ['param', 1]]);
+  const inner = outer[3][3];
+  assert.deepEqual(inner[2][1], ['checked_mul', ['local', 1], ['param', 0]]);
+  assert.deepEqual(inner[3][3], ['ret', ['local', 3]]);
+} else if (methods) {
+  changeOperation('Checked', 'checked_add_u32', 'checked_add', 'checked_sub',
+    '.checked .add', '.checked .sub', false);
+  const rejected = f.invoke('unsupported-rem', 'lean',
+    f.exportArgs('WordBits', ['BitSource.checked_rem_i32'], 'unsupported-rem', [flag]));
+  f.refused(rejected, signedRemainder, 'uncaught exception: ', file('unsupported-rem'), ['.json', '.lean']);
+  const privateRoot = f.invoke('private-handler', 'lean',
+    f.exportArgs('WordBits', ['BitSource.or_zero'], 'private-handler', [flag]));
+  f.refused(privateRoot, 'expected checked word roots with immediate Option consumption',
+    'uncaught exception: ', file('private-handler'), ['.json', '.lean']);
+  // Retain a checked counterexample for the actual library version. Rust
+  // returns None at MIN % -1, while Aeneas returns Some(0).
+  const limits = save(file('Limits.lean'), `import WordBits
+open Aeneas Aeneas.Std
+theorem minimumRemainder :
+    BitSource.checked_rem_i32 ((-2147483648)#i32) ((-1)#i32) = .ok 0#i32 := by
+  simp [BitSource.checked_rem_i32, Aeneas.Std.lift, I32.checked_rem,
+    Aeneas.Std.core.num.checked_rem_IScalar, IScalar.rem, Option.ofResult]
+  rfl
+theorem minimumDivision :
+    BitSource.checked_div_i32 ((-2147483648)#i32) ((-1)#i32) = .ok 7#i32 := by
+  simp [BitSource.checked_div_i32, Aeneas.Std.lift, I32.checked_div,
+    Aeneas.Std.core.num.checked_div_IScalar, IScalar.div, Option.ofResult, I32.min, I32.numBits]
+theorem zeroDivisor :
+    BitSource.checked_rem_i32 ((-2147483648)#i32) 0#i32 = .ok 7#i32 := by
+  simp [BitSource.checked_rem_i32, Aeneas.Std.lift, I32.checked_rem,
+    Aeneas.Std.core.num.checked_rem_IScalar, IScalar.rem, Option.ofResult]
+#print axioms minimumRemainder
+#print axioms minimumDivision
+#print axioms zeroDivisor
+`);
+  const verified = f.run('limits', 'lean', [...f.kernel, limits]);
+  assert(!verified.includes('sorryAx'));
+  assert.deepEqual([...verified.matchAll(/^'([a-zA-Z]+)' depends on axioms: \[[^\]]+\]$/gm)].map(m => m[1]),
+    ['minimumRemainder', 'minimumDivision', 'zeroDivisor']);
+} else if (wrapping) {
   changeOperation('Wrap', 'wrapping_add_i32', 'wrapping_add', 'wrapping_sub',
     '.wrap .add', '.wrap .sub', false);
   changeOperation('WrapShift', 'wrapping_shr_i32', 'wrapping_shr', 'wrapping_shl',
@@ -123,53 +218,77 @@ for (const dest of [js, file('repeat.mjs')]) {
   f.run('emit-' + dest.split('/').at(-1), emit, ['aeneas', doc, spec, dest, flag]);
 }
 matchPair(js, file('repeat.mjs'));
-const shape = 'expected direct bitwise operations on i32 or u32 parameters';
-const shiftIndex = names.indexOf(wrapping ? 'wrapping_shl_i32' : 'shl_u32');
-assert(shiftIndex >= 0);
-const badShifts = wrapping ? [
-  ['signed-count', fn => { fn.parameters[1] = 'i32'; }, shiftIndex],
-  ['wrap-total', fn => { fn.body = fn.body[1]; }, shiftIndex],
-  ['wrap-checked', fn => { fn.body[1][0] = 'shift_left'; }, shiftIndex],
-  ['wrap-neg', fn => { fn.body[1][0] = 'wrapping_neg'; }],
-] : [
-  ['divide-reversed', fn => { fn.body = ['div', ['param', 1], ['param', 0]]; }, names.indexOf('div_u32')],
-  ['mul-total', fn => { fn.body = ['ret', fn.body]; }, names.indexOf('mul_u32')],
-  ['mask-width', fn => { fn.body[1][2][1] = 4294967296; }, names.indexOf('low_byte')],
-  ['count-width', fn => { fn.body[2][2] = ['signed_literal', 2147483648]; }, names.indexOf('pack')],
-  ['local-order', fn => { fn.body[3][3][1][2] = ['local', 0]; }, names.indexOf('pack')],
-  ['compare-local', fn => { fn.body[3][1][1] = ['param', 0]; }, names.indexOf('even')],
-  ['shift-width', fn => { fn.parameters[1] = 'u8'; }, shiftIndex],
-  ['shift-result', fn => { fn.result = 'i32'; }, shiftIndex],
-  ['shift-order', fn => { fn.body = ['shift_left', ['param', 1], ['param', 0]]; }, shiftIndex],
-  ['shift-total', fn => { fn.body = ['ret', fn.body]; }, shiftIndex],
-];
-for (const [name, edit, index = 0] of [
-  ['width', fn => { fn.parameters[1] = 'i32'; }],
-  ['return', fn => { fn.result = 'i32'; }],
-  ['op', fn => { fn.body[1][0] = 'shift'; }],
-  ['operand', fn => { fn.body[1][2] = ['param', 0]; }],
-  ['arity', fn => { fn.body[1].pop(); }],
-  ...badShifts,
-  ['ordinary', null],
-]) {
-  assert(index >= 0 && index < names.length);
+const shape = methods || chain ? 'expected checked word roots with immediate Option consumption'
+  : 'expected direct bitwise operations on i32 or u32 parameters';
+function mutations() {
+  if (chain) return [
+    ['outer-option', fn => { fn.body[3][3][2][1][1] = ['local', 0]; }],
+    ['input-swap', fn => { fn.body[3][3][2][1][2] = ['param', 1]; }],
+    ['outer-payload', fn => { fn.body[3][3][3][3] = ['ret', ['local', 1]]; }],
+    ['inner-rem', fn => { fn.body[3][3][2][1][0] = 'checked_rem'; }, 0, signedRemainder],
+  ];
+  if (methods) return [
+    ['wrong-width', fn => { fn.parameters[1] = 'i32'; }],
+    ['return', fn => { fn.result = 'i32'; }],
+    ['wrong-bind', fn => { fn.body[1] = {option: 'i32'}; }],
+    ['reorder', fn => { fn.body[2][1][1] = ['param', 1]; }],
+    ['wrong-op', fn => { fn.body[2][1][0] = 'wrapping_add'; }],
+    ['late-slot', fn => { fn.body[3][2] = [['local', 1]]; }],
+    ['wrong-handler', fn => { fn.body[3][1] = 'BitSource.found'; }],
+    ['stale', fn => { fn.body[3][3] = ['ret', ['local', 0]]; }, names.indexOf('checked_add_i32')],
+    ['signed-rem', fn => { fn.body[2][1][0] = 'checked_rem'; },
+      names.indexOf('checked_div_i32'), signedRemainder],
+    ['forged-consumer', fn => { fn.body[3] = ['ret', ['literal', 42]]; }, names.length],
+  ];
+  const shiftIndex = names.indexOf(wrapping ? 'wrapping_shl_i32' : 'shl_u32');
+  assert(shiftIndex >= 0);
+  const badShifts = wrapping ? [
+    ['signed-count', fn => { fn.parameters[1] = 'i32'; }, shiftIndex],
+    ['wrap-total', fn => { fn.body = fn.body[1]; }, shiftIndex],
+    ['wrap-checked', fn => { fn.body[1][0] = 'shift_left'; }, shiftIndex],
+    ['wrap-neg', fn => { fn.body[1][0] = 'wrapping_neg'; }],
+  ] : [
+    ['divide-reversed', fn => { fn.body = ['div', ['param', 1], ['param', 0]]; }, names.indexOf('div_u32')],
+    ['mul-total', fn => { fn.body = ['ret', fn.body]; }, names.indexOf('mul_u32')],
+    ['mask-width', fn => { fn.body[1][2][1] = 4294967296; }, names.indexOf('low_byte')],
+    ['count-width', fn => { fn.body[2][2] = ['signed_literal', 2147483648]; }, names.indexOf('pack')],
+    ['local-order', fn => { fn.body[3][3][1][2] = ['local', 0]; }, names.indexOf('pack')],
+    ['compare-local', fn => { fn.body[3][1][1] = ['param', 0]; }, names.indexOf('even')],
+    ['shift-width', fn => { fn.parameters[1] = 'u8'; }, shiftIndex],
+    ['shift-result', fn => { fn.result = 'i32'; }, shiftIndex],
+    ['shift-order', fn => { fn.body = ['shift_left', ['param', 1], ['param', 0]]; }, shiftIndex],
+    ['shift-total', fn => { fn.body = ['ret', fn.body]; }, shiftIndex],
+  ];
+  return [
+    ['width', fn => { fn.parameters[1] = 'i32'; }],
+    ['return', fn => { fn.result = 'i32'; }],
+    ['op', fn => { fn.body[1][0] = 'shift'; }],
+    ['operand', fn => { fn.body[1][2] = ['param', 0]; }],
+    ['arity', fn => { fn.body[1].pop(); }],
+    ...badShifts,
+  ];
+}
+for (const [name, edit, index = 0, reason = shape] of [...mutations(), ['ordinary', null]]) {
+  assert(index >= 0 && index < declarations.length);
   const unit = load(doc), failed = file(name + '.mjs');
   if (edit) edit(unit.functions[index]);
   absent(pair(failed));
   const r = f.invoke(name, emit, ['aeneas', save(file(name + '.json'), unit), spec, failed, ...(edit ? [flag] : [])]);
-  requireLeanRejection(r, name, 'scalar unit refused: ' + (edit ? shape : 'Aeneas scalar JSON:'));
+  requireLeanRejection(r, name, 'scalar unit refused: ' + (edit ? reason : 'Aeneas scalar JSON:'));
   assert.equal(r.stdout, '');
   assert.match(r.stderr, /^scalar unit refused: [^\n]+\n$/);
   absent(pair(failed));
 }
 // Changing the order of the public functions must fail before publication.
 const swapped = load(spec);
-[swapped.exports[0].function, swapped.exports[1].function] = [1, 0];
+if (chain) swapped.exports[0].function = 1;
+else [swapped.exports[0].function, swapped.exports[1].function] = [1, 0];
 const dest = file('reordered.mjs');
 absent(pair(dest));
 const reordered = f.invoke('reordered', emit, ['aeneas', doc, save(file('reordered.json'), swapped), dest, flag]);
 requireLeanRejection(reordered, 'reordered',
-  'scalar unit refused: word bit operations require ordered roots with a checked scalar boundary');
+  'scalar unit refused: ' + (methods || chain ? 'checked word operations' : 'word bit operations') +
+  ' require ordered roots with a checked scalar boundary');
 assert.equal(reordered.stdout, '');
 absent(pair(dest));
 const bindings = save(file('bindings.json'), {owned_collections: true, export_only: names});
@@ -181,8 +300,12 @@ contracts.compare(await contracts.surface(legacy, names), await contracts.surfac
 contracts.check();
 const native = file('native');
 f.run('rustc', 'rustc', ['--edition=2024', '-C', 'overflow-checks=on',
-  join(root, 'tools/' + source + '_native.rs'), '-o', native]);
+  driver, '-o', native]);
 const results = f.run('rows', native, [], samples().map(row => row.join(' ')).join('\n') + '\n');
+if (methods) {
+  const edge = 'checked_rem_i32 -2147483648 -1\nchecked_div_i32 -2147483648 -1\nchecked_rem_i32 -2147483648 0\n';
+  assert.equal(f.run('native-limits', native, [], edge), '7\n7\n7\n');
+}
 const observations = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), observations);
 f.receipt.result = observations;

@@ -70,6 +70,7 @@ private structure ExportContext where
   frontRemove : Option Name := none
   signedRem : Bool := false
   wordBits : Bool := false
+  checkedWords : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -159,7 +160,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if e == mkConst ``Unit then return .unit
   let policy ← read
   if policy.realReads && e == mkConst ``UInt64 then return .f64
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -188,6 +189,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let payload ← scalar payloadType (fuel-1)
     unless payload == .u32 || payload == .u8 || payload == .bool ||
         (policy.liveIndex && (payload == .vector .u32 || payload == .vector .bool)) ||
+        (policy.checkedWords && payload == .i32) ||
         (policy.signedRem && payload == .i32) ||
         (policy.optionValues && (payload == .i32 || payload == .string)) ||
         (policy.optionalTextHost && (payload == .string || payload == .option .string)) do
@@ -323,6 +325,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
     return field.ty
   | .unit => return .unit
   | .literal _ => return .u32
+  | .checked _ x _ => return .option (← operandType ctx x)
   | .word _ x _ | .wrap _ x _ | .complement x => operandType ctx x
   | .signedLiteral .. => return .i32
   | .byteLiteral _ => return .u8
@@ -495,7 +498,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
-  if ((← read).resultInputs || (← read).signedRem || (← read).wordBits) && head e ``Aeneas.Std.I32.ofInt 2 then
+  if ((← read).resultInputs || (← read).signedRem || (← read).wordBits || (← read).checkedWords) && head e ``Aeneas.Std.I32.ofInt 2 then
     let raw := e.getAppArgs[0]!
     let some n ← Lean.Meta.getIntValue? raw | throwError "expected i32 literal"
     unless expected.all (· == .i32) && (← isDefEq raw (Lean.toExpr n)) do
@@ -520,6 +523,28 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
     unless (← operandType ctx slice) == .bytes do throwError "expected Slice U8 length operand"
     return .byteSliceLength slice
+  if (← read).checkedWords then
+    let method : Option (CheckedOp × Scalar) :=
+      if head e ``Aeneas.Std.U32.checked_add 2 then some (.add, .u32)
+      else if head e ``Aeneas.Std.U32.checked_sub 2 then some (.sub, .u32)
+      else if head e ``Aeneas.Std.U32.checked_mul 2 then some (.mul, .u32)
+      else if head e ``Aeneas.Std.U32.checked_div 2 then some (.div, .u32)
+      else if head e ``Aeneas.Std.U32.checked_rem 2 then some (.rem, .u32)
+      else if head e ``Aeneas.Std.I32.checked_add 2 then some (.add, .i32)
+      else if head e ``Aeneas.Std.I32.checked_sub 2 then some (.sub, .i32)
+      else if head e ``Aeneas.Std.I32.checked_mul 2 then some (.mul, .i32)
+      else if head e ``Aeneas.Std.I32.checked_div 2 then some (.div, .i32)
+      else if head e ``Aeneas.Std.I32.checked_rem 2 then some (.rem, .i32)
+      else none
+    if let some (op, ty) := method then
+      if ty == .i32 && op == .rem then
+        throwError "signed checked remainder has no Rust agreement at the minimum value"
+      let args := e.getAppArgs
+      let a ← expression ctx (fuel-1) args[0]! (some ty)
+      let b ← expression ctx (fuel-1) args[1]! (some ty)
+      unless expected == some (.option ty) && (← operandType ctx a) == ty && (← operandType ctx b) == ty do
+        throwError "unexpected checked word operands"
+      return .checked op a b
   if (← read).wordBits then
     -- Resolve only the pinned, total stdlib definitions. An extracted
     -- axiom such as wrapping_neg cannot authorize a computation.
@@ -1274,6 +1299,10 @@ private def termExpr : ScalarExpr → String
   | .word op a b =>
     let opName := match op with | .and => "and" | .or => "or" | .xor => "xor"
     s!"(.word .{opName} {termExpr a} {termExpr b})"
+  | .checked op a b =>
+    let opName := match op with
+      | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem"
+    s!"(.checked .{opName} {termExpr a} {termExpr b})"
   | .wrap op a b =>
     let opName := match op with
       | .add => "add" | .sub => "sub" | .mul => "mul" | .shl => "shl" | .shr => "shr"
@@ -2238,7 +2267,8 @@ private def optionalRecordDecoderName (id : Nat) : String := s!"decodePrivateOpt
 
 private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (stem : String)
     (privateVectors privateEnums : Bool) (fuel := 256) (optionalRecords := false)
-    (liveIndex := false) (optionResults := false) (resultInputs := false) (textPresence := false) : IO ParameterPlan := do
+    (liveIndex := false) (optionResults := false) (resultInputs := false) (textPresence := false)
+    (checkedWords := false) : IO ParameterPlan := do
   if fuel == 0 then throw (IO.userError "record codec depth exceeded")
   match ty with
   | .enumResult _ => throw (IO.userError "functional enum result parameters require a separate decoder")
@@ -2255,7 +2285,8 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
   | .option payload =>
     let refused := IO.userError "Aeneas option parameters are outside current admission"
     let item ← match payload with
-      | .u32 => if optionResults then pure "decodeWord" else throw refused
+      | .u32 => if optionResults || checkedWords then pure "decodeWord" else throw refused
+      | .i32 => if checkedWords then pure "decodeSigned" else throw refused
       | .bool => if optionResults then pure "decodeFlag" else throw refused
       | .string => if textPresence then pure "decodeOwnedText" else throw refused
       | _ => throw refused
@@ -2265,7 +2296,8 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
       pattern := raw
       source := stem
       patternIsBinding := true
-      optionalScalars := [decoder ++ "_roundtrip"]
+      optionalScalars := [if payload == .i32 then "AeneasPrivateDecoders.decodeOptionalSigned_roundtrip"
+                           else decoder ++ "_roundtrip"]
       checks := [⟨stem, raw, "AeneasPrivateDecoders.decodeMaybe " ++ decoder⟩] }
   | .result a b =>
     unless resultInputs do throw (IO.userError "Rust Result inputs require a separate decoder")
@@ -2650,6 +2682,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
     | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
     | .word _ a b => pure ("encodeExpr_word_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .checked _ a b => pure ("encodeExpr_checked_bytes", [← bytesExpr a, ← bytesExpr b])
     | .wrap _ a b => pure ("encodeExpr_wrap_bytes", [← bytesExpr a, ← bytesExpr b])
     | .complement a => pure ("encodeExpr_complement_bytes", [← bytesExpr a])
     | .resultOk _ value => pure ("encodeExpr_resultOk_bytes", [← bytesExpr value])
@@ -2750,6 +2783,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .word op a b =>
     let syntaxOp := match op with | .and => " &&& " | .or => " ||| " | .xor => " ^^^ "
     "(" ++ sourceOperand records params locals a ++ syntaxOp ++ sourceOperand records params locals b ++ ")"
+  | .checked op a b => "((" ++ sourceOperand records params locals a ++ ")." ++ op.tag ++
+    " " ++ sourceOperand records params locals b ++ ")"
   | .wrap op a b => "((" ++ sourceOperand records params locals a ++ ")." ++ op.tag ++
     " " ++ sourceOperand records params locals b ++ ")"
   | .complement a => "(~~~" ++ sourceOperand records params locals a ++ ")"
@@ -2878,6 +2913,64 @@ private def callDispatch (definition : String) (names : List String) : String :=
       s!"theorem calls_lookup{index} (args : List Value) : calls " ++ reprStr calleeName ++
       s!" args = callDecoder{index} " ++ reprStr calleeName ++ " args := by rfl\n")
 
+-- A direct checked call is consumed immediately. A private match may
+-- decode one Option, but that payload is never a public argument.
+private def checkedFallback (ty : Scalar) : ScalarExpr → Bool
+  | .literal _ => ty == .u32
+  | .signedLiteral .. => ty == .i32
+  | _ => false
+
+private def checkedHandler (entry : ClosedDeclaration) : Bool :=
+  match entry.parameters, entry.result, entry.tree with
+  | [.option ty], result,
+    .matchOption (.param 0) (.ret fallback) (.ret (.local 0)) =>
+    result == ty && checkedFallback ty fallback
+  | [.option ty], .bool,
+    .matchOption (.param 0) (.ret (.boolean false)) (.ret (.boolean true)) =>
+    ty == .u32 || ty == .i32
+  | _, _, _ => false
+
+private def checkedRoot (entry : ClosedDeclaration) (helpers : List ClosedDeclaration) : Bool := Id.run do
+  let [ty, right] := entry.parameters | return false
+  let .bind (.option payload) (.ret (.checked _ (.param 0) (.param 1))) tail := entry.tree
+    | return false
+  unless (ty == .u32 || ty == .i32) && right == ty && payload == ty do return false
+  match tail with
+  | .call callee [.local 0] =>
+    return helpers.any fun h => h.callee == callee && h.parameters == [.option ty] &&
+      h.result == entry.result && checkedHandler h
+  | .matchOption (.local 0) (.ret fallback) present =>
+    unless entry.result == ty && checkedFallback ty fallback do return false
+    match present with
+    | .ret (.local 1) => return true
+    | .bind (.option inner) (.ret (.checked _ (.local 1) (.param 0)))
+        (.matchOption (.local 2) (.ret other) (.ret (.local 3))) =>
+      return inner == ty && checkedFallback ty other
+    | _ => return false
+  | _ => return false
+
+-- Use the decoder roundtrip for a forwarded Option. For a local match,
+-- split the library return after unfolding the original declaration.
+private def checkedProof (entry : ClosedDeclaration) (simps : List String) : String :=
+  let finish := fun facts : List String => "scalar_finish [" ++
+    String.intercalate "," (facts ++ ["evalChecked", "AeneasScalar.encodeOption"] ++ simps) ++ "]\n"
+  match entry.tree with
+  | .bind (.option ty) (.ret (.checked op ..)) tail =>
+    let family := if ty == .u32 then "U32." else "I32."
+    let split := "  cases first : " ++ family ++ op.tag ++ " p0 p1"
+    match tail with
+    | .call .. =>
+      let roundtrip := if ty == .u32 then "AeneasPrivateDecoders.decodeWord_roundtrip"
+        else "AeneasPrivateDecoders.decodeOptionalSigned_roundtrip"
+      let rules := simps.filter (· != "AeneasScalar.encodeOption")
+      "  scalar_finish [" ++ String.intercalate "," (["evalChecked", roundtrip] ++ rules) ++ "]\n"
+    | .matchOption _ _ (.bind _ (.ret (.checked inner ..)) _) =>
+      split ++ " with\n  | none => " ++ finish ["first"] ++
+        "  | some y => cases nextResult : " ++ family ++ inner.tag ++ " y p0 <;> " ++
+        finish ["first", "nextResult"]
+    | _ => split ++ " <;> " ++ finish ["first"]
+  | _ => "  cases p0 <;> " ++ finish []
+
 -- A single operation may consume the original parameter pair in order,
 -- or use a literal on the right of the parameter in the current slot.
 private def wordStep (arity slot : Nat) (t : Tree) : Bool :=
@@ -2919,7 +3012,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
-    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) : IO UInt32 := do
+    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -3034,7 +3127,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits,checkedWords⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -3172,6 +3265,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | .bind (.option .i32) (.trySignedRem (.param 0) (.param 1))
         (.matchOption (.local 0) (.ret (.signedLiteral ..)) (.ret (.local 1))) => pure ()
     | _ => throw refuse
+  if checkedWords then
+    let helpers := entries.drop roots.length
+    unless (entries.take roots.length).map (·.callee) == roots &&
+        records.isEmpty && enums.isEmpty && hosted.isEmpty &&
+        entries.all (fun e => e.loopInfo.isNone) && helpers.all checkedHandler &&
+        (entries.take roots.length).all (fun e => checkedRoot e helpers) do
+      throw (IO.userError "expected checked word roots with immediate Option consumption")
   if wordBits then
     let refuse := IO.userError "expected direct bitwise operations on i32 or u32 parameters"
     unless entries.length == roots.length && hosted.isEmpty &&
@@ -3266,7 +3366,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   -- Only the explicitly checked output constructors above can expose a
   -- scalar Option field. Each input mode checks a single direct match.
   for entry in entries do
-    if !(liveIndex || optionResults || textPresence) && entry.parameters.any isOption then
+    if !(liveIndex || optionResults || textPresence || checkedWords) && entry.parameters.any isOption then
       throw (IO.userError "Aeneas option parameters are outside current admission")
     if entry.loopInfo.isSome && (isOption entry.result || hasOptionMatch entry.tree ||
         ((encode entry.tree).splitOn "{\"option\":").length > 1) then
@@ -3302,7 +3402,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
     parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords)
       (liveIndex := liveIndex) (optionResults := optionResults) (resultInputs := resultInputs)
-      (textPresence := textPresence)
+      (textPresence := textPresence) (checkedWords := checkedWords)
   let hostPlans ← hosted.mapM fun (_, _, parameters, _) =>
     parameters.zipIdx |>.mapM fun (ty, index) => parameterPlan records ty s!"h{index}" true false
   let loopPlans ← entries.mapM fun entry => entry.loopInfo.mapM fun info =>
@@ -3452,6 +3552,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
               | .vectorRemoveFront (.record 0) 1 (.param 0) => "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
+        else if checkedWords then checkedProof entry simps
         else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
@@ -3523,7 +3624,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let cert := "import " ++ moduleText ++ "\nimport AeneasScalarTactics\nimport AeneasScalarMatcher\nimport AeneasCalls\nimport AeneasEncoding\n" ++ (if loops then "import AeneasFunctionalLoops\n" else "") ++
     (if frontRemoval then "import AeneasFrontRemoval\n" else "") ++
     (if vectorAppend then "import AeneasVectorAppend\n" else "") ++
-    (if privateRoundtrip.isEmpty && !optionResults && !resultInputs && !textPresence && !state.usesLiteralIndex then "" else "import AeneasPrivateDecoders\n") ++
+    (if privateRoundtrip.isEmpty && !optionResults && !checkedWords && !resultInputs && !textPresence && !state.usesLiteralIndex then "" else "import AeneasPrivateDecoders\n") ++
     "set_option Aeneas.customDoElab false\nset_option maxRecDepth 32768\nset_option maxHeartbeats 4000000\n" ++
     "open Aeneas Aeneas.Std AeneasScalar\nnamespace AeneasCallsArtifact\n" ++ codecs ++ programs ++ resolver ++ proofs ++ encodingState.code ++ byteProofs ++ targetProof ++
     "theorem json_matches : " ++ documentCode ++ " = include_str " ++ reprStr reference ++
@@ -3631,6 +3732,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       (borrowedText := true) (stringChoices := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--option-values"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (optionValues := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--checked-words"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (checkedWords := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--word-bits"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (wordBits := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-casts"] := args then

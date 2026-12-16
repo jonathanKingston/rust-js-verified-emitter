@@ -16,6 +16,7 @@ function wordCases(names, shifts, checkedCounts) {
   function types(name) {
     if (name === 'low_byte' || name === 'even') return ['u32'];
     if (name === 'pack') return ['u32', 'u32'];
+    if (name === 'checked_twice') return ['i32', 'i32'];
     return shifts[name] ?? Array(name.startsWith('not_') ? 1 : 2).fill(name.slice(-3));
   }
 
@@ -42,6 +43,15 @@ function wordCases(names, shifts, checkedCounts) {
         ['div_u32', 0xffffffff, 65536], ['rem_u32', 0xffffffff, 65536],
         ['pack', 0x12345678, 0xabcdef01]);
     }
+    if (names.includes('checked_mul_u32')) {
+      rows.push(['checked_mul_u32', 65535, 65537], ['checked_mul_u32', 65536, 65536],
+        ['checked_mul_i32', 46340, 46340], ['checked_mul_i32', 46341, 46341]);
+    }
+    if (names.includes('checked_twice')) {
+      // Overflow in the first operation, only in the second, and two successes.
+      rows.push(['checked_twice', 2147483647, 1], ['checked_twice', 50000, 1],
+        ['checked_twice', 2, 3], ['checked_twice', -2, 3]);
+    }
     return rows;
   }
 
@@ -66,14 +76,15 @@ function wordCases(names, shifts, checkedCounts) {
         throw Error('missed checked failure ' + i);
       }
       const bool = results[i] === 'true' || results[i] === 'false';
-      if (bool !== (name === 'even')) throw Error('wrong native result type ' + i);
+      if (bool !== (name === 'even' || name === 'checked_sub_i32')) throw Error('wrong native result type ' + i);
       const expected = bool ? results[i] === 'true' : Number(results[i]);
       // The integer oracle cannot encode the sign of a JS zero. The
       // established u32 ABI preserves a negative zero dividend, and
       // products have the sign of the operands' exclusive-or.
       const leftNegative = Object.is(args[0], -0);
       const negative = name === 'mul_u32' ? leftNegative !== Object.is(args[1], -0)
-        : (name === 'div_u32' || name === 'rem_u32') && leftNegative;
+        : (name === 'div_u32' || name === 'rem_u32' ||
+           name === 'checked_div_u32' || name === 'checked_rem_u32') && args[1] !== 0 && leftNegative;
       const actual = api[name](...args);
       if (actual !== expected) throw Error('native word mismatch ' + i);
       if (!Object.is(actual, negative ? -0 : expected)) throw Error('word result sign mismatch ' + i);
@@ -115,3 +126,9 @@ function wordCases(names, shifts, checkedCounts) {
 
 export const {names, samples, check} = wordCases(checkedNames, checkedShifts, true);
 export const wrapping = wordCases(wrappingNames, wrappingShifts, false);
+
+const methods = ['u32', 'i32'].flatMap(ty =>
+  ['add', 'sub', 'mul', 'div', 'rem'].filter(op => ty !== 'i32' || op !== 'rem')
+    .map(op => 'checked_' + op + '_' + ty));
+export const checked = wordCases(methods, {}, false);
+export const chain = wordCases(['checked_twice'], {}, false);

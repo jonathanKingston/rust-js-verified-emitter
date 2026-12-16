@@ -214,6 +214,36 @@ bytes, and 1,342 wrapping inputs plus 220 malformed and 91 signed
 negative-zero cases. The native and browser comparisons are separate
 from the Lean source and byte obligations.
 
+### Checked methods with private Option values
+
+`--checked-words` accepts `checked_add`, `checked_sub`, `checked_mul` and
+`checked_div` on matching `u32` or `i32` arguments, plus unsigned
+`checked_rem`. The [exporter](../proof/ExportAeneasScalar.lean) checks the
+pinned method, operand order, return type and use of the result. The
+[reader](src/aeneas_core/checked_words.rs) independently checks the same
+shapes before sharing the LLBC checked arithmetic operations. The public
+boundary uses `checked_rust_scalars`.
+
+For these roots, arithmetic failure produces a private `None`. A local
+match can use a literal fallback or forward the successful value. A
+private helper can also default the result or test for presence. The
+two-step form binds the first successful payload and uses it with the
+original first argument. An unsuccessful first step skips the second.
+The retained `checked_twice` [audit case](../tools/cli_equivalence/inventory/audit.jsonl)
+returns zero on addition overflow and one on multiplication overflow.
+
+The pinned Aeneas signed remainder gives a different answer for
+`i32::MIN.checked_rem(-1)`. Lean proves that the extracted fixture
+returns zero. Native Rust takes the `None` branch and returns seven.
+Both readers for this profile refuse signed checked remainder, even in a
+second step. The separate guarded signed remainder path still requires
+the original Charon witness for the missing guard. The [tests](../tools/aeneas_word_bits.mjs) keep the counterexample,
+zero-divisor and division controls, exact document and callee checks,
+a coherent method substitution and refusals for stale slots and helper
+misuse. These certificates cover the extracted functional equations
+and serialized document. Native, emitted JavaScript and browser behavior
+are checked separately.
+
 ### Checked arithmetic on live record fields
 
 Supply the original Charon and Lean files with the checked 64-bit source

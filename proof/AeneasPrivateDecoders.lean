@@ -94,6 +94,17 @@ def decodeFlag : Value → Option Bool
   | .boolean x => some x
   | _ => none
 
+theorem decodeOptionalSigned_roundtrip (x : Option I32) :
+    decodeMaybe decodeSigned (encodeOption Value.signed x) = some x :=
+  decodeMaybe_roundtrip Value.signed decodeSigned decodeSigned_roundtrip x
+
+theorem decodeOptionalSigned_sound (v : Value) (x : Option I32)
+    (h : decodeMaybe decodeSigned v = some x) : encodeOption Value.signed x = v :=
+  decodeMaybe_sound Value.signed decodeSigned decodeSigned_sound v x h
+
+#print axioms decodeOptionalSigned_roundtrip
+#print axioms decodeOptionalSigned_sound
+
 theorem decodeWord_roundtrip (x : Option U32) :
     decodeMaybe decodeWord (encodeOption Value.uint x) = some x :=
   decodeMaybe_roundtrip Value.uint decodeWord (fun _ => rfl) x

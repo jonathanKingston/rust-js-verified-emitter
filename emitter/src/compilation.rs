@@ -190,7 +190,17 @@ pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<Compil
     )
 }
 
-/// Direct fixed-width AND, OR, XOR and complement operations.
+/// Pinned checked methods with private Option handling and scalar exports.
+pub fn compile_checked_words(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    direct_scalars(
+        input,
+        manifest,
+        "checked word operations",
+        aeneas_core::checked_words::lower,
+    )
+}
+
+/// Fixed-width operations and bounded ordered word computations.
 pub fn compile_word_bits(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     direct_scalars(
         input,

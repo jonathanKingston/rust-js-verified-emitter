@@ -344,6 +344,10 @@ jobs:
             target/browser-fixtures/aeneas-word-bits/comparison.json
             target/browser-fixtures/aeneas-wrapping-words/report.json
             target/browser-fixtures/aeneas-wrapping-words/comparison.json
+            target/browser-fixtures/aeneas-checked-words/report.json
+            target/browser-fixtures/aeneas-checked-words/comparison.json
+            target/browser-fixtures/aeneas-checked-chain/report.json
+            target/browser-fixtures/aeneas-checked-chain/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json
             target/browser-fixtures/aeneas-field-stores/comparison.json
             target/browser-fixtures/aeneas-records/unit_results/report.json

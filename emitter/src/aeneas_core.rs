@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 mod text_values;
 pub(crate) use text_values::{lower as lower_text_values, moves as bound_text_values};
+pub(crate) mod checked_words;
 mod fresh_records;
 pub(crate) use fresh_records::lower as lower_fresh_records;
 mod fresh_vectors;
@@ -299,6 +300,7 @@ enum Features<'a> {
     LiveReads,
     SignedCasts,
     WordBits,
+    CheckedWords,
     GuardedRemainder,
     OptionValues,
     HostedValues,
@@ -320,6 +322,7 @@ impl Features<'_> {
                 | Self::PromotedText
                 | Self::SignedCasts
                 | Self::WordBits
+                | Self::CheckedWords
                 | Self::OptionValues
         )
     }
@@ -334,6 +337,7 @@ impl Features<'_> {
                 | Self::LiveReads
                 | Self::SignedCasts
                 | Self::WordBits
+                | Self::CheckedWords
                 | Self::GuardedRemainder
                 | Self::OptionValues
                 | Self::LiveUpdates
@@ -477,7 +481,9 @@ impl Lower<'_> {
                     c::Type::I32,
                 ))
             }
-            ("signed_literal", [n]) if matches!(self.features, Features::WordBits) => {
+            ("signed_literal", [n])
+                if matches!(self.features, Features::WordBits | Features::CheckedWords) =>
+            {
                 let value = n
                     .as_i64()
                     .and_then(|n| i32::try_from(n).ok())
@@ -563,6 +569,12 @@ impl Lower<'_> {
                     self.push(out, c::Operation::ByteSliceLength(slice)),
                     c::Type::UInt(c::UInt::Usize),
                 ))
+            }
+            (op, [left, right])
+                if matches!(self.features, Features::CheckedWords)
+                    && crate::scalar_core::word_methods::Method::checked_binary(op).is_some() =>
+            {
+                self.checked_word(op, left, right, frame, out)
             }
             (op, [left, right])
                 if matches!(self.features, Features::WordBits)
@@ -1454,7 +1466,9 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("bind", [ty, value, body]) => {
-                let ty: Scalar = if matches!(self.features, Features::GuardedRemainder)
+                let ty: Scalar = if matches!(self.features, Features::CheckedWords) {
+                    checked_words::ty(ty)?
+                } else if matches!(self.features, Features::GuardedRemainder)
                     && ty == &serde_json::json!({"option":"i32"})
                 {
                     Scalar::Option {
