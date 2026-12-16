@@ -28,6 +28,13 @@ fn main() {
             println!(r#"["uns",[{n},{count}],"value",{}]"#, uns(n, count));
         }
     }
+    #[cfg(fun)]
+    for b in [false, true] {
+        match fun(b) {
+            Ok(()) => println!(r#"["fun",[{b}],"ok",null]"#),
+            Err(e) => println!(r#"["fun",[{b}],"err",{e}]"#),
+        }
+    }
     #[cfg(source)]
     for (x, y) in [(0, 0), (1, u32::MAX), (u32::MAX, 1), (1 << 31, 9)] {
         println!(r#"["source",[{x},{y}],"vector",{:?}]"#, source(x, y));

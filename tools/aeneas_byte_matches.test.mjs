@@ -76,6 +76,25 @@ test('closed matcher proofs expand metadata before simplification without auxili
               | .vectorRemoveFront (.record 0) 1 (.param 0) => "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
+        else if scalarResults && scalarTryChain entries entry then
+          "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
+          ",evalCalls,evalArguments,evalExpr,pure_tc_eq,bind_tc_eq,AeneasScalar.encodeResult," ++
+          "Aeneas.Std.bind_assoc,Aeneas.Std.bind_ok]\n" ++
+          s!"  iterate {(callees entry.tree).length}\n" ++
+          "    refine congrArg (Aeneas.Std.bind _) (funext fun v => ?_)\n" ++
+          "    cases v using Aeneas.Std.core.result.Result.casesOn <;> simp only [" ++
+          "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch," ++
+          "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual," ++
+          "Aeneas.Std.bind_ok," ++
+          "Aeneas.Std.bind_assoc,bind_tc_eq]\n" ++
+          "    case Err => rfl\n"
+        else if scalarResults && scalarRecovery entries entry then
+          "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
+          ",evalCalls,evalArguments,evalExpr,equalValues,evalCondition,Bool.beq_eq_decide_eq," ++
+          "pure_tc_eq,bind_tc_eq,UScalar.eq_equiv_bv_eq,AeneasScalar.encodeResult," ++
+          "Aeneas.Std.bind_assoc,Aeneas.Std.bind_ok]\n" ++
+          "  refine congrArg (Aeneas.Std.bind _) (funext fun v => ?_)\n" ++
+          "  cases v <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && !scalarOffset entry) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||

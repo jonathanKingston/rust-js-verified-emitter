@@ -19,6 +19,7 @@ mod owned_literals;
 mod promoted_choices;
 pub(crate) mod record_options;
 pub(crate) mod result_inputs;
+pub(crate) mod scalar_results;
 pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
@@ -156,12 +157,26 @@ impl OptionPayload {
 #[serde(untagged, deny_unknown_fields)]
 enum Scalar {
     Named(Primitive),
-    Record { record: usize },
-    Vector { vector: Element },
-    OptionalRecord { optional_record: usize },
-    Enumeration { r#enum: usize },
-    Option { option: OptionPayload },
-    Result { result: [OptionPayload; 2] },
+    Record {
+        record: usize,
+    },
+    Vector {
+        vector: Element,
+    },
+    OptionalRecord {
+        optional_record: usize,
+    },
+    Enumeration {
+        r#enum: usize,
+    },
+    Option {
+        option: OptionPayload,
+    },
+    #[serde(skip)]
+    DataResult(c::ResultType),
+    Result {
+        result: [OptionPayload; 2],
+    },
 }
 fn result_layout([ok, err]: [OptionPayload; 2]) -> c::ResultType {
     c::ResultType::new(
@@ -184,6 +199,7 @@ impl Scalar {
             }
             Self::Enumeration { r#enum } => c::Type::Enum(c::EnumId(r#enum)),
             Self::Option { option } => c::Type::Option(option.core()),
+            Self::DataResult(layout) => c::Type::Result(layout),
             Self::Result { result } => c::Type::Result(result_layout(result)),
         }
     }
@@ -302,6 +318,7 @@ enum Features<'a> {
     SignedCasts,
     WordBits,
     CheckedWords,
+    ScalarResults,
     GuardedRemainder,
     OptionValues,
     RecordOptions,
@@ -327,6 +344,7 @@ impl Features<'_> {
                 | Self::CheckedWords
                 | Self::OptionValues
                 | Self::RecordOptions
+                | Self::ScalarResults
         )
     }
 
@@ -344,6 +362,7 @@ impl Features<'_> {
                 | Self::GuardedRemainder
                 | Self::OptionValues
                 | Self::RecordOptions
+                | Self::ScalarResults
                 | Self::LiveUpdates
         )
     }
@@ -748,6 +767,23 @@ impl Lower<'_> {
                 ))
             }
             (tag @ ("result_ok" | "result_err"), [other, value])
+                if matches!(self.features, Features::ScalarResults) =>
+            {
+                let (payload, ty) = self.expression(value, frame, out)?;
+                let (layout, arm) = scalar_results::constructor(tag, other, ty)?;
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Result {
+                            layout,
+                            arm,
+                            payload,
+                        },
+                    ),
+                    c::Type::Result(layout),
+                ))
+            }
+            (tag @ ("result_ok" | "result_err"), [other, value])
                 if matches!(self.features, Features::Scalar) =>
             {
                 let other: OptionPayload = serde_json::from_value(other.clone())
@@ -933,6 +969,28 @@ impl Lower<'_> {
         Ok(self.finish_value(index, value, frame, exit))
     }
 
+    fn payload_edge(
+        &mut self,
+        frame: &[(c::ValueId, c::Type)],
+        payload: c::Type,
+        arm: &Value,
+        mode: Mode,
+    ) -> Result<c::Edge> {
+        let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+        types.push(payload);
+        let target = self.block(arm, &types, mode)?;
+        // Aeneas adds the payload after the captured locals. Core sends it first.
+        self.blocks[target]
+            .as_mut()
+            .ok_or("unfinished payload branch")?
+            .parameters
+            .rotate_right(1);
+        Ok(c::Edge {
+            target: c::BlockId(target),
+            arguments: frame.iter().map(|v| v.0).collect(),
+        })
+    }
+
     fn optional_edges(
         &mut self,
         frame: &[(c::ValueId, c::Type)],
@@ -941,24 +999,12 @@ impl Lower<'_> {
         absent: &Value,
         mode: Mode,
     ) -> Result<(c::Edge, c::Edge)> {
-        let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
-        let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+        let types: Vec<_> = frame.iter().map(|v| v.1).collect();
         let none = c::Edge {
             target: c::BlockId(self.block(absent, &types, mode)?),
-            arguments: arguments.clone(),
+            arguments: frame.iter().map(|v| v.0).collect(),
         };
-        types.push(payload);
-        let present = self.block(present, &types, mode)?;
-        // Aeneas adds the payload after the captured locals. Core sends it first.
-        self.blocks[present]
-            .as_mut()
-            .ok_or("unfinished optional branch")?
-            .parameters
-            .rotate_right(1);
-        let some = c::Edge {
-            target: c::BlockId(present),
-            arguments,
-        };
+        let some = self.payload_edge(frame, payload, present, mode)?;
         Ok((some, none))
     }
 
@@ -1369,6 +1415,18 @@ impl Lower<'_> {
                 };
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
+            ("match_result", [subject, yes, no])
+                if matches!(self.features, Features::ScalarResults) =>
+            {
+                let (result, ty) = self.expression(subject, &frame, &mut out)?;
+                let layout = scalar_results::word_result();
+                if ty != c::Type::Result(layout) {
+                    return Err("expected word Result subject".into());
+                }
+                let ok = self.payload_edge(&frame, layout.payload(c::ResultArm::Ok), yes, mode)?;
+                let err = self.payload_edge(&frame, layout.payload(c::ResultArm::Err), no, mode)?;
+                c::Terminator::MatchResult { result, ok, err }
+            }
             ("match_result", [subject, ok, err]) if matches!(self.features, Features::Scalar) => {
                 let (result, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Result(layout) = ty else {
@@ -1489,6 +1547,10 @@ impl Lower<'_> {
             ("bind", [ty, value, body]) => {
                 let ty: Scalar = if matches!(self.features, Features::CheckedWords) {
                     checked_words::ty(ty)?
+                } else if matches!(self.features, Features::ScalarResults)
+                    && *ty == serde_json::json!({"result":["u32","u32"]})
+                {
+                    Scalar::DataResult(scalar_results::word_result())
                 } else if matches!(self.features, Features::WordBits) && ty == "i32" {
                     Scalar::Named(Primitive::I32)
                 } else if matches!(self.features, Features::GuardedRemainder)
@@ -2096,7 +2158,7 @@ fn lower_document(
                 if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
-                if matches!(features, Features::Scalar)
+                if matches!(features, Features::Scalar | Features::ScalarResults)
                     || (tag == "match_option"
                         && (features.is_scalar()
                             || matches!(

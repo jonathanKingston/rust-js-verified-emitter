@@ -1,6 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Fixed-width bitwise operators</title>
 <p id="result">Checking signed and unsigned bit patterns…</p>
 <script type="module">
+import * as scalarResults from '../tools/aeneas_scalar_results_cases.mjs';
 import * as mixed from '../tools/aeneas_mixed_reads_cases.mjs';
 import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
 import {companions} from '../tools/aeneas_companion_cases.mjs';
@@ -30,7 +31,9 @@ await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, si
 await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
 await replay('aeneas-wrapping-neg', words.wrappingNeg, {valid: 22, panics: 0, invalid: 22, signedZero: 1, negativeResults: 0});
 await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, invalid: 11, signedZero: 1, negativeResults: 0});
+await replay('aeneas-direct-results', scalarResults.direct, {valid: 10, signedZero: 1, invalid: 12});
+await replay('aeneas-scalar-results', scalarResults, {valid: 1200, panics: 124, first: 450, second: 309, signedZero: 13, invalid: 77});
 await replay('aeneas-mixed-reads', mixed, {valid: 42, invalid: 36, histories: 32});
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND SCALAR RESULTS PASS';
 </script>

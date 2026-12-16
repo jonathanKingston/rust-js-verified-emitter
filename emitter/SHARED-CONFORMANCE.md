@@ -1132,6 +1132,49 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Scalar Result returns
+
+The opt-in `--scalar-results` mode handles pure Rust values, a direct observer and short chains of checked calls.
+A Boolean can select between directly constructed results whose payloads
+are parameters or literals of type `u32` or `bool`. Success may also
+carry `()`. A comparison between `u32` parameters can select a checked
+addition or subtraction followed by `Ok` or `Err` of the bound value.
+Only the selected branch runs. An arithmetic trap aborts before the
+constructor. Returning `Err` is ordinary data.
+
+The [unchanged checked subtraction](../tools/result_try.rs) returns
+`{ err: 5 }` for `(2, 7)` and `{ ok: 5 }` for `(7, 2)`.
+A two-word observer can call a checked producer with both parameters
+and immediately match its `Result<u32, u32>`. The success arm replaces
+one literal and otherwise returns the payload. The error arm adds a
+checked literal to the missing amount. For example, `recover(7, 7)`
+returns 100, `recover(2, 7)` returns 1005 and `recover(0, u32::MAX)`
+panics in that addition. The producer may be private. The match runs
+only after the producer succeeds and binds the selected payload.
+
+For `Result<u32, u32>`, one to eight calls to two-word producers can
+propagate errors with Rust's `?` and finish with a checked sum or
+difference. The extractor checks the pinned `Try::branch` and
+`FromResidual` implementation, including the identity conversion.
+Each success adds a payload in scope for later calls. The first
+error returns immediately. For example, `chain(8, 3, 2)` returns
+`{ ok: 8 }`, `chain(8, 3, 7)` returns `{ err: 2 }` and
+`chain(u32::MAX, 0, 0)` panics on the final addition.
+
+The [direct examples](../tools/aeneas_scalar_results_fixture.rs) exercise
+two layouts in one module, including `{ ok: undefined }`. The emitter
+uses Core's checked Result and the same two-slot elimination and typed
+Oxc boundary as LLBC. The JavaScript boundary retains the reference
+emitter's signed zero for `checked_sub(-0, 0)`.
+
+The [fixture](../tools/aeneas_scalar_results.mjs) checks extracted
+equations, callees and exact functional JSON bytes in Lean. It also
+checks stale bytes and coherent changes to a constructor, literal or second call.
+The public emitter validates the typed document and ordered selection.
+The proof runs separately. Neither that certificate nor the runtime
+comparisons establish general preservation through Oxc. This mode
+refuses Result parameters, nested data, host calls and custom residual conversions.
+
 ### Optional records and live field reads
 
 The explicit `--record-options` mode requires the original target binding
