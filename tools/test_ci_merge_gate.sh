@@ -14,7 +14,7 @@ for classification in success failure cancelled skipped ""; do
                             expected=pass
                         fi
                     fi
-                    if bash "$here/ci_merge_gate.sh" "$classification" "$code" "$full" "$quick" "$pinned" >/dev/null 2>&1; then
+                    if bash "$here/ci_merge_gate.sh" "$classification" "$code" "$full" "$quick" "$pinned" false skipped >/dev/null 2>&1; then
                         actual=pass
                     else
                         actual=fail
@@ -31,3 +31,27 @@ for classification in success failure cancelled skipped ""; do
     done
 done
 printf 'Checked %s verdict combinations\n' "$n"
+
+for site in true false ""; do
+    for website in success failure cancelled skipped ""; do
+        for lane in docs compiler; do
+            if [[ $lane == docs ]]; then
+                set -- success false false skipped skipped
+            else
+                set -- success true true success success
+            fi
+            expected=fail
+            if [[ $site:$website == true:success || $site:$website == false:skipped ]]; then
+                expected=pass
+            fi
+            if bash "$here/ci_merge_gate.sh" "$@" "$site" "$website" >/dev/null 2>&1; then
+                actual=pass
+            else
+                actual=fail
+            fi
+            [[ $actual == "$expected" ]] || exit 1
+            ((n+=1))
+        done
+    done
+done
+printf 'Checked %s verdict combinations total\n' "$n"
