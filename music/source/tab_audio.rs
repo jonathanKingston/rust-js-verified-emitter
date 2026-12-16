@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 
 // App policy is Rust; platform operations are generated from the binding manifest.
-use js_dom::tab_audio::*;
+use js_dom::{
+    analyser_node, audio_context, audio_node, media_devices, media_stream, media_stream_track,
+    media_track_settings, tab_audio_runtime::*,
+};
 
 // Local scalar slots: session state, DOM handles, and one audio graph.
 const STATE: u32 = 0;
@@ -34,7 +37,7 @@ fn stop_tracks(list: u32) {
     let count = length(list);
     while index != count {
         let track = item(list, index);
-        stop_track(track);
+        media_stream_track::stop(track);
         release(track);
         index = index.wrapping_add(1);
     }
@@ -42,7 +45,7 @@ fn stop_tracks(list: u32) {
 }
 
 fn dispose(stream: u32) {
-    stop_tracks(all_tracks(stream));
+    stop_tracks(media_stream::get_tracks(stream));
     release(stream);
 }
 
@@ -58,13 +61,13 @@ fn stop(state: u32, detail: &str) {
     dispose(load(STREAM));
     store(STREAM, 0);
     clear(TRACK);
-    disconnected(load(SOURCE));
-    disconnected(load(ANALYSER));
+    audio_node::disconnect(load(SOURCE));
+    audio_node::disconnect(load(ANALYSER));
     stage_update(load(STAGE), 0, false);
     hidden(load(PANEL), true);
     clear(SOURCE);
     clear(ANALYSER);
-    close_context(load(CONTEXT));
+    audio_context::close(load(CONTEXT));
     clear(CONTEXT);
     view("Share tab audio", detail, false);
 }
@@ -73,7 +76,7 @@ pub fn mount() {
     store(BUTTON, find("#share-tab"));
     store(STATUS, find("#tab-audio-status"));
     store(PANEL, find("#tab-spectrum-panel"));
-    if supports_picker() && supports_audio() {
+    if media_devices::supports_display_media() && audio_context::is_supported() {
         let canvas = find("#tab-spectrum");
         store(STAGE, create_stage(canvas));
         release(canvas);
@@ -102,7 +105,7 @@ pub fn toggle() {
             "Choose a browser tab and turn on tab audio.",
             true,
         );
-        choose(token(state));
+        media_devices::get_display_media(token(state));
     } else if phase(state) & 2 != 0 {
         stop(state, "Tab sharing stopped.");
     }
@@ -122,12 +125,12 @@ pub fn picked(session: u32, stream: u32) {
         return;
     }
     store(STREAM, stream);
-    let video = video_tracks(stream);
+    let video = media_stream::get_video_tracks(stream);
     let mut tab = false;
     if length(video) == 1 {
         let track = item(video, 0);
-        let current = settings(track);
-        tab = is_tab(current);
+        let current = media_stream_track::get_settings(track);
+        tab = media_track_settings::is_browser_surface(current);
         release(current);
         release(track);
     }
@@ -137,14 +140,14 @@ pub fn picked(session: u32, stream: u32) {
         stop(state, "Choose a browser tab, not a window or screen.");
         return;
     }
-    let audio = audio_tracks(stream);
+    let audio = media_stream::get_audio_tracks(stream);
     let mut track = 0;
     if length(audio) == 1 {
         track = item(audio, 0);
     }
     release(audio);
     store(TRACK, track);
-    if !is_live(track) {
+    if !media_stream_track::is_live(track) {
         stop(
             state,
             "No tab audio was shared. Use a browser that supports tab audio and turn it on in the sharing picker.",
@@ -154,11 +157,11 @@ pub fn picked(session: u32, stream: u32) {
 
     store(STATE, session | 2);
     view("Stop sharing", "Starting tab audio…", false);
-    let context = new_context();
+    let context = audio_context::new();
     store(CONTEXT, context);
-    let source = new_source(context, stream);
+    let source = audio_context::create_media_stream_source(context, stream);
     store(SOURCE, source);
-    let analyser = new_analyser(context);
+    let analyser = audio_context::create_analyser(context);
     store(ANALYSER, analyser);
     if source == 0 || analyser == 0 {
         stop(
@@ -167,9 +170,9 @@ pub fn picked(session: u32, stream: u32) {
         );
         return;
     }
-    analyser_fft(analyser, 1024);
-    analyser_smoothing(analyser, 0.62);
-    let connected = connect(source, analyser);
+    analyser_node::set_fft_size(analyser, 1024);
+    analyser_node::set_smoothing_time_constant(analyser, 0.62);
+    let connected = audio_node::connect(source, analyser);
     if connected == 0 {
         stop(
             state,
@@ -178,8 +181,8 @@ pub fn picked(session: u32, stream: u32) {
         return;
     }
     release(connected);
-    store(LISTENER, listen_ended(track, session));
-    resume(context, session);
+    store(LISTENER, media_stream_track::once_ended(track, session));
+    audio_context::resume(context, session);
 }
 
 pub fn resumed(session: u32) {
@@ -187,7 +190,7 @@ pub fn resumed(session: u32) {
     if phase(state) != 2 || token(state) != session {
         return;
     }
-    if is_live(load(TRACK)) {
+    if media_stream_track::is_live(load(TRACK)) {
         store(STATE, session | 3);
         hidden(load(PANEL), false);
         view(
