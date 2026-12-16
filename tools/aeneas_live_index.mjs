@@ -544,6 +544,7 @@ function mixedUpdateControls({key,mode,file,cert,invoke,env,kernel,record,doc,or
  reject('read-only',doc,manifest,'expected independent vector reads and checked scalar offsets',['--mixed-vector-reads']);
  malformed('changed-constant',u=>u.functions[1].body[2][1]++,offset);
  malformed('changed-arithmetic',u=>u.functions[1].body[0]='sub',offset);
+ malformed('unchecked-offset',u=>u.functions[1].body[0]='mul','expected a checked u32 offset');
  malformed('changed-element',u=>u.functions[0].parameters[0].vector='u32');
  const contradictory=contradictoryWitness(file,original,policy,envelope,reject);
  contradictory('wrong-offset-copy',changeOffsetCopy,offset);
@@ -770,11 +771,11 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   malformed('changed-nominal',u=>u.records[0].name='Live.Other',row);
   malformed('outer-index',u=>u.functions[1].body[2][3][2][1]=2,nested);
   malformed('inner-index',u=>u.functions[1].body[3][3][2][1]=1,nested);
-  malformed('changed-offset',u=>u.functions[2].body[0]='mul');
+  malformed('changed-offset',u=>u.functions[2].body[0]='mul','expected a checked u32 offset');
   const offsetError='Aeneas checked offset disagrees with its Rust declaration';
   malformed('changed-constant',u=>u.functions[2].body[2][1]++,offsetError);
   malformed('changed-arithmetic',u=>u.functions[2].body[0]='sub',offsetError);
-  malformed('cross-root',u=>u.functions[2].body=['call','Live.tags',[['param',0]]]);
+  malformed('cross-root',u=>u.functions[2].body=['call','Live.tags',[['param',0]]],'expected a checked u32 offset');
   malformed('stale-row',u=>u.functions[4].body[3][2]=['param',0]);
   malformed('wrong-width',u=>u.functions[5].body[3][3][1]='u32');
   const contradictory=contradictoryWitness(file,original,policy,envelope,reject);

@@ -74,7 +74,7 @@ pub(in crate::aeneas_core) fn lower_offsets(offsets: Vec<Declaration>) -> Result
         .into_iter()
         .map(|decl| {
             if !offset::companion(&decl) {
-                return Err(MIXED.into());
+                return Err("expected a checked u32 offset".into());
             }
             offset::lower(decl.name, decl.body)
         })
@@ -122,7 +122,11 @@ mod tests {
             ] {
                 let mut wrong = scalar.clone();
                 *wrong.pointer_mut(path).unwrap() = value;
-                assert!(decode(vec![read(), wrong]).is_err(), "{path}");
+                assert_eq!(
+                    decode(vec![read(), wrong]).err().as_deref(),
+                    Some("expected a checked u32 offset"),
+                    "{path}"
+                );
             }
             let mut vector = read();
             vector["body"] = scalar["body"].clone();

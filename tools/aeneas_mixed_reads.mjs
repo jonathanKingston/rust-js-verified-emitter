@@ -41,6 +41,7 @@ for (const dest of [js, file('repeat.mjs')]) {
 matchPair(js, file('repeat.mjs'));
 // Keep the original source, and separately rebind a changed Rust witness.
 // Both changes must fail even when the new documents are well-typed.
+const offsetShape = 'expected a checked u32 offset';
 const offsetError = 'Aeneas checked offset disagrees with its Rust declaration';
 const vectorError = 'Aeneas vector read disagrees with its Rust declaration';
 function changeRust(name, change) {
@@ -77,8 +78,8 @@ for (const [name, edit, message] of [
   ['wrong-root', (_, s) => s.roots.reverse(), readError],
   ['duplicate', (_, s) => { s.exports[0].function = 0; }, 'expected an unhosted word vector root'],
   ['omitted', (_, s) => s.exports.pop(), 'expected an unhosted word vector root'],
-  ['operator', u => { u.functions[1].body[0] = 'mul'; }, readError],
-  ['selector', u => { u.functions[1].body[1][1] = 1; }, readError],
+  ['operator', u => { u.functions[1].body[0] = 'mul'; }, offsetShape],
+  ['selector', u => { u.functions[1].body[1][1] = 1; }, offsetShape],
   ['width-mismatch', (u, _) => { u.source_target.pointer_bytes = 4; },
     'Aeneas pointer admission requires explicit matching 64-bit source and Lean widths'],
   ['missing', (_, s) => { delete s.source_artifacts; }, 'pointer-aware Aeneas requires source_artifacts'],
