@@ -6,6 +6,10 @@ A static viewer for Lean proof states. The three included examples illustrate pr
 
 With Lean 4.36.0 installed, run `node capture.mjs /path/to/lean` from this directory. Each source file is compiled with the CLI; the generator verifies that every displayed state has the matching `trace_state` source position. After solving the final goal Lean records an empty trace; the viewer describes it as no goals.
 
+## Open a local file
+
+Select a UTF-8 `.lean` file (up to 256 KiB) to read it locally. The explorer shows source only: it does not import dependencies, evaluate Lean, or upload the file. To view proof goals, open a captured trace.
+
 ## Open a local trace
 
 Add `trace_state` after tactics in a file you know and trust, then run `lake env lean --json MyProof.lean > goals.jsonl` in that Lean project. Select the resulting file in the explorer. It reads a maximum of 256 KiB and 200 goal states; traces with errors are rejected. Nothing is compiled in the browser, and imported states are never presented as verified.

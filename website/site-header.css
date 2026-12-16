@@ -1,0 +1,89 @@
+/* Shared navigation only. Demo and document layouts remain local. */
+nav.vetch-site-header[aria-label="Site"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .45rem 1rem;
+  position: static;
+  box-sizing: border-box;
+  width: calc(100% - 2rem);
+  max-width: 64rem;
+  min-height: 0;
+  margin: .75rem auto 0;
+  padding: .55rem 0;
+  border: 0;
+  border-bottom: 1px solid #b8aa98;
+  background: transparent;
+  box-shadow: none;
+  color: #2f5246;
+  font: 650 .875rem/1.35 system-ui, sans-serif;
+}
+nav.vetch-site-header[aria-label="Site"] .vetch-site-logo {
+  display: block;
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+nav.vetch-site-header .vetch-site-logo img {
+  display: block;
+  width: 6.75rem;
+  height: auto;
+}
+nav.vetch-site-header .vetch-site-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .9rem;
+}
+nav.vetch-site-header .vetch-site-links a {
+  color: #2f5246;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+nav.vetch-site-header a:focus-visible {
+  outline: 3px solid #633b52;
+  outline-offset: 3px;
+}
+nav.vetch-section-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1rem;
+  width: calc(100% - 2rem);
+  max-width: 64rem;
+  margin: .6rem auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* Avoid stacking each demo's original top padding under the shared header. */
+body > nav.vetch-site-header ~ main {
+  padding-block-start: clamp(.75rem, 1.75vw, 1.5rem);
+}
+body > nav.vetch-site-header ~ main > .opening {
+  padding-block-start: .25rem;
+  padding-block-end: clamp(1.5rem, 4vw, 3rem);
+}
+body > nav.vetch-site-header ~ main > .opening .eyebrow {
+  margin-block-start: 0;
+}
+body > nav.vetch-site-header ~ main > header {
+  padding-block-start: 0;
+}
+body > nav.vetch-site-header ~ main > header,
+body > nav.vetch-site-header ~ main > h1,
+body > nav.vetch-site-header ~ main > header h1 {
+  margin-block-start: 0;
+}
+body > nav.vetch-site-header ~ main > header > .eyebrow:first-child,
+body > nav.vetch-site-header ~ main > header > h1:first-child {
+  margin-block-start: 0;
+}
+body.csv-page > nav.vetch-site-header ~ main {
+  padding-block-start: 0;
+}
+body.csv-page > nav.vetch-site-header ~ main > .intro {
+  margin-block-start: clamp(.9rem, 2vw, 1.5rem);
+}

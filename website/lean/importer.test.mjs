@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {importTrace,MAX_BYTES} from './importer.mjs';
+import {importTrace,importSource,MAX_BYTES} from './importer.mjs';
 const line=(data,extra={})=>JSON.stringify({severity:'information',kind:'trace',pos:{line:2},data,...extra});
 test('retains states, hypotheses, and exact empty trace',()=>{
  const states=importTrace(line('a : Nat\n⊢ a = a')+'\n'+line(''));
@@ -12,4 +12,12 @@ test('returns hostile content only as data',()=>{
 });
 test('refuses errors, junk, invalid positions and unbounded captures',()=>{
  for(const data of ['','not JSON',line('info'),line('⊢ X',{severity:'error'}),line('⊢ X',{pos:{line:-1}}),line('⊢ '+'x'.repeat(13000)),Array(201).fill(line('⊢ X')).join('\n'),'x'.repeat(MAX_BYTES+1)])assert.throws(()=>importTrace(data));
+});
+
+test('opens Unicode Lean source as text without evaluating it',()=>{
+ const source='theorem test (α : Type) : True := by\n  trivial\n-- <script>alert(1)</script>\n';
+ assert.equal(importSource(new TextEncoder().encode(source)),source);
+});
+test('refuses empty, oversized and binary input',()=>{
+ for(const bytes of [new Uint8Array(),new Uint8Array(MAX_BYTES+1),Uint8Array.of(0xf5),new TextEncoder().encode('a\0b')])assert.throws(()=>importSource(bytes));
 });
