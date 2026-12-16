@@ -152,6 +152,9 @@ jobs:
       - name: Test the Aeneas fixture scheduler
         run: python3 -m unittest discover -s tools -p 'test_certify_fixture_parallel.py' -v
 
+      - name: Test the Aeneas fixture scheduler
+        run: python3 -m unittest discover -s tools -p 'test_certify_fixture_parallel.py' -v
+
       - name: Run tooling unit tests
         run: node --test tools/*.test.mjs
 
