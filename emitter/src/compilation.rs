@@ -209,6 +209,30 @@ pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationU
     )
 }
 
+/// Fresh records with an internal optional owner. Source and functional
+/// byte certificates are checked separately against the same artifacts.
+pub fn compile_fresh_records(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != 1
+        || manifest.exports[0].function != 0
+    {
+        return Err("fresh records require one checked scalar export".into());
+    }
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("fresh records require source_artifacts")?;
+    let program = aeneas_core::lower_fresh_records(input, &manifest.roots, artifacts)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )
+}
+
 /// Opt-in fresh vector results with fixed-width scalar or borrowed text inputs.
 /// The caller must check the source and exact document certificate separately.
 pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {

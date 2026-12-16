@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -30,6 +30,7 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
     }
   }
   direct('text-values-llbc',host,roots.host,{flags:['--text-values'],reason:unitUsage});
+  direct('fresh-records-llbc',host,roots.host,{flags:['--fresh-records'],reason:unitUsage});
   direct('fresh-wrong-frontend',host,roots.host,{flags:['--fresh-vectors'],reason:unitUsage});
   direct('live-wrong-frontend',host,roots.host,{flags:['--live-products'],reason:unitUsage});
   for (const [id,flags] of [

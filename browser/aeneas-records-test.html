@@ -5,6 +5,7 @@
 <span hidden id="count"></span>
 <script type="importmap">{"imports":{"d3-format":"../node_modules/d3-format/src/index.js"}}</script>
 <script type="module">
+import {checkFreshRecord} from '../tools/aeneas_fresh_record_checks.mjs';
 import {checkStaticText} from '../tools/aeneas_static_text_checks.mjs';
 import * as aeneas from '../target/browser-fixtures/aeneas-records/aeneas.mjs';
 import * as llbc from '../target/browser-fixtures/aeneas-records/llbc.mjs';
@@ -98,6 +99,8 @@ try {
     checkHostedValues(await import('../target/browser-fixtures/aeneas-records/presence/all-'+name+'.mjs'),queryPlatform);
   for (const name of ['legacy','llbc','ordinary','compact'])
     checkStaticText(await import('../target/browser-fixtures/aeneas-records/static-text/dist/'+name+'.mjs'),document.getElementById('count'));
+  for (const name of ['legacy','selected','llbc','ordinary','compact'])
+    checkFreshRecord((await import('../target/browser-fixtures/aeneas-records/fresh-records/'+name+'.mjs')).select);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);

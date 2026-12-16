@@ -165,6 +165,31 @@ closed push sequences to shared Core and Oxc. Tests include nominal record
 construction, repeated borrowed text, changing methods and a mutated second
 operand. Arbitrary vector inputs and mutable aliases remain out of scope.
 
+### Moving a fresh record through an internal option
+
+The [record-move check](../tools/aeneas_fresh_records.mjs) extracts the
+[unchanged fixture](../tools/llbc_moved_slots_fixture.rs). Export with
+`--closed-calls --source-target64 HEADER LLBC LEAN --fresh-records`.
+Pass the original files in the scalar manifest and use `--fresh-records`
+with the Aeneas interpreter or emitter. This has a distinct document
+format. The ordinary command and private replay format remain separate.
+
+The one public root returns a local record. Exactly one field is an
+empty word vector and the other fields are words or flags. Functions
+only receive scalar inputs. They can construct, project and forward
+records, call helpers, test an optional record and use checked word
+arithmetic. No external array can enter and no operation can change
+the vector. The compiler checks the bound Charon signatures and field
+layout and lowers the Aeneas bodies into Core.
+
+When a value is present, `select(true, 4294967295)` returns that count.
+The absent case computes the increment and panics for the same input.
+The browser checks this distinction and mutates earlier results to detect
+aliasing. The Lean checks cover the extracted matcher, all five callee
+and source equations and exact functional document bytes. Native, Core,
+JavaScript and declaration comparisons are separate evidence. Neither
+extraction nor the resulting JavaScript bytes are proved by these equations.
+
 ### Aeneas text at the public value boundary
 
 Use `--closed-calls --borrowed-text` with the checked external definitions

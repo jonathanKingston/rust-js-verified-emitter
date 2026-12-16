@@ -1709,6 +1709,21 @@ private def hostedValuesUnit (entries : List ClosedDeclaration) (hosted : List H
 -- A fresh, flat record constructed in both arms. Ordinary fields move
 -- the same argument on each path. An optional field is present in
 -- exactly one arm, including when its payload is false or zero.
+-- All collection data originates in this unit. A vector cannot arrive
+-- through a parameter or escape through multiple fields. A record option
+-- remains internal even though every callee has its own source equation.
+private def freshRecordUnit (records : Array RecordInfo) (entries : List ClosedDeclaration) :
+    Bool := Id.run do
+  let #[layout] := records | return false
+  let first :: rest := entries | return false
+  let word := fun ty => ty == Scalar.u32 || ty == .bool
+  return layout.complete && !layout.erased && !layout.product &&
+    (layout.fields.filter (fun f => f.ty == .vector .u32)).size == 1 &&
+    layout.fields.all (fun f => word f.ty || f.ty == .vector .u32) &&
+    first.result == .record 0 && rest.any (fun entry => entry.result == .optionalRecord 0) &&
+    entries.all (fun entry => entry.parameters.all word && entry.loopInfo.isNone &&
+      !(hasLoop entry.tree) && (entry.result == .record 0 || entry.result == .optionalRecord 0))
+
 private def optionFields (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
   let .record id := entry.result | return false
   let some layout := records[id]? | return false
@@ -2632,7 +2647,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
-    (staticText := false) : IO UInt32 := do
+    (staticText := false) (freshRecords := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2800,6 +2815,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.all optionResultBody do
       throw (IO.userError "expected a scalar Option match returning a Rust Result")
+  if freshRecords then
+    unless sourceTarget.isSome && roots.length == 1 && hosted.isEmpty && enums.isEmpty &&
+        freshRecordUnit records entries do
+      throw (IO.userError "expected a fresh record with one word vector and a private record option")
   if staticText then
     unless sourceTarget.isSome && borrowedText && entries.length == roots.length &&
         records.isEmpty && enums.isEmpty && staticTextUnit entries hosted do
@@ -3101,7 +3120,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if frontRemoval then "{\"live_aeneas_remove_front\":"
+  let resultEnvelope := if freshRecords then "{\"fresh_aeneas_record\":"
+    else if frontRemoval then "{\"live_aeneas_remove_front\":"
     else if realReads then "{\"live_aeneas_f64_index\":"
     else if textResults then "{\"live_aeneas_text_result\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
@@ -3146,6 +3166,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--fresh-records"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (privateProductResults := true) (privateVectors := true) (privateOptionalRecord := true)
+      (privateNestedOptionalRecord := true) (freshRecords := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--bounded-byte-slices32", header, source, leanModule] := args then
     let target ← AeneasSourceTarget.loadSlice32 moduleText header source leanModule

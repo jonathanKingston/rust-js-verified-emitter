@@ -5,6 +5,8 @@ use serde::Deserialize;
 use serde_json::Value;
 mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
+mod fresh_records;
+pub(crate) use fresh_records::lower as lower_fresh_records;
 mod fresh_vectors;
 pub(crate) mod front_removal;
 pub(crate) mod live_index;
