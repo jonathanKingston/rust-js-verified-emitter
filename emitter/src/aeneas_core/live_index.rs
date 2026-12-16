@@ -81,8 +81,8 @@ fn element(ty: Scalar, result: Scalar) -> Result<(Item, &'static str)> {
     }
 }
 
-// Only this reader admits Option<Vec<_>>. The wrapper is checked at
-// the public boundary and is never confused with an owned Core vector.
+// Only this reader admits the wrappers Option<Vec<_>> and Vec<Vec<_>>.
+// Their ABIs stay distinct from an owned flat Core vector.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
@@ -94,6 +94,7 @@ struct Payload {
 enum Parameter {
     Ordinary(SignedType),
     Optional { option: Payload },
+    Nested { vector: Payload },
 }
 
 // Split the exact match into a typed absent result and a single vector
@@ -150,7 +151,7 @@ fn separate(decl: Declaration<SignedType, Parameter>) -> Result<(Declaration, Op
                 .into_iter()
                 .map(|p| match p {
                     Parameter::Ordinary(ty) => Ok(ty.scalar()),
-                    Parameter::Optional { .. } => Err(READ.to_string()),
+                    Parameter::Optional { .. } | Parameter::Nested { .. } => Err(READ.to_string()),
                 })
                 .collect::<Result<Vec<_>>>()?;
             (params, decl.body, None)
@@ -294,6 +295,42 @@ fn schedule(decl: &Declaration) -> Result<(Item, Action)> {
     Ok((item, action))
 }
 
+// A nested read has its own Core schedule. The selected inner vector
+// must come from the first successful lookup, never a second read of
+// the outer storage. The original reborrow is checked before emission.
+fn nested_read(tag: &str, result: Scalar, body: &Value) -> Result<LiveVector> {
+    let element = match (tag, result) {
+        ("u32", Scalar::Named(Primitive::U32)) => Item::U32,
+        ("bool", Scalar::Named(Primitive::Bool)) => Item::Bool,
+        _ => return Err(READ.into()),
+    };
+    let ("bind", [ty, first, tail]) = parts(body)? else {
+        return Err(READ.into());
+    };
+    let ("vector_index", [row, outer, i]) = parts(first)? else {
+        return Err(READ.into());
+    };
+    let ("vector_index", [leaf, inner, j]) = parts(tail)? else {
+        return Err(READ.into());
+    };
+    if ty != &json!({"vector":tag})
+        || row != ty
+        || outer != &json!(["param", 0])
+        || leaf != tag
+        || inner != &json!(["local", 0])
+    {
+        return Err(READ.into());
+    }
+    Ok(LiveVector {
+        element,
+        action: Action::Nested {
+            outer: literal_usize(i)?,
+            inner: literal_usize(j)?,
+        },
+        receiver: LiveReceiver::Direct,
+    })
+}
+
 pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
@@ -323,14 +360,35 @@ pub(crate) fn lower(
     let rust = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
     let mut actions = Vec::with_capacity(roots.len());
     let mut functions = Vec::with_capacity(roots.len());
+    let mut flat_roots = Vec::with_capacity(roots.len());
     for raw in doc.functions {
+        if let [Parameter::Nested { vector }] = raw.parameters.as_slice() {
+            actions.push(nested_read(&vector.vector, raw.result.scalar(), &raw.body)?);
+            continue;
+        }
         let (decl, absent) = separate(raw)?;
         let mut action = plan(&decl, &doc.records)?;
         if let Some(fallback) = absent {
             action.receiver = LiveReceiver::Optional(fallback);
         }
         actions.push(action);
+        flat_roots.push(decl.name.clone());
         functions.push(decl);
+    }
+    if functions.len() != roots.len()
+        && actions.iter().any(|a| {
+            !matches!(a.action, Action::Nested { .. })
+                && !matches!(a.receiver, LiveReceiver::Row { .. })
+        })
+    {
+        return Err(READ.into());
+    }
+    if functions.is_empty() {
+        return if doc.records.is_empty() {
+            Ok((rust, actions))
+        } else {
+            Err(READ.into())
+        };
     }
     let doc = Document {
         version: doc.version,
@@ -340,7 +398,7 @@ pub(crate) fn lower(
         hosts: doc.hosts,
         source_target: doc.source_target,
     };
-    Ok((rust, validate(doc, roots, actions)?))
+    Ok((rust, validate(doc, &flat_roots, actions)?))
 }
 
 // The pinned extraction leaves F64 as an implicit type variable. This
@@ -447,6 +505,37 @@ mod tests {
             "body": body
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn nested_bounds_use_distinct_selectors_and_only_the_bound_row() {
+        let word = Scalar::Named(Primitive::U32);
+        let idx = |n| json!(["cast", "usize", ["literal", n]]);
+        let check = |a, b, name: &str, slot: u32| {
+            let row = json!({"vector":"u32"});
+            nested_read(
+                "u32",
+                word,
+                &json!([
+                    "bind",
+                    row,
+                    ["vector_index", row, ["param", 0], idx(a)],
+                    ["vector_index", "u32", [name, slot], idx(b)]
+                ]),
+            )
+        };
+        let edge = u32::MAX - 1;
+        assert_eq!(
+            check(1, edge, "local", 0).unwrap().action,
+            Action::Nested {
+                outer: 1,
+                inner: edge
+            }
+        );
+        assert!(check(1, u32::MAX, "local", 0).is_err());
+        assert!(check(u32::MAX, 2, "local", 0).is_err());
+        assert!(check(1, 2, "param", 0).is_err());
+        assert!(check(1, 2, "local", 1).is_err());
     }
 
     fn read(operand: Value, slot: u32) -> Value {

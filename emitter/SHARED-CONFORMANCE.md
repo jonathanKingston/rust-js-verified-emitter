@@ -371,7 +371,7 @@ The same opt-in read command accepts a group of independent roots like
 [`x[0].tag` and `x[1].active`](../tools/cli_equivalence/record_vectors/values.rs).
 Each consumes a vector of the same nominal record, checks one literal
 index below `u32::MAX`, then projects one Boolean or u32 field. All fields
-must be public and have either of those types. Other roots, writes and
+must be public and have either of those types. Writes and
 mixed scalar modules are outside this form.
 
 The source and byte claims cover the stable vector, lookup and projection.
@@ -399,6 +399,26 @@ exercise aliasing, fresh row identity, a replaced push method, and
 exceptions before and after a store. As with reads, a getter can return
 different values to separate range tests. The shared paths reject an
 invalid first value even when later reads would pass the old guard.
+
+### Aeneas reads through two levels of vectors
+
+The opt-in `--live-vector-reads` group also accepts
+[`v[i][j]`](../tools/cli_equivalence/nested_vectors/values.rs) for a moved
+vector of u32 or Boolean vectors. Both indices must be usize literals
+below `u32::MAX`. The selected row must be the sole local used as receiver
+for the second lookup. Such functions can share a module with the
+indexed record field reads above.
+
+The decoder for each outer row reuses the checked inner vector decoder.
+The source equations model both lookups on stable values. The reader
+matches the two exact selectors and leaf type to the caller’s Rust loans,
+copy, unwinds and release. Core's nested read schedule checks the first
+bound before capturing the row and checks its length before the second
+lookup. The [browser replay](../tools/aeneas_nested_vector_checks.mjs)
+checks aliasing, reentrancy, wide reported lengths and exception prefixes.
+The existing emitter can return a malformed late element where the shared
+backends reject it. Deeper vectors and dynamic selectors remain outside
+this path.
 
 ### Direct f64 vector reads
 

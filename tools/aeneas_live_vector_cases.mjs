@@ -16,6 +16,7 @@ export const groups = {
   paired: ['paired_reads', ['sum','difference']],
   field: ['vector_field', ['head','enabled']],
   rowWrites: ['record_vectors/values', ['add','add_flag']],
+  nestedRows: ['nested_vectors/values', ['nested','inner','flag']],
   rows: ['record_vectors/values', ['tags','active']],
   transfers: ['bool_vectors', ['moved','put','pack']],
   pushes: ['ordered_pushes', ['append','reorder','repeat','four']],

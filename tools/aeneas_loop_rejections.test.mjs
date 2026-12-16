@@ -211,8 +211,15 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(returnedView.models).sort(),Object.keys(checkedRem.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(returnedView[k],checkedRem[k],k);
+ const nestedVectors=JSON.parse(readFileSync(new URL('./fixtures/vector-nested-loop-replay.json',import.meta.url)));
+ assert.equal(nestedVectors.previousSha256,'e5f66cac59faf9503d10c41e3f908630440f26d2363a741f1f2a11b65c2f0410');
+ assert.equal(nestedVectors.previousSha256,hash(readFileSync(new URL('./fixtures/returned-view-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(nestedVectors.models).sort(),Object.keys(returnedView.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(nestedVectors[k],returnedView[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),returnedView.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),nestedVectors.models[model].sourceSha256,model);
+  if(model!=='AeneasScalar')assert.equal(nestedVectors.models[model].sourceSha256,returnedView.models[model].sourceSha256,model);
   if(model!=='AeneasBorrowedText')assert.equal(returnedView.models[model].sourceSha256,checkedRem.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(checkedRem.models[model].sourceSha256,guardedRem.models[model].sourceSha256,model);

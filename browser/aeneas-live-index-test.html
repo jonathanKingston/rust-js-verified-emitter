@@ -2,10 +2,14 @@
 <p id="result">Checking private arrays and live vectors…</p>
 <script type="module">
 import {rowAppendChecks} from '../tools/aeneas_row_append_checks.mjs';
+import {nestedChecks} from '../tools/aeneas_nested_vector_checks.mjs';
 import {rowReadChecks} from '../tools/aeneas_row_read_checks.mjs';
 import * as rows_reference from '../target/browser-fixtures/aeneas-records/live-index/rows/reference.mjs';
 import * as rows_llbc from '../target/browser-fixtures/aeneas-records/live-index/rows/llbc.mjs';
 import * as rows_aeneas from '../target/browser-fixtures/aeneas-records/live-index/rows/aeneas.mjs';
+import * as nestedRows_reference from '../target/browser-fixtures/aeneas-records/live-index/nestedRows/reference.mjs';
+import * as nestedRows_llbc from '../target/browser-fixtures/aeneas-records/live-index/nestedRows/llbc.mjs';
+import * as nestedRows_aeneas from '../target/browser-fixtures/aeneas-records/live-index/nestedRows/aeneas.mjs';
 import * as rowWrites_reference from '../target/browser-fixtures/aeneas-records/live-index/rowWrites/reference.mjs';
 import * as rowWrites_llbc from '../target/browser-fixtures/aeneas-records/live-index/rowWrites/llbc.mjs';
 import * as rowWrites_aeneas from '../target/browser-fixtures/aeneas-records/live-index/rowWrites/aeneas.mjs';
@@ -69,6 +73,7 @@ try {
   optionalChecks('optionalWords',optionalWordsReference,optionalWordsLlbc,optionalWordsAeneas);
   optionalChecks('optionalFlags',optionalFlagsReference,optionalFlagsLlbc,optionalFlagsAeneas);
   rowAppendChecks(rowWrites_reference,rowWrites_llbc,rowWrites_aeneas);
+  nestedChecks(nestedRows_reference,nestedRows_llbc,nestedRows_aeneas);
   rowReadChecks(rows_reference,rows_llbc,rows_aeneas);
   removalChecks('ownedFront',ownedFront_reference,ownedFront_llbc,ownedFront_aeneas);
   removalChecks('wordFront',wordFront_reference,wordFront_llbc,wordFront_aeneas);
@@ -84,6 +89,6 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

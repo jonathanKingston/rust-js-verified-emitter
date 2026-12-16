@@ -4,10 +4,11 @@ import AeneasSourceTarget
 set_option Aeneas.customDoElab false
 namespace AeneasScalar
 open Aeneas Aeneas.Std
--- Only existing fixed scalar and nominal-record element contracts are admitted.
--- Pointer-width-dependent, nested-vector and reference elements remain refused.
+-- The only vector-valued elements are one level of word or Boolean rows.
+-- Pointer-width-dependent and reference elements remain refused.
 inductive VectorElement where
   | u32 | u8 | bool | string | record (id : Nat) | i32 | f64
+  | words | flags
   deriving Repr, Inhabited, BEq, DecidableEq
 -- This schema is part of private optional-record evidence. Nominal fields
 -- include the nested layout, and vector membership checks every row in order.
@@ -564,6 +565,7 @@ end
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
 def encodeVectorElement : VectorElement → String
+  | .words => "{\"vector\":\"u32\"}" | .flags => "{\"vector\":\"bool\"}"
   | .i32 => "\"i32\"" | .f64 => "\"f64\""
   | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .record id => "{\"record\":" ++ toString id ++ "}"

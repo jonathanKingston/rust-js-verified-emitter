@@ -167,9 +167,20 @@ async function group(key) {
  }else{
   ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
   const lines=ok('native',file('native'),[]).trim().split('\n');
-  const rows=key==='rows'||key==='rowWrites'?lines.map(l=>l.split(' ').map(JSON.parse)):lines.map(JSON.parse);
+  const rows=key==='rows'||key==='rowWrites'||key==='nestedRows'?lines.map(l=>l.split(' ').map(JSON.parse)):lines.map(JSON.parse);
   save(file('rows.json'),rows);
-  if(key==='rowWrites'){
+  if(key==='nestedRows'){
+   assert.equal(rows.length,12);
+   for(const [n,b,x,y,z] of rows){
+    const input=[[n],[14,5,(n+1)>>>0]],flags=[[!b,b]];
+    assert.equal(api.nested(input),x);
+    assert.equal(api.inner(input),y);
+    assert.equal(api.flag(flags),z);
+    assert.deepEqual(input,[[n],[14,5,(n+1)>>>0]]);
+    assert.deepEqual(flags,[[!b,b]]);
+   }
+   record.native=3*rows.length;
+  }else if(key==='rowWrites'){
    assert.equal(rows.length,12);
    for(const [n,b,x,y,tag1,active1,tag2,active2] of rows){
     const input=[];
@@ -560,6 +571,42 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
     first[2][3][1]=2;first[3][3][1]=1;
    },'functional vector update does not match its Rust ownership or push schedule');
   }
+ }else if(key==='nestedRows'){
+  const mismatch='Aeneas nested read disagrees with the Rust row, leaf or selectors';
+  const first=u=>u.functions[1].body[2],second=u=>u.functions[1].body[3];
+  malformed('outer-index',u=>first(u)[3][2][1]=2,mismatch);
+  malformed('inner-index',u=>second(u)[3][2][1]=1,mismatch);
+  malformed('bad-vector',u=>u.functions[0].parameters[0].vector.vector='u8');
+  malformed('bad-row',u=>u.functions[1].body[1].vector='bool');
+  malformed('outer-type',u=>first(u)[1].vector='bool');
+  malformed('inner-type',u=>second(u)[1]='bool');
+  malformed('outer-operand',u=>first(u)[2][1]=1);
+  malformed('inner-operand',u=>second(u)[2]=['param',0]);
+  malformed('stale-local',u=>second(u)[2][1]=1);
+  malformed('outer-width',u=>first(u)[3][1]='u32');
+  malformed('inner-width',u=>second(u)[3][1]='u32');
+  malformed('outer-limit',u=>first(u)[3][2][1]=0xffffffff);
+  malformed('inner-limit',u=>second(u)[3][2][1]=0xffffffff);
+  malformed('negative',u=>second(u)[3][2][1]=-1);
+  malformed('overflow',u=>first(u)[3][2][1]=2**32);
+  malformed('malformed-leaf',u=>u.functions[2].result='u32');
+  malformed('extra-operand',u=>u.functions[0].parameters.push('u32'));
+  malformed('unused-record',u=>u.records=[{name:'Live.Unused',fields:[{name:'tag',ty:'u32'}]}]);
+  const contradictory=contradictoryWitness(file,original,policy,envelope,reject);
+  const flow='word vector move, borrow or result mismatch';
+  const call='word vector call or instantiation mismatch';
+  for(const [id,change,reason] of [
+    ['receiver',s=>{s[7].Assign[1].Ref.place.kind.Projection[0].kind.Local=5;},flow],
+    ['index-outer',s=>{s[6].Call.call.func.Regular.generics.regions[0].Body=1;},call],
+    ['index-inner',s=>{s[9].Call.call.func.Regular.generics.regions[0].Body=10;},call],
+    ['width',s=>{s[9].Call.call.args[1].Const.Untagged.kind.Integer.Unsigned[0]='U32';},call],
+    ['cleanup',s=>{s[9].Call.on_unwind.statements[0].kind.Drop.fn_ptr.generics.regions[0].Body=16;},
+      'word vector release or unwind mismatch'],
+    ['copy',s=>{s[10].Assign[1].Use[0].Copy[1].Untagged.kind.TraitImpl.id=99999;},flow],
+    ['release',s=>{s[14].Drop.place.kind.Local=4;},'word vector release or unwind mismatch'],
+  ]){
+   contradictory('wrong-'+id,get=>change(get('inner').body.Structured.body.statements.map(s=>s.kind)),reason);
+  }
  }else if(key==='rows'){
   const mismatch='Aeneas row operation disagrees with the Rust vector, projection or initializer';
   const body=u=>u.functions[0].body;
@@ -730,8 +777,10 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }
  // The first optional word arm uses zero for both the fallback and
  // selector. Alter the second selector alone, keeping both fallbacks.
- const append=key==='rowWrites',slot=optional||real||append?1:0;
- const proof=read(cert),n=append?17:key==='offsets'||optional?1:0,other=append?18:key==='offsets'?2:3;
+ const append=key==='rowWrites',nested=key==='nestedRows',slot=optional||real||append||nested?1:0;
+ // The inner lookup uses a distinct literal so changing it cannot also
+ // change the outer lookup in the forged source and encoding proofs.
+ const proof=read(cert),n=append?17:nested?2:key==='offsets'||optional?1:0,other=append?18:key==='offsets'?2:3;
  const from=JSON.stringify(['literal',n]),to=JSON.stringify(['literal',other]);
  const forged=mutateProgramCertificate(proof,slot,'.literal ⟨'+n+', by decide⟩','.literal ⟨'+other+', by decide⟩',from,to);
  const bad=save(file('WrongIndex.lean'),forged);
