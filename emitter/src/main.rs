@@ -20,9 +20,14 @@ fn run() -> Result<(), String> {
     }
     let (input, output, bindings, arities) = match args.as_slice() {
         [input, output, bindings] => (input, output, bindings, None),
-        [input, output, bindings, flag, arities] if flag == "--export-arities" =>
-            (input, output, bindings, Some(Path::new(arities))),
-        _ => return Err("usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json [--export-arities OUTPUT.json]".into()),
+        [input, output, bindings, flag, arities] if flag == "--export-arities" => {
+            (input, output, bindings, Some(Path::new(arities)))
+        }
+        [_, _, _, flag] if flag == "--export-arities" => {
+            return Err("usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json --export-arities OUTPUT.json".into());
+        }
+        // Default-mode refusals retain the historical diagnostic byte-for-byte.
+        _ => return Err("usage: llbc-emit-js INPUT.llbc OUTPUT.mjs BINDINGS.json".into()),
     };
     let input = Path::new(&input);
     let output = Path::new(&output);
