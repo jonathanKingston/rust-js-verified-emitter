@@ -1,5 +1,5 @@
 {
-  "certified_percent": 27.7,
+  "certified_percent": 31.4,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -91,17 +91,9 @@
       "shifted"
     ],
     "tools/generics.rs": [
-      "chosen_total",
       "make_pair",
-      "mixed",
-      "pick_bool",
       "pick_i32",
-      "pick_u32",
-      "rect_total",
       "repeated",
-      "scores",
-      "sides_total",
-      "square_total",
       "swapped_flag",
       "swapped_left",
       "tiles"
