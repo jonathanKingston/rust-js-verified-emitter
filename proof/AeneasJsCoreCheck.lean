@@ -962,7 +962,8 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
         | none => false
       | _ => false) ||
     (match tab.fns f, readEs penv env args with
-      | some t, some penv' => chkLeafB tab penv' fs [] n t (tailBind n j) (afterCall env K)
+      | some t, some penv' => chkLeafB tab penv' fs [] n t j (afterCall env K) ||
+          chkLeafB tab penv' fs [] n t (tailBind n j) (afterCall env K)
       | _, _ => false)
   | _, _, _ => false
 end
@@ -2534,14 +2535,20 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
       | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
       | some vs =>
         have F := readEs_sound ctx P JL penv env L hP hL args penv' hr vs hv
+        -- The rest is checked as written, or with a tail checked operation read as a bind.
+        obtain ⟨j0, h0, hj0⟩ : ∃ j0, chkLeafB tab penv' fs [] JL.length t j0 (afterCall env K) = true ∧
+            ∀ c : Ctx, evalT c JL j0 = evalT c JL j := by
+          rcases Bool.or_eq_true _ _ ▸ h with h | h
+          · exact ⟨j, h, fun _ => rfl⟩
+          · exact ⟨_, h, fun c => evalT_tailBind c JL j⟩
         have out := chkLeafB_sound tab calls ctx penv' JL vs _ g fs (afterCall_sound tab ctx hL hK) t []
-          [] [] _ (by simpa using h) (by simpa using paramsRel_of_forall2 F) (by simpa using ⟨rfl, fun i v e hv _ => by simp at hv⟩)
+          [] [] _ (by simpa using h0) (by simpa using paramsRel_of_forall2 F) (by simpa using ⟨rfl, fun i v e hv _ => by simp at hv⟩)
           (by simpa using hF)
         simp only [List.append_nil] at out
         rcases hfn fn t ht vs with hu | heq
         · simp only [hu, bind_tc_fail]; exact sim_undef _ _ _
         · simp only [heq]
-          exact sim_congr_ev out ⟨0, fun f _ => (evalT_tailBind _ JL j).symm⟩
+          exact sim_congr_ev out ⟨0, fun f _ => (hj0 _).symm⟩
     cases j <;> simp only [Bool.false_eq_true] at h
     rename_i init' body' after
     cases hr : readEs penv env args <;> simp only [hr, Bool.false_eq_true] at h
