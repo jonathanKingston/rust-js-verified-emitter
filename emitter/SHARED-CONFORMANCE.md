@@ -1132,6 +1132,33 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Selected fields, nested reads and owned string cleanup
+
+The opt-in source-bound `--live-products` route checks a Boolean choice
+between two fields and checked sums or differences of two nested words.
+It matches the original branch edges, receiver and field order. The
+[layout check](src/compilation/payloads/live/functional/nested.rs) matches
+qualified Rust types and their fields even when the frontends number
+parent and child types in different orders. Each nested observation
+starts again at the parent, so a getter can replace the second child.
+The [field path tests](../tools/aeneas_field_paths.mjs) check source
+equations, callees, the functional document and the four-export browser
+module. The [path certificates](../proof/AeneasJsCorePaths.lean) connect
+the exact JavaScript to the source for stable data properties in JsCore.
+The checker also proves refusal of invalid modeled inputs. It checks each
+single-export module independently and retains the original five-export
+arithmetic certificate.
+[LiveFunctionalFields](../proof/LiveFunctionalFields.lean) models the
+selected observation and the order of effects.
+
+The text boundary of the opt-in field update reader also accepts a
+consumed record containing standard strings and unsigned words when
+Charon confirms its actual terminal drop, place and cleanup paths.
+The [drop tests](../tools/aeneas_consumed.mjs) bind the original caller
+and check for spurious reads, writes and deletions after validation.
+These cases still require Charon for live behavior. The source proofs
+cover the successful functional computation.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

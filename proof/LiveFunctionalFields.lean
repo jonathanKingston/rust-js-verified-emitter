@@ -83,4 +83,42 @@ theorem ordered_pair (a b : Key) (s t u : σ) (x y : α)
 
 end Arithmetic
 
+-- At entry both the argument and the selector have been checked. The
+-- unselected path performs no read and cannot raise a getter exception.
+def selectField (read : Nat → σ → Except ε α × σ) (b : Bool) (i j : Nat) (s : σ) :
+    List Nat × Except ε α × σ :=
+  if b then ([i], read i s) else ([j], read j s)
+
+theorem selected_only (read : Nat → σ → Except ε α × σ) (b : Bool) (i j : Nat) (s : σ) :
+    selectField read b i j s = ([(if b then i else j)], read (if b then i else j) s) := by
+  cases b <;> rfl
+
+namespace Arithmetic
+variable {H : Type}
+
+-- A path first reads its receiver. Even when two paths return the same
+-- object, each lookup must start with the current state of the parent.
+def path (parent : Nat → σ → Except ε H × σ)
+    (leaf : H → Nat → σ → Except ε α × σ) (k : Key) (s : σ) : Except ε α × σ :=
+  match parent k.1 s with
+  | (.error e, t) => (.error e, t)
+  | (.ok child, t) => leaf child k.2 t
+
+theorem stable_paths (parent : Nat → H) (leaf : H → Nat → α)
+    (op : α → α → Except ε α) (a b : Key) (s : σ) :
+    two (path (fun i t => (.ok (parent i), t)) (fun h i t => (.ok (leaf h i), t))) op a b s =
+      ([a, b], op (leaf (parent a.1) a.2) (leaf (parent b.1) b.2), s) := rfl
+
+theorem second_parent_failed (parent : Nat → σ → Except ε H × σ)
+    (leaf : H → Nat → σ → Except ε α × σ) (op : α → α → Except ε α)
+    (a b : Key) (s t u v : σ) (h : H) (x : α) (e : ε)
+    (hx : parent a.1 s = (.ok h, t)) (hy : leaf h a.2 t = (.ok x, u))
+    (hz : parent b.1 u = (.error e, v)) :
+    two (path parent leaf) op a b s = ([a, b], .error e, v) := by
+  simp [two, path, hx, hy, hz]
+
+#print axioms stable_paths
+#print axioms second_parent_failed
+end Arithmetic
+
 end LiveFunctionalFields

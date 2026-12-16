@@ -222,6 +222,40 @@ theorem first_ok (h : Heap) (args : List Input) :
     obtain ⟨tail, htail⟩ := alloc_all_ext (allocate h arg).2 rest
     simp [allocateAll, first, htail, alloc_ok]
 
+/-- The first argument's own fields are themselves supported caller values.
+    This matters for guards which validate a second record through a field. -/
+def children (h : Heap) : Value → Prop
+  | .ref a => match h[a]? with
+    | some (.record fs) => ∀ k v, fs.lookup k = some v → supported h v
+    | _ => True
+  | _ => True
+
+private theorem fields_ok (h : Heap) (fs : List (Name × Input)) (tail : Heap)
+    (k : Name) (v : Value) (got : (allocateFields h fs).1.lookup k = some v) :
+    supported ((allocateFields h fs).2 ++ tail) v := by
+  induction fs generalizing h with
+  | nil => simp [allocateFields] at got
+  | cons entry rest ih =>
+    obtain ⟨name,arg⟩ := entry
+    simp only [allocateFields, List.lookup] at got ⊢
+    split at got
+    · cases got
+      obtain ⟨suffix, ext⟩ := fields_ext (allocate h arg).2 rest
+      rw [ext, List.append_assoc]
+      exact alloc_ok _ _ _
+    · exact ih _ got
+
+theorem first_children (h : Heap) (args : List Input) :
+    children (allocateAll h args).2 (first (allocateAll h args).1) := by
+  cases args with
+  | nil => trivial
+  | cons arg rest =>
+    obtain ⟨tail, htail⟩ := alloc_all_ext (allocate h arg).2 rest
+    simp only [first, allocateAll, htail]
+    cases arg <;> simp [allocate, children, List.append_assoc]
+    intro k v got
+    exact fields_ok _ _ _ k v got
+
 theorem second_ok (h : Heap) (args : List Input) :
     supported (allocateAll h args).2 (second (allocateAll h args).1) := by
   cases args with
@@ -244,16 +278,16 @@ theorem rejects (pass : check p path publicName s form k l op e = true)
 /-! Obtain candidate identifiers by inspecting the functions. This is a
     hint only. The checker resolves the names again and compares the full
     bodies before either execution theorem can be applied. -/
-private def called (p : Program) (path name : String) : Option Function :=
+def called (p : Program) (path name : String) : Option Function :=
   (resolve p (p.length + 1) path name).map Prod.snd
 
-private def readNames (p : Program) (path name : String) : Option Read := do
+def readNames (p : Program) (path name : String) : Option Read := do
   let f ← called p path name
   let [v] := f.params | none
   let .decl _ [(slot,_)] :: _ := f.body | none
   return ⟨name,v,slot⟩
 
-private def helperName : Expr → Option Name
+def helperName : Expr → Option Name
   | .and _ (.call n _) => some n
   | _ => none
 

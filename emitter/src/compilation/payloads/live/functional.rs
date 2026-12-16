@@ -4,6 +4,7 @@
 use super::*;
 
 mod arithmetic;
+mod nested;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Family {
@@ -45,10 +46,10 @@ fn finish(
         || !original.enums().is_empty()
         || records.iter().any(|layout| {
             layout.fields.is_empty()
-                || layout
-                    .fields
-                    .iter()
-                    .any(|field| !matches!(field.ty, Type::Bool | WORD | Type::I32))
+                || layout.fields.iter().any(|field| {
+                    !matches!(field.ty, Type::Bool | WORD | Type::I32)
+                        && !(family == Family::Arithmetic && matches!(field.ty, Type::Record(_)))
+                })
         })
     {
         return Err(REFUSE.into());
@@ -81,7 +82,11 @@ fn finish(
             let mut body = functions[public.0].clone();
             match family {
                 Family::Decision => specialize(&mut body, &mut plan, records)?,
-                Family::Arithmetic => arithmetic::specialize(&mut body, &mut plan)?,
+                Family::Arithmetic => {
+                    if !nested::specialize(&mut body, records, &mut plan)? {
+                        arithmetic::specialize(&mut body, &mut plan)?;
+                    }
+                }
             }
             functions.push(body);
         }

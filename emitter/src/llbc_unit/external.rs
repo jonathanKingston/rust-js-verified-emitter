@@ -321,6 +321,16 @@ pub(crate) fn witness_record_update(
             }
             Ok(plan.lower(root, effects))
         }
+        Update::Consume => {
+            let mut ctx = super::source_records(source, c::PointerWidth::Bits64, &[], false)?;
+            let plan = consumed_source::check(source, d, &ctx)?;
+            if plan.path.is_some() || root.0 != 0 || records.len() != 1 {
+                return Err("expected a terminal owned record drop".into());
+            }
+            ctx.ids.insert(plan.input, root);
+            ctx.layouts = records.to_vec();
+            consumed::lower(&plan, &ctx, effects)
+        }
         Update::TextReplacement => {
             let context =
                 text_context.ok_or("a text store requires its original string operations")?;

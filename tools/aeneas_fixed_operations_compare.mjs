@@ -6,6 +6,8 @@ import {companions} from './aeneas_companion_cases.mjs';
 import * as promoted from './aeneas_promoted_choices_cases.mjs';
 import * as owned from './aeneas_owned_literals_cases.mjs';
 import * as fields from './aeneas_field_arithmetic_cases.mjs';
+import * as paths from './aeneas_field_paths_cases.mjs';
+import * as consumed from './aeneas_consumed_cases.mjs';
 import * as stores from './aeneas_field_stores_cases.mjs';
 
 assert.equal(process.argv.length, 5);
@@ -70,4 +72,6 @@ for (const cases of companions) await replay(cases.directory, 'Companion', cases
 await replay('aeneas-promoted-choices', 'Promoted', promoted);
 await replay('aeneas-owned-literals', 'Owned', owned);
 await replay('aeneas-field-arithmetic', 'Fields', fields);
+await replay('aeneas-field-paths', 'Paths', paths);
+await replay('aeneas-consumed', 'Consumed', consumed);
 await replay('aeneas-field-stores', 'Stores', stores);

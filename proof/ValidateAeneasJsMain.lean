@@ -278,6 +278,94 @@ private def storesFor? (art entry exported callee : String) (index : Nat)
     s!"  Store.shared_copy (s := {layout}) {id}_record {rcv}\n\n"
   return (proof ++ shared,claims ++ [s!"{id}_shared"])
 
+/-- Resolve layouts by the IDs in the selected function. A root alone can
+    number its records differently from the same root in a larger unit. -/
+private def pathRow? (rows : Array Json) (i : Nat) (field : Json) :
+    Option (String × String × String) := do
+  let row ← rows[i]?
+  let ty ← (row.getObjValAs? String "name").toOption
+  let #[fst,snd] ← (row.getObjValAs? (Array Json) "fields").toOption | none
+  let x ← (fst.getObjValAs? String "name").toOption
+  let y ← (snd.getObjValAs? String "name").toOption
+  guard ((ty.splitOn ".").all simpleIdentifier && simpleIdentifier x && simpleIdentifier y &&
+    x != y && #[fst,snd].all (fun f => (f.getObjVal? "ty").toOption == some field))
+  return (ty,x,y)
+
+private def pathProof? (art entry exported callee : String) (index : Nat) (unit : Json)
+    (ps : Array Json) (result tree : Json) (direct : Bool) : Option (String × List String) := do
+  guard (result == .str "u32" && (callee.splitOn ".").all simpleIdentifier)
+  let target ← (unit.getObjVal? "source_target").toOption
+  guard ((target.getObjValAs? Nat "pointer_bytes").toOption == some 8)
+  let rows ← (unit.getObjValAs? (Array Json) "records").toOption
+  let first ← ps[0]?
+  let i ← (first.getObjValAs? Nat "record").toOption
+  let id := ident index exported
+  let path := reprStr entry
+  let key := reprStr exported
+  let tactic := if direct then "decide_closed_kernel" else "decide +kernel"
+  let layout := fun (name x y : String) =>
+    s!"def {name} : RecordGuard.Layout := ⟨{reprStr x},{reprStr y},by decide +kernel,by decide +kernel⟩\n"
+  let validation := fun (term : String) =>
+    s!"def {id}_valid : Bool := {term}\n\ntheorem {id}_record :\n    {id}_valid = true := by\n  {tactic}\n\n"
+  let claims := [s!"{id}_agrees",s!"{id}_rejects"]
+  let parent := id ++ "_parent"
+  let leaf := id ++ "_leaf"
+  let param := fun (n : Nat) => Json.arr #[.str "param",toJson n]
+  let field := fun (row n : Nat) (v : Json) => Json.arr #[.str "field",toJson row,toJson n,v]
+  let row := Json.mkObj [("record",toJson i)]
+  if ps == #[row,.str "bool"] then
+    let (ty,x,y) ← pathRow? rows i (.str "u32")
+    let .arr #[.str "branch",test,yArm,nArm] := tree | none
+    guard (test == param 1)
+    let which := fun (a : Json) =>
+      if a == .arr #[.str "ret",field i 0 (param 0)] then some false
+      else if a == .arr #[.str "ret",field i 1 (param 0)] then some true else none
+    let yes ← which yArm
+    let no ← which nArm
+    guard (yes != no)
+    let proof := layout leaf x y ++
+      validation s!"RecordChoice.validates program {path} {key} {leaf} {yes} {no}" ++
+      s!"theorem {id}_agrees (p0 : _root_.{ty}) (p1 : Bool) :\n" ++
+      s!"    AeneasJsCoreFields.Agrees (_root_.{callee} p0 p1)\n" ++
+      s!"      (callExport 42 program {path} {key} [(AeneasJsCoreFields.row p0.{x} p0.{y}).input {leaf},.bool p1]) :=\n" ++
+      s!"  AeneasJsCorePaths.choice {id}_record p0.{x} p0.{y} p1 ({art}.source_eq{index} p0 p1) (by\n" ++
+      s!"    cases p1 <;> simp [{art}.program{index}, {art}.encodeRecord{i}, AeneasScalar.evalCalls,\n" ++
+      "      AeneasScalar.evalCondition, AeneasScalar.evalExpr, AeneasJsCoreFields.pick])\n\n" ++
+      s!"theorem {id}_rejects (inputs : List Input) (bad : RecordChoice.accepted {leaf} inputs = false) :\n" ++
+      s!"    callExport 42 program {path} {key} inputs = .error .thrown :=\n" ++
+      s!"  RecordChoice.denies {id}_record inputs bad\n\n"
+    return (proof,claims)
+  guard (ps == #[row] && rows.size == 2 && i < 2)
+  let j := 1 - i
+  let (ty,a,b) ← pathRow? rows i (Json.mkObj [("record",toJson j)])
+  let (_,x,y) ← pathRow? rows j (.str "u32")
+  let .arr #[.str op,l,r] := tree | none
+  guard (op == "add" || op == "sub")
+  let projection := fun (expr : Json) => do
+    let .arr #[.str "field",_,_,base] := expr | none
+    let side ← if base == field i 0 (param 0) then some false
+      else if base == field i 1 (param 0) then some true else none
+    let last ← if expr == field j 0 base then some false
+      else if expr == field j 1 base then some true else none
+    return (side,last)
+  let (flip,left) ← projection l
+  let (other,right) ← projection r
+  guard (flip != other)
+  let terms := s!"p0.{a}.{x} p0.{a}.{y} p0.{b}.{x} p0.{b}.{y}"
+  let proof := layout parent a b ++ layout leaf x y ++
+    validation s!"RecordPaths.validates program {path} {key} {parent} {leaf} ⟨{flip},{left},{right}⟩ .{op}" ++
+    s!"theorem {id}_agrees (p0 : _root_.{ty}) :\n" ++
+    s!"    AeneasJsCoreFields.Agrees (_root_.{callee} p0)\n" ++
+    s!"      (callExport 49 program {path} {key} [RecordPaths.arg {parent} {leaf}\n" ++
+    s!"        (AeneasJsCoreFields.row p0.{a}.{x} p0.{a}.{y}) (AeneasJsCoreFields.row p0.{b}.{x} p0.{b}.{y})]) :=\n" ++
+    s!"  AeneasJsCorePaths.nested {id}_record {terms} ({art}.source_eq{index} p0) (by\n" ++
+    s!"    simp [{art}.program{index}, {art}.encodeRecord{i}, {art}.encodeRecord{j}, AeneasScalar.evalCalls,\n" ++
+    "      AeneasScalar.evalExpr, AeneasJsCorePaths.get, AeneasJsCoreFields.operation, AeneasJsCoreFields.pick])\n\n" ++
+    s!"theorem {id}_rejects (inputs : List Input) (bad : RecordPaths.accepted {parent} {leaf} inputs = false) :\n" ++
+    s!"    callExport 49 program {path} {key} inputs = .error .thrown :=\n" ++
+    s!"  RecordPaths.denies {id}_record inputs bad\n\n"
+  return (proof,claims)
+
 /-- Select exactly the two-word source shape and its operand positions.
     The generated proof must resolve the decoder, observer(s), helper and
     public entry from the exact JS, then reduce the current source equation. -/
@@ -511,6 +599,7 @@ def main (args : List String) : IO UInt32 := do
   let mut needsText := false
   let mut needsStore := false
   let mut needsRecord := false
+  let mut needsPaths := false
   for ex in exports do
     let exported ← IO.ofExcept (ex.getObjValAs? String "name")
     let index ← IO.ofExcept (ex.getObjValAs? Nat "function")
@@ -532,6 +621,12 @@ def main (args : List String) : IO UInt32 := do
       needsStore := true
       needsRecord := true
       body := body ++ storeProof
+      certified := certified ++ [exported]
+      axioms := axioms ++ claims
+    else if let some (pathProof,claims) := (if multi then
+        pathProof? art entry exported callee index unit ps result tree direct else none) then
+      needsPaths := true
+      body := body ++ pathProof
       certified := certified ++ [exported]
       axioms := axioms ++ claims
     else if let some (recordProof,claims) := (if multi then
@@ -573,6 +668,7 @@ def main (args : List String) : IO UInt32 := do
   let certificate :=
     (if direct then "import JsCoreDecide\n" else "") ++
     (if needsStore then "import JsCoreRecordReturn\n" else "") ++
+    (if needsPaths then "import AeneasJsCorePaths\n" else "") ++
     (if needsRecord then "import AeneasJsCoreFields\n" else "") ++
     (if needsText then "import JsCoreText\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
