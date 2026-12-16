@@ -1101,9 +1101,10 @@ def verify_all(args):
             run(["node", "tools/aeneas_option_results_compare.mjs",
                  call_fixtures / "aeneas-records" / suite, retirement / "cli/build/package",
                  retirement / "cli/target-reference/debug/llbc-emit-js", suite])
-        run(["node", "tools/aeneas_text_moves_compare.mjs",
-             call_fixtures / "aeneas-text-moves", retirement / "cli/build/package",
-             retirement / "cli/target-reference/debug/llbc-emit-js"])
+        for profile in ("moves", "projections"):
+            run(["node", "tools/aeneas_text_moves_compare.mjs",
+                 call_fixtures / f"aeneas-text-{profile}", retirement / "cli/build/package",
+                 retirement / "cli/target-reference/debug/llbc-emit-js", profile])
         run(["node", "tools/aeneas_live_index_compare.mjs",
              call_fixtures / "aeneas-records/live-index", retirement / "cli/build/package",
              retirement / "cli/target-reference/debug/llbc-emit-js", retirement / "cli/inputs/scalar.mjs"])

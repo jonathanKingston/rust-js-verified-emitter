@@ -1934,6 +1934,12 @@ private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaratio
   | .bind .u32 (.sub (.param 1) (.literal _)) tail => return suffix (.local 0) 1 tail
   | tree => return suffix (.param 1) 0 tree
 
+private def scalarOffset (entry : ClosedDeclaration) : Bool :=
+  entry.loopInfo.isNone && entry.parameters == [.u32] && entry.result == .u32 &&
+    match entry.tree with
+    | .add (.param 0) (.literal _) | .sub (.param 0) (.literal _) => true
+    | _ => false
+
 -- Pure state results do not distinguish an owned move from a mutable
 -- parameter. These shapes still need an independent Rust ABI witness.
 private def liveUpdateSteps (element : VectorElement) (slot : Nat) :
@@ -2816,16 +2822,23 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         (realReads || entries.all (liveIndexBody records)) do
       throw (IO.userError "expected a closed live vector read with a checked u32 selector")
   if stringChoices then
-    -- The public projection copies immutable contents. Neither branch may
-    -- compute a new slice, call a helper or escape an intermediate borrow.
+    -- Public projections copy immutable contents. A direct view may pass
+    -- through the pinned trim model. Choices must select an input unchanged.
     let refuse := IO.userError "expected a closed choice between borrowed text parameters"
     unless borrowedText && entries.length == roots.length && hosted.isEmpty &&
-        records.isEmpty && enums.isEmpty do throw refuse
+        records.isEmpty && enums.isEmpty && entries.any (fun e => e.result == .str) do throw refuse
     for entry in entries do
+      -- Every accompanying checked offset needs its own original Rust
+      -- declaration. The unbound choice profile remains text-only.
+      if sourceTarget.isSome && scalarOffset entry then continue
+      unless entry.result == .str && entry.loopInfo.isNone do throw refuse
+      let ps := entry.parameters
+      if sourceTarget.isSome && ps == [.str] then
+        unless (entry.tree matches .ret (.param 0)) || (entry.tree matches .text .trim (.param 0)) do throw refuse
+        continue
       let .branch (.atom (.param flag)) (.ret (.param yes)) (.ret (.param no)) := entry.tree
         | throw refuse
-      let ps := entry.parameters
-      unless entry.result == .str && entry.loopInfo.isNone && ps.length == 3 &&
+      unless ps.length == 3 &&
           ps.count .str == 2 && ps[flag]? == some .bool &&
           ps[yes]? == some .str && ps[no]? == some .str do throw refuse
   if textResults then
@@ -3285,6 +3298,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (liveIndex := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--borrowed-text", "--string-choices"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (borrowedText := true) (stringChoices := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--borrowed-text", "--string-choices"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (borrowedText := true) (stringChoices := true)

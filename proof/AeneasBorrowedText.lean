@@ -83,6 +83,43 @@ def trim (view : Str) : Result Str := do
   else
     .fail .undef
 
+private theorem list_bytes (bs : ByteArray) : bs.toList = bs.data.toList := by
+  have loop (i : Nat) (r : List UInt8) :
+      ByteArray.toList.loop bs i r = r.reverse ++ bs.data.toList.drop i := by
+    fun_induction ByteArray.toList.loop bs i r with
+    | case1 i r h ih =>
+      have hi : i < bs.data.size := h
+      rw [ih, List.drop_eq_getElem_cons (by simpa using hi : i < bs.data.toList.length)]
+      have read : bs.get! i = bs.data[i] := by
+        cases bs
+        simp_all only [ByteArray.get!, getElem!_pos]
+      simp [read]
+    | case2 i r h =>
+      have hi : bs.data.size ≤ i := Nat.le_of_not_gt h
+      rw [List.drop_eq_nil_of_le (by simpa using hi)]
+      simp
+  unfold ByteArray.toList
+  simpa using loop 0 []
+
+-- The boundary copies the contents of the selected view. The size check
+-- belongs to the pinned trim operation, before conversion to an owned result.
+theorem trim_projection {view : Str} {text : String} (h : decode view = some text)
+    (fits : (trimString text).toByteArray.size ≤ U32.max) :
+    (do toOwned (← trim view)) = .ok (trimString text) := by
+  have raw : bytes (Aeneas.Std.toStr (trimString text) fits) = (trimString text).toByteArray := by
+    apply ByteArray.ext
+    apply Array.toList_inj.mp
+    simp only [bytes, Array.toList_map]
+    rw [show (fun byte : U8 => UInt8.ofNat byte.val) = UInt8.ofNat ∘ (fun byte : U8 => byte.val) from rfl,
+        ← List.map_map, toStr_values, List.map_map, list_bytes]
+    simp [Function.comp_def]
+  have result : trim view = .ok (Aeneas.Std.toStr (trimString text) fits) := by
+    have bound := fits
+    rw [String.size_toByteArray] at bound
+    simp [trim, toOwned, h, bound]
+  rw [result]
+  simp [toOwned, decode, raw, String.fromUTF8?, (trimString text).isValidUTF8]
+
 -- Contents can cross the value boundary after either arm. These claims
 -- assume the two checked inputs decoded successfully, independent of which
 -- arm the caller selects. No heap identity or escaping reference is needed.
@@ -107,5 +144,6 @@ end AeneasBorrowedText
 #print axioms AeneasBorrowedText.borrowOwned_bytes
 #print axioms AeneasBorrowedText.borrowOwned_accepts
 
+#print axioms AeneasBorrowedText.trim_projection
 #print axioms AeneasBorrowedText.choice_content
 #print axioms AeneasBorrowedText.choice_bytes

@@ -1,9 +1,11 @@
-//! Authenticate direct owned String moves without treating a mutable
+//! Authenticate owned String moves and returned shared views without treating a mutable
 //! reference's returned state as a public value. Both sides must have the
 //! same straight-line role. Only the functional program reaches Oxc.
 use super::{Intrinsics, Result, l, lower, selected_root};
 use crate::compilation::{Manifest, Program, payloads::result_roots};
-use core_ir::{Arithmetic, Function, Operation, Overflow, Terminator, Type, UInt, Value};
+use core_ir::{
+    Arithmetic, Function, Instruction, Operation, Overflow, Terminator, Type, UInt, Value, ValueId,
+};
 use std::collections::BTreeSet;
 
 const BAD: &str = "expected an owned String move and matching closed scalar exports";
@@ -74,10 +76,62 @@ fn role(body: &Function) -> Result<Role> {
     }
 }
 
+// The pure function alone does not establish a shared (rather than
+// mutable) Rust loan. The original return must select the same view.
+fn check_view(body: &mut Function, original: &Function) -> Result<()> {
+    const VIEW: &str = "Aeneas view disagrees with the original shared string return";
+    let [block] = body.blocks.as_mut_slice() else {
+        return Err(VIEW.into());
+    };
+    let [checked] = original.blocks.as_slice() else {
+        return Err(VIEW.into());
+    };
+    if body.parameters != [Type::Str]
+        || body.result != Type::Str
+        || original.parameters != body.parameters
+        || original.result != Type::String
+    {
+        return Err(VIEW.into());
+    }
+    let [(input, Type::Str)] = block.parameters.as_slice() else {
+        return Err(VIEW.into());
+    };
+    let Terminator::Return(view) = block.terminator else {
+        return Err(VIEW.into());
+    };
+    let (copy, prefix) = checked.instructions.split_last().ok_or(VIEW)?;
+    let Operation::StringFromStr(source) = copy.operation else {
+        return Err(VIEW.into());
+    };
+    let [(root, Type::Str)] = checked.parameters.as_slice() else {
+        return Err(VIEW.into());
+    };
+    if !matches!(checked.terminator,Terminator::Return(v) if v==copy.result) {
+        return Err(VIEW.into());
+    }
+    match (block.instructions.as_slice(), prefix) {
+        ([], []) if view == *input && source == *root => {}
+        ([trim], [other])
+            if matches!(trim.operation, Operation::StrTrim(arg) if arg==*input)
+                && matches!(other.operation,Operation::StrTrim(arg) if arg==*root)
+                && trim.result == view
+                && other.result == source => {}
+        _ => return Err(VIEW.into()),
+    }
+    let owned = ValueId(view.0.max(input.0).checked_add(1).ok_or(VIEW)?);
+    block.instructions.push(Instruction {
+        result: owned,
+        operation: Operation::StringFromStr(view),
+    });
+    block.terminator = Terminator::Return(owned);
+    body.result = Type::String;
+    Ok(())
+}
+
 pub(in crate::compilation) fn verify(
     source: &l::Source,
     manifest: &Manifest,
-    program: &Program,
+    program: &mut Program,
 ) -> Result<()> {
     let n = manifest.roots.len();
     let mut seen = BTreeSet::new();
@@ -97,12 +151,25 @@ pub(in crate::compilation) fn verify(
         return Err(BAD.into());
     }
     let mut text = Intrinsics::identify(source)?;
-    let mut moved = false;
+    let mut has_text = false;
     for (name, body) in result_roots(&manifest.roots)?
         .iter()
-        .zip(&program.functions)
+        .zip(&mut program.functions)
     {
         let declaration = selected_root(source, name)?;
+        if body.result == Type::Str {
+            let sig: l::Signature =
+                serde_json::from_value(declaration.signature.clone()).map_err(|_| BAD)?;
+            if !super::promoted_str::shared_ref(sig.output.get())
+                || !matches!(sig.inputs.as_slice(),[arg] if super::promoted_str::shared_ref(arg.get()))
+            {
+                return Err("expected a shared str input and output".into());
+            }
+            let checked = lower(source, declaration, &mut text, None)?;
+            check_view(body, &checked)?;
+            has_text = true;
+            continue;
+        }
         let functional = role(body)?;
         let original = match functional {
             Role::Move => {
@@ -116,7 +183,7 @@ pub(in crate::compilation) fn verify(
                     return Err("expected an owned String input and output".into());
                 }
                 let checked = lower(source, declaration, &mut text, None)?;
-                moved = true;
+                has_text = true;
                 role(&checked)?
             }
             Role::Offset(..) => role(crate::scalar_core::lower(declaration)?.ir())?,
@@ -125,7 +192,7 @@ pub(in crate::compilation) fn verify(
             return Err(BAD.into());
         }
     }
-    if !moved {
+    if !has_text {
         return Err(BAD.into());
     }
     Ok(())

@@ -222,8 +222,9 @@ pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationU
         return Err("text values require a plain checked text boundary".into());
     }
     let (program, profile) = if let Some(artifacts) = manifest.source_artifacts.as_ref() {
-        let (program, source) = aeneas_core::bound_text_values(input, &manifest.roots, artifacts)?;
-        string_arguments::verify(&source, &manifest, &program)?;
+        let (mut program, source) =
+            aeneas_core::bound_text_values(input, &manifest.roots, artifacts)?;
+        string_arguments::verify(&source, &manifest, &mut program)?;
         (program, core_ir::PointerWidth::Bits64)
     } else {
         (
