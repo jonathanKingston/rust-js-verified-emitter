@@ -629,6 +629,9 @@ getters and do not prove the Charon or Oxc lowering.
 Select `--result-inputs` on the closed exporter with the 64-bit source
 target and on `scalar-unit-emit aeneas` under `checked_rust_scalars`.
 The first argument must be a Rust Result with u32, i32, bool or flat record payloads.
+The success arm can also carry unit when the error is u32 or bool.
+At the JavaScript boundary, `Ok(())` requires an own `ok` property containing
+`undefined`. The unit arm cannot project a scalar. Unit errors remain excluded.
 A branch can return a scalar or construct a Result with u32 or bool
 payloads. Its operand is a checked literal, the arm's payload or a scalar
 argument. Signed literals carry their i32 bounds in Lean. The reader checks
@@ -644,6 +647,24 @@ A getter can change which property exists during validation. Dispatch
 observes the current tag. A wildcard can skip a late read that a bound
 payload requires. A changed tag, projection or branch in the document
 must agree with the source witness before any output is written.
+
+One checked operation is admitted inside a branch. A bound u32 payload
+can be added to a u32 argument and returned directly. The witness must read
+the selected payload once after dispatch, add the specified argument with
+checked overflow and return that sum. Returning the argument or swapping
+the operands fails the check. Overflow after the live read raises the Rust
+panic. The [unit and arithmetic fixture](../tools/cli_equivalence/unit_results.rs)
+checks both tags, changed getters, reentry, exception identity and signed zero.
+Its subtraction forgery has a valid byte certificate but fails the original
+addition's source equation.
+
+There is a boundary difference for malformed u32 payloads. A getter
+returning `-1` or `2 ** 32` makes both shared routes throw on the first
+read. The original emitter tests integrality, lower bound and upper bound
+on separate reads. It can call a second getter, propagate its exception,
+or accept a later in-range value. The [unit controls](../tools/aeneas_unit_result_checks.mjs)
+check each route separately and report these counts outside the matching
+histories. The stronger shared check remains in place.
 
 The `result_inputs.rs`, `returned_results.rs` and `signed_results.rs` tests
 cover both Rust arms, reentrancy, getter exceptions, strict declarations and repeated

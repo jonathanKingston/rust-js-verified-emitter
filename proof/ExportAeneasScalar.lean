@@ -190,6 +190,9 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       unless success == .string && failure == .u32 do
         throwError "expected a Rust Result with owned text and a u32 error"
       return .result success failure
+    -- Only this opt-in parameter decoder admits an ignored unit success.
+    if policy.resultInputs && success == .unit && (failure == .u32 || failure == .bool) then
+      return .result success failure
     unless [success, failure].all (fun ty =>
         ty == .u32 || ty == .bool || (policy.resultInputs && (ty == .i32 || (ty matches .record _)))) do
       throwError "expected scalar Rust Result arms"
@@ -1874,9 +1877,13 @@ private def resultInputBody (records : Array RecordInfo) (entry : ClosedDeclarat
       let some layout := records[id]? | return false
       let some field := layout.fields[index]? | return false
       return owner == id && field.ty == entry.result
+    if payload == .unit then
+      return directReturn entry.parameters none entry.result tree
+    if let .add (.local 0) (.param i) := tree then
+      return payload == .u32 && entry.result == .u32 && entry.parameters[i]? == some .u32
     return isResultInputLeaf payload && directReturn entry.parameters (some payload) entry.result tree
   return entry.loopInfo.isNone && output && rest.all isResultInputLeaf &&
-    arm ok yes && arm err no
+    err != .unit && arm ok yes && arm err no
 
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
@@ -2065,6 +2072,7 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
   | .result a b =>
     unless resultInputs do throw (IO.userError "Rust Result inputs require a separate decoder")
     let decoder : Scalar → IO String
+      | .unit => pure "AeneasPrivateDecoders.decodeUnit"
       | .u32 => pure "AeneasPrivateDecoders.decodeWord"
       | .bool => pure "AeneasPrivateDecoders.decodeFlag"
       | .i32 => pure "AeneasPrivateDecoders.decodeSigned"

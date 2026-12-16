@@ -316,6 +316,8 @@ jobs:
             target/retirement-*/counter-browser.json
             target/retirement-*/counter-browser/result.json
             target/browser-fixtures/aeneas-records/products/cast-report.json
+            target/browser-fixtures/aeneas-records/unit_results/report.json
+            target/browser-fixtures/aeneas-records/unit_results/comparison.json
             target/browser-fixtures/aeneas-records/choices/report.json
             target/browser-fixtures/aeneas-records/updates/report.json
             target/browser-fixtures/aeneas-records/updates/comparison.json
