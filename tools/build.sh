@@ -1126,6 +1126,11 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreScalar.olean" "$2/proof/AeneasJsCoreScalar.lean"
         # Proved once: the Lean reading of any Aeneas scalar tree evaluates like the tree.
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreSound.olean" "$2/proof/AeneasJsCoreSound.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordSyntax.olean" "$2/proof/JsCoreRecordSyntax.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordGuard.olean" "$2/proof/JsCoreRecordGuard.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordWorker.olean" "$2/proof/JsCoreRecordWorker.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/JsCoreRecordEntry.olean" "$2/proof/JsCoreRecordEntry.lean"
+        check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreFields.olean" "$2/proof/AeneasJsCoreFields.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreRead.olean" "$2/proof/AeneasJsCoreRead.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasPrivateDecoders.olean" "$2/proof/AeneasPrivateDecoders.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasVectorRemove.olean" "$2/proof/AeneasVectorRemove.lean"

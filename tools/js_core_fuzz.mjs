@@ -494,6 +494,14 @@ const REJECTED = [
   ['duplicate computed key', wrap('  return { a: 1, ["a"]: 2 };')],
   ['computed __proto__ key', wrap('  return { ["__proto__"]: 1 };')],
   ['dynamic key', wrap('  return { [a]: 1 };')],
+  ['shadowed Array', wrap('  const Array = 1; return Array.isArray(a);')],
+  ['shadowed Object', wrap('  const Object = 1; return Object.hasOwn(a, "x");')],
+  ['array guard with extra argument', wrap('  return Array.isArray(a, a);')],
+  ['computed own check', wrap('  return Object["hasOwn"](a, "x");')],
+  ['nonliteral own key', wrap('  return Object.hasOwn(a, a);')],
+  ['missing own key', wrap('  return Object.hasOwn(a);')],
+  ['own check with extra argument', wrap('  return Object.hasOwn(a, "x", 0);')],
+  ['numeric record key', wrap('  return { ["0"]: true, length: 1 };')],
   ['array hole', wrap('  return [1,,2];')],
   ['array trailing comma', wrap('  return [1,];')],
   ['negative subscript', wrap('  return a[-1];')],
@@ -578,6 +586,13 @@ let first = null;
 // The dense subset has no allowance for stuck executions. Check identities
 // through writes, the order of element evaluation, and literal byte indexing.
 const dense = [
+  'const r = { ["x"]: void 0, ["y"]: false }; return [Object.hasOwn(r, "x"), Object.hasOwn(r, "y"), Object.hasOwn(r, "z"), Object.hasOwn(r, "toString")];',
+  'const r = { ["x"]: true, length: 1 }; return [Array.isArray(r), Array.isArray(a), Array.isArray([a]), Array.isArray(null), Array.isArray(1)];',
+  'const b = [void 0, false]; return [Object.hasOwn(b, "0"), Object.hasOwn(b, "01"), Object.hasOwn(b, "1"), Object.hasOwn(b, "2"), Object.hasOwn(b, "length")];',
+  'return [Object.hasOwn(a, "0"), Object.hasOwn(a, "1"), Object.hasOwn(a, "2"), Object.hasOwn(a, "-0"), Object.hasOwn(a, "00"), Object.hasOwn(a, "length")];',
+  'return [Object.hasOwn(1, "valueOf"), Object.hasOwn(false, "x"), Array.isArray(void 0), Array.isArray("text")];',
+  'const b = [1]; return [b[0], Array.isArray(put(b)), b[0]];',
+  'const b = [null]; return [Object.hasOwn(b, "0"), b[0] !== null && Object.hasOwn(b[0], "x")];',
   'const b = [a[0], a[1]]; const c = b; c[1] = 4; return b;',
   'const b = [1]; const c = [b[0]]; c[0] = 8; return [b, c, b === c];',
   'const b = [1, 2]; const c = [b, b]; c[0][1] = 7; return c[1][1];',

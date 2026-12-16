@@ -182,8 +182,11 @@ a malformed getter result in arithmetic. Both shared paths reject it.
 Three such controls are tracked separately from the native cases.
 The [model](../proof/LiveFunctionalFields.lean) proves ordered reads,
 failure prefixes and stable agreement for two fields after validation.
-It assumes the checked operator. The LLBC schedule check, its connection
-to the pure source, and JavaScript printing remain outside that proof.
+It assumes the checked operator. A [separate certificate](../proof/AeneasJsCoreFields.lean)
+checks the exact generated JavaScript for the two-u32 layout, including
+the entry guards and checked addition and subtraction. This covers stable
+data properties in JsCore. The LLBC schedule check and its connection to
+effectful JavaScript getters still rely on the frontend checks and replay.
 
 ### Aeneas fresh vector results
 

@@ -134,7 +134,7 @@ def reserved : List String :=
     "with", "yield", "let", "static", "implements", "interface", "package",
     "private", "protected", "public", "await", "async", "of", "as", "from", "get",
     "set", "eval", "arguments", "undefined", "NaN", "Infinity", "Number",
-    "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis",
+    "Uint8Array", "Array", "Error", "TypeError", "RangeError", "Object", "globalThis",
     "__proto__", "constructor", "prototype"]
 
 abbrev Tokens := List Token
@@ -336,6 +336,22 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.ident "false", _⟩ :: rest => some (.bool false, rest)
     | ⟨.ident "null", _⟩ :: rest => some (.null, rest)
     | ⟨.ident "undefined", _⟩ :: rest => some (.undef, rest)
+    | ⟨.ident "Array", _⟩ :: rest => do
+        let rest ← punct "." rest
+        let rest ← word "isArray" rest
+        let rest ← punct "(" rest
+        let (e, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.isArray e, rest)
+    | ⟨.ident "Object", _⟩ :: rest => do
+        let rest ← punct "." rest
+        let rest ← word "hasOwn" rest
+        let rest ← punct "(" rest
+        let (e, rest) ← expr f rest
+        let rest ← punct "," rest
+        let ⟨.str key, _⟩ :: rest := rest | none
+        let rest ← punct ")" rest
+        return (.hasOwn e key, rest)
     | ⟨.ident "Number", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest

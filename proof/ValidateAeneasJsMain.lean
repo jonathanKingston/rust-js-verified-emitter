@@ -134,6 +134,80 @@ def encoder? (art : String) (multi : Bool) : Json → Option String
 def ident (index : Nat) (exported : String) : String :=
   s!"e{index}_{exported}".map fun c => if c.isAlphanum then c else '_'
 
+private def simpleIdentifier (n : String) : Bool :=
+  match n.toList with
+  | [] => false
+  | c :: cs => (c.isAlpha || c == '_') && cs.all (fun d => d.isAlphanum || d == '_')
+
+/-- Select exactly the two-word source shape and its operand positions.
+    The generated proof must resolve the decoder, observer(s), helper and
+    public entry from the exact JS, then reduce the current source equation. -/
+def recordFor? (art entry exported callee : String) (index : Nat) (unit : Json)
+    (ps : Array Json) (result tree : Json) (direct : Bool) : Option (String × List String) := do
+  guard (result == .str "u32" && (callee.splitOn ".").all simpleIdentifier)
+  let target ← (unit.getObjVal? "source_target").toOption
+  guard ((target.getObjValAs? Nat "pointer_bytes").toOption == some 8)
+  let #[row] ← (unit.getObjValAs? (Array Json) "records").toOption | none
+  let ty ← (row.getObjValAs? String "name").toOption
+  guard ((ty.splitOn ".").all simpleIdentifier)
+  let #[fst,snd] ← (row.getObjValAs? (Array Json) "fields").toOption | none
+  let x ← (fst.getObjValAs? String "name").toOption
+  let y ← (snd.getObjValAs? String "name").toOption
+  guard (simpleIdentifier x && simpleIdentifier y && x != y &&
+    #[fst,snd].all (fun f => (f.getObjValAs? String "ty").toOption == some "u32"))
+  let .arr #[.str op,a,b] := tree | none
+  guard (op == "add" || op == "sub")
+  let record := Json.mkObj [("record",toJson (0 : Nat))]
+  let field := fun (n i : Nat) =>
+    Json.arr #[.str "field",toJson (0 : Nat),toJson i,.arr #[.str "param",toJson n]]
+  let operand := fun (t : Json) (n : Nat) =>
+    if t == field n 0 then some false else if t == field n 1 then some true else none
+  let l ← operand a 0
+  let (kind,r,additional,arguments,values) ←
+    if ps == #[record] then do
+      let right ← operand b 0
+      guard (l != right)
+      some ("same",right,"","",s!"p0.{x} p0.{y}")
+    else if ps == #[record,record] then do
+      let right ← operand b 1
+      some ("across",right,s!" (p1 : _root_.{ty})"," p1",s!"p1.{x} p1.{y}")
+    else if ps == #[record,.str "u32"] && b == .arr #[.str "param",toJson (1 : Nat)] then
+      some ("scalar",false," (p1 : U32)"," p1","p1 p1")
+    else none
+  let id := ident index exported
+  let path := reprStr entry
+  let key := reprStr exported
+  let layout := id ++ "_layout"
+  let tactic := if direct then "decide_closed_kernel" else "decide +kernel"
+  let first := s!"(AeneasJsCoreFields.row p0.{x} p0.{y})"
+  let last := s!"(AeneasJsCoreFields.row {values})"
+  let proof := s!"def {layout} : RecordGuard.Layout := ⟨{reprStr x},{reprStr y},by decide +kernel,by decide +kernel⟩\n\n" ++
+    s!"def {id}_valid : Bool := RecordEntry.validates program {path} {key} {layout} .{kind}\n" ++
+    s!"  (RecordEntry.key {layout} {l}) (RecordEntry.key {layout} {r}) .{op}\n\n" ++
+    s!"theorem {id}_record :\n    {id}_valid = true := by\n  {tactic}\n\n" ++
+    s!"theorem {id}_agrees (p0 : _root_.{ty}){additional} :\n" ++
+    s!"    AeneasJsCoreFields.Agrees (_root_.{callee} p0{arguments})\n" ++
+    s!"      (callExport (RecordEntry.fuel .{kind}) program {path} {key}\n" ++
+    s!"        (RecordEntry.arguments {layout} {first} {last} .{kind})) :=\n" ++
+    s!"  AeneasJsCoreFields.agrees (s := {layout}) (form := .{kind}) (op := .{op})\n" ++
+    s!"    {l} {r} {id}_record p0.{x} p0.{y} {values} ({art}.source_eq{index} p0{arguments}) (by\n      simp [{art}.program{index}, AeneasScalar.evalCalls, AeneasScalar.evalExpr, {art}.encodeRecord0,\n        AeneasJsCoreFields.operation, AeneasJsCoreFields.rhs, AeneasJsCoreFields.pick])\n\n" ++
+    s!"theorem {id}_rejects (inputs : List Input)\n" ++
+    s!"    (bad : RecordEntry.accepted {layout} .{kind} inputs = false) :\n" ++
+    s!"    callExport (RecordEntry.fuel .{kind}) program {path} {key} inputs = .error .thrown :=\n" ++
+    s!"  RecordEntry.denies (k := RecordEntry.key {layout} {l}) (l := RecordEntry.key {layout} {r})\n" ++
+    s!"    (op := .{op}) {id}_record inputs bad\n\n"
+  let claims := [s!"{id}_agrees", s!"{id}_rejects"]
+  if kind != "across" then return (proof,claims)
+  let aliasProof :=
+    s!"theorem {id}_shared (p0 : _root_.{ty}) :\n" ++
+    s!"    ∃ n, RecordEntry.boundTo program {path} {key} n = true ∧\n" ++
+    s!"      AeneasJsCoreFields.Agrees (_root_.{callee} p0 p0)\n" ++
+    s!"        (callFunction (RecordEntry.fuel .across) program {path} n [.ref 0, .ref 0]\n" ++
+    s!"          [{first}.obj {layout}]) :=\n" ++
+    s!"  AeneasJsCoreFields.agrees_shared (s := {layout}) (op := .{op})\n" ++
+    s!"    {l} {r} {id}_record p0.{x} p0.{y} ({art}.source_eq{index} p0 p0) (by\n      simp [{art}.program{index}, AeneasScalar.evalCalls, AeneasScalar.evalExpr, {art}.encodeRecord0,\n        AeneasJsCoreFields.operation, AeneasJsCoreFields.pick])\n\n"
+  return (proof ++ aliasProof,claims ++ [s!"{id}_shared"])
+
 def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported callee : String) (index : Nat)
     (params : List Param) (enc : String) : String :=
   let e := reprStr entry
@@ -293,6 +367,7 @@ def main (args : List String) : IO UInt32 := do
   let mut skipped : List String := []
   let mut axioms : List String := []
   let mut needsText := false
+  let mut needsRecord := false
   for ex in exports do
     let exported ← IO.ofExcept (ex.getObjValAs? String "name")
     let index ← IO.ofExcept (ex.getObjValAs? Nat "function")
@@ -309,6 +384,12 @@ def main (args : List String) : IO UInt32 := do
       certified := certified ++ [exported]
       let id := ident index exported
       axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
+    else if let some (recordProof,claims) := (if multi then
+        recordFor? art entry exported callee index unit ps result tree false else none) then
+      needsRecord := true
+      body := body ++ recordProof
+      certified := certified ++ [exported]
+      axioms := axioms ++ claims
     else if params.length != ps.size then
       skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, bool or a byte slice"]
     else if let some enc := encoder? art multi result then
@@ -340,6 +421,7 @@ def main (args : List String) : IO UInt32 := do
   let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax
   let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees else ""
   let certificate :=
+    (if needsRecord then "import AeneasJsCoreFields\n" else "") ++
     (if needsText then "import JsCoreText\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++

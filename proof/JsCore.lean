@@ -14,7 +14,7 @@ labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
 `return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
 `Uint8Array` length and indexing,
 `+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
-`Number.isInteger`, `Number(x)` on numbers, `s.isWellFormed()` on strings, `instanceof Uint8Array` and `new Error(...)`.
+`Number.isInteger`, `Array.isArray`, `Object.hasOwn` with a literal key, `Number(x)` on numbers, `s.isWellFormed()` on strings, `instanceof Uint8Array` and `new Error(...)`.
 
 ## Fidelity rules
 
@@ -94,6 +94,8 @@ inductive Expr where
   /-- `Number(arg)`: only a number argument is modeled (it is returned as is). -/
   | toNumber (arg : Expr)
   | isWellFormed (receiver : Expr)
+  | isArray (arg : Expr)
+  | hasOwn (arg : Expr) (key : Name)
   deriving Repr
 
 inductive AssignOp where
@@ -279,6 +281,28 @@ def isBytesValue (h : Heap) : Value → Bool
     | _ => false
   | _ => false
 
+/-- Only ordinary arrays are arrays. Typed arrays are distinct. -/
+def arrayValue (h : Heap) : Value → Bool
+  | .ref a => match h[a]? with
+    | some (.dense _) => true
+    | _ => false
+  | _ => false
+
+/-- Own data properties of modeled objects, without consulting the prototype.
+    Avoid claiming properties of a boxed string or an error object. -/
+def ownValue (h : Heap) (v : Value) (key : Name) : Except Fault Bool :=
+  match v with
+  | .ref a => match h[a]? with
+    | some (.record fields) => .ok (fields.lookup key).isSome
+    | some (.dense fields) => .ok (key == "length" || (fields.lookup key).isSome)
+    | some (.bytes contents) =>
+        let i := decimalValue key.toList
+        .ok (toString i == key && decide (i < contents.length))
+    | _ => .error .stuck
+  | .null | .undef => .error .thrown
+  | .num _ | .bool _ => .ok false
+  | .str _ => .error .stuck
+
 def binary : BinOp → Value → Value → Except Fault Value
   | .add, .num x, .num y => exact (x + y)
   | .sub, .num x, .num y => exact (x - y)
@@ -403,6 +427,12 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         match v with
         | .str _ => return (.bool true, h)
         | _ => .error .stuck
+    | .isArray a => do
+        let (v, h) ← evalExpr f p path ls h a
+        return (.bool (arrayValue h v), h)
+    | .hasOwn a key => do
+        let (v, h) ← evalExpr f p path ls h a
+        return (.bool (← ownValue h v key), h)
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
   | 0, _, _, _, _, _ => .error .fuel

@@ -11,7 +11,8 @@ export function checkOffsetClaim(f, file, names, subject, unwrap) {
   const cert = file('unit.lean'), doc = file('unit.json');
   const proof = read(cert);
   const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
-  requireClosedCompletion(kernel('positive', cert), proof, subject, names.length);
+  const positive = f.invoke('positive', 'lean', [...f.kernel, '-o', file('unit.olean'), cert]);
+  requireClosedCompletion(positive, proof, subject, names.length);
   const wrong = file('wrong');
   mkdirSync(wrong);
   const changed = load(doc);
