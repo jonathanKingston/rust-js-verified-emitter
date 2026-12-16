@@ -62,6 +62,10 @@ FIXTURES = [
      ["parse_unwrap", "parse_expect", "parse_or"]),
     ("ResultTry", "tools/result_try.rs", "result_try", "ResultTrySource",
      ["recover", "checked_sub", "chain"]),
+    # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
+    # through the default emitter).
+    ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
+     ["le_u8", "lt_u8"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -100,6 +104,8 @@ MUTATIONS = {
     "packed key renamed": (r'\["ok"\]:', '["okay"]:'),
     "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
     "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
+    "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
+        "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
 }
 
 
@@ -111,6 +117,17 @@ EQUIVALENT = {
     ("Results", "either", "result payload slot"),
     # The first payload read is the unused Err payload before the panic.
     ("Unwrap", "parse_expect", "result payload slot"),
+}
+
+# The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
+DEFAULT_MUTATIONS = {
+    "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
+    "step changed": (r"\$sub\((\w+), 1\)", r"$sub(\1, 2)"),
+    "checked add dropped": (r"\$add\((\w+), 1\)", r"\1"),
+    "negation dropped": (r"= !\((\w+)\);", r"= \1;"),
+    "literal changed": (r"(\bv\d+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
+    "condition negated": (r"if \((v\d+)\) \{", r"if (!\1) {"),
+    "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
 }
 
 
