@@ -4,19 +4,27 @@ name: Verify compiler
 # stacked PRs and drafts too), every push to main and manual dispatch:
 # - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
 #   tooling unit tests, for fast feedback.
-# - "Pinned Linux verification" (~85 min full gate): starts once quick checks
+# - "Pinned Linux verification" (~2 h full gate): starts once quick checks
 #   pass. Docs-only changes skip both tiers.
+# - "Proof area (...)": a pull request whose changes all belong to proof areas
+#   has its dependency closure checked with pinned Lean before using the area
+#   instead of the full gate. This fast path is only used on PRs.
 on:
   pull_request:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      parallel_aeneas_fixtures:
+        description: Use two fixture workers (off runs the serial reference)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.workflow }}-${{ github.ref }}
+  group: verify-${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && (inputs.parallel_aeneas_fixtures && '-fixture-shadow' || '-manual-reference') || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -34,8 +42,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Test change classification
-        run: bash tools/test_ci_classify.sh
+      - name: Test classification and merge verdict
+        run: |
+          bash tools/test_ci_classify.sh
+          bash tools/test_ci_merge_gate.sh
 
       - name: Decide which tiers run
         id: classify
@@ -52,6 +62,106 @@ jobs:
     name: Quick checks
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    outputs:
+      route: ${{ steps.plan.outputs.route }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CI: "true"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Check out a clean source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so the proof-coverage ratchet can read the base
+          # commit's ledger and the pull request's commit messages.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Enforce Lean proof coverage
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -m unittest discover -s tools -p 'test_proof_coverage.py'
+          python3 tools/proof_coverage.py ${BASE_SHA:+--base "$BASE_SHA"}
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.12
+
+      - name: Check TypeScript tooling before proof setup
+        run: |
+          npm ci --include=dev
+          node --test tools/cli_parity/checks.test.mjs tools/typescript_inputs.test.mjs
+
+      - name: Restore pinned toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler-toolchains/downloads
+          key: toolchain-downloads-quick-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup_ci.sh', 'rust-toolchain.toml', 'lean-toolchain') }}
+
+      - name: Restore Cargo dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Install pinned Rust and Lean toolchains
+        run: bash tools/setup_ci.sh --quick "$RUNNER_TEMP/compiler-toolchains"
+
+      - name: Plan proof verification using pinned Lean
+        id: plan
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          route=$(python3 tools/ci_areas.py "$EVENT" "$BASE_SHA" "$HEAD_SHA")
+          case "$route" in full|browser-proofs) ;; *) exit 1 ;; esac
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+
+      - name: Check Rust formatting and lints
+        run: bash tools/lint_rust.sh
+
+      - name: Run compiler crate tests
+        run: python3 tools/validate.py rust
+
+      - name: Check Std-only Lean models
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          python3 tools/validate.py lean-models
+
+      - name: Test validation tooling
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
+
+      - name: Test the Aeneas fixture scheduler
+        run: python3 -m unittest discover -s tools -p 'test_certify_fixture_parallel.py' -v
+
+      - name: Test the Aeneas fixture scheduler
+        run: python3 -m unittest discover -s tools -p 'test_certify_fixture_parallel.py' -v
+
+      - name: Run tooling unit tests
+        run: node --test tools/*.test.mjs
+
+  areas:
+    name: Proof area (browser-proofs)
+    needs: [changes, quick]
+    if: needs.changes.outputs.code == 'true' && needs.quick.result == 'success' && needs.quick.outputs.route == 'browser-proofs'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -69,6 +179,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: package-lock.json
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -93,35 +205,25 @@ jobs:
       - name: Install pinned Rust and Lean toolchains
         run: bash tools/setup_ci.sh --quick "$RUNNER_TEMP/compiler-toolchains"
 
-      - name: Check Rust formatting and lints
-        run: bash tools/lint_rust.sh
+      - name: Install locked npm dependencies
+        run: npm ci --include=dev
 
-      - name: Run compiler crate tests
-        run: python3 tools/validate.py rust
-
-      - name: Check Std-only Lean models
+      - name: Check the proof area
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
-          python3 tools/validate.py lean-models
-
-      - name: Test validation tooling
-        run: python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
-
-      - name: Run tooling unit tests
-        run: node --test tools/*.test.mjs
+          bash tools/proof_areas/browser-proofs.sh standalone
 
   verify:
     name: Pinned Linux verification
     needs: [changes, quick]
-    # Keep this job's name: it is the merge gate. It is skipped (which counts as
-    # passing) only for docs-only changes. If the
-    # classification or quick checks fail it still starts, then fails at once, so
-    # a broken earlier job can never show this check as passed.
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true') }}
+    # Docs-only changes skip this expensive job. The separate merge verdict
+    # checks the classification and both job conclusions explicitly.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.full == 'true' && needs.quick.outputs.route != 'browser-proofs')) }}
     runs-on: ubuntu-24.04
-    # Allow for fresh proof generation plus the new retirement checks.
-    # Individual proof budgets and process timeouts remain fixed.
-    timeout-minutes: 180
+    # Main run 49659454926 reached the 180-minute limit while tests were
+    # still passing. Leave headroom for the full suite; individual proof and
+    # subprocess budgets remain fixed.
+    timeout-minutes: 240
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
@@ -131,7 +233,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Require change classification and quick checks to pass first
-        if: needs.changes.result != 'success' || (needs.quick.result != 'success' && needs.quick.result != 'skipped')
+        if: needs.changes.result != 'success' || needs.quick.result != 'success'
         env:
           CHANGES: ${{ needs.changes.result }}
           QUICK: ${{ needs.quick.result }}
@@ -225,13 +327,18 @@ jobs:
           python3 tools/prepare_proof.py "$AENEAS_DIR"
 
       - name: Test validation tooling
-        run: python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
 
       - name: Run the complete verification suite
         shell: bash
+        env:
+          VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
+          export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
           export VALIDATION_PROFILE_JSONL="$RUNNER_TEMP/certificate-timings.jsonl"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
             --chrome "$CHROME" --chrome-no-sandbox --aeneas-todo \
@@ -249,6 +356,7 @@ jobs:
         with:
           name: compiler-verification-log
           path: |
+            ${{ runner.temp }}/aeneas-fixture-manifest.json
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
@@ -325,3 +433,26 @@ jobs:
             target/browser-fixtures/todo-shared-aeneas/run-*/browser/chromium/*/result.json
           if-no-files-found: ignore
           retention-days: 7
+
+  merge-gate:
+    name: Vetch merge gate
+    needs: [changes, quick, areas, verify]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the verified tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Evaluate the required merge verdict
+        shell: bash
+        env:
+          CLASSIFIED: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          FULL: ${{ needs.changes.outputs.full }}
+          QUICK: ${{ needs.quick.result }}
+          PINNED: ${{ needs.verify.result }}
+          ROUTE: ${{ needs.quick.outputs.route }}
+          AREA_RESULT: ${{ needs.areas.result }}
+        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$ROUTE" "$AREA_RESULT"

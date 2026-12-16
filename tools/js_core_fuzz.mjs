@@ -148,6 +148,8 @@ const binary = (l, op, r, p) => E(`${at(l, p)} ${op} ${at(r, p + 1)}`, p);
 
 function expr(cx, type, depth) { return gen(cx, type, depth).s; }
 
+const CONDITIONAL_CONSTANTS = ['0', '1', '31', '255', '65535', '2147483648', '4294967295'];
+
 function textHash(text) {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
@@ -191,7 +193,18 @@ function gen(cx, type, depth) {
       // Wrap some numbers in Number(...), chosen by a hash of the text so the
       // random stream (and so every other generated program) is unchanged.
       const e = pick(options)();
-      return textHash(e.s) % 8 === 0 ? E(`Number(${e.s})`, ATOM) : e;
+      const h = textHash(e.s);
+      if (h % 8 === 0) return E(`Number(${e.s})`, ATOM);
+      // Likewise choose between some numbers and a constant with a conditional
+      // (nested on the right in half of them). Parenthesize by hand, and keep
+      // the level of `e`: at() would draw from the random stream.
+      if (h % 16 === 2) {
+        const operand = e.p > ADD ? e.s : `(${e.s})`;
+        const k = CONDITIONAL_CONSTANTS[(h >>> 5) % CONDITIONAL_CONSTANTS.length];
+        const test = [`${operand} < ${k}`, `${k} <= ${operand}`, `${operand} === ${k}`, `${operand} > 1`][(h >>> 9) % 4];
+        return E((h >>> 11) % 2 ? `(${test} ? ${operand} : ${k})` : `(${test} ? ${k} : ${operand} < 2 ? 1 : 2)`, e.p);
+      }
+      return e;
     }
     case 'bool': {
       const any = () => g('any');
@@ -466,6 +479,9 @@ const REJECTED = [
   ['single quotes', wrap("  return 'a';")],
   ['unary minus', wrap('  return -1;')],
   ['increment', wrap('  let x = 1;\n  x++;\n  return x;')],
+  ['optional chaining', wrap('  return a?.b;')],
+  ['nullish coalescing', wrap('  return a ?? 1;')],
+  ['conditional without else', wrap('  return a ? 1;')],
   ['var', wrap('  var x = 1;\n  return x;')],
   ['block comment', wrap('  /* c */ return 1;')],
   ['carriage return', wrap('  return 1;\r')],
@@ -502,6 +518,13 @@ const REJECTED = [
   ['top-level statement', 'let x = 1;\nfunction $f() {\n}\nexport { $f as entry };\n'],
   ['trailing comma', wrap('  return { a: 1, };')],
   ['bare expression statement', wrap('  a;\n  return 1;')],
+  ['continue to a block label', wrap('  $b: {\n    while (true) {\n      continue $b;\n    }\n  }')],
+  ['duplicate block label', wrap('  $b: {\n    $b: {\n      break $b;\n    }\n  }')],
+  ['block label reused by a loop', wrap('  $b: {\n    $b: while (true) {\n      break $b;\n    }\n  }')],
+  ['break to a closed block label', wrap('  $b: {\n  }\n  while (true) {\n    break $b;\n  }')],
+  ['labelled return', wrap('  $b: return 1;')],
+  ['remainder assignment', wrap('  let x = 7;\n  x %= 2;\n  return x;')],
+  ['multiplication', wrap('  return a.length * 2;')],
 ];
 
 // ---------------------------------------------------------------- running
@@ -576,6 +599,17 @@ const dense = [
   'let b = [3]; const r = { count: 4 }; const c = b; b[0] = r; b = r; c[0].count = 5; return b.count;',
   'const b = { ["count"]: [9] }; return [b.count[0], void 0, typeof void 0];',
   'return [a[0x1], a[2], a.length];',
+  'const b = { ["value"]: a["length"] }; b["value"] = b["value"] + 1; return [b.value, b["value"]];',
+  'const b = null; const c = { ["value"]: 3 }; return [b === null, c !== null, c === null, b !== null];',
+  'let r = 0; $b: { if (a[0] === 5) { r = 1; break $b; } r = 2; } return r;',
+  'let r = 0; $b: { if (a[0] === 6) { r = 1; break $b; } r = 2; } return r;',
+  'let r = 0; $o: { while (true) { $b: { r = r + 1; if (r === 3) { break $o; } break $b; } } } return r;',
+  'let r = 0; $l: while (r < 3) { $b: { r = r + 1; continue $l; } } return r;',
+  'let r = 0; while (r < 4) { $b: { r = r + 1; if (r === 2) { break; } } } return r;',
+  '$b: { const x = 1; break $b; } const x = 2; return x;',
+  'let r = 0; $b: { $c: { r = 1; break $b; } r = 2; } return r;',
+  'return [a[0] % 4, a[1] % 6, 7 % 7, 0 % 3, 4294967295 % 256, 1 + 9 % 4, 9 % 4 + 1, 17 % 9 % 5];',
+  'return [a.length % 2 === 0, a[0] % 256 === a[0]];',
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,

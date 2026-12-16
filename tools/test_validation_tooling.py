@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import ci_areas
 import test_counter_validation as counter
 import validate
 import verify
@@ -232,7 +233,7 @@ class FocusedTests(unittest.TestCase):
             self.assertEqual(events, ["build", "stage", "suite"])
 
     def test_focused_syntax_suites_can_import_fresh_scalar_runtime(self):
-        for suite in ("const_items", "ranges", "iterators", "collections", "unwrap"):
+        for suite in ("const_items", "ranges", "iterators", "closures", "collections", "unwrap"):
             with self.subTest(suite=suite), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 (root / "rust-toolchain.toml").write_text('channel = "test-nightly"\n')
@@ -269,10 +270,10 @@ class FocusedTests(unittest.TestCase):
 
     def test_full_gate_keeps_all_integration_checks(self):
         events = []
-        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_compare_not", "verify_const_items", "verify_ranges", "verify_iterators", "verify_collections", "verify_unwrap", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner", "verify_compact_scanner",
+        helpers = ["verify_llbc_unsigned", "verify_llbc_u8_switches", "verify_generated_scalars", "verify_scalar_core", "verify_calls", "verify_branching", "verify_signed_float", "verify_bit_ops", "verify_wrapping_checked", "verify_compare_not", "verify_const_items", "verify_ranges", "verify_iterators", "verify_closures", "verify_collections", "verify_unwrap", "verify_payload_enum", "verify_result_try", "verify_generics", "verify_scanner", "verify_compact_scanner",
                    "verify_typed_host", "verify_host_callbacks", "verify_numeric_enum", "verify_try_from_enum",
-                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_quickstart", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
-                   "verify_shared_todo_browser",
+                   "verify_dom_rust_types", "verify_todo", "verify_records", "verify_quickstart", "verify_certify_crate", "verify_explicit_units", "verify_browser", "verify_shared_counter_browser",
+                   "verify_dom_examples", "verify_shared_todo_browser",
                    "verify_revised_todo_browser", "benchmark_backends"]
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -546,3 +547,70 @@ class U8SwitchPublicationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProofAreaTests(unittest.TestCase):
+    """Pull requests run proof areas instead of the full gate only when that is safe."""
+
+    def tracked(self):
+        return subprocess.run(["git", "ls-files", "-z"], cwd=ci_areas.ROOT, check=True,
+                              capture_output=True).stdout.decode().split("\0")
+
+    def test_area_files_exist_and_lean_dependents_stay_inside(self):
+        importers = ci_areas.lean_importers()
+        for name, area in ci_areas.AREAS.items():
+            # verify.yml runs tools/proof_areas/<area>.sh for each selected area.
+            self.assertEqual(area["script"], f"tools/proof_areas/{name}.sh")
+            self.assertTrue((ci_areas.ROOT / area["script"]).is_file(), name)
+            for path in area["files"]:
+                self.assertTrue((ci_areas.ROOT / path).is_file(), path)
+                self.assertEqual(ci_areas.area_of(path, importers), name, path)
+
+    def test_no_other_file_uses_an_area_file(self):
+        # A consumer outside the area (say tools/build.sh running a proof) would make a
+        # change to it reach checks the area does not run.
+        tracked = [path for path in self.tracked() if path and not ci_areas.is_docs(path)]
+        for name, area in ci_areas.AREAS.items():
+            # The selector and its tests name area files as data.
+            allowed = {*area["files"], area["script"], *area["comments"], "tools/ci_areas.py",
+                       "tools/test_validation_tooling.py", "tools/test_ci_classify.sh"}
+            for path in area["files"]:
+                stem = Path(path).stem
+                users = sorted(other for other in tracked if other not in allowed and
+                               stem in (ci_areas.ROOT / other).read_text(encoding="utf-8", errors="ignore"))
+                self.assertEqual(users, [], f"{path} ({name}) is used outside its area")
+
+    def test_selection(self):
+        self.assertEqual(ci_areas.select(["proof/BrowserRuntime.lean", "EMISSION-PROOF.md"]),
+                         (False, ["browser-proofs"]))
+        self.assertEqual(ci_areas.select(["README.md"]), (False, []))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(ci_areas.select(["proof/BrowserRuntime.lean", "emitter/src/lib.rs"]), (True, []))
+            # BrowserBoundary prints dom-checked.mjs, which the apps use: full gate.
+            self.assertEqual(ci_areas.select(["proof/BrowserBoundary.lean"]), (True, []))
+            self.assertEqual(ci_areas.select(["tools/ci_areas.py"]), (True, []))
+
+    def test_a_new_importer_outside_the_area_needs_the_full_gate(self):
+        with tempfile.TemporaryDirectory() as folder, redirect_stderr(io.StringIO()):
+            root = Path(folder)
+            (root / "proof").mkdir()
+            (root / "unlisted/nested").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / "proof/Owned.lean").write_text("def x := 1\n")
+            other = root / "unlisted/nested/Other.lean"
+            other.write_text("def y := 2\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            areas = {"a": {"script": "a.sh", "files": ["proof/Owned.lean"], "comments": []}}
+            paths = ["proof/Owned.lean"]
+            self.assertEqual(ci_areas.select(paths, root, areas), (False, ["a"]))
+            for header in ("  import Owned\n", "module\npublic import Owned\n",
+                           "module\nmeta import Owned\n", "module\nimport all Owned\n",
+                           "/- outer /- inner -/ -/\nimport Owned\n"):
+                other.write_text(header + "def y := 2\n")
+                self.assertEqual(ci_areas.select(paths, root, areas), (True, []), header)
+            other.write_text("import\n")
+            self.assertEqual(ci_areas.select(paths, root, areas), (True, []))
+            with patch.object(ci_areas, "read_imports", side_effect=FileNotFoundError):
+                self.assertEqual(ci_areas.select(paths, root, areas), (True, []))
+            (root / paths[0]).unlink()
+            self.assertEqual(ci_areas.select(paths, root, areas), (True, []))

@@ -9,6 +9,14 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
+literal. The exporter reads it as that literal and the source proof unfolds it. -/
+private def literalConst? (declName : Name) : MetaM (Option Expr) := do
+  let some (.defnInfo info) := (← getEnv).find? declName | return none
+  let v := info.value.consumeMData
+  if info.levelParams.isEmpty && (head v ``Aeneas.Std.U32.ofNat 2 || head v ``Aeneas.Std.U8.ofNat 2 ||
+      v == mkConst ``Bool.true || v == mkConst ``Bool.false) then return some v
+  return none
 private structure RecordField where
   label : String
   projection : Name
@@ -31,6 +39,10 @@ private structure ExportState where
   records : Array RecordInfo := #[]
   enums : Array EnumInfo := #[]
   optionalRecords : List Nat := []
+  /-- Generic source functions and trait instances inlined at closed type and
+  instance arguments; their definitions join every source proof's simp set. -/
+  inlined : List Name := []
+  reassociated : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -46,6 +58,8 @@ private structure ExportContext where
   privateVectorIndex : Bool := false
   privateNestedOptionalRecord : Bool := false
   signedFields : Bool := false
+  sourceModule : Name := .anonymous
+  inlineRecordCalls : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -166,6 +180,14 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let .enumeration id ← scalar args[0]! (fuel-1)
       | throwError "private enum result requires a checked fieldless enum success type"
     return .enumResult id
+  -- General results carry fixed-width or Boolean payloads on both arms.
+  if head e ``Aeneas.Std.core.result.Result 2 then
+    let args := e.getAppArgs
+    let ok ← scalar args[0]! (fuel-1)
+    let err ← scalar args[1]! (fuel-1)
+    unless [ok, err].all (fun p => p == .u32 || p == .u8 || p == .bool) do
+      throwError "unsupported result payload type"
+    return .result ok err
   if head e ``Aeneas.Std.alloc.vec.Vec 1 then
     let element ← scalar e.getAppArgs[0]! (fuel-1)
     let element ← match element with
@@ -264,6 +286,8 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .byteSliceLength _ | .vectorLength _ _ => return .usize
   | .none payload => return .option payload
   | .some value => return .option (← operandType ctx value)
+  | .resultOk err value => return .result (← operandType ctx value) err
+  | .resultErr ok value => return .result ok (← operandType ctx value)
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
 
 -- New text/vector types are value/codec groundwork, not an operation policy.
@@ -275,6 +299,7 @@ private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar
     | .enumeration _ => throwError "functional enum operations require separate lowering"
     | .optionalU32 => throwError "functional optional u32 operations require separate lowering"
     | .option _ => throwError "functional option comparisons are unsupported"
+    | .result .. => throwError "functional result comparisons are unsupported"
     | .optionalRecord _ => throwError "functional optional record comparisons are unsupported"
     | .enumResult _ => throwError "functional enum result operations require separate lowering"
     | _ => pure ()
@@ -476,6 +501,17 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     unless (← operandType ctx value) == .enumeration id do
       throwError "functional enum result success type mismatch"
     return .enumResultOk id value
+  if head e ``Aeneas.Std.core.result.Result.Ok 3 || head e ``Aeneas.Std.core.result.Result.Err 3 then
+    let .result okTy errTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) a[0]! a[1]!)
+      | throwError "unsupported functional Result constructor"
+    unless expected.all (· == .result okTy errTy) do throwError "result expression type mismatch"
+    if head e ``Aeneas.Std.core.result.Result.Ok 3 then
+      let value ← expression ctx (fuel-1) a[2]! (some okTy)
+      unless (← operandType ctx value) == okTy do throwError "result Ok payload type mismatch"
+      return .resultOk errTy value
+    let value ← expression ctx (fuel-1) a[2]! (some errTy)
+    unless (← operandType ctx value) == errTy do throwError "result Err payload type mismatch"
+    return .resultErr okTy value
   if head e ``Option.none 1 || head e ``Option.some 2 then
     let optionType ← scalar (mkApp (mkConst ``Option [.zero]) a[0]!)
     match optionType with
@@ -546,6 +582,8 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       unless a.size == ctor.numFields do throwError "functional ctor field count"
       let layout := (← getRecords)[id]!
       return .record id (← a.toList.zipIdx.mapM (fun (arg,index) => expression ctx (fuel-1) arg (some layout.fields[index]!.ty)))
+    if a.isEmpty then
+      if let some value ← literalConst? declName then return ← expression ctx (fuel-1) value expected
   throwError "unsupported scalar expression: {repr e}"
 private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) : ExportM ScalarExpr := do
   if fuel == 0 then throwError "scalar proposition depth exceeded"
@@ -640,6 +678,107 @@ private partial def branchPredicate {α : Type} (branch : Condition → α → �
     return ← branchPredicate branch ctx (fuel-1) a[1]! yes no assertion true
   throwError "unsupported compound functional predicate: {e}"
 
+private def recordInlined (declName : Name) : ExportM Unit :=
+  modify fun state => if state.inlined.contains declName then state
+    else {state with inlined := state.inlined ++ [declName]}
+
+private def ownedBySource (declName : Name) : ExportM Bool := do
+  let env ← getEnv
+  let some owner := env.getModuleIdxFor? declName | return false
+  return env.header.moduleNames[owner.toNat]? == some (← read).sourceModule
+
+/-- Reads of a field of a record literal, left by inlining a call that was
+given that literal, become the field's value (`{side := x}.side` is `x`). -/
+private def reduceRecordProjections (env : Environment) (e : Expr) : Expr :=
+  e.replace fun sub =>
+    let field := fun (structName : Name) (index : Nat) (value : Expr) =>
+      if isStructure env structName then
+        let ctor := getStructureCtor env structName
+        if value.isAppOfArity ctor.name (ctor.numParams + ctor.numFields) then
+          value.getAppArgs[ctor.numParams + index]?
+        else none
+      else none
+    if let .proj structName index value := sub then field structName index value
+    else if let .const projName _ := sub.getAppFn then
+      if let some info := env.getProjectionFnInfo? projName then
+        if info.fromClass || sub.getAppNumArgs != info.numParams + 1 then none
+        else if let some (.ctorInfo c) := env.find? info.ctorName then
+          field c.induct info.i sub.getAppArgs[info.numParams]!
+        else none
+      else none
+    else none
+
+/-- Untrusted monomorphisation step. A call to a generic source function (one
+with universe or non-explicit parameters, i.e. type and trait-instance
+arguments) is replaced by its body at the call's arguments, and a trait method
+read from a closed source trait instance is replaced by that instance's field.
+The source proof unfolds the same definitions, so the kernel checks that the
+inlined tree computes exactly the generic Rust call. Recursive generic
+functions are refused: their bodies cannot be inlined. With
+`--inline-record-calls`, a monomorphic source call given a record literal is
+inlined the same way. -/
+private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
+  let fn := e.getAppFn
+  let args := e.getAppArgs
+  let fieldOf (structName : Name) (index : Nat) (inst : Expr) (rest : Array Expr) : ExportM (Option Expr) := do
+    if inst.hasLooseBVars || inst.hasFVar || inst.hasMVar then return none
+    unless ← ownedBySource structName do return none
+    let .const instName _ := inst.getAppFn | return none
+    unless ← ownedBySource instName do return none
+    let value ← withTransparency .all (whnf inst)
+    unless isStructure (← getEnv) structName do return none
+    let ctor := getStructureCtor (← getEnv) structName
+    unless value.isAppOf ctor.name do throwError "trait instance did not reduce to its constructor: {instName}"
+    let some field := value.getAppArgs[ctor.numParams + index]? | throwError "trait instance field out of range"
+    recordInlined instName
+    return some (mkAppN field rest).headBeta
+  if let .proj structName index inst := fn then
+    return ← fieldOf structName index inst args
+  let .const callee _ := fn | return none
+  let env ← getEnv
+  if let some projection := env.getProjectionFnInfo? callee then
+    if projection.fromClass || args.size <= projection.numParams then return none
+    let .ctorInfo ctor ← getConstInfo projection.ctorName | return none
+    return ← fieldOf ctor.induct projection.i args[projection.numParams]! (args.extract (projection.numParams+1) args.size)
+  unless ← ownedBySource callee do return none
+  -- Matchers carry implicit motives but are handled (and proved) as matches.
+  if (← isMatcher callee) || callee.isInternalDetail then return none
+  let info ← getConstInfo callee
+  let rec explicitOnly : Expr → Bool
+    | .forallE _ _ rest .default => explicitOnly rest
+    | .forallE .. => false
+    | _ => true
+  let env ← getEnv
+  let recordLiteral := fun (arg : Expr) => match arg.getAppFn with
+    | .const ctor _ => (env.find? ctor).any (fun | .ctorInfo c => isStructure env c.induct | _ => false)
+    | _ => false
+  let byRecord := (← read).inlineRecordCalls && args.any recordLiteral
+  if info.levelParams.isEmpty && explicitOnly info.type && !byRecord then return none
+  let .defnInfo definition := info | throwError "generic source function has no definition: {callee}"
+  if definition.value.getUsedConstants.contains callee then
+    throwError "recursive generic source function cannot be monomorphised: {callee}"
+  if args.any (fun arg => arg.hasFVar || arg.hasMVar) then return none
+  let some unfolded ← withTransparency .all (unfoldDefinition? e) | throwError "generic source function did not unfold: {callee}"
+  recordInlined callee
+  return some (reduceRecordProjections env unfolded.headBeta)
+
+/-- `bind (bind v k') k` becomes `bind v (fun y => bind (k' y) k)`, so an
+inlined generic body that is itself a bind chain reads as one flat chain. The
+source proof rewrites with `Aeneas.Std.bind_assoc`. -/
+private def reassociateBind (outer inner : Expr) : Option Expr :=
+  let outerArgs := outer.getAppArgs
+  let innerArgs := inner.getAppArgs
+  let outerResult := if head outer ``Bind.bind 6 then outerArgs[3]! else outerArgs[1]!
+  let (innerAlpha, innerCont, innerResultIndex, innerContIndex) :=
+    if head inner ``Bind.bind 6 then (innerArgs[2]!, innerArgs[5]!, 3, 5) else (innerArgs[0]!, innerArgs[3]!, 1, 3)
+  let rebuiltOuter := fun (value : Expr) =>
+    let lifted := outerArgs.map (·.liftLooseBVars 0 1)
+    let valueIndex := if head outer ``Bind.bind 6 then 4 else 2
+    mkAppN outer.getAppFn (lifted.set! valueIndex value)
+  let body := rebuiltOuter (mkApp (innerCont.liftLooseBVars 0 1) (.bvar 0)).headBeta
+  some (mkAppN inner.getAppFn ((innerArgs.set! innerResultIndex outerResult).set! innerContIndex
+    (.lam `y innerAlpha body .default)))
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -653,6 +792,9 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     return .byteSliceGet slice index
   if let some body := uncurryApplication e then
     return ← reify ctx locals (fuel-1) body returning calls expected
+  if calls then
+    if let some inlined ← monomorphiseStep e then
+      return ← reify ctx locals (fuel-1) inlined returning calls expected
   if let .letE _ ty value body _ := e then
     let ty ← scalar ty
     return .bind ty (.ret (← expression ctx fuel value (some ty))) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body returning calls expected)
@@ -663,6 +805,36 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if let some matcher ← matchMatcherApp? e then
     let info ← getConstInfo matcher.matcherName
     if let .forallE _ _ (.forallE _ discrType _ _) _ := info.type then
+      if head discrType ``Aeneas.Std.core.result.Result 2 && !(← read).privateEnumResult then
+        let .result okTy errTy ← scalar discrType | throwError "expected result matcher subject"
+        unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 && matcher.alts.size == 2 do
+          throwError "unsupported result matcher shape"
+        let subject ← expression ctx fuel matcher.discrs[0]! (some (.result okTy errTy))
+        unless (← operandType ctx subject) == .result okTy errTy do throwError "result matcher subject type mismatch"
+        let .forallE _ _ (.forallE _ _ rest _) _ := info.type | throwError "expected result matcher alternatives"
+        let types := discrType.getAppArgs
+        let mut rest := rest
+        let mut okArm : Option Tree := none
+        let mut errArm : Option Tree := none
+        for i in [:2] do
+          let .forallE _ altType next _ := rest | throwError "missing result matcher alternative type"
+          let .forallE _ binderType patternType _ := altType | throwError "unsupported result matcher alternative"
+          let .lam _ _ body .default := matcher.alts[i]! | throwError "expected explicit result matcher alternative"
+          unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+            throwError "unsupported dependent result pattern"
+          let pattern := patternType.getAppArgs[0]!
+          let patternFor := fun (ctor : Name) => mkApp3 (mkConst ctor [.zero,.zero]) types[0]! types[1]! (.bvar 0)
+          if pattern == patternFor ``Aeneas.Std.core.result.Result.Ok && okArm.isNone then
+            unless (← scalar binderType) == okTy do throwError "result Ok binder type mismatch"
+            okArm := some (← reify (some (.local locals, okTy) :: ctx) (locals+1) (fuel-1) body returning calls expected)
+          else if pattern == patternFor ``Aeneas.Std.core.result.Result.Err && errArm.isNone then
+            unless (← scalar binderType) == errTy do throwError "result Err binder type mismatch"
+            errArm := some (← reify (some (.local locals, errTy) :: ctx) (locals+1) (fuel-1) body returning calls expected)
+          else throwError "result matcher requires one Ok and one Err alternative"
+          rest := next
+        let (some okBranch, some errBranch) := (okArm, errArm)
+          | throwError "result matcher requires one Ok and one Err alternative"
+        return .matchResult subject okBranch errBranch
       if head discrType ``Option 1 then
         if let .option payload ← scalar discrType then
           unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 && matcher.alts.size == 2 do
@@ -812,6 +984,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
     let alpha := if head e ``Bind.bind 6 then a[2]! else a[0]!
+    if calls then
+      let mut inlinedValue := value.consumeMData
+      let mut changed := false
+      for _ in [:64] do
+        let some next ← monomorphiseStep inlinedValue | break
+        inlinedValue := next.consumeMData
+        changed := true
+      -- A nested bind comes from an inlined body: either this step's, or one
+      -- left in a continuation by an earlier reassociation.
+      if (changed || !(← get).inlined.isEmpty) && (head inlinedValue ``Bind.bind 6 || head inlinedValue ``Aeneas.Std.bind 4) then
+        if let some flat := reassociateBind e inlinedValue then
+          modify fun state => {state with reassociated := true}
+          return ← reify ctx locals (fuel-1) flat returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
@@ -884,6 +1069,7 @@ private def typeTerm : Scalar → String
   | .optionalRecord id => s!"(.optionalRecord {id})"
   | .enumResult id => s!"(.enumResult {id})"
   | .option payload => s!"(.option {typeTerm payload})"
+  | .result ok err => s!"(.result {typeTerm ok} {typeTerm err})"
 
 private partial def optionalFieldTerm : OptionalField → String
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
@@ -941,6 +1127,8 @@ private def termExpr : ScalarExpr → String
   | .field id index base => s!"(.field {id} {index} {termExpr base})"
   | .none payload => s!"(.none {typeTerm payload})"
   | .some value => s!"(.some {termExpr value})"
+  | .resultOk err value => s!"(.resultOk {typeTerm err} {termExpr value})"
+  | .resultErr ok value => s!"(.resultErr {typeTerm ok} {termExpr value})"
 
 private def textOpTerm : TextOp → String
   | .isEmpty => ".isEmpty"
@@ -981,6 +1169,7 @@ private def term : Tree → String
       String.intercalate "," (states.map typeTerm) ++ "] [" ++
       String.intercalate "," (initial.map termExpr) ++ "] " ++ termStep body ++ ")"
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
+  | .matchResult subject ok err => s!"(.matchResult {termExpr subject} {term ok} {term err})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -1009,6 +1198,7 @@ private partial def typeName (records : Array RecordInfo) : Scalar → String
     if record.product then "(" ++ typeName records record.fields[0]!.ty ++ " × " ++ typeName records record.fields[1]!.ty ++ ")"
     else "_root_." ++ record.declName.toString
   | .option payload => "(Option " ++ typeName records payload ++ ")"
+  | .result ok err => "(Aeneas.Std.core.result.Result " ++ typeName records ok ++ " " ++ typeName records err ++ ")"
 private def elementValueCtor : VectorElement → String
   | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
@@ -1023,6 +1213,7 @@ private def valueCtor : Scalar → String
   | .optionalRecord id => s!"encodeOptionRecord{id}"
   | .enumResult id => s!"encodeEnumResult{id}"
   | .option payload => "(encodeOption " ++ valueCtor payload ++ ")"
+  | .result ok err => "(encodeResult " ++ valueCtor ok ++ " " ++ valueCtor err ++ ")"
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
@@ -1043,7 +1234,7 @@ private def callees : Tree → List String
   | .matchEnum _ _ arms => enumArmCallees arms
   | .bind _ value body => callees value ++ callees body
   | .loop _ _ _ body => stepCallees body
-  | .matchOption _ no yes => callees no ++ callees yes
+  | .matchOption _ no yes | .matchResult _ no yes => callees no ++ callees yes
   | _ => []
 
 private def stepCallees : LoopStep → List String
@@ -1063,7 +1254,7 @@ private def hasLoop : Tree → Bool
     hasLoop yes || hasLoop no
   | .matchEnum _ _ arms => enumArmsHaveLoop arms
   | .bind _ value body => hasLoop value || hasLoop body
-  | .matchOption _ no yes => hasLoop no || hasLoop yes
+  | .matchOption _ no yes | .matchResult _ no yes => hasLoop no || hasLoop yes
   | _ => false
 private def enumArmsHaveLoop : List (Nat × Tree) → Bool
   | [] => false
@@ -1076,6 +1267,12 @@ private def hasOptionMatch : Tree → Bool
   | .bind _ value body => hasOptionMatch value || hasOptionMatch body
   | _ => false
 private def isOption : Scalar → Bool | .option _ => true | _ => false
+private def hasResultMatch : Tree → Bool
+  | .matchResult .. => true
+  | .branch _ yes no | .matchOption _ yes no => hasResultMatch yes || hasResultMatch no
+  | .bind _ value body => hasResultMatch value || hasResultMatch body
+  | _ => false
+private def isResult : Scalar → Bool | .result .. => true | _ => false
 
 -- Read an actual kernel theorem's right-hand side; validate that its left-hand
 -- side is this declaration applied to all binders in signature order.
@@ -1283,6 +1480,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
     if (← read).borrowedText && (← borrowedTextCall used).isSome then
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
+    if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -1726,6 +1924,8 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
     | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
+    | .resultOk _ value => pure ("encodeExpr_resultOk_bytes", [← bytesExpr value])
+    | .resultErr _ value => pure ("encodeExpr_resultErr_bytes", [← bytesExpr value])
     | _ => pure ("", [])
   let literalProof := match e with
     | .strLiteral text _ => if compactLiteral text then some (longStrLiteralProof text) else none
@@ -1760,6 +1960,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .call _ arguments => pure ("encode_call_bytes", ← arguments.mapM bytesExpr)
     | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
     | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
+    | .matchResult subject ok err => pure ("encode_matchResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
@@ -1828,6 +2029,8 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .field id index base => "(_root_." ++ records[id]!.fields[index]!.projection.toString ++ " " ++ sourceOperand records params locals base ++ ")"
   | .none _ => "none"
   | .some value => "(some " ++ sourceOperand records params locals value ++ ")"
+  | .resultOk _ value => "(Aeneas.Std.core.result.Result.Ok " ++ sourceOperand records params locals value ++ ")"
+  | .resultErr _ value => "(Aeneas.Std.core.result.Result.Err " ++ sourceOperand records params locals value ++ ")"
   | .strLiteral text _ => "(Aeneas.Std.toStr " ++ strLiteralArguments text ++ ")"
 
 private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
@@ -1899,6 +2102,8 @@ private def sourceProofTactic (tree : Tree) (program : String) (simps : List Str
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
   -- Source matches on options are split under the shared source bind.
   if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
+  -- Source matches on results are split the same way.
+  if hasResultMatch tree then "  scalar_result_finish [" ++ String.intercalate "," simps ++ "]\n" else
   match tree with
   | .ret _ => "  scalar_return_finish [" ++ program ++ "] [" ++ String.intercalate "," simps ++ "]\n"
   | _ => fallback
@@ -1939,7 +2144,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (privateOptionalRecord := false) (privateOptionalU32Match := false) (privateVectorIndex := false)
     (privateNestedOptionalRecord := false)
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
-    (signedFields := false) (stringChoices := false) : IO UInt32 := do
+    (signedFields := false) (stringChoices := false) (scalarEnumMatch := false)
+    (inlineRecordCalls := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -1952,7 +2158,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     throw (IO.userError "private optional record requires --private-product-results")
   if privateStrLiterals && !(borrowedText && privateProductResults) then
     throw (IO.userError "private str literals require --borrowed-text and --private-product-results")
-  if privateEnumMatch && !privateProductResults then
+  -- `--scalar-enum-match` admits field-less enum matches in a plain scalar unit,
+  -- for the compact-control emitter and the generic checker.
+  if privateEnumMatch && !privateProductResults && !scalarEnumMatch then
     throw (IO.userError "private enum match requires --private-product-results")
   if privateEnumResult && !privateProductResults then
     throw (IO.userError "private enum result requires --private-product-results")
@@ -1999,6 +2207,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         if borrowedText && (← borrowedTextCall used).isSome then
           unless validName used.toString do throwError "invalid borrowed text source name"
           textCalls := textCalls ++ [used]
+        -- Unfolded by the source proof like a text alias.
+        if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2018,7 +2228,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,moduleText.toName,inlineRecordCalls⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2079,6 +2289,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   for record in records do
     if record.fields.any (fun field => isOption field.ty) then
       throw (IO.userError "Aeneas option record fields are outside current admission")
+  -- Results likewise: results, constructors and matches in loop-free bodies.
+  for entry in entries do
+    if entry.parameters.any isResult then
+      throw (IO.userError "Aeneas result parameters are outside current admission")
+    if entry.loopInfo.isSome && (isResult entry.result || hasResultMatch entry.tree ||
+        ((encode entry.tree).splitOn "{\"result\":").length > 1) then
+      throw (IO.userError "Aeneas results in loops are outside current admission")
+  for record in records do
+    if record.fields.any (fun field => isResult field.ty) then
+      throw (IO.userError "Aeneas result record fields are outside current admission")
   for record in records do
     unless validName record.declName.toString do throw (IO.userError "unsupported functional record name")
     if record.product then continue
@@ -2157,7 +2377,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
-    let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+    let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
+    let simps := [program] ++ callRules.flatten ++ inlinedRules ++
+      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2189,7 +2411,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         "List.length_append","List.length_nil","List.length_cons","List.nil_append","U32.max_eq",
         "Nat.reduceLT","Nat.reduceAdd","Nat.zero_add","ne_self_iff_false","ite_false","ite_true"] else []) ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
-      (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else [])
+      (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else []) ++
+      (if entries.any (fun e => isResult e.result || hasResultMatch e.tree) then
+        ["AeneasScalar.encodeResult"] else [])
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
@@ -2297,6 +2521,14 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let privateStrLiterals := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-str-literals"
   let args := if privateStrLiterals then args.dropLast else args
+  -- `--inline-record-calls` inlines source calls given record literals (the
+  -- checker reads record results, not record parameters of helpers).
+  let inlineRecordCalls := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--inline-record-calls"
+  let args := if inlineRecordCalls then args.dropLast else args
+  let scalarEnumMatch := args[5]? == some "--closed-calls" &&
+    args.getLast? == some "--scalar-enum-match"
+  let args := if scalarEnumMatch then args.dropLast else args
   let privateEnumMatch := args[5]? == some "--closed-calls" &&
     args.getLast? == some "--private-enum-match"
   let args := if privateEnumMatch then args.dropLast else args
@@ -2368,7 +2600,9 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
-      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult) (privateEnumMatch := privateEnumMatch)
+      (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
+      (privateEnumMatch := privateEnumMatch || scalarEnumMatch) (scalarEnumMatch := scalarEnumMatch)
+      (inlineRecordCalls := inlineRecordCalls)
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
       (privateOptionalU32Match := privateOptionalU32Match)
   let [moduleText, rootText, output, certificate, reference] := args
