@@ -6,6 +6,21 @@ const SHAPE: &str = "expected direct bitwise operations on i32 or u32 parameters
 const U32: c::Type = c::Type::UInt(c::UInt::U32);
 
 fn direct(f: &Declaration) -> Result<()> {
+    if let ("shift_left" | "shift_right", [value, count]) = parts(&f.body)? {
+        // Shift counts may have a different signedness from the value.
+        // This is a checked result node, never a total bitwise expression.
+        return if matches!(f.parameters.as_slice(), [x, n]
+            if matches!(x.core(), U32 | c::Type::I32)
+                && matches!(n.core(), U32 | c::Type::I32)
+                && f.result.core() == x.core())
+            && *value == serde_json::json!(["param", 0])
+            && *count == serde_json::json!(["param", 1])
+        {
+            Ok(())
+        } else {
+            Err(SHAPE.into())
+        };
+    }
     let ("ret", [expr]) = parts(&f.body)? else {
         return Err(SHAPE.into());
     };
@@ -33,6 +48,31 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<crate::compilation
         direct(f)?;
     }
     lower_scalar_document(doc, roots, Features::WordBits)
+}
+
+pub(super) fn shift(
+    tag: &str,
+    left: c::ValueId,
+    ty: c::Type,
+    right: c::ValueId,
+    count: c::Type,
+) -> Result<c::Operation> {
+    let op = match tag {
+        "shift_left" => c::WordOp::Shl,
+        "shift_right" => c::WordOp::Shr,
+        _ => return Err(SHAPE.into()),
+    };
+    match (ty, count) {
+        (U32, U32) => Ok(c::Operation::Word32 { op, left, right }),
+        (U32 | c::Type::I32, U32 | c::Type::I32) => {
+            Ok(c::Operation::Numeric(c::Numeric::SignedWord {
+                op,
+                left,
+                right,
+            }))
+        }
+        _ => Err(SHAPE.into()),
+    }
 }
 
 impl Lower<'_> {
@@ -82,6 +122,68 @@ impl Lower<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shifts_check_each_count_before_masking_and_preserve_left_signedness() {
+        let roots = ["Test.shift".to_string()];
+        let word = |value| c::Value::UInt {
+            ty: c::UInt::U32,
+            value: u64::from(value),
+        };
+        for ty in ["u32", "i32"] {
+            for count in ["u32", "i32"] {
+                for op in ["shift_left", "shift_right"] {
+                    let raw = json!({"version":1,"functions":[{"name":"Test.shift",
+                        "parameters":[ty, count],"result":ty,"body":[op,["param",0],["param",1]]}]});
+                    let bytes = serde_json::to_vec(&raw).unwrap();
+                    assert!(super::super::lower(&bytes, &roots).is_err());
+                    let f = lower(&bytes, &roots)
+                        .unwrap()
+                        .functions
+                        .into_iter()
+                        .next()
+                        .unwrap()
+                        .validate(c::PointerWidth::Bits64)
+                        .unwrap();
+                    for n in [0u32, 1, 31, 32, 33, 1 << 31, u32::MAX] {
+                        let a = if ty == "i32" {
+                            c::Value::I32(-3)
+                        } else {
+                            word(u32::MAX - 2)
+                        };
+                        let b = if count == "i32" {
+                            c::Value::I32(n as i32)
+                        } else {
+                            word(n)
+                        };
+                        let expected = match (ty, op) {
+                            ("i32", "shift_left") => (-3i32).checked_shl(n).map(c::Value::I32),
+                            ("i32", _) => (-3i32).checked_shr(n).map(c::Value::I32),
+                            (_, "shift_left") => (u32::MAX - 2).checked_shl(n).map(word),
+                            _ => (u32::MAX - 2).checked_shr(n).map(word),
+                        };
+                        assert_eq!(
+                            f.execute(&[a, b]),
+                            expected.ok_or(c::ExecutionError::Trap(c::Trap::Overflow))
+                        );
+                    }
+                    for (path, change) in [
+                        ("/parameters/1", json!("u8")),
+                        ("/result", json!(if ty == "i32" { "u32" } else { "i32" })),
+                        ("/body/2", json!(["param", 0])),
+                        ("/body", json!(["ret", raw["functions"][0]["body"]])),
+                    ] {
+                        let mut bad = raw.clone();
+                        *bad["functions"][0].pointer_mut(path).unwrap() = change;
+                        assert!(
+                            lower(&serde_json::to_vec(&bad).unwrap(), &roots).is_err(),
+                            "{path}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn direct_bits_preserve_operand_order_width_and_root_scope() {

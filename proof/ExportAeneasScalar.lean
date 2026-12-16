@@ -1068,6 +1068,35 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         a[3]! == mkApp (mkConst ``Aeneas.Std.instHModIScalarResult) width do
       throwError "expected the pinned signed i32 remainder instance"
     return .signedRem (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  if (← read).wordBits && (head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6) then
+    let ty ← scalar a[0]!
+    let count ← scalar a[1]!
+    let signed := ty == .i32
+    let signedCount := count == .i32
+    let operandAlias := fun s : Bool => mkConst (if s then ``Aeneas.Std.I32 else ``Aeneas.Std.U32)
+    let width := fun s : Bool => mkConst (if s then ``Aeneas.Std.IScalarTy.I32 else ``Aeneas.Std.UScalarTy.U32)
+    let family := mkConst (if signed then ``Aeneas.Std.IScalar else ``Aeneas.Std.UScalar)
+    unless expected == some ty && (signed || ty == .u32) && (signedCount || count == .u32) &&
+        a[0]! == operandAlias signed && a[1]! == operandAlias signedCount &&
+        a[2]! == mkApp (mkConst ``Aeneas.Std.Result [.zero]) (mkApp family (width signed)) do
+      throwError "expected a checked i32 or u32 shift with a 32-bit count"
+    let shl := head e ``HShiftLeft.hShiftLeft 6
+    let inst := match shl, signed, signedCount with
+      | true,  false, false => ``Aeneas.Std.instHShiftLeftUScalarResult
+      | true,  false, true  => ``Aeneas.Std.instHShiftLeftUScalarIScalarResult
+      | true,  true,  false => ``Aeneas.Std.instHShiftLeftIScalarUScalarResult
+      | true,  true,  true  => ``Aeneas.Std.instHShiftLeftIScalarResult
+      | false, false, false => ``Aeneas.Std.instHShiftRightUScalarResult
+      | false, false, true  => ``Aeneas.Std.instHShiftRightUScalarIScalarResult
+      | false, true,  false => ``Aeneas.Std.instHShiftRightIScalarUScalarResult
+      | false, true,  true  => ``Aeneas.Std.instHShiftRightIScalarResult
+    unless a[3]! == mkApp2 (mkConst inst) (width signed) (width signedCount) do
+      throwError "expected an Aeneas checked shift instance"
+    let left ← expression ctx fuel a[4]! (some ty)
+    let right ← expression ctx fuel a[5]! (some count)
+    unless (← operandType ctx left) == ty && (← operandType ctx right) == count do
+      throwError "wrong checked shift operand type"
+    return .shift (if shl then .shl else .shr) left right
   if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
       throwError "checked arithmetic is currently limited to u32"
@@ -1239,6 +1268,9 @@ private def termCondition : Condition → String
 mutual
 private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
+  | .shift op a b =>
+    let tag := match op with | .shl => "shl" | .shr => "shr"
+    s!"(.shift .{tag} {termExpr a} {termExpr b})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .signedRem a b => s!"(.signedRem {termExpr a} {termExpr b})"
   | .trySignedRem a b => s!"(.trySignedRem {termExpr a} {termExpr b})"
@@ -2586,6 +2618,7 @@ mutual
 private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
   let (rule,children) ← match tree with
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
+    | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .signedRem a b => pure ("encode_signedRem_bytes", [← bytesExpr a, ← bytesExpr b])
     | .trySignedRem a b => pure ("encode_trySignedRem_bytes", [← bytesExpr a, ← bytesExpr b])
@@ -3066,6 +3099,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let ty := entry.result
       unless (ty == .u32 || ty == .i32) && entry.loopInfo.isNone do throw refuse
       match entry.tree with
+      | .shift _ (.param 0) (.param 1) =>
+        unless entry.parameters == [ty, .u32] || entry.parameters == [ty, .i32] do throw refuse
       | .ret (.word _ (.param 0) (.param 1)) =>
         unless entry.parameters == [ty, ty] do throw refuse
       | .ret (.complement (.param 0)) =>
@@ -3249,6 +3284,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let simps := [program] ++ callRules.flatten ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
+      (match entry.tree with | .shift .. => ["evalShift"] | _ => []) ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
       privateRoundtrip ++ mappedVectorRules ++

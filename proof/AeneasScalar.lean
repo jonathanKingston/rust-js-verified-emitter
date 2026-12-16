@@ -77,6 +77,14 @@ def encodeVector {α : Type} (element : VectorElement) (encode : α → Value)
   rfl
 #print axioms encodeVector_new
 
+inductive ShiftOp where
+  | shl | shr
+  deriving Repr
+
+def ShiftOp.tag : ShiftOp → String
+  | .shl => "shift_left"
+  | .shr => "shift_right"
+
 /-- Bitwise operations on homogeneously typed fixed-width words. -/
 inductive WordOp where
   | and | or | xor
@@ -158,6 +166,7 @@ inductive Tree where
   | ret (value : ScalarExpr)
   | add (left right : ScalarExpr)
   | sub (left right : ScalarExpr)
+  | shift (op : ShiftOp) (left right : ScalarExpr)
   | branch (condition : Condition) (yes no : Tree)
   | matchEnum (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree))
   | matchEnumResult (id : Nat) (tags : List Nat) (subject : ScalarExpr) (ok err : Tree)
@@ -513,6 +522,28 @@ noncomputable def evalTryRem (a b : Option Value) : Result Value :=
       | some z => .optSome (.signed z))
   | _, _ => .fail .undef
 
+/-- Checked shifts are computations. A bad count must fail before JS
+    can mask it. Interpret both count types using the pinned operations. -/
+def evalShift (op : ShiftOp) (left right : Option Value) : Result Value :=
+  match left, right with
+  | some (.uint x), some (.uint n) =>
+    match op with
+    | .shl => do return .uint (← x <<< n)
+    | .shr => do return .uint (← x >>> n)
+  | some (.uint x), some (.signed n) =>
+    match op with
+    | .shl => do return .uint (← x <<< n)
+    | .shr => do return .uint (← x >>> n)
+  | some (.signed x), some (.uint n) =>
+    match op with
+    | .shl => do return .signed (← x <<< n)
+    | .shr => do return .signed (← x >>> n)
+  | some (.signed x), some (.signed n) =>
+    match op with
+    | .shl => do return .signed (← x <<< n)
+    | .shr => do return .signed (← x >>> n)
+  | _, _ => .fail .undef
+
 mutual
 noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
@@ -522,6 +553,7 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .signedRem a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
       | _, _ => .fail .undef
+  | .shift op a b => evalShift op (evalExpr params locals a) (evalExpr params locals b)
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
   | .branch c yes no => match evalCondition params locals c with
@@ -754,6 +786,7 @@ def encode : Tree → String
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .signedRem a b => "[\"signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .trySignedRem a b => "[\"try_signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .sub a b => "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"
   | .matchEnum id subject arms =>

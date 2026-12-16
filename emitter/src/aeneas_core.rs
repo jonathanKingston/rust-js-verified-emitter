@@ -1167,6 +1167,15 @@ impl Lower<'_> {
                 let result = self.push(&mut out, c::Operation::Numeric(numeric));
                 self.finish_value(index, result, &frame, exit)
             }
+            (tag @ ("shift_left" | "shift_right"), [a, b])
+                if matches!(self.features, Features::WordBits) =>
+            {
+                let exit = mode.value()?;
+                let (left, ty) = self.expression(a, &frame, &mut out)?;
+                let (right, count) = self.expression(b, &frame, &mut out)?;
+                let result = self.push(&mut out, word_bits::shift(tag, left, ty, right, count)?);
+                self.finish_value(index, result, &frame, exit)
+            }
             (tag @ ("add" | "sub"), [a, b]) => {
                 let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
@@ -2025,6 +2034,7 @@ fn lower_document(
                     render_replay::check_operand(value, remaining)?;
                 }
             }
+            ("shift_left" | "shift_right", [_, _]) if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
                 if matches!(features, Features::Scalar)

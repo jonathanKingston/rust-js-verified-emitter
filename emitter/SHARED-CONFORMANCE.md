@@ -162,18 +162,25 @@ reference, returned alias, host or callback authority.
 ### Direct bitwise functions from Aeneas
 
 The opt-in `--word-bits` profile checks AND, OR, XOR and complement on
-homogeneous `u32` or `i32` parameters. The [eight real functions](../tools/bit_ops.rs)
-retain their source and callee claims and exact document checks. The
-[controls](../tools/aeneas_word_bits.mjs) reject an alternative typeclass
-instance, reordered arguments or exports, altered widths and coherent
-unsigned AND-to-OR and signed XOR-to-OR forgeries. Core uses the existing signed and unsigned word operations.
+homogeneous `u32` or `i32` parameters. It also accepts direct checked left
+and right shifts. The count may independently be `u32` or `i32`. The left
+operand determines the result width, signedness and right-shift behavior.
+A count outside 0–31 takes the panic path before JavaScript can mask it.
+The source interpreter uses the pinned Aeneas shift instance. The Core
+reader uses the existing checked word operations. Both require the original
+parameter order. Nested expressions remain outside this profile.
 
-The [browser replay](../browser/aeneas-word-bits-test.html) compares all
-three outputs with Rust for 748 rows and checks 154 invalid arguments
-and 64 signed negative-zero cases per output. Unsigned inputs accept
-negative zero. Signed inputs reject it. Shifts, mixed signatures and
-nested expressions remain outside this profile. The certificate covers
-the functional source and document. It does not verify the JS printer.
+The [thirteen functions](../tools/bit_ops.rs) retain source, callee and exact
+document checks. The [controls](../tools/aeneas_word_bits.mjs) reject changed
+typeclass instances, reordered arguments, altered operand widths, wrapping a
+fallible shift in a total return, and byte-coherent AND-to-OR, signed XOR-to-OR and left-to-right
+forgeries. The certificate covers the functional source and document. It
+does not verify the JS printer.
+
+The [browser replay](../browser/aeneas-word-bits-test.html) compares
+all three outputs with Rust for the original 748 rows plus 770 shift rows
+(including 396 panics), 264 malformed arguments and 103 signed negative-zero
+cases per output. Unsigned inputs accept negative zero. Signed inputs reject it.
 
 ### Checked arithmetic on live record fields
 
