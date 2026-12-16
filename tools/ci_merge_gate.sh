@@ -7,14 +7,23 @@ if [[ ${1-} != success ]]; then
     exit 1
 fi
 
+case "${8-}:${9-}" in
+    true:success|false:skipped) ;;
+    *)
+        printf 'Merge gate refused: site=%s website=%s\n' "${8:-missing}" "${9:-missing}" >&2
+        exit 1
+        ;;
+esac
+
 case "${2-}:${3-}:${4-}:${5-}:${6-}:${7-}" in
     false:false:skipped:skipped::skipped)
-        echo "Merge gate passed: documentation-only change, both tiers skipped."
+        echo "Merge gate passed: compiler checks intentionally skipped; website verdict valid."
         ;;
     true:true:success:success:full:skipped)
         echo "Merge gate passed: both verification tiers succeeded."
         ;;
     true:true:success:skipped:browser-proofs:success)
+        [[ $8 == false ]] || { echo "Merge gate refused: mixed changes require full verification." >&2; exit 1; }
         echo "Merge gate passed: quick checks and browser proof area succeeded."
         ;;
     *)
