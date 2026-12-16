@@ -199,8 +199,6 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserJson.olean" proof/BrowserJson.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
-    lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuardsSound.olean" proof/BrowserGuardsSound.lean
-    lean -DwarningAsError=true --root=proof proof/BrowserStorage.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
     lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
@@ -222,19 +220,8 @@ time (
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
-    # The guards in dom-checked.mjs are printed from the model BrowserGuardsSound.lean proves
-    # against decode; check the printed JavaScript against that model in Node.
-    lean -DwarningAsError=true --run proof/BrowserBoundary.lean guards > "$staged/browser-guards.mjs"
-    node tools/browser_guards_diff.mjs "$staged/browser-guards.mjs"
-    python3 tools/test_browser_guards_mutants.py "$staged/browser-guards.mjs"
-    # BrowserStorage.lean proves stored snapshots read back; check its JSON model against V8.
-    node tools/browser_storage_diff.mjs
-    # The scope runtime in dom-checked.mjs (start, stop, dispatch, handles, listeners, timers)
-    # against the Lean model in BrowserRuntime.lean, with the generated dom-idl.mjs beside it.
-    lean -DwarningAsError=true --root=proof -o "$staged/BrowserRuntime.olean" proof/BrowserRuntime.lean
-    lean -DwarningAsError=true --root=proof proof/BrowserRuntimeSound.lean
-    node tools/browser_runtime_diff.mjs "$staged"
-    python3 tools/test_browser_runtime_mutants.py "$staged"
+    # Browser runtime, guard and storage proofs (a proof area: tools/ci_areas.py).
+    bash tools/proof_areas/browser-proofs.sh check "$staged"
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
