@@ -52,6 +52,7 @@ WEB_CRATE = ROOT / "browser-rust" / "js-dom"
 WEB_PROFILES = {
     "tab-audio": ("tab_audio", "web_media_profile.rs"),
     "canvas-pixels": ("canvas_pixels", "canvas_pixels_profile.rs"),
+    "canvas-download": ("canvas_download", "canvas_download_profile.rs"),
 }
 
 
