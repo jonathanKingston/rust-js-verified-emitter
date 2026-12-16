@@ -79,7 +79,7 @@ This checks consistency of candidate code, never trust in the PR author.
 
 ## Hosted controls and measurement
 
-Keep local until reviewed. The optional trigger is adding four-lane-pilot
+Keep local until reviewed. The optional trigger is adding github_actions
 to a same-repository draft from codex/four-shadow against the pinned base.
 Opening the draft also starts ordinary PR verification. Wait until that
 work finishes before applying the label. Require permission logs showing

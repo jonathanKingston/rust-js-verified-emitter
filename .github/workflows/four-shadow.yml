@@ -11,7 +11,7 @@ permissions:
 jobs:
   serial:
     name: Serial ${{ matrix.lane }}
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/four-shadow' && github.event.label.name == 'four-lane-pilot' && github.event.pull_request.base.sha == 'e3a53e91e81cfa873bd936dbc77ea5b9ae040594'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/four-shadow' && github.event.label.name == 'github_actions' && github.event.pull_request.base.sha == 'e3a53e91e81cfa873bd936dbc77ea5b9ae040594'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     strategy:
@@ -122,7 +122,7 @@ jobs:
   join:
     name: Shadow join
     needs: [serial, parallel]
-    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/four-shadow' && github.event.label.name == 'four-lane-pilot' && github.event.pull_request.base.sha == 'e3a53e91e81cfa873bd936dbc77ea5b9ae040594'
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/four-shadow' && github.event.label.name == 'github_actions' && github.event.pull_request.base.sha == 'e3a53e91e81cfa873bd936dbc77ea5b9ae040594'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
