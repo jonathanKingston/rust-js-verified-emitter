@@ -106,6 +106,7 @@ private def admitEnum (e : Expr) (declName : Name) : ExportM Scalar := do
   modify (fun state => {state with enums := state.enums.push ⟨declName,observer,constructors⟩})
   return .enumeration enums.size
 private def elementScalar : VectorElement → Scalar
+  | .words => .vector .u32 | .flags => .vector .bool
   | .i32 => .i32 | .f64 => .f64
   | .u32 => .u32 | .u8 => .u8 | .bool => .bool | .string => .string | .record id => .record id
 
@@ -228,6 +229,10 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
         unless policy.liveIndex || policy.liveUpdate do throwError "unsupported functional vector element type"
         pure .i32
       | .f64 => pure .f64
+      | .vector leaf =>
+        unless policy.liveIndex && (leaf == .u32 || leaf == .bool) do
+          throwError "unsupported functional vector element type"
+        pure (if leaf == .u32 then .words else .flags)
       | .bool => pure .bool | .string => pure .string | .record id => pure (.record id)
       | _ => throwError "unsupported functional vector element type"
     return .vector element
@@ -1108,6 +1113,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     return .call callee.toString arguments
   throwError "unsupported functional operation/effect: {e}"
 private def elementTerm : VectorElement → String
+  | .words => ".words" | .flags => ".flags"
   | .i32 => ".i32" | .f64 => ".f64"
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
   | .record id => s!"(.record {id})"
@@ -1259,6 +1265,8 @@ private partial def typeName (records : Array RecordInfo) : Scalar → String
   | .option payload => "(Option " ++ typeName records payload ++ ")"
   | .result ok err => "(Aeneas.Std.core.result.Result " ++ typeName records ok ++ " " ++ typeName records err ++ ")"
 private def elementValueCtor : VectorElement → String
+  | .words => "(encodeVector .u32 Value.uint)"
+  | .flags => "(encodeVector .bool Value.boolean)"
   | .i32 => "Value.signed" | .f64 => "Value.floatBits"
   | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
   | .record id => s!"encodeRecord{id}"
@@ -1915,6 +1923,16 @@ private def liveRowRead (records : Array RecordInfo) (entry : ClosedDeclaration)
   return entry.loopInfo.isNone && k.val < 4294967295 && entry.result == field.ty &&
     liveRowLayout layout
 
+-- First bind the checked outer projection. The second lookup must use
+-- precisely that local, with the same leaf type and its own literal index.
+private def liveNestedRead (entry : ClosedDeclaration) : Bool := Id.run do
+  let [.vector rows] := entry.parameters | return false
+  let .bind (.vector leaf) (.vectorIndex outer (.param 0) (.cast .usize (.literal i)))
+      (.vectorIndex inner (.local 0) (.cast .usize (.literal j))) := entry.tree | return false
+  return entry.loopInfo.isNone && (rows == .words || rows == .flags) && outer == rows &&
+    elementScalar rows == .vector leaf && inner == leaf && entry.result == elementScalar leaf &&
+    i.val < 4294967295 && j.val < 4294967295
+
 private def liveIndexBody (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
   if let [.option (.vector element)] := entry.parameters then
     let .matchOption (.param 0) (.ret fallback)
@@ -2083,6 +2101,8 @@ private structure ParameterPlan where
   optionalRecordCodecs : List Nat := []
 
 private def vectorDecoderName : VectorElement → String
+  | .words => "decodePrivateVectorWords"
+  | .flags => "decodePrivateVectorFlags"
   | .i32 => "decodePrivateVectorI32"
   | .f64 => "decodePrivateVectorF64"
   | .u32 => "decodePrivateVectorU32"
@@ -2403,22 +2423,32 @@ private partial def calleeProof (records : Array RecordInfo) (bindings : List (S
 
 private def privateVectorDefinitions (records : Array RecordInfo) (elements : List VectorElement)
     (expanded hosted : Bool) (optional : List VectorElement) : IO String := do
+  -- Only the outer codec occurs in the caller proof. Expand dependencies
+  -- here, so its definition can use the previously checked row codec.
+  let ordered := (elements.flatMap fun element => match elementScalar element with
+    | .vector inner => [inner, element]
+    | _ => [element]).eraseDups
   let mut code := ""
-  for element in elements do
+  for element in ordered do
     let ty := elementScalar element
     let label := vectorDecoderName element
-    let checkedElement := label ++ "Element"
-    let (pattern, value) ← decodePattern records ty "item"
     let encoder := elementValueCtor element
     let elementType := typeName records ty
     let vectorType := typeName records (.vector element)
     let term := elementTerm element
+    -- Decode the selected row with the already proved inner vector codec.
+    let checkedElement := match ty with
+      | .vector inner => vectorDecoderName inner
+      | _ => label ++ "Element"
+    unless ty matches .vector _ do
+      let (pattern, value) ← decodePattern records ty "item"
+      code := code ++
+        s!"def {checkedElement} : Value → Option {elementType}\n  | {pattern} => some {value}\n  | _ => none\n" ++
+        s!"theorem {checkedElement}_roundtrip (item : {elementType}) :\n  {checkedElement} ({encoder} item) = some item := by\n" ++
+          calleeProof records [(ty,"item")] ++
+        s!"theorem {checkedElement}_sound (value : Value) (item : {elementType}) (decoded : {checkedElement} value = some item) :\n" ++
+        s!"  {encoder} item = value := by\n  scalar_decoder_sound value decoded {checkedElement}\n"
     code := code ++
-      s!"def {checkedElement} : Value → Option {elementType}\n  | {pattern} => some {value}\n  | _ => none\n" ++
-      s!"theorem {checkedElement}_roundtrip (item : {elementType}) :\n  {checkedElement} ({encoder} item) = some item := by\n" ++
-        calleeProof records [(ty,"item")] ++
-      s!"theorem {checkedElement}_sound (value : Value) (item : {elementType}) (decoded : {checkedElement} value = some item) :\n" ++
-      s!"  {encoder} item = value := by\n  scalar_decoder_sound value decoded {checkedElement}\n" ++
       s!"def {label} : Value → Option {vectorType} := AeneasPrivateDecoders.decodeVector {term} {checkedElement}\n" ++
       s!"theorem {label}_roundtrip (vec : {vectorType}) :\n  {label} (encodeVector {term} {encoder} vec) = some vec :=\n" ++
       s!"  AeneasPrivateDecoders.decodeVector_roundtrip {term} {encoder} {checkedElement} {checkedElement}_roundtrip vec\n" ++
@@ -2877,7 +2907,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   if liveIndex then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
         enums.isEmpty && entries.length == roots.length &&
-        (realReads || entries.all (liveIndexBody records) || entries.all (liveRowRead records)) do
+        (realReads || entries.all (liveIndexBody records) ||
+          entries.all (fun e => liveRowRead records e || liveNestedRead e)) do
       throw (IO.userError "expected a closed live vector read with a checked u32 selector")
   if ownedLiterals then
     -- Permit only a fresh owned String from a closed Str, and an

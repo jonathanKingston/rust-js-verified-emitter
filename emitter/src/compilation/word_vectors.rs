@@ -163,10 +163,9 @@ fn check_rows(
     use crate::aeneas_core::LiveReceiver;
     const ABI: &str =
         "Aeneas row operation disagrees with the Rust vector, projection or initializer";
-    if !reads
-        .iter()
-        .any(|v| matches!(v.receiver, LiveReceiver::Row { .. }))
-    {
+    if !reads.iter().any(|v| {
+        matches!(v.receiver, LiveReceiver::Row { .. }) || matches!(v.action, Action::Nested { .. })
+    }) {
         return Ok(());
     }
     let names = super::payloads::result_roots(roots)?;
@@ -177,6 +176,18 @@ fn check_rows(
     for ((root, name), (read, (kind, action, shape))) in
         roots.iter().zip(names).zip(reads.iter().zip(witnesses))
     {
+        if matches!(read.action, Action::Nested { .. }) {
+            if !matches!(read.receiver, LiveReceiver::Direct)
+                || !matches!(shape, Shape::Direct)
+                || read.element != kind
+                || read.action != action
+            {
+                return Err(
+                    "Aeneas nested read disagrees with the Rust row, leaf or selectors".into(),
+                );
+            }
+            continue;
+        }
         let LiveReceiver::Row { nominal, row } = &read.receiver else {
             return Err(ABI.into());
         };
