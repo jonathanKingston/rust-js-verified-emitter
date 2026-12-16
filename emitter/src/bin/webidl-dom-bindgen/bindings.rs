@@ -37,12 +37,24 @@ pub enum Rust {
     CssStyleDeclaration,
     /// `Option<CanvasRenderingContext2d>`: a canvas's 2D context, if it has one.
     MaybeContext2d,
+    /// `Option<Performance>`: the window's `performance`, as web-sys returns it.
+    MaybePerformance,
+    DomStringMap,
+    /// `Option<InputEvent>` and the other narrowed events in `EVENT_HANDLES`.
+    MaybeEvent(&'static str),
 }
+
+/// Event subinterfaces with a js-dom handle type of the same name, beyond
+/// `KeyboardEvent` and `MouseEvent`. Each shares the event's handle.
+pub const EVENT_HANDLES: &[&str] = &["InputEvent", "FocusEvent", "SubmitEvent"];
 
 impl Rust {
     pub fn source(self) -> String {
         if let Self::Dictionary(spec) = self {
             return format!("&{}", spec.name);
+        }
+        if let Self::MaybeEvent(name) = self {
+            return format!("Option<{name}>");
         }
         match self {
             Self::Unit => "()",
@@ -61,7 +73,7 @@ impl Rust {
             Self::TokenList => "DomTokenList",
             Self::Storage => "Storage",
             Self::MaybeStorage => "Option<Storage>",
-            Self::Dictionary(_) => unreachable!("handled above"),
+            Self::Dictionary(_) | Self::MaybeEvent(_) => unreachable!("handled above"),
             Self::NodeList => "NodeList",
             Self::HtmlCollection => "HtmlCollection",
             Self::MaybeKeyboardEvent => "Option<KeyboardEvent>",
@@ -69,6 +81,8 @@ impl Rust {
             Self::DomRect => "DomRect",
             Self::CssStyleDeclaration => "CssStyleDeclaration",
             Self::MaybeContext2d => "Option<CanvasRenderingContext2d>",
+            Self::MaybePerformance => "Option<Performance>",
+            Self::DomStringMap => "DomStringMap",
         }
         .into()
     }
@@ -86,9 +100,12 @@ impl Rust {
             | Self::HtmlCollection
             | Self::MaybeKeyboardEvent
             | Self::MaybeMouseEvent
+            | Self::MaybeEvent(_)
             | Self::DomRect
             | Self::CssStyleDeclaration
-            | Self::MaybeContext2d => Self::U32,
+            | Self::DomStringMap
+            | Self::MaybeContext2d
+            | Self::MaybePerformance => Self::U32,
             Self::StaticStr => Self::Str,
             _ => self,
         }
@@ -121,6 +138,8 @@ pub enum Scope {
     WindowTarget,
     KeyboardEvent,
     MouseEvent,
+    /// Methods of a narrowed event in `EVENT_HANDLES`.
+    EventHandle(&'static str),
     TokenList,
     Storage,
     NodeList,
@@ -128,6 +147,10 @@ pub enum Scope {
     DomRect,
     CssStyleDeclaration,
     Context2d,
+    Performance,
+    DomStringMap,
+    /// A function in js-dom's `console` module, as web-sys's `console`.
+    Console,
 }
 
 impl Scope {
@@ -171,6 +194,8 @@ pub enum Receiver {
     Canvas,
     /// A `CanvasRenderingContext2D` handle from a canvas's `getContext("2d")`.
     Context2d,
+    /// A `Performance` handle such as `Window.performance`.
+    Performance,
 }
 
 impl Receiver {
@@ -193,6 +218,7 @@ impl Receiver {
             Self::CssStyleDeclaration => "CSSStyleDeclaration",
             Self::Canvas => "HTMLCanvasElement",
             Self::Context2d => "CanvasRenderingContext2D",
+            Self::Performance => "Performance",
         }
     }
 }
@@ -262,6 +288,9 @@ pub enum Plan {
     /// web-sys binds the CSSOM View coordinates. Every `i32` is read with
     /// ToInt32.
     MouseRead(&'static str, bool),
+    /// Read an attribute of a narrowed event in `EVENT_HANDLES`. An
+    /// `Option<Element>` result keeps only an Element target.
+    EventHandleRead(&'static str, &'static str),
     /// Narrow an event handle to the named Event subinterface, as web-sys
     /// `dyn_ref` does, keeping the same handle when the event is one.
     EventCast(&'static str),
@@ -299,6 +328,10 @@ pub enum Plan {
         text: &'static str,
     },
     TextEq,
+    /// Call a `console` namespace operation with one string.
+    Console(&'static str),
+    /// A `DOMStringMap` named property: `"getter"`, `"setter"` or `"deleter"`.
+    StringMap(&'static str),
 }
 
 pub struct Binding {
@@ -335,6 +368,12 @@ impl Binding {
             idl: None,
             throws: false,
         }
+    }
+
+    /// Replace the default wrapper, for a member js-dom exposes only on one receiver.
+    pub fn set_wrapper(&mut self, name: &str, scope: Scope) {
+        self.wrappers.clear();
+        self.add_wrapper(name, scope);
     }
 
     pub fn add_wrapper(&mut self, name: &str, scope: Scope) {
@@ -383,13 +422,17 @@ impl Binding {
             | Scope::Event
             | Scope::KeyboardEvent
             | Scope::MouseEvent
+            | Scope::EventHandle(_)
             | Scope::TokenList
             | Scope::Storage
             | Scope::NodeList
             | Scope::HtmlCollection
             | Scope::DomRect
             | Scope::CssStyleDeclaration
-            | Scope::Context2d => ("    ", Some("&self"), Some("self.raw")),
+            | Scope::Context2d
+            | Scope::Performance
+            | Scope::DomStringMap => ("    ", Some("&self"), Some("self.raw")),
+            Scope::Console => ("    ", None, None),
             Scope::Window => ("    ", Some("&self"), None),
             // `window()` makes a `Window` whose handle is the window's `0`.
             Scope::WindowTarget => ("    ", Some("&self"), Some("self.raw")),
@@ -438,10 +481,16 @@ impl Binding {
                 Rust::HtmlCollection => Some(format!("HtmlCollection {{ {field} }}")),
                 Rust::DomRect => Some(format!("DomRect {{ {field} }}")),
                 Rust::CssStyleDeclaration => Some(format!("CssStyleDeclaration {{ {field} }}")),
+                Rust::DomStringMap => Some(format!("DomStringMap {{ {field} }}")),
                 Rust::MaybeContext2d => Some(format!("optional_context_2d({raw})")),
+                Rust::MaybePerformance => Some(format!("optional_performance({raw})")),
                 Rust::MaybeElement => Some(format!("optional_element({raw})")),
                 Rust::MaybeKeyboardEvent => Some(format!("optional_keyboard_event({raw})")),
                 Rust::MaybeMouseEvent => Some(format!("optional_mouse_event({raw})")),
+                Rust::MaybeEvent(name) => Some(format!(
+                    "optional_{}({raw})",
+                    crate::table::snake_case(name)
+                )),
                 _ => None,
             }
         };
@@ -529,12 +578,25 @@ pub fn rust(bindings: &[Binding], dictionaries: &[Dictionary<'_>]) -> String {
         ("DomRect", Scope::DomRect),
         ("CssStyleDeclaration", Scope::CssStyleDeclaration),
         ("CanvasRenderingContext2d", Scope::Context2d),
+        ("Performance", Scope::Performance),
+        ("DomStringMap", Scope::DomStringMap),
     ]
+    .into_iter()
+    .chain(
+        EVENT_HANDLES
+            .iter()
+            .map(|&name| (name, Scope::EventHandle(name))),
+    )
     .map(|(name, scope)| format!("impl {name} {{\n{}\n}}", wrappers(scope)))
+    .collect::<Vec<_>>()
     .join("\n\n");
+    let console = format!(
+        "/// The console namespace, as web-sys's `console` module.\npub mod console {{\n    use super::*;\n\n{}\n}}",
+        wrappers(Scope::Console)
+    );
     let dictionaries = dictionary::rust(dictionaries);
     format!(
-        "{HEADER}\nunsafe extern \"Rust\" {{\n{declarations}\n}}\n\n{functions}\n\n{methods}\n\n{dictionaries}\n"
+        "{HEADER}\nunsafe extern \"Rust\" {{\n{declarations}\n}}\n\n{functions}\n\n{methods}\n\n{console}\n\n{dictionaries}\n"
     )
 }
 
@@ -552,6 +614,7 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::Window | Scope::WindowTarget => json!("Window"),
                     Scope::KeyboardEvent => json!("KeyboardEvent"),
                     Scope::MouseEvent => json!("MouseEvent"),
+                    Scope::EventHandle(name) => json!(name),
                     Scope::TokenList => json!("DomTokenList"),
                     Scope::Storage => json!("Storage"),
                     Scope::NodeList => json!("NodeList"),
@@ -559,6 +622,9 @@ pub fn members(bindings: &[Binding]) -> String {
                     Scope::DomRect => json!("DomRect"),
                     Scope::CssStyleDeclaration => json!("CssStyleDeclaration"),
                     Scope::Context2d => json!("CanvasRenderingContext2d"),
+                    Scope::Performance => json!("Performance"),
+                    Scope::DomStringMap => json!("DomStringMap"),
+                    Scope::Console => json!("console"),
                 };
                 let (interface, member) = binding
                     .idl
