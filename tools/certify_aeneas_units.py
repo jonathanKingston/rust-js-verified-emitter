@@ -41,6 +41,8 @@ FIXTURES = [
      ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte"]),
     ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
      ["wrapping_add_u32", "wrapping_sub_u32"]),
+    ("ConstItems", "tools/const_items.rs", "const_items", "ConstItemsSource",
+     ["capped", "enabled", "tier"], ["start-from-exports"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -73,6 +75,7 @@ MUTATIONS = {
     "wrapping add made sub": (r"(\$\w+) \+ (\$\w+) >>> 0", r"\1 - \2 >>> 0"),
     "wrapping operands swapped": (r"(\$\w+) - (\$\w+) >>> 0", r"\2 - \1 >>> 0"),
     "wrapping read dropped": (r"(\$\w+ [-+] \$\w+) >>> 0;", r"\1;"),
+    "boolean constant flipped": (r"(const \$\w+ = )true;", r"\1false;"),
     "hex constant changed": (r"(const \$\w+ = 0x)([0-9a-f]+);", lambda m: f"{m.group(1)}{int(m.group(2), 16) + 1:x};"),
 }
 
@@ -115,12 +118,16 @@ def main():
         if only and name not in only:
             continue
         flags = flags[0] if flags else []
+        # A crate with items Aeneas cannot translate (f64, say) is translated
+        # from the listed exports only.
+        start = [f"--start-from={crate}::{fn}" for fn in exports] if "start-from-exports" in flags else []
+        flags = [flag for flag in flags if flag != "start-from-exports"]
         out = out_root / name
         out.mkdir(parents=True, exist_ok=True)
         env = dict(os.environ, LEAN_PATH=f"{out}:{os.environ.get('LEAN_PATH', '')}")
         llbc = out / f"{name}.llbc"
         run([bundle / "charon", "rustc", "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
-             f"--dest-file={llbc}", "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
+             f"--dest-file={llbc}", *start, "--", f"--crate-name={crate}", "--crate-type=lib", "--edition=2024",
              "-C", "overflow-checks=on", root / source], rust_env)
         run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
         run(["lean", "-DwarningAsError=true", f"--root={out}", "-o", out / f"{name}.olean", out / f"{name}.lean"], env)
