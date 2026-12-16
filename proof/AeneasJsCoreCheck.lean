@@ -97,9 +97,13 @@ theorem word_js (op : AeneasScalar.WordOp) (x y : U32) :
   simp only [bitwise, toUint32_nat _ hx, toUint32_nat _ hy, Nat.mod_eq_of_lt hb, toUint32_ofInt32Bits _ hb]
   cases op <;> simp [wordBit, BitOp.bits, AeneasScalar.WordOp.apply]
 
-def wrapOp : AeneasScalar.WrapOp → Op
-  | .add => .add
-  | .sub => .sub
+/-- The JavaScript the compact emitter prints for a wrapping operation on `u32`:
+`(a op b) >>> 0` for `+` and `-`; the shifts mask the count to five bits first. -/
+def wrapJs : AeneasScalar.WrapOp → SExpr → SExpr → SExpr
+  | .add, a, b => .toU32 (.sum .add a b)
+  | .sub, a, b => .toU32 (.sum .sub a b)
+  | .shl, a, b => .toU32 (.shl a (.toU32 (.bit .and b (.lit 31))))
+  | .shr, a, b => .shr a (.toU32 (.bit .and b (.lit 31)))
 
 theorem wrap_add_js (x y : U32) : toUint32 ((x.val : Int) + y.val) = (core.num.U32.wrapping_add x y).val := by
   rw [core.num.U32.wrapping_add_val_eq]; simp only [toUint32, UScalar.size]; simp; omega
@@ -107,6 +111,51 @@ theorem wrap_add_js (x y : U32) : toUint32 ((x.val : Int) + y.val) = (core.num.U
 theorem wrap_sub_js (x y : U32) : toUint32 ((x.val : Int) - y.val) = (core.num.U32.wrapping_sub x y).val := by
   have hy : y.val < 4294967296 := by have := y.hBounds; simpa using this
   rw [core.num.U32.wrapping_sub_val_eq]; simp only [toUint32, UScalar.size]; simp; omega
+
+theorem mask_val (y : Nat) (hy : y < 4294967296) :
+    toUint32 (ofInt32Bits ((toUint32 (y : Int) &&& toUint32 ((31 : Nat) : Int)) % 4294967296)) = y % 32 := by
+  have hb : (y &&& 31) % 4294967296 = y % 32 := by
+    have : y &&& 31 = y % 32 := by
+      have := Nat.and_two_pow_sub_one_eq_mod y 5; simpa using this
+    rw [this]; omega
+  rw [toUint32_nat _ hy, toUint32_nat _ (by decide), hb, toUint32_ofInt32Bits _ (by omega)]
+
+theorem wrap_shl_js (x y : U32) :
+    toUint32 (ofInt32Bits ((toUint32 (x.val : Int) <<< (toUint32 (ofInt32Bits ((toUint32 (y.val : Int) &&&
+      toUint32 ((31 : Nat) : Int)) % 4294967296)) % 32)) % 4294967296)) = (core.num.U32.wrapping_shl x y).val := by
+  have hx : x.val < 4294967296 := by have := x.hBounds; simpa using this
+  have hy : y.val < 4294967296 := by have := y.hBounds; simpa using this
+  rw [mask_val _ hy, toUint32_nat _ hx, Nat.mod_mod, toUint32_ofInt32Bits _ (Nat.mod_lt _ (by decide))]
+  have h1 : (core.num.U32.wrapping_shl x y).val = (x.bv.shiftLeft (y.val % 32)).toNat := rfl
+  have h3 : (x.bv.shiftLeft (y.val % 32)).toNat = x.bv.toNat <<< (y.val % 32) % 2 ^ 32 := BitVec.toNat_shiftLeft
+  rw [h1, h3]; rfl
+
+theorem wrap_shr_js (x y : U32) :
+    toUint32 (x.val : Int) >>> (toUint32 (ofInt32Bits ((toUint32 (y.val : Int) &&&
+      toUint32 ((31 : Nat) : Int)) % 4294967296)) % 32) = (core.num.U32.wrapping_shr x y).val := by
+  have hx : x.val < 4294967296 := by have := x.hBounds; simpa using this
+  have hy : y.val < 4294967296 := by have := y.hBounds; simpa using this
+  rw [mask_val _ hy, toUint32_nat _ hx, Nat.mod_mod]
+  have h1 : (core.num.U32.wrapping_shr x y).val = (x.bv.ushiftRight (y.val % 32)).toNat := rfl
+  have h3 : (x.bv.ushiftRight (y.val % 32)).toNat = x.bv.toNat >>> (y.val % 32) :=
+    BitVec.toNat_ushiftRight x.bv (y.val % 32)
+  rw [h1, h3]; rfl
+theorem toUint32_idem (z : Int) : toUint32 ((toUint32 z : Nat) : Int) = toUint32 z := by
+  unfold toUint32; omega
+
+/-- `wrap_shl_js` in the form `evalE` leaves it. -/
+theorem wrap_shl_eval (x y : U32) :
+    some (Value.num (toUint32 (ofInt32Bits (toUint32 (x.val : Int) <<< (toUint32 ((toUint32 (ofInt32Bits
+      ((toUint32 (y.val : Int)).land (toUint32 ((31 : Nat) : Int)) % 4294967296)) : Nat) : Int) % 32) %
+        4294967296)) : Int)) = some (Value.num ((core.num.U32.wrapping_shl x y).val : Int)) := by
+  rw [toUint32_idem]; exact congrArg (fun n : Nat => some (Value.num (n : Int))) (wrap_shl_js x y)
+
+/-- `wrap_shr_js` in the form `evalE` leaves it. -/
+theorem wrap_shr_eval (x y : U32) :
+    some (Value.num ((toUint32 (x.val : Int) >>> (toUint32 ((toUint32 (ofInt32Bits
+      ((toUint32 (y.val : Int)).land (toUint32 ((31 : Nat) : Int)) % 4294967296)) : Nat) : Int) % 32) : Nat) : Int))
+      = some (Value.num ((core.num.U32.wrapping_shr x y).val : Int)) := by
+  rw [toUint32_idem]; exact congrArg (fun n : Nat => some (Value.num (n : Int))) (wrap_shr_js x y)
 
 /-- `!x` on a u32 is `(x ^ 0xffffffff) >>> 0`. -/
 theorem complement_js (x : U32) :
@@ -195,7 +244,7 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
   -- `(a op b) >>> 0`: JavaScript's signed bitwise result read back as a u32.
   | .word op a b => return .toU32 (.bit (wordBit op) (← readE penv env a) (← readE penv env b))
   -- `(a ± b) >>> 0`: the exact JavaScript sum read back as a u32.
-  | .wrap op a b => return .toU32 (.sum (wrapOp op) (← readE penv env a) (← readE penv env b))
+  | .wrap op a b => return wrapJs op (← readE penv env a) (← readE penv env b)
   -- `!a` is `(a ^ 0xffffffff) >>> 0`.
   | .complement a => return .toU32 (.bit .xor (← readE penv env a) (.lit 4294967295))
   | _ => none
@@ -319,7 +368,11 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     subst hv
     simp only [Enc] at ea eb; subst ea eb
     refine ⟨_, ?_, rfl⟩
-    cases op <;> simp only [evalE, ewa, ewb, wrapOp, AeneasScalar.WrapOp.apply, wrap_add_js, wrap_sub_js]
+    have h31 : ((31 : Nat) : Int) ≤ u32Max := by unfold u32Max; decide
+    cases op <;> simp only [evalE, ewa, ewb, wrapJs, AeneasScalar.WrapOp.apply, wrap_add_js, wrap_sub_js, h31,
+      ↓reduceIte, bitwise, BitOp.bits]
+    · exact wrap_shl_eval _ _
+    · exact wrap_shr_eval _ _
   | .complement a, s, hs, v, hv => by
     cases ha : readE penv env a <;> simp [readE, ha] at hs
     subst hs; rename_i sa
