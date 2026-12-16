@@ -132,11 +132,11 @@ def main():
     toolchain = re.search(r'channel = "([^"]+)"', (root / "rust-toolchain.toml").read_text()).group(1)
     rust_env = dict(os.environ, RUSTUP_TOOLCHAIN=toolchain)
     certified = refused = 0
-    # CERTIFY_ONLY=Name,Name narrows a local run to some fixtures.
-    only = set(filter(None, os.environ.get("CERTIFY_ONLY", "").split(",")))
+    # CERTIFY_ONLY=Name,Name also narrows a local run to some fixtures.
+    if only is None and os.environ.get("CERTIFY_ONLY"):
+        only = set(os.environ["CERTIFY_ONLY"].split(","))
     for name, source, crate, namespace, exports, *flags in FIXTURES:
         if only is not None and name not in only:
-        if only and name not in only:
             continue
         flags = flags[0] if flags else []
         # A crate with items Aeneas cannot translate (f64, say) is translated
