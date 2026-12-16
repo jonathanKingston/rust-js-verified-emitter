@@ -1,6 +1,17 @@
 <!doctype html><meta charset="utf-8"><title>Indexed collection checks</title>
 <p id="result">Checking private arrays and live vectors…</p>
 <script type="module">
+import {mixedUpdateChecks} from '../tools/aeneas_mixed_update_checks.mjs';
+import * as mixedTransfers_reference from '../target/browser-fixtures/aeneas-records/live-index/mixedTransfers/reference.mjs';
+import * as mixedTransfers_llbc from '../target/browser-fixtures/aeneas-records/live-index/mixedTransfers/llbc.mjs';
+import * as mixedTransfers_aeneas from '../target/browser-fixtures/aeneas-records/live-index/mixedTransfers/aeneas.mjs';
+import * as mixedAppends_reference from '../target/browser-fixtures/aeneas-records/live-index/mixedAppends/reference.mjs';
+import * as mixedAppends_llbc from '../target/browser-fixtures/aeneas-records/live-index/mixedAppends/llbc.mjs';
+import * as mixedAppends_aeneas from '../target/browser-fixtures/aeneas-records/live-index/mixedAppends/aeneas.mjs';
+import {mixedChecks} from '../tools/aeneas_mixed_projection_checks.mjs';
+import * as mixedProjections_reference from '../target/browser-fixtures/aeneas-records/live-index/mixedProjections/reference.mjs';
+import * as mixedProjections_llbc from '../target/browser-fixtures/aeneas-records/live-index/mixedProjections/llbc.mjs';
+import * as mixedProjections_aeneas from '../target/browser-fixtures/aeneas-records/live-index/mixedProjections/aeneas.mjs';
 import {wrappingChecks} from '../tools/aeneas_wrapping_store_checks.mjs';
 import * as wrapReference from '../target/browser-fixtures/aeneas-records/live-index/wrappingStore/reference.mjs';
 import * as wrapLlbc from '../target/browser-fixtures/aeneas-records/live-index/wrappingStore/llbc.mjs';
@@ -103,6 +114,9 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS';
+  mixedUpdateChecks('mixedTransfers',mixedTransfers_reference,mixedTransfers_llbc,mixedTransfers_aeneas);
+  mixedUpdateChecks('mixedAppends',mixedAppends_reference,mixedAppends_llbc,mixedAppends_aeneas);
+  mixedChecks(mixedProjections_reference,mixedProjections_llbc,mixedProjections_aeneas);
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS AND MIXED VECTOR READS AND UPDATES PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

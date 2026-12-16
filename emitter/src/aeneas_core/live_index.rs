@@ -6,6 +6,9 @@ use core_ir::word_vectors::{Absent, Action, Element as Item, Offset};
 use serde_json::json;
 use signed_signature::SignedType;
 
+pub(crate) mod mixed;
+type IndexDocument = Document<Declaration<SignedType, Parameter>>;
+
 const READ: &str = "expected a closed live vector read with a checked u32 selector";
 
 // As in LLBC, constant indices are below the largest possible array
@@ -254,6 +257,14 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
     }
 }
 
+fn checked_offset(body: &Value, parameter: usize) -> Result<Offset> {
+    match offset::literal(body, parameter)? {
+        Some((c::Arithmetic::Add, k)) => Ok(Offset::Add(k)),
+        Some((c::Arithmetic::Sub, k)) => Ok(Offset::Sub(k)),
+        _ => Err(READ.into()),
+    }
+}
+
 fn schedule(decl: &Declaration) -> Result<(Item, Action)> {
     let [ty, Scalar::Named(Primitive::U32)] = decl.parameters.as_slice() else {
         return Err(READ.into());
@@ -263,11 +274,7 @@ fn schedule(decl: &Declaration) -> Result<(Item, Action)> {
     // operand and its single use in the widening cast.
     let (action, tail, operand, slot) = match parts(&decl.body)? {
         ("bind", [ty, offset, next]) if ty == "u32" => {
-            let offset = match offset::literal(offset, 1)? {
-                Some((c::Arithmetic::Add, k)) => Offset::Add(k),
-                Some((c::Arithmetic::Sub, k)) => Offset::Sub(k),
-                _ => return Err(READ.into()),
-            };
+            let offset = checked_offset(offset, 1)?;
             (Action::ReadOffset(offset), next, json!(["local", 0]), 1)
         }
         _ => (Action::ReadArgument, &decl.body, json!(["param", 1]), 0),
@@ -283,6 +290,45 @@ fn schedule(decl: &Declaration) -> Result<(Item, Action)> {
         return Err(READ.into());
     }
     Ok((item, action))
+}
+
+pub(crate) fn lower(
+    input: &[u8],
+    roots: &[String],
+    source: Option<&SourceArtifacts>,
+) -> Result<(crate::llbc::Source, Vec<LiveVector>)> {
+    // Preserve the exact document for the existing strict deserializer.
+    // In particular, never parse a private envelope and relabel it.
+    let inner = input
+        .strip_prefix(br#"{"live_aeneas_index":"#)
+        .and_then(|body| body.strip_suffix(b"}"))
+        .ok_or(READ)?;
+    let (doc, rust) = bound_document(inner, roots, source)?;
+    Ok((rust, lower_reads(doc, roots)?))
+}
+
+fn bound_document(
+    inner: &[u8],
+    roots: &[String],
+    source: Option<&SourceArtifacts>,
+) -> Result<(IndexDocument, crate::llbc::Source)> {
+    let doc: IndexDocument =
+        serde_json::from_slice(inner).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
+    if doc.version != 1 {
+        return Err("unsupported Aeneas scalar version".into());
+    }
+    if doc.source_target.is_none()
+        || roots.is_empty()
+        || roots.len() > 256
+        || doc.records.len() > roots.len()
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
+        || doc.functions.iter().map(|d| &d.name).ne(roots)
+    {
+        return Err(READ.into());
+    }
+    let rust = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+    Ok((doc, rust))
 }
 
 // A nested read has its own Core schedule. The selected inner vector
@@ -321,33 +367,7 @@ fn nested_read(tag: &str, result: Scalar, body: &Value) -> Result<LiveVector> {
     })
 }
 
-pub(crate) fn lower(
-    input: &[u8],
-    roots: &[String],
-    source: Option<&SourceArtifacts>,
-) -> Result<(crate::llbc::Source, Vec<LiveVector>)> {
-    // Preserve the exact document for the existing strict deserializer.
-    // In particular, never parse a private envelope and relabel it.
-    let inner = input
-        .strip_prefix(br#"{"live_aeneas_index":"#)
-        .and_then(|body| body.strip_suffix(b"}"))
-        .ok_or(READ)?;
-    let doc: Document<Declaration<SignedType, Parameter>> =
-        serde_json::from_slice(inner).map_err(|e| format!("Aeneas scalar JSON: {e}"))?;
-    if doc.version != 1 {
-        return Err("unsupported Aeneas scalar version".into());
-    }
-    if doc.source_target.is_none()
-        || roots.is_empty()
-        || roots.len() > 256
-        || doc.records.len() > roots.len()
-        || !doc.enums.is_empty()
-        || !doc.hosts.is_empty()
-        || doc.functions.iter().map(|d| &d.name).ne(roots)
-    {
-        return Err(READ.into());
-    }
-    let rust = source_provenance::bound_source(doc.source_target.as_ref(), source)?;
+fn lower_reads(doc: IndexDocument, roots: &[String]) -> Result<Vec<LiveVector>> {
     let mut actions = Vec::with_capacity(roots.len());
     let mut functions = Vec::with_capacity(roots.len());
     let mut flat_roots = Vec::with_capacity(roots.len());
@@ -375,7 +395,7 @@ pub(crate) fn lower(
     }
     if functions.is_empty() {
         return if doc.records.is_empty() {
-            Ok((rust, actions))
+            Ok(actions)
         } else {
             Err(READ.into())
         };
@@ -388,7 +408,7 @@ pub(crate) fn lower(
         hosts: doc.hosts,
         source_target: doc.source_target,
     };
-    Ok((rust, validate(doc, &flat_roots, actions)?))
+    validate(doc, &flat_roots, actions)
 }
 
 // The pinned extraction leaves F64 as an implicit type variable. This

@@ -1132,6 +1132,27 @@ assumes the checked schedule and does not model allocation or prove the
 full Rust destructor implementation. Browser controls cover Unicode,
 receiver identity, reentry, and an exception after the setter commits.
 
+### Checked scalar offsets alongside vector operations
+
+The opt-in profiles `--mixed-vector-reads` and `--mixed-vector-updates`
+accept independent checked u32 offsets and require at least one vector
+operation. A source root identifies its original declaration even when
+the public filter changes order. The [source checks](src/compilation/word_vectors/mixed.rs)
+require matching types, literal and arithmetic operation, the original
+Copy witness and the correct vector receiver and borrow. Charon still
+supplies the Rust move, borrow and release evidence.
+
+The [mixed read cases](../tools/aeneas_mixed_reads_cases.mjs) observe
+the order of validation, live length checks and element reads. They
+include a proxy reporting a length of 2^32 at a `u32::MAX` selector,
+reentry and injected throws. The [vector controls](../tools/aeneas_live_index.mjs)
+require a spare-capacity premise for each pushing root and reject a
+proof that silently drops it. Independent arithmetic and identity
+transfers receive no such premise. The pure source, callee and serialized
+document certificates complement the executable checks for live effects.
+The mixed module byte pins check reproducibility. They do not establish
+a general JavaScript execution theorem.
+
 ### Independent scalar exports beside live operations
 
 The live profiles `--result-inputs`, `--live-front-removal` and

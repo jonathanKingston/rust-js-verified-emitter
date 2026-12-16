@@ -1,6 +1,9 @@
 // Shared extraction and replay inventory. Keep the native column order
 // explicit where only a subset of functions is selected.
 export const groups = {
+  mixedTransfers: ['mixed_transfers', ['put','plus','moved','pack']],
+  mixedAppends: ['mixed_appends', ['add','plus','add_flag']],
+  mixedProjections: ['mixed_projections', ['tags','inner','plus','active','nested','flag']],
   optionalWords: ['optional_vector', ['first','next']],
   optionalFlags: ['optional_bool_vector', ['first','next']],
   pushFront: ['push_remove', ['update']],
@@ -16,18 +19,22 @@ export const groups = {
   paired: ['paired_reads', ['sum','difference']],
   field: ['vector_field', ['head','enabled']],
   rowWrites: ['record_vectors/values', ['add','add_flag']],
-  nestedRows: ['nested_vectors/values', ['nested','inner','flag']],
   wrappingStore: ['wrapping_store', ['inc','plus']],
   boolReload: ['store_reload', ['toggle']],
   wordReload: ['store_reload', ['add_one']],
+  nestedRows: ['nested_vectors/values', ['nested','inner','flag']],
   rows: ['record_vectors/values', ['tags','active']],
   transfers: ['bool_vectors', ['moved','put','pack']],
   pushes: ['ordered_pushes', ['append','reorder','repeat','four']],
 };
 export function selection(key) {
   const [stem,names] = groups[key];
+  if(key==='mixedTransfers'||key==='mixedAppends')return {
+    names,source:stem+'.rs',mode:'--mixed-vector-updates',envelope:'mixed_aeneas_update',mixedUpdate:true
+  };
   if(key==='wrappingStore')return {names,source:stem+'.rs',mode:'--live-record-updates',exportMode:'--wrapping-stores'};
   if(key==='boolReload'||key==='wordReload')return {names,source:stem+'.rs',mode:'--live-pair-updates',envelope:'live_aeneas_pair'};
+  if(key==='mixedProjections')return {names,source:stem+'.rs',mode:'--mixed-vector-reads',envelope:'mixed_aeneas_index'};
   if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
   const update = key === 'rowWrites' || key === 'transfers' || key === 'pushes' || key === 'signedWrites';
   const removal = key === 'pushFront' || key === 'rowFront' || key === 'wordFront' || key === 'ownedFront';

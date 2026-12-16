@@ -8,6 +8,8 @@ use crate::{
 use core_ir::word_vectors::{Absent, Action, Element, Entry};
 use std::collections::BTreeSet;
 
+mod mixed;
+
 const ROOT: &str = "expected an unhosted word vector root";
 pub struct Unit(pub(super) Vec<Entry>);
 
@@ -243,6 +245,94 @@ pub fn compile_live_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
     live_unit(manifest, actions)
 }
 
+/// Both sections come from the same exact source-bound document. Export
+/// indices refer to that document even if the public order differs.
+pub fn emit_mixed_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
+    let manifest = mixed_manifest(spec)?;
+    let (source, mixed) = crate::aeneas_core::live_index::mixed::lower_mixed(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    mixed::check_offsets(&source, &manifest.roots, &mixed)?;
+    mixed::check_reads(&source, &mixed)?;
+    emit_sections(manifest, mixed.slots, mixed.scalars, mixed.vectors)
+}
+
+pub fn emit_mixed_updates(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
+    let manifest = mixed_manifest(spec)?;
+    let (source, mixed) = crate::aeneas_core::live_updates::lower_mixed(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    mixed::check_offsets(&source, &manifest.roots, &mixed)?;
+    let vectors = update_actions(&source, &mixed.vector_roots, mixed.vectors)?;
+    emit_sections(manifest, mixed.slots, mixed.scalars, vectors)
+}
+
+fn mixed_manifest(spec: &[u8]) -> Result<super::Manifest, String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+    {
+        return Err(ROOT.into());
+    }
+    Ok(manifest)
+}
+
+fn emit_sections(
+    manifest: super::Manifest,
+    slots: Vec<crate::aeneas_core::live_index::mixed::Slot>,
+    scalars: Vec<core_ir::Function>,
+    actions: Vec<crate::aeneas_core::LiveVector>,
+) -> Result<(String, String), String> {
+    use crate::aeneas_core::live_index::mixed::Slot;
+    use core_ir::{Boundary, CompilationUnit, Export, FunctionId, PointerWidth};
+    let mut names = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut order = Vec::new();
+    let mut scalar_exports = Vec::new();
+    let mut vector_exports = Vec::new();
+    for export in manifest.exports {
+        backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
+        if !backend_js::is_binding_name(&export.name)
+            || !names.insert(export.name.clone())
+            || !seen.insert(export.function)
+        {
+            return Err(ROOT.into());
+        }
+        order.push(export.name.clone());
+        match *slots.get(export.function).ok_or(ROOT)? {
+            Slot::Vector(function) => vector_exports.push(super::ExportSpec {
+                name: export.name,
+                function,
+            }),
+            Slot::Scalar(function) => scalar_exports.push(Export {
+                name: export.name,
+                function: FunctionId(function),
+            }),
+        }
+    }
+    let profile = PointerWidth::Bits64;
+    let vectors = vector_entries(vector_exports, actions)?;
+    let offsets = CompilationUnit::validate(
+        scalars,
+        scalar_exports,
+        Boundary::CheckedRustScalars,
+        profile,
+    )
+    .map_err(|e| e.to_string())?;
+    let output = backend_js::ClosedModule::new(profile)
+        .with_vectors(&vectors.0)
+        .and_then(|module| module.with_unit(&offsets))
+        .and_then(|module| module.finish(&order))
+        .map_err(|e| e.to_string())?;
+    let mut declarations = vectors.declarations()?;
+    declarations.push_str(&crate::declarations::emit(&offsets)?);
+    Ok((output.source().to_owned(), declarations))
+}
+
 /// A pure pair does not grant access to a live vector. Match the selected
 /// Rust caller, ordered pushes, removal, loans and nominal row before emitting.
 pub fn compile_front_removal(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
@@ -391,31 +481,28 @@ pub fn compile_live_updates(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
         &manifest.roots,
         manifest.source_artifacts.as_ref(),
     )?;
+    let actions = update_actions(&source, &manifest.roots, updates)?;
+    live_unit(manifest, actions)
+}
+
+fn update_actions(
+    source: &l::Source,
+    names: &[String],
+    updates: crate::aeneas_core::live_updates::Schedules,
+) -> Result<Vec<crate::aeneas_core::LiveVector>, String> {
     use crate::aeneas_core::live_updates::Schedules;
     let updates = match updates {
         Schedules::Rows(actions) => {
-            check_rows(&source, &manifest.roots, &actions)?;
-            return live_unit(manifest, actions);
+            check_rows(source, names, &actions)?;
+            return Ok(actions);
         }
         Schedules::Scalars(updates) => updates,
     };
-    // Only top-level roots in one selected extraction namespace. Rust
-    // resolution below checks crate, locality, visibility and uniqueness.
-    let mut namespace = None;
-    let mut roots = Vec::with_capacity(manifest.roots.len());
-    for root in &manifest.roots {
-        let (owner, name) = root.split_once('.').ok_or(ROOT)?;
-        if owner.is_empty()
-            || name.contains('.')
-            || name.is_empty()
-            || namespace.is_some_and(|prior| prior != owner)
-        {
-            return Err(ROOT.into());
-        }
-        namespace = Some(owner);
-        roots.push(name.to_owned());
+    let roots = super::payloads::result_roots(names).map_err(|_| ROOT)?;
+    let witnesses = root_actions(source, &roots, l::option_schema::identify(source)?)?;
+    if witnesses.len() != updates.len() {
+        return Err(ROOT.into());
     }
-    let witnesses = root_actions(&source, &roots, l::option_schema::identify(&source)?)?;
     let mut actions = Vec::with_capacity(updates.len());
     for ((element, witness, shape), update) in witnesses.into_iter().zip(updates) {
         if !matches!(shape, Shape::Direct) {
@@ -427,7 +514,7 @@ pub fn compile_live_updates(input: &[u8], spec: &[u8]) -> Result<Unit, String> {
             receiver: crate::aeneas_core::LiveReceiver::Direct,
         });
     }
-    live_unit(manifest, actions)
+    Ok(actions)
 }
 
 fn live_unit(
@@ -437,10 +524,20 @@ fn live_unit(
     if actions.len() != manifest.roots.len() {
         return Err(ROOT.into());
     }
+    vector_entries(manifest.exports, actions)
+}
+
+fn vector_entries(
+    exports: Vec<super::ExportSpec>,
+    actions: Vec<crate::aeneas_core::LiveVector>,
+) -> Result<Unit, String> {
+    if exports.len() != actions.len() {
+        return Err(ROOT.into());
+    }
     let mut names = BTreeSet::new();
     let mut selected = BTreeSet::new();
     let mut entries = vec![];
-    for export in manifest.exports {
+    for export in exports {
         backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
         if !backend_js::is_binding_name(&export.name)
             || !names.insert(export.name.clone())
