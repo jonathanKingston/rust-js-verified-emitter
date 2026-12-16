@@ -240,6 +240,10 @@ jobs:
 
       - name: Run the complete verification suite
         shell: bash
+        env:
+          # Draft benchmark only; compare against the serial timeout-fix run.
+          VETCH_GENERIC_MUTATION_WORKERS: "2"
+          VETCH_CLI_BUILD_JOBS: "2"
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"

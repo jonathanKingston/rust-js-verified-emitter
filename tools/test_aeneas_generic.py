@@ -11,7 +11,9 @@ the Aeneas tree. The unit JSON only selects exports:
 every claim is about the artifact's own tree, which the artifact ties to the
 JSON and to the Rust function. Run with the build's oleans on LEAN_PATH.
 """
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
@@ -35,9 +37,13 @@ def main():
     mutations["trailing"] = source + "globalThis.bad = 1;\n"
     mutations["duplicate"] = source + source
 
-    outcomes = {}
+    workers = int(os.environ.get("VETCH_GENERIC_MUTATION_WORKERS", "1"))
+    if workers not in (1, 2):
+        raise ValueError("VETCH_GENERIC_MUTATION_WORKERS must be 1 or 2")
+
     with tempfile.TemporaryDirectory() as folder:
-        for label, text in mutations.items():
+        def check(item):
+            label, text = item
             root = Path(folder) / label
             (root / "dist").mkdir(parents=True)
             (root / "proof" / "generated").mkdir(parents=True)
@@ -52,8 +58,7 @@ def main():
                 require_rejection(result, f"generic mutation {label}", diagnostic=PARSE_REJECTION)
                 if certificate.exists():
                     raise AssertionError(f"{label}: rejected module produced a certificate")
-                outcomes[label] = "parser"
-                continue
+                return label, "parser"
             if "certified: 2 " not in result.stdout:
                 raise AssertionError(f"{label}: the driver did not select both exports\n{result.stdout}")
             result = subprocess.run(["lean", "-DwarningAsError=true", f"--root={certificate.parent}", certificate],
@@ -61,7 +66,14 @@ def main():
             require_rejection(result, f"generic mutation {label} certificate")
             if not KERNEL_REJECTION.search(result.stdout + result.stderr):
                 raise AssertionError(f"{label}: certificate failed for a reason other than the executor\n{result.stdout}")
-            outcomes[label] = "kernel"
+            return label, "kernel"
+        if workers == 1:
+            outcomes = dict(map(check, mutations.items()))
+        else:
+            # Separate directories, read-only shared inputs. Wait for both workers
+            # before the temporary root disappears, and propagate every failure.
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                outcomes = dict(pool.map(check, mutations.items()))
     parsed = sum(1 for how in outcomes.values() if how == "parser")
     print(f"generic aeneas: {len(outcomes)} mutations rejected ({parsed} by the parser, "
           f"{len(outcomes) - parsed} by the kernel-checked executor and checker).", flush=True)
