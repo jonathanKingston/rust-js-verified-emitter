@@ -57,6 +57,7 @@ def helper? (fn : Function) : Option Op :=
         isEmptyElse no = true then
       if bop = .add ∧ cop = .gt ∧ bound = 4294967295 then some .add
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else if bop = .mul ∧ cop = .gt ∧ bound = 4294967295 then some .mul
       else none
     else none
   -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).

@@ -74,7 +74,8 @@ partial def stepOk : Json → Bool
 /-- Tags of the bound values `chkB` reads. -/
 partial def boundOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b] =>
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
     exprOk a && exprOk b
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
@@ -86,7 +87,8 @@ end
 /-- Tags of the trees `chkT` reads. -/
 partial def treeOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b] =>
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
     exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body

@@ -73,6 +73,8 @@ inductive Op where
   | add | sub
   /-- `u32` division and remainder: a zero divisor is a Rust panic. -/
   | div | rem
+  /-- `u32` multiplication: a product past `u32::MAX` is a Rust panic. -/
+  | mul
   deriving DecidableEq, Repr
 
 mutual
@@ -220,6 +222,7 @@ def Op.apply : Op → Int → Int → Int
   | .sub, x, y => x - y
   | .div, x, y => if y = 0 then -1 else x / y
   | .rem, x, y => if y = 0 then -1 else x % y
+  | .mul, x, y => x * y
 
 /-- Checked `u32` arithmetic: an out-of-range result is a Rust panic. -/
 def checked (op : Op) : Option Value → Option Value → Outcome

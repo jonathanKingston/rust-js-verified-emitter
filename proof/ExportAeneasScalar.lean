@@ -895,6 +895,11 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HDiv.hDiv 6 then .div left right else .rem left right
+  -- Checked `u32` multiplication (overflow fails).
+  if head e ``HMul.hMul 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked multiplication is currently limited to u32"
+    return .mul (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   if (← read).privateVectorIndex && head e ``Aeneas.Std.alloc.vec.Vec.index 6 then
     let usize := mkConst ``Aeneas.Std.Usize
@@ -1031,6 +1036,7 @@ private def term : Tree → String
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
   | .div a b => s!"(.div {termExpr a} {termExpr b})"
   | .rem a b => s!"(.rem {termExpr a} {termExpr b})"
+  | .mul a b => s!"(.mul {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorAppend element vector value =>
@@ -1829,6 +1835,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
     | .div a b => pure ("encode_div_bytes", [← bytesExpr a, ← bytesExpr b])
     | .rem a b => pure ("encode_rem_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .mul a b => pure ("encode_mul_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
@@ -2521,7 +2528,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     " program = include_str " ++ reprStr reference ++ " := by\n" ++
     "  byte_string_prepare\n" ++
     "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
-    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes, encode_mul_bytes,\n" ++
     "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
     "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
     "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++

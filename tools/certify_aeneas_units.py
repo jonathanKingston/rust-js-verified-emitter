@@ -60,14 +60,17 @@ FIXTURES = [
     ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("BitOps", "tools/bit_ops.rs", "bit_ops", "BitOpsSource", ["mul_u32", "div_u32", "rem_u32", "even"]),
+    ("ClosureCalls", "tools/closures.rs", "closures", "ClosureCallsSource", ["direct", "captured"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "Closures", "Iterators"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "Closures", "Iterators",
+                   "BitOps", "ClosureCalls"}
 
 # Default-emitter fixtures that Aeneas cannot translate whole (other functions use
 # iterator adapters it lacks): each export is translated with only what it calls.
-AENEAS_PER_EXPORT = {"Iterators"}
+AENEAS_PER_EXPORT = {"Iterators", "BitOps", "ClosureCalls"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -122,6 +125,7 @@ DEFAULT_MUTATIONS = {
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
+# Helper edits skip the module's own `function $u32_*` definitions and change call sites.
 DEFAULT_MUTATIONS = {
     "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
     "step changed": (r"\$sub\((\w+), 1\)", r"$sub(\1, 2)"),
@@ -132,7 +136,9 @@ DEFAULT_MUTATIONS = {
     "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
     "subtract made add": (r"\$sub\(", "$add("),
     "comparison flipped": (r"\$lt\(", "$gt("),
-    "division made remainder": (r"\$u32_div\(", "$u32_rem("),
+    "division made remainder": (r"(?<!function )\$u32_div\(", "$u32_rem("),
+    "multiplication made addition": (r"(?<!function )\$u32_mul\(", "$add("),
+    "remainder made division": (r"(?<!function )\$u32_rem\(", "$u32_div("),
     "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
 }
 

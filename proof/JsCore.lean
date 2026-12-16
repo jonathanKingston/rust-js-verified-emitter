@@ -59,7 +59,7 @@ inductive BinOp where
   | add | sub | lt | gt | le | ge | strictEq | strictNe
   /-- `%`, modelled for a non-negative dividend and a positive divisor only. -/
   | rem
-  /-- `*`, modelled where the product is exact (at most 2^53 in magnitude). -/
+  /-- `*` of safe integers, rounded to a double. -/
   | mul
   deriving DecidableEq, Repr
 
@@ -197,6 +197,19 @@ def exactLimit : Int := 9007199254740992
 def exact (n : Int) : Except Fault Value :=
   if -exactLimit ≤ n ∧ n ≤ exactLimit then .ok (.num n) else .error .stuck
 
+/-- The double nearest the integer `n` (ties to even), for `|n| < 2^1024`: past
+2^53 only 53 significant bits are kept. -/
+def roundDouble (n : Int) : Int :=
+  let a := n.natAbs
+  if a ≤ 2 ^ 53 then n else
+    let e := Nat.log2 a - 52
+    let q := a / 2 ^ e
+    let r := a % 2 ^ e
+    let half := 2 ^ (e - 1)
+    let q' := if r > half ∨ (r = half ∧ q % 2 = 1) then q + 1 else q
+    let m : Int := ((q' * 2 ^ e : Nat) : Int)
+    if n < 0 then -m else m
+
 def Lit.value : Lit → Value
   | .num n => .num n
   | .str s => .str s
@@ -290,8 +303,12 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .strictNe, x, y => .ok (.bool (decide (x ≠ y)))
   -- A negative dividend may give `-0`, a zero divisor `NaN`: both are unmodelled.
   | .rem, .num x, .num y => if 0 ≤ x ∧ 0 < y then .ok (.num (x % y)) else .error .stuck
-  -- A product past 2^53 is rounded by JavaScript: unmodelled.
-  | .mul, .num x, .num y => exact (x * y)
+  -- A product of safe integers, rounded to a double as JavaScript does; `-0`
+  -- (zero times a negative) is unmodelled.
+  | .mul, .num x, .num y =>
+    if x.natAbs ≤ 2 ^ 53 ∧ y.natAbs ≤ 2 ^ 53 ∧ ¬ (x * y = 0 ∧ (x < 0 ∨ y < 0)) then
+      .ok (.num (roundDouble (x * y)))
+    else .error .stuck
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value

@@ -1,5 +1,5 @@
 {
-  "certified_percent": 26.4,
+  "certified_percent": 28.7,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -18,16 +18,12 @@
     "tools/bit_ops.rs": [
       "and_i32",
       "and_u32",
-      "div_u32",
-      "even",
       "low_byte",
-      "mul_u32",
       "not_i32",
       "not_u32",
       "or_i32",
       "or_u32",
       "pack",
-      "rem_u32",
       "shl_i32",
       "shl_u32",
       "shr_by_i32",
@@ -44,10 +40,8 @@
     ],
     "tools/closures.rs": [
       "bumped",
-      "captured",
       "chained",
       "chained_closure",
-      "direct",
       "fallback",
       "filtered",
       "flag",

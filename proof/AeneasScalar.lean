@@ -150,6 +150,8 @@ inductive Tree where
   | rem (left right : ScalarExpr)
   -- Each arm binds its payload as the next local.
   | matchResult (subject : ScalarExpr) (ok err : Tree)
+  /-- Checked `u32` multiplication: overflow fails. -/
+  | mul (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -448,6 +450,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some (.resOk value) => evalWith params (locals ++ [value]) ok
       | some (.resErr value) => evalWith params (locals ++ [value]) err
       | _ => .fail .undef
+  | .mul a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x * y) | _, _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -651,6 +655,7 @@ def encode : Tree → String
   | .div a b => "[\"div\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .rem a b => "[\"rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .matchResult subject ok err => "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]"
+  | .mul a b => "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
