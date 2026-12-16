@@ -1,21 +1,17 @@
 # Tab audio
 
-The Rust controller in `tab_audio.rs` owns the picker, capture rules, playback
-state, and controls. `browser-bindings.json` only lists platform operations.
-The manifest also supplies the argument types. Vetch generates both JavaScript
-modules and `tab_audio_bindings.rs`, the Rust import declarations. The controller
-denies unsafe code; only the generated extern block permits it.
-The existing file mixer and spectrum renderer are unchanged.
+`tab_audio.rs` implements the visualizer's capture rules and controls. Its
+browser API comes from `js_dom::tab_audio`; the app does not declare host
+functions or maintain a browser manifest.
 
-Use Vetch [32f62efd](https://github.com/jonathanKingston/vetch/commit/32f62efdc83926ccf71c2aca3a2925f96b5d1792)
-with its pinned Charon and build `llbc-emit-js` and `browser-host-bindgen`.
-Set `CHARON` and `VETCH_EMITTER` to those absolute executable paths.
-From the Pages checkout, run the shared tool in the compiler checkout:
+Use Vetch [2d4791f3](https://github.com/jonathanKingston/vetch/commit/2d4791f3419a79925e064dc4ce1d1e89dd77cb77).
+With its pinned Charon, build `llbc-emit-js` and `browser-host-bindgen`
+and set `CHARON` and `VETCH_EMITTER` to the executable paths.
+From the Pages checkout:
 
 ```sh
 python3 /path/to/vetch/tools/build_demo.py music/source/tab_audio.rs music/tab-audio-core.mjs \
-  --browser-bindings music/source/browser-bindings.json --browser-output music/tab-audio-host.mjs \
-  --browser-rust-declarations music/source/tab_audio_bindings.rs
+  --web-profile tab-audio --browser-output music/tab-audio-host.mjs
 ```
 
-Add `--check` to verify all three generated files without rewriting them.
+Add `--check` to verify both generated JavaScript files without rewriting them.

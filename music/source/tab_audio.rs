@@ -1,7 +1,7 @@
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 // App policy is Rust; platform operations are generated from the binding manifest.
-include!("tab_audio_bindings.rs");
+use js_dom::tab_audio::*;
 
 // Local scalar slots: session state, DOM handles, and one audio graph.
 const STATE: u32 = 0;
