@@ -60,6 +60,124 @@ fn authentic(function: &c::Function) -> bool {
     matches!(block.terminator,c::Terminator::Return(ret) if result.is_some() && aliases.get(&ret)==result.as_ref())
 }
 
+// A checked method has two return paths. Follow their typed block arguments
+// and require that only None can return the exact caller-provided literal.
+// Ordinary Charon and the functional matcher need different block layouts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Left,
+    Right,
+    Checked,
+    Payload,
+    Fallback,
+}
+
+fn checked_path(
+    function: &c::ValidatedFunction,
+    fallback: i32,
+    present: bool,
+    visited: &mut BTreeSet<usize>,
+) -> Option<()> {
+    use Origin::*;
+    let mut block = c::BlockId(0);
+    let mut arguments = vec![Left, Right];
+    let mut checked = false;
+    let mut matched = false;
+    let mut path = BTreeSet::new();
+    while path.insert(block.0) {
+        visited.insert(block.0);
+        let body = function.ir().blocks.get(block.0)?;
+        if body.parameters.len() != arguments.len() {
+            return None;
+        }
+        let mut values: BTreeMap<_, _> = body
+            .parameters
+            .iter()
+            .map(|(id, _)| *id)
+            .zip(arguments)
+            .collect();
+        for step in &body.instructions {
+            let value = match step.operation {
+                c::Operation::Copy(id) => *values.get(&id)?,
+                c::Operation::Literal(c::Value::I32(value)) if value == fallback => Fallback,
+                c::Operation::Numeric(c::Numeric::TryI32 {
+                    op: c::Arithmetic::Rem,
+                    left,
+                    right,
+                }) if !checked
+                    && values.get(&left) == Some(&Left)
+                    && values.get(&right) == Some(&Right) =>
+                {
+                    checked = true;
+                    Checked
+                }
+                _ => return None,
+            };
+            values.insert(step.result, value);
+        }
+        let mut next = vec![];
+        let edge = match &body.terminator {
+            c::Terminator::Jump(edge) => edge,
+            c::Terminator::MatchOptionalRecord { option, some, none }
+                if !matched && values.get(option) == Some(&Checked) =>
+            {
+                matched = true;
+                if present {
+                    next.push(Payload);
+                    some
+                } else {
+                    none
+                }
+            }
+            c::Terminator::Return(ret) if matched => {
+                let expected = if present { Payload } else { Fallback };
+                return (values.get(ret) == Some(&expected)).then_some(());
+            }
+            _ => return None,
+        };
+        for id in &edge.arguments {
+            next.push(*values.get(id)?);
+        }
+        arguments = next;
+        block = edge.target;
+    }
+    None
+}
+
+fn matches_operation(function: &c::Function, fallback: Option<i32>) -> bool {
+    let Some(n) = fallback else {
+        return authentic(function);
+    };
+    if function.parameters != [c::Type::I32, c::Type::I32] || function.result != c::Type::I32 {
+        return false;
+    }
+    let Ok(valid) = function.clone().validate(c::PointerWidth::Bits64) else {
+        return false;
+    };
+    let mut visited = BTreeSet::new();
+    checked_path(&valid, n, false, &mut visited).is_some()
+        && checked_path(&valid, n, true, &mut visited).is_some()
+        && visited.len() == function.blocks.len()
+}
+
+fn fallback(body: &Value) -> Result<Option<i32>> {
+    if body == &json!(["signed_rem", ["param", 0], ["param", 1]]) {
+        return Ok(None);
+    }
+    let n = body
+        .pointer("/3/2/1/1")
+        .and_then(Value::as_i64)
+        .and_then(|i| i32::try_from(i).ok())
+        .ok_or(FORM)?;
+    let expected = json!(["bind", {"option":"i32"},
+        ["try_signed_rem", ["param",0], ["param",1]],
+        ["match_option",["local",0],["ret",["signed_literal",n]],["ret",["local",1]]]]);
+    if *body != expected {
+        return Err(FORM.into());
+    }
+    Ok(Some(n))
+}
+
 pub(crate) fn lower(input: &[u8], roots: &[String], files: &SourceArtifacts) -> Result<Program> {
     let Guarded {
         guarded_signed_rem: doc,
@@ -80,11 +198,11 @@ pub(crate) fn lower(input: &[u8], roots: &[String], files: &SourceArtifacts) -> 
         || key.contains('.')
         || &f.name != root
         || f.parameters.len() != 2
-        || f.body != json!(["signed_rem", ["param", 0], ["param", 1]])
     {
         return Err(FORM.into());
     }
 
+    let fallback = fallback(&f.body)?;
     let source = source_provenance::bound_source(doc.source_target.as_ref(), Some(files))?;
     let krate = &source.translated.crate_name;
     let mut matches = source.translated.fun_decls.iter().flatten().filter(|d| {
@@ -113,7 +231,7 @@ pub(crate) fn lower(input: &[u8], roots: &[String], files: &SourceArtifacts) -> 
     }
     let witness =
         crate::llbc_unit::lower_unit(&source, &[key.to_owned()], c::PointerWidth::Bits64)?;
-    if !matches!(witness.functions.as_slice(),[function] if authentic(function)) {
+    if !matches!(witness.functions.as_slice(),[function] if matches_operation(function, fallback)) {
         return Err(ORIGINAL.into());
     }
     // Emit only the operation reified from the functional document.
@@ -135,7 +253,7 @@ pub(crate) fn lower(input: &[u8], roots: &[String], files: &SourceArtifacts) -> 
         roots,
         Features::GuardedRemainder,
     )?;
-    if !matches!(program.functions.as_slice(),[function] if authentic(function)) {
+    if !matches!(program.functions.as_slice(),[function] if matches_operation(function, fallback)) {
         return Err(FORM.into());
     }
     Ok(program)
@@ -145,6 +263,18 @@ pub(crate) fn lower(input: &[u8], roots: &[String], files: &SourceArtifacts) -> 
 mod tests {
     use super::*;
     use c::{Arithmetic, Block, Instruction, Numeric, Operation, Terminator, Type, ValueId};
+
+    #[test]
+    fn checked_remainder_fallback_is_a_signed_literal_and_some_returns_the_payload() {
+        let mut body = json!(["bind",{"option":"i32"},["try_signed_rem",["param",0],["param",1]],
+            ["match_option",["local",0],["ret",["signed_literal", -2147483648_i64]],["ret",["local",1]]]]);
+        assert_eq!(fallback(&body), Ok(Some(i32::MIN)));
+        body[3][2][1][1] = json!(2147483648_i64);
+        assert!(fallback(&body).is_err());
+        body[3][2][1][1] = json!(8);
+        body[3][3][1] = json!(["param", 1]);
+        assert!(fallback(&body).is_err());
+    }
 
     #[test]
     fn only_the_original_checked_and_returned_operands_supply_the_guard() {

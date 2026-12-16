@@ -433,6 +433,16 @@ impl Lower<'_> {
                     .copied()
                     .ok_or_else(|| "out-of-scope scalar value".into())
             }
+            ("signed_literal", [n]) if matches!(self.features, Features::GuardedRemainder) => {
+                let value = n
+                    .as_i64()
+                    .and_then(|i| i32::try_from(i).ok())
+                    .ok_or("expected signed i32 literal")?;
+                Ok((
+                    self.push(out, c::Operation::Literal(c::Value::I32(value))),
+                    c::Type::I32,
+                ))
+            }
             ("literal", [n]) => {
                 let value = u32::try_from(n.as_u64().ok_or("expected u32 literal")?)
                     .map_err(|_| "u32 literal out of range")?;
@@ -1089,18 +1099,19 @@ impl Lower<'_> {
                     arguments,
                 })
             }
-            ("signed_rem", [a, b]) if matches!(self.features, Features::GuardedRemainder) => {
+            (kind @ ("signed_rem" | "try_signed_rem"), [a, b])
+                if matches!(self.features, Features::GuardedRemainder) =>
+            {
                 let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
                 let (right, _) = self.expression(b, &frame, &mut out)?;
-                let result = self.push(
-                    &mut out,
-                    c::Operation::Numeric(c::Numeric::CheckedI32 {
-                        op: c::Arithmetic::Rem,
-                        left,
-                        right,
-                    }),
-                );
+                let op = c::Arithmetic::Rem;
+                let numeric = if kind == "try_signed_rem" {
+                    c::Numeric::TryI32 { op, left, right }
+                } else {
+                    c::Numeric::CheckedI32 { op, left, right }
+                };
+                let result = self.push(&mut out, c::Operation::Numeric(numeric));
                 self.finish_value(index, result, &frame, exit)
             }
             (tag @ ("add" | "sub"), [a, b]) => {
@@ -1198,7 +1209,11 @@ impl Lower<'_> {
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
             ("match_option", [subject, no, yes])
-                if self.features.is_scalar() || matches!(self.features, Features::HostedValues) =>
+                if self.features.is_scalar()
+                    || matches!(
+                        self.features,
+                        Features::HostedValues | Features::GuardedRemainder
+                    ) =>
             {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Option(payload) = ty else {
@@ -1356,7 +1371,13 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("bind", [ty, value, body]) => {
-                let ty: Scalar = if matches!(self.features, Features::HostedValues)
+                let ty: Scalar = if matches!(self.features, Features::GuardedRemainder)
+                    && ty == &serde_json::json!({"option":"i32"})
+                {
+                    Scalar::Option {
+                        option: OptionPayload::I32,
+                    }
+                } else if matches!(self.features, Features::HostedValues)
                     && ty == &serde_json::json!({"option":"string"})
                 {
                     Scalar::Option {
@@ -1874,7 +1895,8 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
-            ("signed_rem", [_, _]) if matches!(features, Features::GuardedRemainder) => {}
+            ("signed_rem" | "try_signed_rem", [_, _])
+                if matches!(features, Features::GuardedRemainder) => {}
             ("word_array_get", [_, _])
                 if matches!(features, Features::BoundScalar | Features::StaticText) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
@@ -1913,7 +1935,10 @@ fn lower_document(
                 if matches!(features, Features::Scalar)
                     || (tag == "match_option"
                         && (features.is_scalar()
-                            || matches!(features, Features::HostedValues))) =>
+                            || matches!(
+                                features,
+                                Features::HostedValues | Features::GuardedRemainder
+                            ))) =>
             {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;

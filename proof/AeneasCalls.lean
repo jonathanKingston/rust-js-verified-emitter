@@ -13,6 +13,7 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
   | .add a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
+  | .trySignedRem a b => evalTryRem (evalExpr params locals a) (evalExpr params locals b)
   | .signedRem a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
       | _, _ => .fail .undef

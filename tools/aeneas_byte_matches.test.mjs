@@ -66,6 +66,8 @@ test('closed matcher proofs expand metadata before simplification without auxili
           "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
         else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+        else if signedRem && hasOptionMatch entry.tree then
+          "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++`));
  assert(!exporter.includes('linter.auxLemma false'));
 });

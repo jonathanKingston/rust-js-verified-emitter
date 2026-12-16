@@ -178,6 +178,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let payload ← scalar payloadType (fuel-1)
     unless payload == .u32 || payload == .u8 || payload == .bool ||
         (policy.liveIndex && (payload == .vector .u32 || payload == .vector .bool)) ||
+        (policy.signedRem && payload == .i32) ||
         (policy.optionValues && (payload == .i32 || payload == .string)) ||
         (policy.optionalTextHost && (payload == .string || payload == .option .string)) do
       throwError "unsupported option payload type"
@@ -476,7 +477,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     return .unit
   if e == mkConst ``Bool.true then return .boolean true
   if e == mkConst ``Bool.false then return .boolean false
-  if (← read).resultInputs && head e ``Aeneas.Std.I32.ofInt 2 then
+  if ((← read).resultInputs || (← read).signedRem) && head e ``Aeneas.Std.I32.ofInt 2 then
     let raw := e.getAppArgs[0]!
     let some n ← Lean.Meta.getIntValue? raw | throwError "expected i32 literal"
     unless expected.all (· == .i32) && (← isDefEq raw (Lean.toExpr n)) do
@@ -990,6 +991,9 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  if (← read).signedRem && returning && head e ``Aeneas.Std.I32.checked_rem 2 then
+    unless expected == some (.option .i32) do throwError "expected a signed remainder option"
+    return .trySignedRem (← expression ctx fuel a[0]! (some .i32)) (← expression ctx fuel a[1]! (some .i32))
   if returning then return .ret (← expression ctx fuel e expected)
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
@@ -1182,6 +1186,7 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .signedRem a b => s!"(.signedRem {termExpr a} {termExpr b})"
+  | .trySignedRem a b => s!"(.trySignedRem {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
@@ -2447,6 +2452,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .signedRem a b => pure ("encode_signedRem_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .trySignedRem a b => pure ("encode_trySignedRem_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorRemoveFront _ _ vector => pure ("encode_vectorRemoveFront_bytes", [← bytesExpr vector])
@@ -2862,7 +2868,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && roots.length == 1 && hosted.isEmpty && records.isEmpty &&
         enums.isEmpty && entry.parameters == [.i32,.i32] && entry.result == .i32 &&
         entry.loopInfo.isNone do throw refuse
-    let .signedRem (.param 0) (.param 1) := entry.tree | throw refuse
+    match entry.tree with
+    | .signedRem (.param 0) (.param 1) => pure ()
+    | .bind (.option .i32) (.trySignedRem (.param 0) (.param 1))
+        (.matchOption (.local 0) (.ret (.signedLiteral ..)) (.ret (.local 1))) => pure ()
+    | _ => throw refuse
   if signedCasts then
     let refuse := IO.userError "expected a direct signed i32 to u32 cast"
     unless entries.length == roots.length && hosted.isEmpty &&
@@ -3112,13 +3122,25 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
         else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+        else if signedRem && hasOptionMatch entry.tree then
+          "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     if signedRem then
-      proofs := proofs ++
-        "theorem checked_eq0 (p0 p1 : I32) : guardSignedRem p0 p1 " ++
-        "(evalCalls calls [Value.signed p0,Value.signed p1] [] program0) = checkedSignedRem p0 p1 := by\n" ++
-        "  rw [source_eq0]\n  exact guardSignedRem_spec p0 p1\n#print axioms checked_eq0\n"
+      if let .bind _ _ (.matchOption _ (.ret (.signedLiteral n _)) _) := entry.tree then
+        let fallback := s!"(I32.ofIntCore ({n}) (by decide))"
+        proofs := proofs ++
+          "theorem checked_eq0 (p0 p1 : I32) : remOr " ++ fallback ++ " (guardSignedRem p0 p1 " ++
+          "(evalCalls calls [Value.signed p0,Value.signed p1] [] program0)) = remOr " ++ fallback ++
+          " (checkedSignedRem p0 p1) := by\n" ++
+          "  cases hr : I32.checked_rem p0 p1 <;>\n" ++
+          "    simpa [program0,evalCalls,evalExpr,evalTryRem,hr,bind_tc_eq] using guardTryRem_spec p0 p1 " ++ fallback ++
+          "\n#print axioms checked_eq0\n"
+      else
+        proofs := proofs ++
+          "theorem checked_eq0 (p0 p1 : I32) : guardSignedRem p0 p1 " ++
+          "(evalCalls calls [Value.signed p0,Value.signed p1] [] program0) = checkedSignedRem p0 p1 := by\n" ++
+          "  rw [source_eq0]\n  exact guardSignedRem_spec p0 p1\n#print axioms checked_eq0\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.
     let lemmaName := s!"program_bytes{i}"

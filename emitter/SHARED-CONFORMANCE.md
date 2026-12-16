@@ -202,12 +202,23 @@ from overflow. JavaScript exposes the existing Rust panic in both cases.
 
 Use `--closed-calls --source-target64 HEADER LLBC LEAN --signed-remainder`
 for export, then pass both bound artifacts and `--signed-remainder` to
-the Aeneas interpreter or emitter. Only a single public direct remainder
-of two ordered i32 parameters is supported. The ordinary Aeneas format
-continues to refuse it. The [consumer](src/aeneas_core/guarded_remainder.rs)
-requires the corresponding Charon body to return that same checked
-operation through scalar copies. It lowers the functional document to
-the shared checked Core instruction. No LLBC body is substituted.
+the Aeneas interpreter or emitter. Each unit has one public i32 root with two
+ordered i32 arguments. The ordinary Aeneas format stays closed.
+The [consumer](src/aeneas_core/guarded_remainder.rs) accepts two forms.
+
+* With `x % y`, the Charon body must return the checked operation
+  through scalar copies. Zero divisors and overflow both panic.
+* With `x.checked_rem(y)`, the caller must return the payload on
+  `Some` and a signed literal on `None`. The checker follows typed
+  block arguments through both return paths and verifies operand order
+  and the exact fallback. For the
+  [method fixture](../tools/wrapping_checked.rs), both failures give
+  `7`, including the overflow case where the pinned method gives
+  `Some(0)`. The checked method uses the shared Core `TryI32`
+  operation and option matcher.
+
+Both forms lower the functional document. Charon supplies the independent
+witness for the missing guard.
 
 Lean checks the original functional equation and callee, the guarded
 equation and the exact functional document bytes. The guard changes

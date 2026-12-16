@@ -104,6 +104,8 @@ try {
     checkFreshRecord((await import('../target/browser-fixtures/aeneas-records/fresh-records/'+name+'.mjs')).select);
   for (const name of ['legacy','owned','llbc','ordinary','compact'])
     checkRemainder((await import('../target/browser-fixtures/aeneas-records/guarded-rem/'+name+'.mjs')).mod_signed);
+  for (const name of ['legacy','owned','llbc','ordinary','compact'])
+    checkRemainder((await import('../target/browser-fixtures/aeneas-records/checked-rem/'+name+'.mjs')).checked_rem_i32,true);
   document.querySelector('#result').textContent = 'AENEAS RECORDS PASS';
 } catch(error) {
   document.querySelector('#result').textContent = String(error.stack || error);

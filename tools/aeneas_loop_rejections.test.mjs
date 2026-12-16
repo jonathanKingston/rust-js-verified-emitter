@@ -199,8 +199,16 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(guardedRem.models).sort(),Object.keys(bounded.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(guardedRem[k],bounded[k],k);
+ const checkedRem=JSON.parse(readFileSync(new URL('./fixtures/checked-rem-loop-replay.json',import.meta.url)));
+ assert.equal(checkedRem.previousSha256,'81708cb556a885ebe212389dc6ac92b39c665c508e508d4606e65029ea68d600');
+ assert.equal(checkedRem.previousSha256,hash(readFileSync(new URL('./fixtures/guarded-rem-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(checkedRem.models).sort(),Object.keys(guardedRem.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(checkedRem[k],guardedRem[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),guardedRem.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),checkedRem.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+   assert.equal(checkedRem.models[model].sourceSha256,guardedRem.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(guardedRem.models[model].sourceSha256,bounded.models[model].sourceSha256,model);
   if(model!=='AeneasSourceTarget'){
