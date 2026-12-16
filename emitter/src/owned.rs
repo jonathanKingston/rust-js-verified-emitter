@@ -395,9 +395,14 @@ impl FunctionEmitter<'_> {
         let borrowed_str = |ty: &Type| matches!(ty, Type::Ref(_, base, Mutability::Shared) if base.get().builtin("Str"));
         let code = match (root.ident(), owner.ident(), name, operands) {
             (Some("alloc"), Some("vec"), "new", [])
-                if matches!(module.owned_type(dest), Ok(OwnedType::List(_))) =>
+                if let Ok(OwnedType::List(item)) = module.owned_type(dest) =>
             {
-                "[]".into()
+                if *item == OwnedType::Byte && !module.bindings.byte_copy_imports.is_empty() {
+                    self.emission.helpers.insert(Helper::ByteVectors);
+                    "$byteVector()".into()
+                } else {
+                    "[]".into()
+                }
             }
             (Some("alloc"), Some("vec"), "len", [receiver])
                 if module.vector_element(receiver.ty(), false).is_some()

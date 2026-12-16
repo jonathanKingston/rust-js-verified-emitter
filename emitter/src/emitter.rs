@@ -382,6 +382,9 @@ enum Helper {
     ScalarAddShared,
     Bool,
     Bytes,
+    ByteVectors,
+    ByteCopy,
+    CheckedByteCopy,
     Index,
     U32,
     I32,
@@ -424,6 +427,42 @@ impl Helper {
   if (!(value instanceof Uint8Array) || value.length > 0xffffffff) {
     throw new TypeError("Expected a Rust byte slice");
   }
+}"#
+            }
+            // A Vec<u8> stays an ordinary array for push and indexing. Only
+            // compiler-created vectors qualify for conversion at the copy sink.
+            Self::ByteVectors => {
+                // The host may call mount while our cyclic import is still
+                // initializing, so create the registry lazily.
+                r#"function $byteVector() {
+  const bytes = [];
+  ($byteVector.owned ??= new WeakSet()).add(bytes);
+  return bytes;
+}"#
+            }
+            // With only scalar, string and typed slice inputs, no exported
+            // vector can re-enter. The compiler owns the source array.
+            Self::ByteCopy => {
+                r#"function $copyBytes(copy, handle, bytes) {
+  if (ArrayBuffer.isView(bytes)) return copy(handle, bytes);
+  if (!$byteVector.owned?.has(bytes)) return false;
+  return copy(handle, new Uint8Array(bytes));
+}"#
+            }
+            // A previously exported vector can be handed back with accessors
+            // or holes. Inspect data properties without invoking an iterator,
+            // and validate the entire snapshot before writing the destination.
+            Self::CheckedByteCopy => {
+                r#"function $copyBytes(copy, handle, bytes) {
+  if (ArrayBuffer.isView(bytes)) return copy(handle, bytes);
+  if (!$byteVector.owned?.has(bytes)) return false;
+  const snapshot = new Uint8Array(bytes.length);
+  for (let i = 0; i < snapshot.length; i++) {
+    const byte = Object.getOwnPropertyDescriptor(bytes, i)?.value;
+    if (!Number.isInteger(byte) || byte < 0 || byte > 255) return false;
+    snapshot[i] = byte;
+  }
+  return copy(handle, snapshot);
 }"#
             }
             Self::Index => {
@@ -668,6 +707,7 @@ struct Emission {
     imports: Vec<(Id, String)>,
     stable_imports: BTreeMap<String, String>,
     owned_guards: BTreeMap<Id, String>,
+    has_compound_input: bool,
 }
 
 impl Emission {
@@ -1153,6 +1193,9 @@ impl Module {
         }
         if emission.helpers.contains(&Helper::Scalar) {
             emission.helpers.remove(&Helper::ScalarAddShared);
+        }
+        if emission.has_compound_input && emission.helpers.remove(&Helper::ByteCopy) {
+            emission.helpers.insert(Helper::CheckedByteCopy);
         }
         let code = emission
             .imports
@@ -2449,7 +2492,22 @@ impl<'a> FunctionEmitter<'a> {
             if signature.is_variadic {
                 return Err(format!("variadic host signature for {name:?}"));
             }
-            if contracts.is_empty() {
+            let byte_copy = self
+                .module
+                .bindings
+                .byte_copy_imports
+                .contains(&external.symbol);
+            if byte_copy {
+                // Only this exact read-only input shape may cross into a trusted
+                // synchronous copy sink. Ordinary host imports remain unchanged.
+                if !contracts.is_empty()
+                    || !signature.output.get().boolean()
+                    || !matches!(signature.inputs.as_slice(), [id, bytes]
+                        if id.get().unsigned("U32") && bytes.get().borrowed_bytes())
+                {
+                    return Err(format!("invalid byte copy signature for {name:?}"));
+                }
+            } else if contracts.is_empty() {
                 if !signature.output.get().host_type()
                     || !signature.inputs.iter().all(|ty| ty.get().host_type())
                 {
@@ -2490,6 +2548,12 @@ impl<'a> FunctionEmitter<'a> {
                 module,
                 imported,
             )?;
+            if byte_copy {
+                self.emission
+                    .helpers
+                    .extend([Helper::ByteVectors, Helper::ByteCopy]);
+                return Ok(format!("$copyBytes({alias}, {joined})"));
+            }
             return Ok(format!("{alias}({joined})"));
         }
         if meta.is_local {
@@ -3354,6 +3418,10 @@ impl<'a> FunctionEmitter<'a> {
             let mut params = Vec::new();
             for (index, arg) in args.iter().enumerate() {
                 let local = lookup(&by_index, index + 1, "parameter")?;
+                let param = local.ty.get();
+                if !param.host_type() && !param.borrowed_bytes() {
+                    self.emission.has_compound_input = true;
+                }
                 if self.module.bindings.owned_collections
                     && local.ty.get().public_type().is_none()
                     && !local.ty.get().borrowed_bytes()
@@ -3403,6 +3471,13 @@ impl<'a> FunctionEmitter<'a> {
                     _ => return Err("public inputs must be u32, i32, f64 or bool".into()),
                 };
                 self.emission.helpers.insert(helper);
+                // Check the view before inspecting own properties, so proxies
+                // cannot trap. Reject a shadowed length before $bytes reads it.
+                if helper == Helper::Bytes && !self.module.bindings.byte_copy_imports.is_empty() {
+                    lines.push(format!(
+                        r#"  if (!ArrayBuffer.isView({arg}) || Object.hasOwn({arg}, "length")) throw new TypeError("Expected a Rust byte slice");"#
+                    ));
+                }
                 lines.push(format!("  {validator}({arg});"));
                 params.push(format!(
                     "{}: {ty}",
