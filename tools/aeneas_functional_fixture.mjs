@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { bindBorrowedText } from './aeneas_borrowed_text_externals.mjs';
 import { requireLeanRejection, requireProcessSuccess } from './lean_rejection.mjs';
 
@@ -75,7 +75,17 @@ export function functionalFixture({root, stage, bundle, lean, out, integrated}) 
     assert.equal(result.stderr, marker + diagnostic + '\n');
     requireLeanRejection({ ...result, stderr: result.stderr.slice(marker.length) }, stem, diagnostic);
     assert.equal(result.stdout, '');
-    for (const suffix of suffixes) assert(!existsSync(join(out, stem + suffix)));
+    // Some callers pass the absolute destination used in exportArgs.
+    // Joining it to out a second time can hide a partial publication.
+    assert.equal(typeof stem, 'string');
+    assert(stem.length > 0);
+    const base = resolve(out, stem);
+    assert.equal(dirname(base), resolve(out), 'expected an output in the fixture directory');
+    assert.deepEqual(suffixes, marker === 'uncaught exception: ' ? ['.json', '.lean'] : ['.mjs', '.d.mts']);
+    for (const suffix of suffixes) {
+      const path = base + suffix;
+      assert(!lstatSync(path, { throwIfNoEntry: false }), path);
+    }
   }
   return {kernel, receipt, sha, save, invoke, run, extract, exportArgs, refused};
 }
