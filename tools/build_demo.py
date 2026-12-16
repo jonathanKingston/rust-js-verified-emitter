@@ -56,10 +56,18 @@ def build(args):
     bindings = args.bindings or source.with_name("bindings.json")
     browser_manifest = args.browser_bindings
     browser_output = args.browser_output
+    rust_declarations = args.browser_rust_declarations
     if bool(browser_manifest) != bool(browser_output):
         raise ValueError("--browser-bindings and --browser-output must be used together")
     if args.browser_bindgen and not browser_manifest:
         raise ValueError("--browser-bindgen requires --browser-bindings and --browser-output")
+    if rust_declarations:
+        if not browser_manifest:
+            raise ValueError("--browser-rust-declarations needs --browser-bindings and --browser-output")
+        rust_declarations = rust_declarations.absolute()
+        if (rust_declarations.suffix != ".rs" or rust_declarations.parent.resolve() != source.parent
+                or rust_declarations.resolve() == source):
+            raise ValueError("Rust declarations must be a separate .rs file beside the Rust source")
     if browser_manifest:
         browser_manifest = browser_manifest.resolve(strict=True)
         browser_output = browser_output.absolute()
@@ -84,11 +92,6 @@ def build(args):
         llbc = temp / f"{crate}.llbc"
         staged = (temp / "core") / output.name
         staged.parent.mkdir()
-        run(charon, "rustc", "--preset=aeneas", "--sysroot=default",
-            "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
-            "--crate-name", crate, "--crate-type=lib", "--edition=2024",
-            "--out-dir", temp, source.name, cwd=source.parent,
-            env={**os.environ, "RUST_LOG": "error"})
         outputs = [(staged, output)]
         if browser_manifest:
             executable = Path(args.browser_bindgen or os.getenv("VETCH_BROWSER_BINDGEN")
@@ -100,6 +103,20 @@ def build(args):
                 bindings = temp / "bindings.json"
                 run(executable, browser_manifest, "--bindings", bindings, browser_output.name)
             outputs.append((staged_browser, browser_output))
+        compile_source = source
+        if rust_declarations:
+            rust_dir = temp / "source"
+            rust_dir.mkdir()
+            staged_rust = rust_dir / rust_declarations.name
+            run(executable, browser_manifest, "--rust-declarations", staged_rust)
+            compile_source = rust_dir / source.name
+            shutil.copyfile(source, compile_source)
+            outputs.append((staged_rust, rust_declarations))
+        run(charon, "rustc", "--preset=aeneas", "--sysroot=default",
+            "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
+            "--crate-name", crate, "--crate-type=lib", "--edition=2024",
+            "--out-dir", temp, compile_source.name, cwd=compile_source.parent,
+            env={**os.environ, "RUST_LOG": "error"})
         bindings = bindings.resolve(strict=True)
         if browser_manifest:
             arities = temp / "export-arities.json"
@@ -120,6 +137,8 @@ def main():
     parser.add_argument("--emitter", default=os.getenv("VETCH_EMITTER"), help="defaults to VETCH_EMITTER")
     parser.add_argument("--browser-bindings", type=Path, help="optional browser binding manifest")
     parser.add_argument("--browser-output", type=Path, help="output for generated browser bindings")
+    parser.add_argument("--browser-rust-declarations", type=Path,
+                        help="generate the Rust import declarations beside a standalone source")
     parser.add_argument("--browser-bindgen", type=Path,
                         help="defaults to VETCH_BROWSER_BINDGEN or the emitter's sibling binary")
     args = parser.parse_args()
