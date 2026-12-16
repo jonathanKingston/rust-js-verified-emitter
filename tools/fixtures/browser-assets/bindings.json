@@ -1,0 +1,25 @@
+{
+  "core": "./assets.mjs",
+  "entry": "mount",
+  "exports": ["mount", "loaded", "failed"],
+  "bindings": {
+    "load_asset": {
+      "args": ["&str","u32"],
+      "op":{"fetch_asset":{"path_arg":0,"ok":"loaded","err":"failed","args":[{"arg":1}]}}
+    },
+    "byte_length": {
+      "args": ["u32"],
+      "result": "word",
+      "op": {"read": {"member": [{"handle": 0}, "byteLength"]}}
+    },
+    "release": {"args":["u32"], "op":{"release":0}},
+    "report": {
+      "args": ["&str"],
+      "op": {"read":{"call":{
+        "on":{"member":[{"global":"document"},"body"]},
+        "method":"append",
+        "args":[{"arg":0}]
+      }}}
+    }
+  }
+}
