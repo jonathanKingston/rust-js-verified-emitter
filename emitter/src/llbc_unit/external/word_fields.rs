@@ -93,6 +93,24 @@ impl Plan {
                 Op::Literal(k),Op::ResetSource(0,4),Op::Unit] if *k==reset)
     }
 
+    pub(super) fn is_bool_reload(&self, field: usize) -> bool {
+        !self.owned
+            && self.result == c::Type::Bool
+            && matches!(self.argument, Some(Argument::Scalar(Scalar::Bool)))
+            && matches!(self.ops.as_slice(),[Op::Store(a,1,Scalar::Bool),Op::Load(b,Scalar::Bool)]
+                if field==*a && field==*b)
+    }
+
+    pub(super) fn is_checked_reload(&self, field: usize, delta: u32) -> bool {
+        !self.owned
+            && self.result == U32
+            && self.argument.is_none()
+            && matches!(self.ops.as_slice(),[
+                Op::Load(a,Scalar::Word),Op::Literal(k),Op::Add(1,2,c::Overflow::Checked),
+                Op::Store(b,3,Scalar::Word),Op::Load(c,Scalar::Word)]
+                if *k==delta && *a==field && *b==field && *c==field)
+    }
+
     pub(super) fn is_checked_writes(&self, first: u32, second: u32) -> bool {
         !self.owned
             && self.result == U32
@@ -118,6 +136,17 @@ impl Plan {
             return false;
         }
         match (*change, self.argument, self.ops.as_slice()) {
+            (
+                Change::WrappingAdd { field, delta },
+                None,
+                [
+                    Op::Load(a, Word),
+                    Op::Literal(k),
+                    Op::Add(1, 2, c::Overflow::Wrapping),
+                    Op::Store(b, 3, Word),
+                    Op::Unit,
+                ],
+            ) => *a == field && *b == field && *k == delta,
             (Change::Set(i), Some(Argument::Scalar(Word)), [Op::Store(a, 1, Word), Op::Unit]) => {
                 i == *a
             }

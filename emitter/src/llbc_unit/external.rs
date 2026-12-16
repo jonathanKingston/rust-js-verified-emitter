@@ -298,6 +298,20 @@ pub(crate) fn witness_record_update(
             }
             Ok(plan.lower(root, effects))
         }
+        Update::BoolReload(field) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_bool_reload(field) {
+                return Err("state pair disagrees with the Boolean store or reload".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+        Update::CheckedReload(field, delta) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_checked_reload(field, delta) {
+                return Err("state pair disagrees with the checked store or reload".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
         Update::CheckedWrites(a, b) => {
             let plan = word_fields::check(source, d)?;
             if !plan.is_checked_writes(a, b) {

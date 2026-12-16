@@ -1134,12 +1134,30 @@ receiver identity, reentry, and an exception after the setter commits.
 
 ### Live writes with a structural pair on success
 
+The opt-in Aeneas flag `--wrapping-stores` checks an increment of one
+`u32` field by a literal. Charon must identify the mutable receiver,
+the exact wrapping method and a load and store to the same field.
+The `--live-record-updates` reader then uses the shared field schedule.
+The [runtime tests](../tools/aeneas_wrapping_store_checks.mjs) cover
+a setter that throws and a getter that changes value. The independent
+addition in the same module still traps on overflow and must use the
+original primitive `Copy` implementation. If the getter supplies a
+malformed word after validation, both shared paths reject it before
+the setter. The original emitter coerces that input.
+
 Select `--live-pair-updates` at both the closed Aeneas exporter
 (after `--source-target64` and its three inputs) and `scalar-unit-emit`.
-The new envelope describes one root over a single-field u32 record.
+The envelope describes a mutable root returning a value and its updated state.
 It carries the same functional body as the private product. Neither
 ordinary mode nor the existing field-update mode can consume it.
 
+* A Boolean assignment or checked word increment can return a fresh
+  read of the same field in a flat record of Booleans and words. The
+  [browser checks](../tools/aeneas_store_reload_checks.mjs) exercise a
+  changing getter, setter re-entry, overflow before a write and a throw
+  after a committed write. No sibling reads are added. Both shared
+  routes check the returned type even where the original emitter returns
+  a malformed getter value.
 * A transfer copies the other argument's word into the first receiver
   and writes a constant into the second. If two JavaScript arguments
   alias, the reset is the last visible write.

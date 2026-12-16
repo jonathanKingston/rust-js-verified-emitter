@@ -1,6 +1,17 @@
 <!doctype html><meta charset="utf-8"><title>Indexed collection checks</title>
 <p id="result">Checking private arrays and live vectors…</p>
 <script type="module">
+import {wrappingChecks} from '../tools/aeneas_wrapping_store_checks.mjs';
+import * as wrapReference from '../target/browser-fixtures/aeneas-records/live-index/wrappingStore/reference.mjs';
+import * as wrapLlbc from '../target/browser-fixtures/aeneas-records/live-index/wrappingStore/llbc.mjs';
+import * as wrapAeneas from '../target/browser-fixtures/aeneas-records/live-index/wrappingStore/aeneas.mjs';
+import {reloadChecks} from '../tools/aeneas_store_reload_checks.mjs';
+import * as boolReload_reference from '../target/browser-fixtures/aeneas-records/live-index/boolReload/reference.mjs';
+import * as boolReload_llbc from '../target/browser-fixtures/aeneas-records/live-index/boolReload/llbc.mjs';
+import * as boolReload_aeneas from '../target/browser-fixtures/aeneas-records/live-index/boolReload/aeneas.mjs';
+import * as wordReload_reference from '../target/browser-fixtures/aeneas-records/live-index/wordReload/reference.mjs';
+import * as wordReload_llbc from '../target/browser-fixtures/aeneas-records/live-index/wordReload/llbc.mjs';
+import * as wordReload_aeneas from '../target/browser-fixtures/aeneas-records/live-index/wordReload/aeneas.mjs';
 import {rowAppendChecks} from '../tools/aeneas_row_append_checks.mjs';
 import {nestedChecks} from '../tools/aeneas_nested_vector_checks.mjs';
 import {rowReadChecks} from '../tools/aeneas_row_read_checks.mjs';
@@ -73,6 +84,9 @@ try {
   optionalChecks('optionalWords',optionalWordsReference,optionalWordsLlbc,optionalWordsAeneas);
   optionalChecks('optionalFlags',optionalFlagsReference,optionalFlagsLlbc,optionalFlagsAeneas);
   rowAppendChecks(rowWrites_reference,rowWrites_llbc,rowWrites_aeneas);
+  wrappingChecks(wrapReference,wrapLlbc,wrapAeneas);
+  reloadChecks('wordReload',wordReload_reference,wordReload_llbc,wordReload_aeneas);
+  reloadChecks('boolReload',boolReload_reference,boolReload_llbc,boolReload_aeneas);
   nestedChecks(nestedRows_reference,nestedRows_llbc,nestedRows_aeneas);
   rowReadChecks(rows_reference,rows_llbc,rows_aeneas);
   removalChecks('ownedFront',ownedFront_reference,ownedFront_llbc,ownedFront_aeneas);
@@ -89,6 +103,6 @@ try {
   liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
   updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
   updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
-  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS';
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS';
 } catch(error) {target.textContent=String(error)}
 </script>

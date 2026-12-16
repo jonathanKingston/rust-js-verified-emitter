@@ -7,6 +7,7 @@ pub(crate) enum Change {
     // The pure result is the argument. Only the live LLBC schedule
     // identifies the field, setter and subsequent read of that field.
     OwnedReload,
+    WrappingAdd { field: usize, delta: u32 },
     Set(usize),
     Toggle(usize),
     Copy { from: usize, to: usize },
@@ -19,6 +20,44 @@ pub(super) fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::Rec
     };
     let root = c::RecordId(*record);
     let fields = &records.get(*record).ok_or(BODY)?.fields;
+    if rest.is_empty() && decl.result.core() == c::Type::Record(root) && decl.body[0] == "bind" {
+        // Bind the live operation to precisely the source field and
+        // literal. All other product fields must retain their positions.
+        let add = &decl.body[2][1];
+        let field = add[1][2]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(BODY)?;
+        let delta = add[2][1]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or(BODY)?;
+        if fields.get(field).is_none_or(|f| f.ty.core() != WORD) {
+            return Err(BODY.into());
+        }
+        let mut values: Vec<_> = (0..fields.len())
+            .map(|i| json!(["field", record, i, ["param", 0]]))
+            .collect();
+        values[field] = json!(["local", 0]);
+        if decl.body
+            != json!([
+                "bind",
+                "u32",
+                [
+                    "ret",
+                    [
+                        "wrapping_add",
+                        ["field", record, field, ["param", 0]],
+                        ["literal", delta]
+                    ]
+                ],
+                ["ret", ["record", record, values]]
+            ])
+        {
+            return Err(BODY.into());
+        }
+        return Ok((root, Update::Flat(Change::WrappingAdd { field, delta })));
+    }
     let ("ret", [out]) = parts(&decl.body)? else {
         return Err(BODY.into());
     };
@@ -86,10 +125,5 @@ pub(super) fn offset(source: &l::Source, d: &l::Declaration, body: &c::Function)
     {
         return Err(bad.into());
     }
-    let expected = super::super::offset::role(body).ok_or(bad)?;
-    let original = crate::scalar_core::lower(d)?;
-    if super::super::offset::role(original.ir()) != Some(expected) {
-        return Err(bad.into());
-    }
-    Ok(())
+    super::super::offset::authenticate(source, d, body).map_err(|_| bad.into())
 }

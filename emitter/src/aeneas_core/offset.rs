@@ -4,6 +4,42 @@
 use core_ir::{Arithmetic, Function, Operation, Overflow, Terminator, Type, UInt, Value};
 const WORD: Type = Type::UInt(UInt::U32);
 
+/// A source-bound companion must agree with the original public root
+/// selected by the calling profile, including the erased Copy witness.
+pub(crate) fn authenticate(
+    source: &crate::llbc::Source,
+    d: &crate::llbc::Declaration,
+    body: &Function,
+) -> Result<(), String> {
+    use crate::scalar_core::{self, readonly_host_leaf};
+    use serde_json::json;
+    const OFFSET: &str = "Aeneas checked offset disagrees with its Rust declaration";
+    let expected = role(body).ok_or(OFFSET)?;
+    let word = json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}});
+    if !std::ptr::eq(
+        scalar_core::dispatch_prefix::nominals::function(source, d.def_id)?,
+        d,
+    ) || d.signature
+        != json!({"is_unsafe":false,"abi":"Rust","is_variadic":false,
+        "inputs":[word],"output":word})
+    {
+        return Err(OFFSET.into());
+    }
+    // The structured scalar lowering intentionally erases the raw Copy
+    // dictionary. Check it against Charon before comparing dataflow.
+    let copy = readonly_host_leaf::copy_u32(source)?;
+    readonly_host_leaf::check_copies(&d.body, |place, witness| {
+        if place["ty"] != word || witness != &copy {
+            return Err(OFFSET.into());
+        }
+        Ok(())
+    })?;
+    if role(scalar_core::lower(d)?.ir()) != Some(expected) {
+        return Err(OFFSET.into());
+    }
+    Ok(())
+}
+
 /// Decode a checked step on the selected parameter. In a standalone
 /// scalar function that parameter is zero. A vector selector can use a
 /// later position, so its reader must supply the index.

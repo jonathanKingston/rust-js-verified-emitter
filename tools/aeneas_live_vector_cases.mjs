@@ -17,12 +17,17 @@ export const groups = {
   field: ['vector_field', ['head','enabled']],
   rowWrites: ['record_vectors/values', ['add','add_flag']],
   nestedRows: ['nested_vectors/values', ['nested','inner','flag']],
+  wrappingStore: ['wrapping_store', ['inc','plus']],
+  boolReload: ['store_reload', ['toggle']],
+  wordReload: ['store_reload', ['add_one']],
   rows: ['record_vectors/values', ['tags','active']],
   transfers: ['bool_vectors', ['moved','put','pack']],
   pushes: ['ordered_pushes', ['append','reorder','repeat','four']],
 };
 export function selection(key) {
   const [stem,names] = groups[key];
+  if(key==='wrappingStore')return {names,source:stem+'.rs',mode:'--live-record-updates',exportMode:'--wrapping-stores'};
+  if(key==='boolReload'||key==='wordReload')return {names,source:stem+'.rs',mode:'--live-pair-updates',envelope:'live_aeneas_pair'};
   if(key==='fixed')return {names,source:stem+'.rs',fixed:true};
   const update = key === 'rowWrites' || key === 'transfers' || key === 'pushes' || key === 'signedWrites';
   const removal = key === 'pushFront' || key === 'rowFront' || key === 'wordFront' || key === 'ownedFront';

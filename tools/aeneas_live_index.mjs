@@ -7,6 +7,7 @@ import {requireLeanRejection} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {falseClaim,mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
+import {wrappingControls} from './aeneas_wrapping_store_controls.mjs';
 import {bindFrontRemoval} from './aeneas_front_removal.mjs';
 import {arrayCases} from './aeneas_fixed_array_checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
@@ -89,7 +90,7 @@ function fixedNative({names,file,source,ok,api}){
 }
 
 async function group(key) {
- const {names,mode,envelope,update,fixed,signed,optional,real,removal,source:filename}=selection(key);
+ const {names,mode,exportMode,envelope,update,fixed,signed,optional,real,removal,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -126,9 +127,9 @@ async function group(key) {
   llbc_sha256:hash(input),llbc_bytes:Buffer.byteLength(read(input)),lean_sha256:hash(lean),lean_bytes:Buffer.byteLength(read(lean))};
  save(header,binding);
  const targetArgs=['--source-target64',header,input,lean];
- const exportArgs=(list,json,proof,flags)=>['-j1','-DwarningAsError=true','--run',driver,'IndexInput',list.join(','),json,proof,'unit.json','--closed-calls',...flags];
+ const exportArgs=(list,json,proof,flags,bindingName='unit.json')=>['-j1','-DwarningAsError=true','--run',driver,'IndexInput',list.join(','),json,proof,bindingName,'--closed-calls',...flags];
  const flags=fixed?[]:[mode];
- ok('export','lean',exportArgs(roots,doc,cert,[...targetArgs,...flags]),env);
+ ok('export','lean',exportArgs(roots,doc,cert,[...targetArgs,...(exportMode?[exportMode]:flags)]),env);
  const checked=(label,p,completion='whole')=>{
   const r=invoke(label,'lean',[...kernel,p],env);
   if (r.status!==0)success(r,label);
@@ -137,8 +138,8 @@ async function group(key) {
     assert(axioms.split(',').every(a=>['propext','Classical.choice','Quot.sound'].includes(a.trim())));
  };
  checked('proof',cert);
- const original=read(doc),body=fixed?unit():unit()[envelope];
- if(!fixed)assert.deepEqual(Object.keys(unit()),[envelope]);
+ const original=read(doc),body=fixed||exportMode?unit():unit()[envelope];
+ if(!fixed&&!exportMode)assert.deepEqual(Object.keys(unit()),[envelope]);
  assert.deepEqual(body.source_target,binding);
  assert.deepEqual(body.functions.map(x=>x.name),roots);
  // The packaged LLBC path emits in declaration order, independent of
@@ -169,7 +170,32 @@ async function group(key) {
   const lines=ok('native',file('native'),[]).trim().split('\n');
   const rows=key==='rows'||key==='rowWrites'||key==='nestedRows'?lines.map(l=>l.split(' ').map(JSON.parse)):lines.map(JSON.parse);
   save(file('rows.json'),rows);
-  if(key==='nestedRows'){
+  if(key==='wrappingStore'){
+   assert.equal(rows.length,12);
+   for(const [tag,active,saved,sibling,offset] of rows){
+    const sample={tag,active};
+    assert.equal(api.inc(sample),undefined);
+    assert.deepEqual(sample,{tag:saved,active:sibling});
+    if(offset===null)assert.throws(()=>api.plus(tag),{name:'Error',message:'Rust panic'});
+    else assert.equal(api.plus(tag),offset);
+   }
+   record.native=2*rows.length;
+  }else if(key==='wordReload'||key==='boolReload'){
+   assert.equal(rows.length,12);
+   for(const [n,b,answer,tag,active,increment,x,y] of rows){
+    if(key==='wordReload'){
+     const pixel={x:n,y:~n>>>0};
+     if(increment===null)assert.throws(()=>api.add_one(pixel),{name:'Error',message:'Rust panic'});
+     else assert.equal(api.add_one(pixel),increment);
+     assert.deepEqual(pixel,{x,y});
+    }else{
+     const sample={tag:n,active:!b};
+     assert.equal(api.toggle(sample,b),answer);
+     assert.deepEqual(sample,{tag,active});
+    }
+   }
+   record.native=rows.length;
+  }else if(key==='nestedRows'){
    assert.equal(rows.length,12);
    for(const [n,b,x,y,z] of rows){
     const input=[[n],[14,5,(n+1)>>>0]],flags=[[!b,b]];
@@ -404,6 +430,61 @@ function fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel
  checkChangedOperand({file,doc,cert,original,document,invoke,env,kernel,checked},0,1);
 }
 
+function reloadControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,reject,roots,exportArgs,targetArgs}) {
+ const word=key==='wordReload';
+ const name=word?'add_one':'toggle';
+ const shape='expected an exact single-field state pair';
+ const bodyError='expected a transfer with reset or two checked writes and a return';
+ const witness=contradictoryWitness(file,original,policy,'live_aeneas_pair',reject);
+ const forge=(label,mutate,reason='expected a closed scalar field update')=>witness(label,get=>{
+  const f=get(name);
+  mutate(f,f.body.Structured.body.statements);
+ },reason);
+ forge('shared-receiver',f=>f.signature.inputs[0].Untagged.Ref[2]='Shared');
+ forge('binder',f=>f.generics.regions[0].late_bound=false);
+ forge('hosted',f=>f.item_meta.is_extern=true,'standalone updates require an unhosted source');
+ forge('missing-reload',(_,s)=>s.splice(word?4:5,1),'invalid word update storage or value');
+ const change=(label,mutate,reason)=>{
+  const next=JSON.parse(original),u=next.live_aeneas_pair;
+  mutate(u,u.functions[0].body);
+  assert.notDeepEqual(next,JSON.parse(original));
+  reject(label,save(file(label+'.json'),JSON.stringify(next)),manifest,reason);
+ };
+ change('wrong-width',u=>u.source_target.pointer_bytes=4,'Aeneas pointer admission requires explicit matching 64-bit');
+ change('wrong-field',u=>u.records[0].fields[0].name='other','functional product does not match the original Rust record');
+ change('pair-order',u=>u.records[1].fields.reverse(),shape);
+ change('stale-result',(_,b)=>(word?b[3]:b)[1][2][0]=['field',0,word?0:1,['param',0]],bodyError);
+ change('stale-update',(_,b)=>(word?b[3]:b)[1][2][1][2][word?0:1]=['field',0,word?0:1,['param',0]],bodyError);
+ if(word)change('different-target',(_,b)=>{
+  b[2][1][2]=1;
+  b[3][1][2][1][2]=[['field',0,0,['param',0]],['local',0]];
+ },'state pair disagrees with the checked store or reload');
+ const privateDoc=file('private.json'),privateProof=file('Private.lean');
+ const r=invoke('private-export','lean',exportArgs(roots,privateDoc,privateProof,[...targetArgs,'--private-product-results'],'private.json'),env);
+ success(r,'private-export');
+ checked('private-proof',privateProof);
+ assert.deepEqual(load(privateDoc).private_aeneas_result,JSON.parse(original).live_aeneas_pair);
+ reject('private-envelope',privateDoc,manifest,shape);
+ // Bind a false increment or sibling to its exact bytes. Only the
+ // original source equation can reject the byte-coherent artifact.
+ const [a,b,from,to]=word?
+  ['.literal ⟨1, by decide⟩','.literal ⟨2, by decide⟩','["literal",1]','["literal",2]']:
+  ['.field 0 0 (.param 0)','.literal ⟨0, by decide⟩','["field",0,0,["param",0]]','["literal",0]'];
+ const changed=mutateProgramCertificate(read(cert),0,a,b,from,to);
+ // A literal is a leaf. Its byte witness uses rfl in place of the field rule.
+ const forged=word?changed:replaceUnique(changed,'byte_node encodeExpr_field_bytes [bytes_chunk1]','rfl','sibling encoding');
+ const bad=save(file('WrongStore.lean'),forged);
+ const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
+ writeFileSync(doc,replaceUnique(original,from,to,'reload operand'));
+ try{
+  checked('coherent-bytes',coherent,'callee-only');
+  falseClaim(invoke('forged-source','lean',[...kernel,bad],env),'wrong store',bad,'source_eq0');
+  falseClaim(invoke('stale-bytes','lean',[...kernel,cert],env),'stale reload document',cert,'json_matches');
+  reject('wrong-operand',doc,manifest,word?'state pair disagrees with the checked store or reload':bodyError);
+ }finally{writeFileSync(doc,original)}
+ checked('restored',cert);
+}
+
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
  const {mode,envelope,update,fixed,signed,optional,real,removal}=selection(key);
  const invalid=removal?'expected a checked vector front removal':real?'expected direct f64 vector reads':update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
@@ -419,7 +500,30 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject});
   return;
  }
+ // The batch process itself must succeed. Only its single, exact
+ // semantic refusal is evidence and neither artifact may exist.
+ const refusedExport=(name,flags,reason,tag='refused',args=targetArgs,context=env)=>{
+  const failed=[file(tag+'.json'),file(tag==='refused'?'Refused.lean':tag+'.lean')];
+  absent(failed);
+  const requests=save(file(tag+'-requests.json'),[
+   exportArgs([name],...failed,[...args,...flags]).slice(4),
+  ]);
+  const outcomes=file(tag+'-outcomes.json');
+  const proc=invoke(tag+'-export','lean',['-j1','-DwarningAsError=true','--run',driver,'--batch','IndexInput',requests,outcomes],context);
+  success(proc,'refused export batch');
+  assert.equal(proc.stdout,'');assert.equal(proc.stderr,'');
+  assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
+  absent(failed);record.refusals.push(name);
+ };
+ if(key==='wrappingStore'){
+  wrappingControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,reject,refusedExport});
+  return;
+ }
  reject('ordinary',doc,manifest,'Aeneas scalar JSON:',[]);
+ if(key==='wordReload'||key==='boolReload'){
+  reloadControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,reject,roots,exportArgs,targetArgs});
+  return;
+ }
  reject('private',save(file('private.json'),original.replace(envelope,'private_aeneas_result')));
  const malformed=(name,mutate,reason)=>{
   const value=JSON.parse(original);mutate(value[envelope]);
@@ -678,21 +782,6 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   const changed=structuredClone(policy);alter(changed);
   reject(tag,doc,save(file(tag+'.json'),changed),reason);
  }
- // The batch process itself must succeed. Only its single, exact
- // semantic refusal is evidence and neither artifact may exist.
- const refusedExport=(name,flags,reason,tag='refused',args=targetArgs,context=env)=>{
-  const failed=[file(tag+'.json'),file(tag==='refused'?'Refused.lean':tag+'.lean')];
-  absent(failed);
-  const requests=save(file(tag+'-requests.json'),[
-   exportArgs([name],...failed,[...args,...flags]).slice(4),
-  ]);
-  const outcomes=file(tag+'-outcomes.json');
-  const proc=invoke(tag+'-export','lean',['-j1','-DwarningAsError=true','--run',driver,'--batch','IndexInput',requests,outcomes],context);
-  success(proc,'refused export batch');
-  assert.equal(proc.stdout,'');assert.equal(proc.stderr,'');
-  assert.deepEqual(load(outcomes),[{exit_code:1,error:reason}]);
-  absent(failed);record.refusals.push(name);
- };
  if(removal){
   const pushed=key==='pushFront',row=key==='rowFront',product=row?1:0,item=row?{record:0}:'u32';
   if(!pushed)refusedExport('Live.second',[mode],'expected remove at zero');

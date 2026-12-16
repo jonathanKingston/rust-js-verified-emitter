@@ -1835,10 +1835,56 @@ private structure ClosedDeclaration where
   choiceEquation : Option Name
   negationRules : List Name
 
+private def liveRowLayout (layout : RecordInfo) : Bool :=
+  layout.complete && !layout.erased && !layout.product &&
+    layout.fields.all (fun f => (f.ty == .u32 || f.ty == .bool) &&
+      !f.label.isEmpty && f.label != "__proto__")
+
+-- A successful wrapping update returns the new record. The Charon
+-- witness must separately establish the live load and store.
+private def wrappingStore (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let [layout] := records.toList | return false
+  unless liveRowLayout layout && entry.loopInfo.isNone && entry.parameters == [.record 0] &&
+      entry.result == .record 0 do return false
+  let .bind .u32 (.ret (.wrap .add (.field 0 slot (.param 0)) (.literal _)))
+      (.ret (.record 0 fields)) := entry.tree | return false
+  let some field := layout.fields[slot]? | return false
+  return field.ty == .u32 && fields.length == layout.fields.size &&
+    fields.zipIdx.all (fun (v,i) =>
+      if i == slot then match v with | .local 0 => true | _ => false
+      else match v with | .field 0 j (.param 0) => i == j | _ => false)
+
 -- A structural pair here represents the *successful* state transition.
 -- Its effectful interpretation still requires a separate Rust place witness.
+-- A functional pair tells us the field returned on normal completion.
+-- A distinct check of the Rust caller must authorize the store and reload.
+private def storeReload (receiver result : RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let [left, right] := result.fields.toList | return false
+  unless entry.loopInfo.isNone && entry.result == .record 1 && liveRowLayout receiver &&
+      result.complete && !result.erased && result.product && result.declName.toString == "_product1" &&
+      right.ty == .record 0 do return false
+  let same (i : Nat) : ScalarExpr → Bool
+    | .field 0 j (.param 0) => i == j
+    | _ => false
+  match entry.parameters, entry.tree with
+  | [.record 0, .bool], .ret (.record 1 [.param 1, .record 0 values]) =>
+    let writes := values.zipIdx.filter fun (v,_) => match v with | .param 1 => true | _ => false
+    let [(_,i)] := writes | return false
+    let some field := receiver.fields[i]? | return false
+    return field.ty == .bool && left.ty == .bool && values.length == receiver.fields.size &&
+      values.zipIdx.all (fun (v,j) => i == j || same j v)
+  | [.record 0], .bind .u32 (.add (.field 0 i (.param 0)) (.literal _))
+      (.ret (.record 1 [.local 0, .record 0 values])) =>
+    let some field := receiver.fields[i]? | return false
+    return field.ty == .u32 && left.ty == .u32 && values.length == receiver.fields.size &&
+      values.zipIdx.all (fun (v,j) =>
+        if i == j then match v with | .local 0 => true | _ => false
+        else same j v)
+  | _, _ => return false
+
 private def pairUpdate (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
   let #[receiver, result] := records | return false
+  if storeReload receiver result entry then return true
   let [word] := receiver.fields.toList | return false
   let [left, right] := result.fields.toList | return false
   unless entry.loopInfo.isNone && entry.result == .record 1 &&
@@ -2112,11 +2158,6 @@ private def resultInputBody (records : Array RecordInfo) (entry : ClosedDeclarat
 -- Only a checked selector or one or two ordered constant reads from
 -- one receiver are admitted. The vector decoder below is for the pure source obligation.
 -- It does not authorize copying the array at the JavaScript boundary.
-private def liveRowLayout (layout : RecordInfo) : Bool :=
-  layout.complete && !layout.erased && !layout.product &&
-    layout.fields.all (fun f => (f.ty == .u32 || f.ty == .bool) &&
-      !f.label.isEmpty && f.label != "__proto__")
-
 -- The selected row is read before projecting its field. Keep the local
 -- explicit so that an index failure cannot evaluate the projection.
 private def liveRowRead (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
@@ -3139,7 +3180,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedFields := false) (stringChoices := false) (promotedChoices := false)
     (ownedLiterals := false) (liveIndex := false)
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
-    (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
+    (signedStores := false) (textStores := false) (wrappingStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) : IO UInt32 := do
@@ -3270,7 +3311,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits,checkedWords⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -3461,6 +3502,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless entry.parameters == [.i32] && entry.result == .u32 && entry.loopInfo.isNone do
         throw refuse
       let .ret (.cast .u32 (.param 0)) := entry.tree | throw refuse
+  if wrappingStores then
+    unless sourceTarget.isSome && !privateProductResults && entries.length == roots.length &&
+        hosted.isEmpty && enums.isEmpty && entries.any (wrappingStore records) &&
+        entries.all (fun e => wrappingStore records e || scalarOffset e) do
+      throw (IO.userError "expected a wrapping word field increment with optional scalar offsets")
   if livePair then
     unless sourceTarget.isSome && !privateProductResults && roots.length == 1 &&
         entries.length == 1 && hosted.isEmpty && enums.isEmpty && entries.all (pairUpdate records) do
@@ -3637,7 +3683,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
        | .negate .. => ["evalNegate"]
        | .shift .. => ["evalShift"]
        | .arithmetic .. => ["evalArithmetic"]
-       | .bind .. => if wordBits then ["evalShift", "evalArithmetic", "evalNegate"] else []
+       | .bind .. => if wrappingStores then ["evalWrapping"] else if wordBits then ["evalShift", "evalArithmetic", "evalNegate"] else []
        | .ret (.wrap ..) => ["evalWrapping"]
        | _ => []) ++
       codecNames ++ observationRules ++
@@ -3854,6 +3900,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (optionResults := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--wrapping-stores"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (wrappingStores := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--live-pair-updates"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

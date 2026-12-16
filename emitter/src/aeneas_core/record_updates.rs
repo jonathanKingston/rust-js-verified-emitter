@@ -20,6 +20,8 @@ pub(crate) enum Update {
     TextReplacement,
     Transfer(u32),
     CheckedWrites(u32, u32),
+    BoolReload(usize),
+    CheckedReload(usize, u32),
     Nested(Vec<usize>),
     CopyThenSet { from: usize, to: usize },
 }
@@ -310,7 +312,7 @@ pub(crate) fn lower(
                 .all(|field| matches!(field.ty.core(), WORD | c::Type::Bool))
         });
     let mut schemas = Layouts {
-        flat,
+        flat: flat || paired,
         source: &source,
         namespace,
         records: &doc.records,
@@ -380,7 +382,24 @@ pub(crate) fn lower(
     {
         return Err(BODY.into());
     }
-    let pure = lower_scalar_document(doc, roots, Features::BoundScalar)?;
+    // Only an authenticated wrapping field update can opt a record document
+    // into word expressions. An independent scalar sibling stays checked.
+    let wrapping = |entry: &Option<(c::RecordId, Update)>| {
+        matches!(entry, Some((_, Update::Flat(Change::WrappingAdd { .. }))))
+    };
+    let features = if selected.iter().any(|(_, entry)| wrapping(entry)) {
+        if doc.records.len() != 1
+            || selected.iter().zip(&doc.functions).any(|((_, entry), f)| {
+                !(wrapping(entry) || entry.is_none() && offset::companion(f))
+            })
+        {
+            return Err(BODY.into());
+        }
+        Features::WordBits
+    } else {
+        Features::BoundScalar
+    };
+    let pure = lower_scalar_document(doc, roots, features)?;
     let mut records = pure.records;
     let checked = c::CompilationUnit::validate_with_records(
         pure.functions,
