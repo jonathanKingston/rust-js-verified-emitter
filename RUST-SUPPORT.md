@@ -47,6 +47,15 @@ and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
 
+For [byte vectors](examples/byte-vectors), `Vec<u8>` crosses as an ordinary
+array of integers from 0 through 255. A borrowed `&[u8]` still takes a
+`Uint8Array`. Run the example with the same bundle as the quickstart.
+
+```sh
+bash tools/compile_crate.sh ../aeneas-bundle examples/byte-vectors examples/byte-vectors/bindings.json out/bytes.mjs
+node examples/byte-vectors/check.mjs out/bytes.mjs
+```
+
 The exported functions check their JS arguments on entry. Rust panics become a
 thrown `Error("Rust panic")`, with no unwinding or `Drop`.
 

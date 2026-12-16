@@ -210,9 +210,10 @@ def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
 instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
-  | .var x => match lookupS env x with
-    | some .havoc => none
-    | v => v
+  | .var x => lookupS env x
+  -- A string is never read as a scalar: it may stand for anything (such as a
+  -- panic message the emitter stores before a throw).
+  | .lit (.str _) => some .havoc
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
@@ -491,9 +492,9 @@ def pinned (body : Stmt) : List Name :=
   keepCopies es (es.length + 1) (es.map (·.1))
 
 /-- A loop whose body `sym` reads, from state `st`, with the locals `pin` pinned. -/
-def symLoop (sym : St → Option (STree Out)) (st : St) (label : Option Name) (c : Expr) (body : Stmt)
+def symLoop (sym : St → Option (STree Out)) (st : St) (label : Option Name) (c : Expr) (as : List Name)
     (pin : List Name) : Option (STree Out) := do
-  let g := generalizeEnv (assignedIn body) pin st.n st.env
+  let g := generalizeEnv as pin st.n st.env
   let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
   let .scalar cs .bool ← pureE head.env head.heap c | none
   let b ← sym head
@@ -646,9 +647,14 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       let t ← symStmt k p path st body
       t.graft fun o => some (.leaf (endLabel l o))
     | .loop label c body =>
-      -- First with the copied locals pinned, then with none.
+      -- First with the copied locals pinned, then with none. Locals the body
+      -- never assigns are pinned too (not made constant), so code after the
+      -- loop, such as an enclosing loop's next step, may still assign them.
       let sym := fun st' => symStmt k p path st' body
-      (symLoop sym st label c body (pinned body)).or (symLoop sym st label c body [])
+      let as := assignedIn body
+      let kept := (st.env.map (·.name)).filter fun x => !as.contains x
+      (symLoop sym st label c (as ++ kept) (pinned body ++ kept)).or
+        (symLoop sym st label c (as ++ kept) kept)
     | _ => none
 
 def symList : Nat → Program → String → St → List Stmt → Option (STree Out)
