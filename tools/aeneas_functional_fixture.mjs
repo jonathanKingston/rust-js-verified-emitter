@@ -22,9 +22,9 @@ export function functionalFixture({root, stage, bundle, lean, out, integrated}) 
   const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
   const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(receipt, null, 2) + '\n');
 
-  function invoke(label, command, argv, input, cwd = out) {
+  function invoke(label, command, argv, input, cwd = out, timeout = 120_000) {
     const result = spawnSync(command, argv, {
-      cwd, env, input, encoding: 'utf8', timeout: 120_000, maxBuffer: 16 * 1024 * 1024,
+      cwd, env, input, encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024,
     });
     for (const stream of ['stdout', 'stderr'])
       writeFileSync(join(out, label + '.' + stream), result[stream] ?? '');
@@ -41,13 +41,13 @@ export function functionalFixture({root, stage, bundle, lean, out, integrated}) 
     requireProcessSuccess(result, args[0]);
     return result.stdout;
   }
-  function extract(module, namespace, source, split = false) {
+  function extract(module, namespace, source, split = false, crateName = module.toLowerCase()) {
     const llbc = join(out, module + '.llbc');
     const dest = split ? join(out, module) : out;
     if (split) mkdirSync(dest);
     run(module + '-charon', join(bundle, 'charon'), [
       'rustc', '--preset=aeneas', '--sysroot=default', '--no-dedup-serialized-ast',
-      '--dest-file=' + llbc, '--', '--crate-name=' + module.toLowerCase(), '--crate-type=lib',
+      '--dest-file=' + llbc, '--', '--crate-name=' + crateName, '--crate-type=lib',
       '--edition=2024', '-C', 'overflow-checks=on', source,
     ]);
     run(module + '-aeneas', join(bundle, 'aeneas'), [

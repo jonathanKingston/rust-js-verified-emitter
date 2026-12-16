@@ -50,6 +50,8 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
                  "Chromium matched fixed arrays and live optional, signed, unsigned and Boolean vector operations, f64 reads and front removals across the frozen emitter, LLBC and Aeneas."),
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
+                (f"browser/aeneas-bounded-bytes-test.html?run={retirement.name}", "BOUNDED VIEWS PASS",
+                 "Chromium checked byte indexing, scanner histories and getter order on both Rust widths."),
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/scanner-unit-llbc-test.html?frontend=aeneas", "SCANNER UNIT AENEAS PASS", "Chromium passed the unchanged scanner through Aeneas/Core/Oxc against native Rust history results and public boundary controls."),
                 ("browser/llbc-u8-switch-test.html", "LLBC U8 SWITCH PASS", "Chromium passed fresh LLBC typed byte matches, bounded loops and guarded boundaries for genuine host64/Wasm32 source profiles."),
@@ -81,7 +83,9 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
                                 "TEST_CHROME_NO_SANDBOX": "1" if no_sandbox else "0"},
                            check=True, timeout=90)
             for path, expected, message in checks:
-                scanner_document = path.partition("?")[0] == "browser/scanner-unit-llbc-test.html"
+                scanner_document = path.partition("?")[0] in {
+                    "browser/scanner-unit-llbc-test.html", "browser/aeneas-bounded-bytes-test.html",
+                }
                 if scanner_document:
                     # Hash/fetch/import work needs real time, not a virtual clock.
                     profile.mkdir(parents=True, exist_ok=True)

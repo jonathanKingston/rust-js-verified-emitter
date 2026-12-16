@@ -154,6 +154,8 @@ inductive Tree where
   | matchOption (subject : ScalarExpr) (none some : Tree)
   -- Each arm binds its payload as the next local.
   | matchResult (subject : ScalarExpr) (ok err : Tree)
+  | signedRem (left right : ScalarExpr)
+  | trySignedRem (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -436,11 +438,58 @@ def evalOptionalRecord {α : Type} (id : Nat) (fields : List OptionalField) (sub
         if optionalRecordPayloadMatches id fields value then present value else .fail .undef
   | _ => .fail .undef
 
+-- The pinned IScalar.rem only tests for zero. The source equation keeps
+-- that meaning. A separately authenticated Rem(Panic) requires this guard.
+noncomputable def guardSignedRem (x y : I32) (source : Result Value) : Result Value :=
+  if x.val = -2147483648 ∧ y.val = -1 then .fail .integerOverflow else source
+
+noncomputable def checkedSignedRem (x y : I32) : Result Value :=
+  if y.val = 0 then .fail .divisionByZero
+  else if x.val = -2147483648 ∧ y.val = -1 then .fail .integerOverflow
+  else .ok (.signed ⟨BitVec.srem x.bv y.bv⟩)
+
+theorem guardSignedRem_spec (x y : I32) :
+    guardSignedRem x y (do return .signed (← IScalar.rem x y)) = checkedSignedRem x y := by
+  by_cases h : y.val = 0 <;> simp [guardSignedRem, checkedSignedRem, IScalar.rem, h, Functor.map]
+
+theorem guardSignedRem_agrees (x y : I32) (source : Result Value)
+    (safe : ¬(x.val = -2147483648 ∧ y.val = -1)) :
+    guardSignedRem x y source = source := by simp [guardSignedRem, safe]
+
+-- Rust checked_rem maps either arithmetic failure to None. The chosen
+-- fallback belongs to the caller. Unrelated failures must still propagate.
+noncomputable def remOr (fallback : I32) (result : Result Value) : Result Value :=
+  match result.match with
+  | .vis (.fail .divisionByZero) _ | .vis (.fail .integerOverflow) _ => .ok (.signed fallback)
+  | _ => result
+
+theorem guardTryRem_spec (x y fallback : I32) :
+    remOr fallback (guardSignedRem x y (.ok (.signed ((I32.checked_rem x y).getD fallback)))) =
+      remOr fallback (checkedSignedRem x y) := by
+  by_cases h : y.val = 0
+  · simp [guardSignedRem, checkedSignedRem, I32.checked_rem, core.num.checked_rem_IScalar,
+      Option.ofResult, IScalar.rem, h, remOr]
+  · by_cases k : x.val = -2147483648 ∧ y.val = -1 <;>
+      simp [guardSignedRem, checkedSignedRem, I32.checked_rem, core.num.checked_rem_IScalar,
+        Option.ofResult, IScalar.rem, h, k, remOr]
+
+noncomputable def evalTryRem (a b : Option Value) : Result Value :=
+  match a, b with
+  | some (.signed x), some (.signed y) =>
+    .ok (match I32.checked_rem x y with
+      | none => .optNone
+      | some z => .optSome (.signed z))
+  | _, _ => .fail .undef
+
 mutual
 noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
   | .add a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
+  | .trySignedRem a b => evalTryRem (evalExpr params locals a) (evalExpr params locals b)
+  | .signedRem a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
+      | _, _ => .fail .undef
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
   | .branch c yes no => match evalCondition params locals c with
@@ -666,6 +715,8 @@ mutual
 def encode : Tree → String
   | .ret a => "[\"ret\"," ++ encodeExpr a ++ "]"
   | .add a b => "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .signedRem a b => "[\"signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .trySignedRem a b => "[\"try_signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .sub a b => "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .branch c y n => "[\"branch\"," ++ encodeCondition c ++ "," ++ encode y ++ "," ++ encode n ++ "]"
   | .matchEnum id subject arms =>

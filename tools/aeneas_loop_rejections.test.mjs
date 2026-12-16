@@ -167,6 +167,20 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(frontRemoval.models).sort(),Object.keys(realReads.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(frontRemoval[k],realReads[k],k);
+ const boundedViews=JSON.parse(readFileSync(new URL('./fixtures/bounded-views-loop-replay.json',import.meta.url)));
+ assert.equal(boundedViews.previousSha256,'cdcb04f333c65978545828e78edff72c5e709b8c5d67d15ef8e6889368f54ea1');
+ assert.equal(boundedViews.previousSha256,hash(readFileSync(new URL('./fixtures/front-removal-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(boundedViews.models).sort(),Object.keys(frontRemoval.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(boundedViews[k],frontRemoval[k],k);
+ const bounded=JSON.parse(readFileSync(new URL('./fixtures/combined-bounded-loop-replay.json',import.meta.url)));
+ assert.equal(bounded.previousSha256,'fb94204e3c7853f029c974f60b1c8225f142be9efb84346f2ca0f4393a51b5f2');
+ assert.equal(bounded.previousSha256,hash(readFileSync(new URL('./fixtures/combined-value-loop-replay.json',import.meta.url))));
+ assert.equal(bounded.widthParentSha256,'d903959d7c31ecf3100971464a79871a8ada1dce2f250245455e7b32eacb01d4');
+ assert.equal(bounded.widthParentSha256,hash(readFileSync(new URL('./fixtures/bounded-views-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(bounded.models).sort(),Object.keys(sharedResults.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(bounded[k],sharedResults[k],k);
  // Main's checked scalar helpers and live Result inputs share one codec.
  // Bind both independent predecessors as well as the fresh combined replay.
  assert.equal(sharedResults.previousSha256,'cdcb04f333c65978545828e78edff72c5e709b8c5d67d15ef8e6889368f54ea1');
@@ -179,8 +193,28 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(sharedResults.positives.AeneasLoopResultTests,
    {...frontRemoval.positives.AeneasLoopResultTests,sourceSha256:sharedResults.positiveSourceSha256});
  for(const kind of ['swap','unused-effect'])assert.deepEqual(sharedResults.refusals[kind],frontRemoval.refusals[kind]);
+ const guardedRem=JSON.parse(readFileSync(new URL('./fixtures/guarded-rem-loop-replay.json',import.meta.url)));
+ assert.equal(guardedRem.previousSha256,'90f715fab1c997085838a72c5c801cbf58e424f474f1471c31754fafe68b77c2');
+ assert.equal(guardedRem.previousSha256,hash(readFileSync(new URL('./fixtures/combined-bounded-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(guardedRem.models).sort(),Object.keys(bounded.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(guardedRem[k],bounded[k],k);
+ const checkedRem=JSON.parse(readFileSync(new URL('./fixtures/checked-rem-loop-replay.json',import.meta.url)));
+ assert.equal(checkedRem.previousSha256,'81708cb556a885ebe212389dc6ac92b39c665c508e508d4606e65029ea68d600');
+ assert.equal(checkedRem.previousSha256,hash(readFileSync(new URL('./fixtures/guarded-rem-loop-replay.json',import.meta.url))));
+ assert.deepEqual(Object.keys(checkedRem.models).sort(),Object.keys(guardedRem.models).sort());
+ for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
+  assert.deepEqual(checkedRem[k],guardedRem[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),sharedResults.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),checkedRem.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+   assert.equal(checkedRem.models[model].sourceSha256,guardedRem.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+   assert.equal(guardedRem.models[model].sourceSha256,bounded.models[model].sourceSha256,model);
+  if(model!=='AeneasSourceTarget'){
+   assert.equal(boundedViews.models[model].sourceSha256,frontRemoval.models[model].sourceSha256,model);
+   assert.equal(bounded.models[model].sourceSha256,sharedResults.models[model].sourceSha256,model);
+  }else assert.equal(bounded.models[model].sourceSha256,boundedViews.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model)){
    assert.equal(sharedResults.models[model].sourceSha256,frontRemoval.models[model].sourceSha256,model);
    assert.equal((scalarResults.models[model]??text.models[model]).sourceSha256,text.models[model].sourceSha256,model);

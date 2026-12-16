@@ -7,6 +7,8 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 
 pub mod aeneas_live;
+mod bounded_bytes;
+pub use bounded_bytes::compile_bounded_bytes;
 mod mixed;
 pub use mixed::emit_mixed;
 pub mod named_callbacks;
@@ -134,7 +136,8 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
 
 pub(crate) use string_arguments::project_choice;
 
-/// Pure scalar Option results. The String guard differs from the scalar Option ABI.
+/// Pure scalar Option results and optional text discriminants. Only the checked
+/// Option boundary admits an optional String argument.
 pub fn compile_option_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
     let (text, boundary) = match manifest.boundary {
@@ -160,6 +163,30 @@ pub fn compile_option_values(input: &[u8], manifest: &[u8]) -> Result<Compilatio
         vec![],
         None,
         boundary,
+    )
+}
+
+/// Paired input only. The public Rust trap is not implied by the
+/// unguarded Aeneas source equation at i32::MIN % -1.
+pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != 1
+        || manifest.exports[0].function != 0
+    {
+        return Err("signed remainder requires one checked scalar export".into());
+    }
+    let files = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("signed remainder requires source_artifacts")?;
+    let program = aeneas_core::lower_guarded_remainder(input, &manifest.roots, files)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
     )
 }
 
@@ -206,6 +233,30 @@ pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationU
     )
 }
 
+/// Fresh records with an internal optional owner. Source and functional
+/// byte certificates are checked separately against the same artifacts.
+pub fn compile_fresh_records(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != 1
+        || manifest.exports[0].function != 0
+    {
+        return Err("fresh records require one checked scalar export".into());
+    }
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("fresh records require source_artifacts")?;
+    let program = aeneas_core::lower_fresh_records(input, &manifest.roots, artifacts)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )
+}
+
 /// Opt-in fresh vector results with fixed-width scalar or borrowed text inputs.
 /// The caller must check the source and exact document certificate separately.
 pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
@@ -237,6 +288,100 @@ pub fn compile_fresh_aeneas(input: &[u8], manifest: &[u8]) -> Result<Compilation
     let program = aeneas_core::lower_fresh_vectors(input, &manifest.roots)?;
     let profile = aeneas_core::source_profile(input, None)?;
     close_program(program, profile, manifest, vec![], None)
+}
+
+/// Check the erased static text and import obligations against the
+/// original Charon source before emitting the functional bodies.
+pub fn compile_static_text_host(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err("expected ordered scalar roots for the static text host".into());
+    }
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("static text requires source_artifacts")?;
+    let linked = aeneas_core::lower_static_text(input, &manifest.roots, artifacts, authorized)?;
+    Ok((
+        close_program(
+            linked.program,
+            core_ir::PointerWidth::Bits64,
+            manifest,
+            linked.capabilities,
+            None,
+        )?,
+        linked.targets,
+    ))
+}
+
+/// One protected lookup can wrap a checked host reply without observing it.
+pub fn compile_optional_query(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_value_hosts(input, manifest, authorized, aeneas_core::HostProfile::Query)
+}
+
+/// Ordered scalar calls can build fresh vectors. No live collection or
+/// borrowed receiver crosses this interface.
+pub fn compile_hosted_values(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_value_hosts(
+        input,
+        manifest,
+        authorized,
+        aeneas_core::HostProfile::Ordered,
+    )
+}
+
+fn compile_value_hosts(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+    profile: aeneas_core::HostProfile,
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(manifest)?;
+    if !matches!(manifest.boundary, BoundarySpec::Options)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err("expected ordered optional query roots".into());
+    }
+    let artifacts = manifest
+        .source_artifacts
+        .as_ref()
+        .ok_or("optional query requires source_artifacts")?;
+    let linked =
+        aeneas_core::lower_hosted_values(input, &manifest.roots, artifacts, authorized, profile)?;
+    Ok((
+        close_program(
+            linked.program,
+            core_ir::PointerWidth::Bits64,
+            manifest,
+            linked.capabilities,
+            None,
+        )?,
+        linked.targets,
+    ))
 }
 
 /// Link Aeneas's typed opaque calls using the pinned original source

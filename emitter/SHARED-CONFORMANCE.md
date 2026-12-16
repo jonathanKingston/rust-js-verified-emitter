@@ -165,6 +165,67 @@ closed push sequences to shared Core and Oxc. Tests include nominal record
 construction, repeated borrowed text, changing methods and a mutated second
 operand. Arbitrary vector inputs and mutable aliases remain out of scope.
 
+### Moving a fresh record through an internal option
+
+The [record-move check](../tools/aeneas_fresh_records.mjs) extracts the
+[unchanged fixture](../tools/llbc_moved_slots_fixture.rs). Export with
+`--closed-calls --source-target64 HEADER LLBC LEAN --fresh-records`.
+Pass the original files in the scalar manifest and use `--fresh-records`
+with the Aeneas interpreter or emitter. This has a distinct document
+format. The ordinary command and private replay format remain separate.
+
+The one public root returns a local record. Exactly one field is an
+empty word vector and the other fields are words or flags. Functions
+only receive scalar inputs. They can construct, project and forward
+records, call helpers, test an optional record and use checked word
+arithmetic. No external array can enter and no operation can change
+the vector. The compiler checks the bound Charon signatures and field
+layout and lowers the Aeneas bodies into Core.
+
+When a value is present, `select(true, 4294967295)` returns that count.
+The absent case computes the increment and panics for the same input.
+The browser checks this distinction and mutates earlier results to detect
+aliasing. The Lean checks cover the extracted matcher, all five callee
+and source equations and exact functional document bytes. Native, Core,
+JavaScript and declaration comparisons are separate evidence. Neither
+extraction nor the resulting JavaScript bytes are proved by these equations.
+
+### Guarding signed remainder with Charon
+
+The pinned Aeneas operation returns zero for `i32::MIN % -1`. Rust
+panics. The [signed remainder test](../tools/aeneas_guarded_rem.mjs)
+checks that counterexample in Lean and runs the original `numbers_10`
+input from the [comparison inventory](../tools/cli_equivalence/inventory/isolated.jsonl).
+For example, `-23 % 7` returns `-2`, `-6 % 3` returns positive zero and
+a zero divisor panics. Both Core interpreters distinguish division by zero
+from overflow. JavaScript exposes the existing Rust panic in both cases.
+
+Use `--closed-calls --source-target64 HEADER LLBC LEAN --signed-remainder`
+for export, then pass both bound artifacts and `--signed-remainder` to
+the Aeneas interpreter or emitter. Each unit has one public i32 root with two
+ordered i32 arguments. The ordinary Aeneas format stays closed.
+The [consumer](src/aeneas_core/guarded_remainder.rs) accepts two forms.
+
+* With `x % y`, the Charon body must return the checked operation
+  through scalar copies. Zero divisors and overflow both panic.
+* With `x.checked_rem(y)`, the caller must return the payload on
+  `Some` and a signed literal on `None`. The checker follows typed
+  block arguments through both return paths and verifies operand order
+  and the exact fallback. For the
+  [method fixture](../tools/wrapping_checked.rs), both failures give
+  `7`, including the overflow case where the pinned method gives
+  `Some(0)`. The checked method uses the shared Core `TryI32`
+  operation and option matcher.
+
+Both forms lower the functional document. Charon supplies the independent
+witness for the missing guard.
+
+Lean checks the original functional equation and callee, the guarded
+equation and the exact functional document bytes. The guard changes
+only the overflow pair. The Rust witness recognizer, extraction, Core
+lowering and emitted JavaScript still rely on separate checks. This
+route needs both inputs.
+
 ### Aeneas text at the public value boundary
 
 Use `--closed-calls --borrowed-text` with the checked external definitions
@@ -416,8 +477,80 @@ unchanged optional text file and covers both payload kinds.
 The [verification](../tools/aeneas_option_values.mjs) checks both
 source documents, including changed payloads with coherent replacement
 bytes. The browser exercises invalid argument order, malformed Unicode,
-scalar bounds and object identity. This mode excludes input options,
-record fields, callback effects and mutable writeback.
+scalar bounds and object identity. The result constructors exclude input
+options, record fields, callback effects and mutable writeback.
+
+The same explicit mode accepts a separate unit of direct `Option<String>`
+presence tests with opposite Boolean arms and the `checked_rust_options`
+boundary. The caller cannot access or forward the payload. The public
+guard validates one own `value` read for a present input. The [test](../tools/aeneas_text_presence.mjs)
+selects `absent` from the unchanged [typed host](../tools/typed_host.rs).
+The source, callee and exact document certificates cover the functional
+match. Node and Chromium check the observable guard and getter exceptions.
+This discriminant profile excludes both effectful exports.
+
+A separate guarded query profile selects `find` from that same unchanged
+crate. The Aeneas exporter takes the checked 64-bit source artifacts,
+`--host-optional-text` and one declared opaque host. The shared emitter
+requires the same source binding, the checked Option ABI and
+`--host-bindings emitter/src/optional-text-host.json --host-optional-text`.
+It checks a local free caller, the standard nested Option and String
+declarations, and the authorized opaque signature. A skipped call returns
+`null`. A taken call returns a fresh `{value: reply}` without observing
+the checked platform's inner `null | {value: string}` reply.
+
+The [query checks](../tools/aeneas_text_query.mjs) pin the opaque host
+assumption in the caller and callee proofs, check exact document bytes
+and reject altered declarations, callees, replies and bytes. JavaScript
+identity, exceptions and re-entry are differential Node and browser tests.
+The host implementation, extraction and JavaScript lowering remain outside
+these proofs.
+
+The [combined test](../tools/aeneas_hosted_values.mjs) uses the explicit
+`--hosted-values` profile with the same 64-bit source binding and reviewed
+table. It compiles `find`, `absent` and `evaluation_order` into one module
+and keeps the scalar choice helper private. Straight-line calls can bind
+words from a checked import or a pure two-word choice. Each append uses
+a previously computed word and the latest fresh vector. The sequence has
+at most 32 bindings and a final append, so it cannot reach the dense
+array capacity limit. Helpers cannot borrow or return the vector.
+
+Lean checks all four source and callee equations and the exact combined
+document. Each equation uses the common resolver, which depends on the
+two declared host operations. Altering a call argument with matching
+bytes, substituting the host decoder or leaving stale bytes must fail at
+the intended claim. Both build profiles run against the original emitters
+in Node and Chromium, including exceptions at each host call and nested
+re-entry. This selection still requires the original Charon metadata.
+It adds no general mutable vector, arbitrary callback or host guarantee.
+
+### Static host text passed directly to a sink
+
+The [host check](../tools/aeneas_static_text.mjs) extracts the unchanged
+[counter host](../src/host.rs) as one unit. The exporter requires
+`--closed-calls --source-target64 … --static-text-host --host-declarations …`.
+The Aeneas emitter requires `--host-bindings counter-host-bindings.json
+--static-text-host` and an ordered scalar manifest with both source files.
+The normal command retains its previous refusals.
+
+The Aeneas body passes the input word to a formatter, then passes a
+promoted label and the returned text to a void sink. The original Charon
+declarations and call sites still supply the erased static lifetime,
+borrow, builtin and import facts. The checker follows copies of both
+arguments and requires the original UTF-8 label. Only the Aeneas bodies
+reach code generation. Neither arbitrary imports nor escaping borrowed
+results are supported. Pure siblings include an explicit panic and an
+indexed fixed array. A panic message in a trap block is not a host call.
+
+Lean checks the three source and callee equations and exact functional
+document bytes. The equations depend on both declared hosts through the
+shared resolver. The byte claim has no foreign assumptions. These checks
+do not prove extraction, host behavior or JavaScript generation. Node
+and Chromium exercise the real browser adapter against the original
+emitter and shared LLBC. Separate Node imports test re-entry, exception
+identity and malformed replies. Checked profiles reject non-string and
+ill-formed UTF-16 replies before calling the sink. The original emitter
+trusts the host here, so that extra refusal is a boundary difference.
 
 ### Option fields in fresh records
 

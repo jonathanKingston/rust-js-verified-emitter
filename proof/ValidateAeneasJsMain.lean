@@ -88,6 +88,9 @@ end
 /-- Tags of the trees `chkT` reads. -/
 partial def treeOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
+  | .arr #[.str "word_array_get", .arr es,
+      .arr #[.str "cast", .str "usize", .arr #[.str "literal", n]]] =>
+    es.all exprOk && n.getNat?.toOption.any (fun i => i < es.size && i < 2^32)
   | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
@@ -209,6 +212,25 @@ def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) : String :
   "  intro f t h vs\n" ++ cases ++
   "  simp [tab, " ++ ", ".intercalate (functions.map fun (_, i, _) => s!"h{i}") ++ "] at h\n\n"
 
+/-- An extra, non-vacuous bounds claim for a single byte-slice parameter
+read at a literal u32 widened to usize. The checked tree binds the index. -/
+def firstByteIndex? (ps : Array Json) (body : Json) : Option Nat := do
+  let #[.str "byte_slice"] := ps | none
+  let .arr #[.str "bind", .str "u8", read, _] := body | none
+  let .arr #[.str "byte_slice_get", .arr #[.str "param", p], pos] := read | none
+  guard (p.getNat?.toOption == some 0)
+  let .arr #[.str "cast", .str "usize", .arr #[.str "literal", n]] := pos | none
+  n.getNat?.toOption
+
+def byteBoundsFor (art : String) (multi : Bool) (entry exported id : String) (index n : Nat) : String :=
+  let program := if multi then s!"{art}.program{index}" else s!"{art}.program"
+  s!"theorem {id}_index : AeneasJsCoreCheck.firstByteIndex {program} = some {n} := by rfl\n\n" ++
+  s!"theorem {id}_guard : AeneasJsCoreCheck.guardedLiteral\n" ++
+  s!"    {id}_tree {n} = true := by\n  decide +kernel\n\n" ++
+  s!"theorem {id}_short (xs : List Nat) (short : xs.length ≤ {n}) :\n" ++
+  s!"    ∃ fuel, callExport fuel program {reprStr entry} {reprStr exported} [.bytes xs] = .error .thrown :=\n" ++
+  s!"  AeneasJsCoreCheck.export_short_slice {id}_computes {id}_guard (by decide +kernel) xs short\n\n"
+
 def main (args : List String) : IO UInt32 := do
   let lax := args.head? == some "--lax"
   let args := if lax then args.drop 1 else args
@@ -267,6 +289,9 @@ def main (args : List String) : IO UInt32 := do
         certified := certified ++ [exported]
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
+        if let some n := firstByteIndex? ps tree then
+          body := body ++ byteBoundsFor art multi entry exported id index n
+          axioms := axioms ++ [s!"{id}_short"]
     else
       skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record, a field-less enum or an option of u32 or bool"]
   let mut sources := ""

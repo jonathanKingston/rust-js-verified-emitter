@@ -6,6 +6,7 @@ mod assembly;
 pub use assembly::ClosedModule;
 use assembly::Section;
 mod byte_bounds;
+mod byte_offsets;
 mod dispatch;
 mod external;
 mod forward;
@@ -308,6 +309,54 @@ fn scoped_kernel(
             host_symbols: targets,
         },
     )
+}
+
+// A checked u32 literal widened to usize stays an exact Number. Only
+// follow the adjacent SSA definitions in this block. Dynamic indices
+// still require the full-width check before any conversion.
+fn widened_literal(prior: &[core_ir::Instruction], index: ValueId) -> Option<u32> {
+    let [.., literal, cast] = prior else {
+        return None;
+    };
+    let Operation::Cast {
+        value,
+        target: UInt::Usize,
+    } = cast.operation
+    else {
+        return None;
+    };
+    if cast.result != index || value != literal.result {
+        return None;
+    }
+    let Operation::Literal(Value::UInt {
+        ty: UInt::U32,
+        value,
+    }) = literal.operation
+    else {
+        return None;
+    };
+    u32::try_from(value).ok()
+}
+
+// The constructor is immediately before the index computation, so the
+// array is fresh. Earlier instructions (including traps) still execute.
+fn fresh_word_slot(
+    prior: &[core_ir::Instruction],
+    array: ValueId,
+    index: ValueId,
+) -> Option<usize> {
+    let [.., make, _, _] = prior else {
+        return None;
+    };
+    let Operation::Array {
+        element: UInt::U32,
+        values,
+    } = &make.operation
+    else {
+        return None;
+    };
+    let slot = usize::try_from(widened_literal(prior, index)?).ok()?;
+    (make.result == array && slot < values.len()).then_some(slot)
 }
 
 fn scalar_into(
@@ -620,10 +669,13 @@ fn scalar_into(
     });
     // Reusing an index proof changes the observable getter schedule.
     // Both loop emitters must follow the same requested public contract.
+    let word_offsets = matches!(byte_reads, ByteReads::BoundedWords { .. });
     let byte_bounds = match byte_reads {
-        ByteReads::ReuseGuard => Some(byte_bounds::BoundsReuse::new(function)),
+        ByteReads::ReuseGuard | ByteReads::BoundedWords { reuse_guard: true } => {
+            Some(byte_bounds::BoundsReuse::new(function))
+        }
         ByteReads::CompactLoop => Some(byte_bounds::BoundsReuse::loop_prefix(function)),
-        ByteReads::CheckEveryRead => None,
+        ByteReads::CheckEveryRead | ByteReads::BoundedWords { reuse_guard: false } => None,
     };
     let mut reloop = None;
     let dispatch = if cyclic {
@@ -639,6 +691,7 @@ fn scalar_into(
                 &helpers,
                 &entry,
                 byte_bounds,
+                word_offsets,
             )?);
             return Ok(entry);
         }
@@ -747,6 +800,35 @@ fn scalar_into(
         }
         for (instruction_index, i) in block.instructions.iter().enumerate() {
             let result_name = |m: &mut ModuleBuilder| plan.symbol(m, index, i.result, "value");
+            if let Operation::ByteSliceGet { slice, index: at } = i.operation
+                && (word_offsets
+                    || (cfg!(feature = "compact-control")
+                        && widened_literal(&block.instructions[..instruction_index], at).is_some()))
+                && !byte_bounds.as_ref().is_some_and(|b| {
+                    if word_offsets {
+                        b.for_word_get(index, instruction_index, slice, at)
+                    } else {
+                        b.for_get(index, instruction_index, slice, at)
+                    }
+                })
+            {
+                // Preserve one live length observation followed by the
+                // original element read. Never repeat a dominating guard.
+                let result = result_name(m)?;
+                if cyclic {
+                    byte_offsets::capture_read(
+                        m,
+                        &mut body,
+                        &result,
+                        &vars[&slice],
+                        Expr::local(&vars[&at]),
+                    )?;
+                } else {
+                    body.push(Stmt::checked_array_read(&result, &vars[&slice], &vars[&at]));
+                }
+                vars.insert(i.result, result);
+                continue;
+            }
             let checked_index = match &i.operation {
                 Operation::VectorIndex { vector, index }
                 | Operation::WireVectorIndex { vector, index } => Some((*vector, *index)),
@@ -825,13 +907,20 @@ fn scalar_into(
                 }
                 Operation::ArrayLength(array) => Expr::number(u64::from(array_length(array)))?,
                 Operation::ArrayGet { array, index } => {
-                    let token = m.numeric_index("index")?;
-                    body.push(Stmt::checked_index(
-                        &token,
-                        Expr::local(&vars[&index]),
-                        array_length(array),
-                    ));
-                    Expr::indexed_read(&vars[&array], &token)
+                    if cfg!(feature = "compact-control")
+                        && let Some(slot) =
+                            fresh_word_slot(&block.instructions[..instruction_index], array, index)
+                    {
+                        Expr::record_field(Expr::local(&vars[&array]), slot)?
+                    } else {
+                        let token = m.numeric_index("index")?;
+                        body.push(Stmt::checked_index(
+                            &token,
+                            Expr::local(&vars[&index]),
+                            array_length(array),
+                        ));
+                        Expr::indexed_read(&vars[&array], &token)
+                    }
                 }
                 Operation::ArraySetCopy {
                     array,
@@ -1575,6 +1664,9 @@ pub enum ByteReads {
     CompactLoop,
     /// Public indexing observes length regardless of a previous comparison.
     CheckEveryRead,
+    /// Prove each index comes from a u32. Ordinary reads still observe
+    /// length. Only reuse_guard permits suppressing a redundant getter.
+    BoundedWords { reuse_guard: bool },
 }
 
 /// Set the byte observation policy of a checked unhosted scalar unit.
@@ -1703,6 +1795,14 @@ fn unit_section(
     external: Option<CheckedExternalTargets<'_>>,
     byte_reads: ByteReads,
 ) -> Result<Section, LoweringError> {
+    if matches!(byte_reads, ByteReads::BoundedWords { .. })
+        && (unit.boundary() != core_ir::Boundary::CheckedRustScalars
+            || !unit.host_capabilities().is_empty()
+            || unit.external_abi().is_some()
+            || !unit.functions().iter().all(byte_offsets::checked))
+    {
+        return Err(LoweringError::UnsupportedSignature);
+    }
     let external = external::authorize(unit, external)?;
     let accepts_text = unit.boundary() == core_ir::Boundary::CheckedRustText;
     let accepts_options = unit.boundary() == core_ir::Boundary::CheckedRustOptions;
