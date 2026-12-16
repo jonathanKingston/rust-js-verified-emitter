@@ -20,6 +20,7 @@ in DEFAULT_MUTATIONS must be refuted.
 --only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
 """
+import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -206,7 +207,7 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
                                      f"{checked.stdout[-3000:]}")
     finally:
         js.write_text(text)
-    print(f"  {label}: refused", flush=True)
+    print(f"  {fn}: {label}: refused", flush=True)
 
 
 def main():
@@ -228,9 +229,8 @@ def main():
         unknown = only - {fixture[0] for fixture in FIXTURES}
         if unknown:
             raise SystemExit(f"unknown fixtures: {', '.join(sorted(unknown))}")
-    for name, source, crate, namespace, exports, *flags in FIXTURES:
-        if name in DEFAULT_EMITTER or (only is not None and name not in only):
-            continue
+    def compact(name, source, crate, namespace, exports, *flags):
+        certified = refused = 0
         out = out_root / name
         _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, *flags)
         for fn in exports:
@@ -245,9 +245,10 @@ def main():
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated)
                 refused += 1
-    for name, source, crate, namespace, exports, *_ in FIXTURES:
-        if name not in DEFAULT_EMITTER or (only is not None and name not in only):
-            continue
+        return certified, refused
+
+    def default(name, source, crate, namespace, exports, *_):
+        certified = refused = 0
         out = out_root / name
         _, env = prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports)
         runtime = out / "scalar.mjs"
@@ -272,6 +273,17 @@ def main():
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused += 1
+        return certified, refused
+
+    # Fixtures are independent (each has its own output directory), so they
+    # run CERTIFY_JOBS at a time; every kernel check stays single-threaded.
+    jobs = int(os.environ.get("CERTIFY_JOBS", "2"))
+    work = [(default if fixture[0] in DEFAULT_EMITTER else compact, fixture) for fixture in FIXTURES
+            if only is None or fixture[0] in only]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        for c, r in pool.map(lambda item: item[0](*item[1]), work):
+            certified += c
+            refused += r
     print(f"aeneas units: {certified} exports certified, {refused} mutations refused.", flush=True)
 
 
