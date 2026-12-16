@@ -81,6 +81,7 @@ enum ResultType {
     Void,
     Handle,
     Word,
+    Number,
     Bool,
 }
 
@@ -138,6 +139,8 @@ enum Op {
         callback: String,
         args: Vec<Expr>,
         once: bool,
+        #[serde(default)]
+        pass_event: bool,
     },
     Unlisten(u8),
     Frame {
@@ -321,6 +324,7 @@ fn generate(m: &Manifest) -> Result<String, String> {
                     ResultType::Void => format!("{v};"),
                     ResultType::Handle => format!("return keep({v});"),
                     ResultType::Word => format!("return ({v}) >>> 0;"),
+                    ResultType::Number => format!("return Number({v} ?? 0);"),
                     ResultType::Bool => format!("return Boolean({v});"),
                 }
             }
@@ -348,16 +352,24 @@ fn generate(m: &Manifest) -> Result<String, String> {
                 callback,
                 args: a,
                 once,
+                pass_event,
             } if matches!(b.result, ResultType::Handle) => {
                 let args = args(a, n, m)?;
                 if event.is_empty() {
                     return Err("empty event name".into());
                 }
+                let callback = name(callback)?;
+                let handler = if *pass_event {
+                    format!(
+                        "received => {{ const id = keep(received); try {{ core.{callback}(...values, id); }} finally {{ held.delete(id); }} }}"
+                    )
+                } else {
+                    format!("() => core.{callback}(...values)")
+                };
                 format!(
-                    "const target = {}; const event = {}; const values = [{args}]; const run = () => core.{}(...values); target.addEventListener(event, run, {{once:{once}}}); return keep(() => target.removeEventListener(event, run));",
+                    "const target = {}; const event = {}; const values = [{args}]; const run = {handler}; target.addEventListener(event, run, {{once:{once}}}); return keep(() => target.removeEventListener(event, run));",
                     expr(on)?,
                     quoted(event),
-                    name(callback)?
                 )
             }
             Op::Unlisten(i) if matches!(b.result, ResultType::Void) => {
@@ -455,6 +467,7 @@ fn rust_declarations(m: &Manifest) -> Result<String, String> {
             ResultType::Void => "",
             ResultType::Handle | ResultType::Word => " -> u32",
             ResultType::Bool => " -> bool",
+            ResultType::Number => " -> f64",
         };
         writeln!(out, "    pub safe fn {symbol}({params}){ret};").unwrap();
     }
@@ -471,9 +484,16 @@ fn emit_rust_declarations(input: &Path, output: &Path) -> Result<(), String> {
 fn callback_calls(m: &Manifest) -> impl Iterator<Item = (&str, usize)> {
     std::iter::once((m.entry.as_str(), 0)).chain(m.bindings.values().flat_map(|binding| {
         match &binding.op {
-            Op::Listen { callback, args, .. } | Op::Frame { callback, args } => {
-                [Some((callback.as_str(), args.len())), None]
-            }
+            Op::Listen {
+                callback,
+                args,
+                pass_event,
+                ..
+            } => [
+                Some((callback.as_str(), args.len() + usize::from(*pass_event))),
+                None,
+            ],
+            Op::Frame { callback, args } => [Some((callback.as_str(), args.len())), None],
             Op::Promise {
                 ok,
                 err,
@@ -656,6 +676,32 @@ mod tests {
         let profile = serde_json::from_str(profile).unwrap();
         assert_eq!(rust_declarations(&profile).unwrap(), module);
         generate(&profile).unwrap();
+    }
+
+    #[test]
+    fn pointer_event_handles_are_callback_scoped_and_numbers_are_not_truncated() {
+        let m = serde_json::from_str(r#"{
+          "core":"./core.mjs","entry":"mount","bindings":{
+            "listen":{"args":["u32"],"result":"handle","op":{"listen":{"on":{"handle":0},"event":"pointerdown","callback":"down","args":[],"once":false,"pass_event":true}}},
+            "x":{"args":["u32"],"result":"number","op":{"read":{"member":[{"handle":0},"clientX"]}}}
+          }
+        }"#).unwrap();
+        let js = generate(&m).unwrap();
+        assert!(js.contains("try { core.down(...values, id); } finally { held.delete(id); }"));
+        assert!(
+            js.contains("return Number(") && js.contains("clientX") && !js.contains(">>> 0"),
+            "{js}"
+        );
+        assert!(
+            rust_declarations(&m)
+                .unwrap()
+                .contains("pub safe fn x(a0: u32) -> f64;")
+        );
+        let correct = BTreeMap::from([("mount".to_owned(), 0), ("down".to_owned(), 1)]);
+        check_callback_arities(&m, &correct).unwrap();
+        let mut wrong = correct;
+        wrong.insert("down".to_owned(), 0);
+        assert!(check_callback_arities(&m, &wrong).is_err());
     }
 
     #[test]
