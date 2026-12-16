@@ -48,6 +48,34 @@ def publish(outputs, check):
             staged.unlink(missing_ok=True)
 
 
+WEB_CRATE = ROOT / "browser-rust" / "js-dom"
+WEB_PROFILES = {"tab-audio": "tab_audio"}
+
+
+def extract_web_profile(charon, temp, source, crate, profile, declarations, llbc, env):
+    # Only extract the selected web module. The ordinary js-dom wrappers have a
+    # different host ABI and are not part of this application's output.
+    web = temp / "web"
+    (web / "src").mkdir(parents=True)
+    shutil.copyfile(WEB_CRATE / "Cargo.toml", web / "Cargo.toml")
+    shutil.copyfile(declarations, web / "src" / f"{profile}.rs")
+    (web / "src" / "lib.rs").write_text(f"pub mod {profile};\n")
+    app = temp / "app"
+    (app / "src").mkdir(parents=True)
+    shutil.copyfile(source, app / "src" / "lib.rs")
+    (app / "Cargo.toml").write_text(
+        '[package]\n'
+        f'name = "{crate}"\n'
+        'version = "0.0.0"\nedition = "2024"\n'
+        '[dependencies]\njs-dom = { path = "../web" }\n'
+    )
+    (temp / "Cargo.toml").write_text('[workspace]\nresolver = "3"\nmembers = ["app", "web"]\n')
+    run(charon, "cargo", "--merge-crates", "--merged-crate-name", crate,
+        "--preset=aeneas", "--sysroot=default", "--no-dedup-serialized-ast",
+        f"--dest-file={llbc}", "--", "--offline", "--workspace", cwd=temp,
+        env={**env, "CARGO_TARGET_DIR": str(temp / "cargo-target"), "RUSTUP_TOOLCHAIN": TOOLCHAIN})
+
+
 def build(args):
     source = args.source.resolve(strict=True)
     output = args.output.absolute()
@@ -56,18 +84,15 @@ def build(args):
     bindings = args.bindings or source.with_name("bindings.json")
     browser_manifest = args.browser_bindings
     browser_output = args.browser_output
-    rust_declarations = args.browser_rust_declarations
+    web_profile = WEB_PROFILES.get(args.web_profile)
+    if web_profile:
+        if browser_manifest or args.bindings:
+            raise ValueError("--web-profile supplies its own browser bindings")
+        browser_manifest = WEB_CRATE / "profiles" / f"{web_profile}.json"
     if bool(browser_manifest) != bool(browser_output):
-        raise ValueError("--browser-bindings and --browser-output must be used together")
+        raise ValueError("choose a web profile or browser manifest with --browser-output")
     if args.browser_bindgen and not browser_manifest:
-        raise ValueError("--browser-bindgen requires --browser-bindings and --browser-output")
-    if rust_declarations:
-        if not browser_manifest:
-            raise ValueError("--browser-rust-declarations needs --browser-bindings and --browser-output")
-        rust_declarations = rust_declarations.absolute()
-        if (rust_declarations.suffix != ".rs" or rust_declarations.parent.resolve() != source.parent
-                or rust_declarations.resolve() == source):
-            raise ValueError("Rust declarations must be a separate .rs file beside the Rust source")
+        raise ValueError("--browser-bindgen requires browser bindings")
     if browser_manifest:
         browser_manifest = browser_manifest.resolve(strict=True)
         browser_output = browser_output.absolute()
@@ -103,20 +128,20 @@ def build(args):
                 bindings = temp / "bindings.json"
                 run(executable, browser_manifest, "--bindings", bindings, browser_output.name)
             outputs.append((staged_browser, browser_output))
-        compile_source = source
-        if rust_declarations:
-            rust_dir = temp / "source"
-            rust_dir.mkdir()
-            staged_rust = rust_dir / rust_declarations.name
+        extraction_env = {**os.environ, "RUST_LOG": "error"}
+        if web_profile:
+            staged_rust = temp / "profile.rs"
             run(executable, browser_manifest, "--rust-declarations", staged_rust)
-            compile_source = rust_dir / source.name
-            shutil.copyfile(source, compile_source)
-            outputs.append((staged_rust, rust_declarations))
-        run(charon, "rustc", "--preset=aeneas", "--sysroot=default",
-            "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
-            "--crate-name", crate, "--crate-type=lib", "--edition=2024",
-            "--out-dir", temp, compile_source.name, cwd=compile_source.parent,
-            env={**os.environ, "RUST_LOG": "error"})
+            # Maintainers own this API. Verify its checked-in declaration module
+            # agrees with the profile used to generate the browser host.
+            declarations = WEB_CRATE / "src" / f"{web_profile}.rs"
+            publish([(staged_rust, declarations)], check=True)
+            extract_web_profile(charon, temp, source, crate, web_profile, staged_rust, llbc, extraction_env)
+        else:
+            run(charon, "rustc", "--preset=aeneas", "--sysroot=default",
+                "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",
+                "--crate-name", crate, "--crate-type=lib", "--edition=2024",
+                "--out-dir", temp, source.name, cwd=source.parent, env=extraction_env)
         bindings = bindings.resolve(strict=True)
         if browser_manifest:
             arities = temp / "export-arities.json"
@@ -137,8 +162,8 @@ def main():
     parser.add_argument("--emitter", default=os.getenv("VETCH_EMITTER"), help="defaults to VETCH_EMITTER")
     parser.add_argument("--browser-bindings", type=Path, help="optional browser binding manifest")
     parser.add_argument("--browser-output", type=Path, help="output for generated browser bindings")
-    parser.add_argument("--browser-rust-declarations", type=Path,
-                        help="generate the Rust import declarations beside a standalone source")
+    parser.add_argument("--web-profile", choices=sorted(WEB_PROFILES),
+                        help="use an API and browser host profile maintained by js-dom")
     parser.add_argument("--browser-bindgen", type=Path,
                         help="defaults to VETCH_BROWSER_BINDGEN or the emitter's sibling binary")
     args = parser.parse_args()

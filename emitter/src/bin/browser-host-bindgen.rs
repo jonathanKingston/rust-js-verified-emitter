@@ -456,7 +456,7 @@ fn rust_declarations(m: &Manifest) -> Result<String, String> {
             ResultType::Handle | ResultType::Word => " -> u32",
             ResultType::Bool => " -> bool",
         };
-        writeln!(out, "    safe fn {symbol}({params}){ret};").unwrap();
+        writeln!(out, "    pub safe fn {symbol}({params}){ret};").unwrap();
     }
     out.push_str("}\n");
     Ok(out)
@@ -636,7 +636,7 @@ mod tests {
         assert!(
             rust_declarations(&typed)
                 .unwrap()
-                .contains("safe fn find(a0: &str, a1: u32, a2: bool, a3: f64) -> u32;")
+                .contains("pub safe fn find(a0: &str, a1: u32, a2: bool, a3: f64) -> u32;")
         );
         assert!(
             rust_declarations(&untyped)
@@ -646,6 +646,15 @@ mod tests {
         assert!(serde_json::from_str::<Manifest>(&input.replace("&str", "*mut u8")).is_err());
         let keyword = serde_json::from_str(&input.replace("find", "type")).unwrap();
         assert!(rust_declarations(&keyword).is_err());
+    }
+
+    #[test]
+    fn tab_audio_web_crate_exports_match_its_profile() {
+        let profile = include_str!("../../../browser-rust/js-dom/profiles/tab_audio.json");
+        let module = include_str!("../../../browser-rust/js-dom/src/tab_audio.rs");
+        let profile = serde_json::from_str(profile).unwrap();
+        assert_eq!(rust_declarations(&profile).unwrap(), module);
+        generate(&profile).unwrap();
     }
 
     #[test]
