@@ -14,6 +14,7 @@ pub mod result_inputs;
 mod results;
 pub mod scalar_results;
 mod schema;
+pub mod word_outputs;
 
 use super::{checked_llbc, checked_manifest};
 use crate::{llbc as l, scalar_core};

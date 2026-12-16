@@ -27,6 +27,7 @@ mod signed_casts;
 mod signed_signature;
 pub(crate) mod text_results;
 mod word_bits;
+pub(crate) mod word_outputs;
 pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
 pub(crate) use word_bits::lower as lower_word_bits;
@@ -134,6 +135,8 @@ impl Element {
 #[serde(rename_all = "lowercase")]
 enum OptionPayload {
     #[serde(skip)]
+    Record(usize),
+    #[serde(skip)]
     I32,
     #[serde(skip)]
     String,
@@ -149,6 +152,7 @@ impl OptionPayload {
             Self::I32 => c::OptionPayload::I32,
             Self::String => c::OptionPayload::String,
             Self::OptionalString => c::OptionPayload::OptionalString,
+            Self::Record(id) => c::OptionPayload::Record(c::RecordId(id)),
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
             Self::Bool => c::OptionPayload::Bool,
@@ -325,6 +329,7 @@ enum Features<'a> {
     CheckedWords,
     EnumResults,
     ScalarResults(Option<scalar_results::InnerPack>),
+    WordOutputs,
     GuardedRemainder,
     OptionValues,
     RecordOptions,
@@ -352,6 +357,7 @@ impl Features<'_> {
                 | Self::RecordOptions
                 | Self::EnumResults
                 | Self::ScalarResults(_)
+                | Self::WordOutputs
         )
     }
 
@@ -371,6 +377,7 @@ impl Features<'_> {
                 | Self::RecordOptions
                 | Self::EnumResults
                 | Self::ScalarResults(_)
+                | Self::WordOutputs
                 | Self::LiveUpdates
         )
     }
@@ -753,6 +760,14 @@ impl Lower<'_> {
                 let payload = match (self.features, payload.as_str()) {
                     (Features::OptionValues, Some("string")) => OptionPayload::String,
                     (Features::OptionValues, Some("i32")) => OptionPayload::I32,
+                    (Features::WordOutputs, _) => {
+                        let Scalar::Record { record } = serde_json::from_value(payload.clone())
+                            .map_err(|_| "expected absent payload slot")?
+                        else {
+                            return Err("expected absent payload slot".into());
+                        };
+                        OptionPayload::Record(record)
+                    }
                     _ => serde_json::from_value(payload.clone())
                         .map_err(|_| "unsupported option payload")?,
                 }
@@ -765,6 +780,9 @@ impl Lower<'_> {
             ("some", [value]) if self.features.is_scalar() => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
+                    c::Type::Record(id) if matches!(self.features, Features::WordOutputs) => {
+                        c::OptionPayload::Record(id)
+                    }
                     c::Type::I32 | c::Type::String
                         if matches!(self.features, Features::OptionValues) =>
                     {

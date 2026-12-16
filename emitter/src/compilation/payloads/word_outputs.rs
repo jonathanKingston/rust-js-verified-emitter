@@ -1,0 +1,109 @@
+//! Aeneas supplies all control flow and payload expressions. Authenticate
+//! the public spelling that its positional constructor arguments erase
+//! against the paired Charon signature. Do not translate a Charon body.
+use super::*;
+use crate::aeneas_core;
+
+const INVALID: &str = "Aeneas payload output disagrees with Rust signature or nominal layout";
+
+pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit> {
+    let mut manifest = checked_manifest(spec)?;
+    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+        return Err("expected a single payload output export".into());
+    };
+    if !matches!(manifest.boundary, super::super::BoundarySpec::Scalars) || export.function != 0 {
+        return Err("invalid payload output boundary".into());
+    }
+    backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
+    let (source, nominal, mut program) = aeneas_core::word_outputs::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let [function] = program.functions.as_slice() else {
+        return Err(INVALID.into());
+    };
+    let names = result_roots(&manifest.roots)?;
+    let (ns, _) = root.split_once('.').ok_or(INVALID)?;
+    let ns = ns.to_owned();
+    let roots = std::mem::replace(&mut manifest.roots, names);
+    let mut ctx = prepare(&source, &manifest, false)?;
+    let [Work::Source(id)] = ctx.queue.as_slice() else {
+        return Err(INVALID.into());
+    };
+    if aeneas_core::qualified_rust_declaration(&ns, &source, *id).as_ref() != roots.first() {
+        return Err(INVALID.into());
+    }
+    let (args, result) = ctx.signature(ctx.function(*id)?)?;
+    let Ty::Owned(Type::Record(outer)) = result else {
+        return Err(INVALID.into());
+    };
+    if args
+        .iter()
+        .copied()
+        .ne(function.parameters.iter().copied().map(Ty::Owned))
+        || ctx.nominal.len() != 1
+        || ctx.sums.get(&outer) != Some(&Sum::Tagged)
+        || outer.0 + 1 != ctx.records.len()
+        || ctx.records.len() != program.records.len()
+        || function.result != Type::Record(c::RecordId(0))
+        || !program.enums.is_empty()
+    {
+        return Err(INVALID.into());
+    }
+    let (&decl, &layout) = ctx.nominal.first_key_value().ok_or(INVALID)?;
+    let data = &source.translated;
+    let rust = data
+        .type_decls
+        .get(decl)
+        .and_then(Option::as_ref)
+        .ok_or(INVALID)?;
+    if layout != outer
+        || aeneas_core::qualified_rust_path(&ns, &data.crate_name, &rust.item_meta.name)
+            != Some(nominal)
+    {
+        return Err(INVALID.into());
+    }
+
+    // Charon registers child records first. The functional document
+    // numbers its outer sum zero and each child by constructor index + 1.
+    let variants = ctx.records.pop().ok_or(INVALID)?.fields;
+    let (sum, children) = program.records.split_first_mut().ok_or(INVALID)?;
+    if variants.len() != outer.0 || sum.fields.len() != variants.len() {
+        return Err(INVALID.into());
+    }
+    for (i, (slot, child)) in variants.iter().zip(ctx.records).enumerate() {
+        let field = &sum.fields[i];
+        let row = &mut children[i];
+        if slot.name != field.name
+            || slot.ty != Type::Option(c::OptionPayload::Record(c::RecordId(i)))
+            || row
+                .fields
+                .iter()
+                .map(|x| x.ty)
+                .ne(child.fields.iter().map(|x| x.ty))
+        {
+            return Err(INVALID.into());
+        }
+        *row = child;
+    }
+    let core = c::CompilationUnit::validate_with_hosts(
+        program.functions,
+        vec![c::Export {
+            name: export.name.clone(),
+            function: c::FunctionId(0),
+        }],
+        c::Boundary::CheckedRustScalars,
+        c::PointerWidth::Bits64,
+        program.records,
+        vec![],
+        vec![],
+    )
+    .map_err(|e| e.to_string())?;
+    let unit = Unit {
+        core,
+        sums: BTreeMap::from([(c::RecordId(0), Sum::Tagged)]),
+    };
+    unit.check_boundary(false)?;
+    Ok(unit)
+}

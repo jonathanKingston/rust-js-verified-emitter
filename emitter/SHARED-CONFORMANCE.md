@@ -1171,6 +1171,38 @@ Rust validates the ordered roots, layouts and payload slots. Public enum
 and Result exports remain outside this mode. The mode does not establish
 a kernel proof for the emitted JavaScript or the upstream extraction.
 
+### Scalar constructors of a local enum
+
+The explicit Aeneas `--payload-outputs` option accepts one public top-level
+constructor function with `bool` or `u32` parameters. It may select a
+variant by a Boolean argument or by comparing a word argument with a
+literal. Payload fields come from parameters or literals. The monomorphic
+enum must have 2–32 variants, at least one with data, and at most 16
+Boolean or word fields per variant. A unit arm has an empty payload.
+
+For example, the original [shape](../tools/payload_enum.rs) builds
+`Shape::Rect { w: a, h: b }` when `kind == 1`. Its checked functional tree
+puts those two arguments in order in the second payload slot. Exactly
+one slot is present. The public result for `shape(1, 6, 7)` is a fresh
+`{ $tag: "Rect", w: 6, h: 7 }`. The private slots never appear in the
+declaration or the value returned to JavaScript.
+
+The [exporter](../proof/ExportAeneasScalar.lean) proves the constructor
+tree against the extracted declaration, callees and exact document bytes.
+Lean erases the distinction between two positional fields and two named
+fields. The [layout check](src/compilation/payloads/word_outputs.rs)
+therefore requires the paired Charon and Lean source files, bound to
+the same 64-bit target. It checks the public declaration, parameter and
+result identities, variant order, field types and positions before
+restoring Rust labels for the shared tagged boundary. Charon supplies
+layout evidence. The control flow comes from Aeneas. The
+[fixture](../tools/aeneas_word_outputs.mjs) includes a byte-consistent
+wrong-field forgery, the independent `sums_1` input, and comparisons with
+native Rust and both prior emitters. The ordinary reader still refuses
+this envelope. Enum inputs, nested payloads and calls require separate
+support. Source pairing, upstream extraction and the emitted JavaScript
+remain outside the constructor theorem.
+
 ### Scalar Result returns
 
 The opt-in `--scalar-results` mode handles pure Rust values, a direct observer and short chains of checked calls.
