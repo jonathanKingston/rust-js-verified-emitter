@@ -219,6 +219,10 @@ def record_edits(source, fn):
         if fn == "choose":
             edits["wrong selector type"] = (r'(typeof \$\w+ !== )"boolean"', r'\1"number"')
             edits["inverted branch"] = (r'if \((\$\w+_argument)\)', r'if (!\1)')
+            edits["sibling observer substituted"] = (
+                r'(= )(\$\w+_observe)(\(\$\w+_argument\);[\s\S]+?= )(\$\w+_observe)(\(\$\w+_argument\);)',
+                r'\1\4\3\2\5')
+            edits["wrong observer receiver"] = (r'(_observe\()\$\w+_argument(\);)', r'\g<1>0\2')
         else:
             edits["wrong operator"] = FIELD_MUTATIONS["wrong operator"]
             edits["wrong parent"] = (r'(_observed = \$\w+_receiver\[")([ab])("\];)',
