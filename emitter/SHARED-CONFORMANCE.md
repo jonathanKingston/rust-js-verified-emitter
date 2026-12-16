@@ -159,6 +159,22 @@ properties and thrown identities. A functional value does not certify the
 source borrowing mode or any writeback. This path supplies no mutable
 reference, returned alias, host or callback authority.
 
+### Direct bitwise functions from Aeneas
+
+The opt-in `--word-bits` profile checks AND, OR, XOR and complement on
+homogeneous `u32` or `i32` parameters. The [eight real functions](../tools/bit_ops.rs)
+retain their source and callee claims and exact document checks. The
+[controls](../tools/aeneas_word_bits.mjs) reject an alternative typeclass
+instance, reordered arguments or exports, altered widths and coherent
+unsigned AND-to-OR and signed XOR-to-OR forgeries. Core uses the existing signed and unsigned word operations.
+
+The [browser replay](../browser/aeneas-word-bits-test.html) compares all
+three outputs with Rust for 748 rows and checks 154 invalid arguments
+and 64 signed negative-zero cases per output. Unsigned inputs accept
+negative zero. Signed inputs reject it. Shifts, mixed signatures and
+nested expressions remain outside this profile. The certificate covers
+the functional source and document. It does not verify the JS printer.
+
 ### Checked arithmetic on live record fields
 
 Supply the original Charon and Lean files with the checked 64-bit source

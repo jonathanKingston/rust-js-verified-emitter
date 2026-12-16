@@ -21,8 +21,10 @@ pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
 pub(crate) mod text_results;
+mod word_bits;
 pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
+pub(crate) use word_bits::lower as lower_word_bits;
 pub(crate) mod live_updates;
 pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
@@ -296,6 +298,7 @@ enum Features<'a> {
     FreshVectors,
     LiveReads,
     SignedCasts,
+    WordBits,
     GuardedRemainder,
     OptionValues,
     HostedValues,
@@ -316,6 +319,7 @@ impl Features<'_> {
                 | Self::BoundScalar
                 | Self::PromotedText
                 | Self::SignedCasts
+                | Self::WordBits
                 | Self::OptionValues
         )
     }
@@ -329,6 +333,7 @@ impl Features<'_> {
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
+                | Self::WordBits
                 | Self::GuardedRemainder
                 | Self::OptionValues
                 | Self::LiveUpdates
@@ -548,6 +553,11 @@ impl Lower<'_> {
                     self.push(out, c::Operation::ByteSliceLength(slice)),
                     c::Type::UInt(c::UInt::Usize),
                 ))
+            }
+            (op @ ("bit_and" | "bit_or" | "bit_xor" | "bit_not"), args)
+                if matches!(self.features, Features::WordBits) =>
+            {
+                self.word_bits(op, args, frame, out)
             }
             ("cast", [target, value]) => {
                 let target = match target.as_str() {

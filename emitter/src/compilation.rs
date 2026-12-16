@@ -190,8 +190,32 @@ pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<Compil
     )
 }
 
+/// Direct fixed-width AND, OR, XOR and complement operations.
+pub fn compile_word_bits(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    direct_scalars(
+        input,
+        manifest,
+        "word bit operations",
+        aeneas_core::lower_word_bits,
+    )
+}
+
 /// Closed fixed-width signed casts, with source and byte proofs checked separately.
 pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    direct_scalars(
+        input,
+        manifest,
+        "signed casts",
+        aeneas_core::lower_signed_casts,
+    )
+}
+
+fn direct_scalars(
+    input: &[u8],
+    manifest: &[u8],
+    label: &str,
+    lower: impl FnOnce(&[u8], &[String]) -> Result<Program, String>,
+) -> Result<CompilationUnit, String> {
     let manifest = checked_manifest(manifest)?;
     if manifest.source_artifacts.is_some()
         || !matches!(manifest.boundary, BoundarySpec::Scalars)
@@ -202,9 +226,11 @@ pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<Compilation
             .enumerate()
             .any(|(i, export)| export.function != i)
     {
-        return Err("signed casts require ordered roots with a checked scalar boundary".into());
+        return Err(format!(
+            "{label} require ordered roots with a checked scalar boundary"
+        ));
     }
-    let program = aeneas_core::lower_signed_casts(input, &manifest.roots)?;
+    let program = lower(input, &manifest.roots)?;
     close_program(
         program,
         core_ir::PointerWidth::Bits64,

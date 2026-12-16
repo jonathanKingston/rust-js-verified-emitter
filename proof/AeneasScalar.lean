@@ -76,6 +76,27 @@ def encodeVector {α : Type} (element : VectorElement) (encode : α → Value)
     encodeVector element encode (alloc.vec.Vec.new α) = .vector element [] := by
   rfl
 #print axioms encodeVector_new
+
+/-- Bitwise operations on homogeneously typed fixed-width words. -/
+inductive WordOp where
+  | and | or | xor
+  deriving DecidableEq, Repr
+
+def WordOp.apply : WordOp → U32 → U32 → U32
+  | .and, x, y => x &&& y
+  | .or, x, y => x ||| y
+  | .xor, x, y => x ^^^ y
+
+def WordOp.applySigned : WordOp → I32 → I32 → I32
+  | .and, x, y => x &&& y
+  | .or, x, y => x ||| y
+  | .xor, x, y => x ^^^ y
+
+def WordOp.tag : WordOp → String
+  | .and => "bit_and"
+  | .or => "bit_or"
+  | .xor => "bit_xor"
+
 inductive ScalarExpr where
   | unit
   | param (index : Nat)
@@ -111,6 +132,8 @@ inductive ScalarExpr where
   -- `Ok(value)` and `Err(value)`; each names the type of the other arm.
   | resultOk (err : Scalar) (value : ScalarExpr)
   | resultErr (ok : Scalar) (value : ScalarExpr)
+  | word (op : WordOp) (left right : ScalarExpr)
+  | complement (value : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -314,6 +337,14 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .resultOk _ value => do return .resOk (← evalExpr params locals value)
   | .resultErr _ value => do return .resErr (← evalExpr params locals value)
   | .signedLiteral n h => some (.signed (I32.ofIntCore n h))
+  | .word op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => some (.uint (op.apply x y))
+      | some (.signed x), some (.signed y) => some (.signed (op.applySigned x y))
+      | _, _ => none
+  | .complement a => match evalExpr params locals a with
+      | some (.uint x) => some (.uint (~~~x))
+      | some (.signed x) => some (.signed (~~~x))
+      | _ => none
 
 theorem signedLiteral_eval (params locals : List Value) (n : Int)
     (h : -2147483648 ≤ n ∧ n < 2147483648) :
@@ -660,6 +691,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .signedLiteral n _ => "[\"signed_literal\"," ++ toString n ++ "]"
   | .resultOk err value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExprRuntime value ++ "]"
   | .resultErr ok value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ encodeExprRuntime value ++ "]"
+  | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
+  | .complement a => "[\"bit_not\"," ++ encodeExprRuntime a ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -700,6 +733,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun n _ => "[\"signed_literal\"," ++ toString n ++ "]")
     (fun err _ value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ value ++ "]")
     (fun ok _ value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ value ++ "]")
+    (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
+    (fun _ a => "[\"bit_not\"," ++ a ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String

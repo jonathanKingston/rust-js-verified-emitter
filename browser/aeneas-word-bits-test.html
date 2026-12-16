@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Fixed-width bitwise operators</title>
+<p id="result">Checking signed and unsigned bit patterns…</p>
+<script type="module">
+import {check} from '../tools/aeneas_word_bits_cases.mjs';
+const base = new URL('../target/browser-fixtures/aeneas-word-bits/', import.meta.url);
+const native = await (await fetch(new URL('rows.stdout', base))).text();
+for (const name of ['reference', 'llbc', 'aeneas']) {
+  const {valid, invalid, signedZero} = check(await import(new URL(name + '.mjs', base)), native);
+  if (valid !== 748 || invalid !== 154 || signedZero !== 64) throw Error('incomplete word operator replay');
+}
+document.querySelector('#result').textContent = 'WORD BITS PASS';
+</script>

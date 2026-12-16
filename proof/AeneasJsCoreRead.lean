@@ -341,6 +341,7 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
   | .unit, _, hs, _, _ => by simp [readE] at hs
   | .record .., _, hs, _, _ => by simp [readE] at hs
   | .field .., _, hs, _, _ => by simp [readE] at hs
+  | .word .., _, hs, _, _ | .complement .., _, hs, _, _ => by simp [readE] at hs
   | .vectorEmpty .., _, hs, _, _ => by simp [readE] at hs
   | .enumLiteral id tag, s, hs, v, hv => by
     simp only [readE, Option.some.injEq] at hs; subst hs

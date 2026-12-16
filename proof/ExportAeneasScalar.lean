@@ -69,6 +69,7 @@ private structure ExportContext where
   realReads : Bool := false
   frontRemove : Option Name := none
   signedRem : Bool := false
+  wordBits : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -158,7 +159,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if e == mkConst ``Unit then return .unit
   let policy ← read
   if policy.realReads && e == mkConst ``UInt64 then return .f64
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -322,6 +323,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
     return field.ty
   | .unit => return .unit
   | .literal _ => return .u32
+  | .word _ x _ | .complement x => operandType ctx x
   | .signedLiteral .. => return .i32
   | .byteLiteral _ => return .u8
   | .cast target _ => return target
@@ -518,6 +520,36 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let slice ← expression ctx (fuel-1) e.getAppArgs[1]! (some .bytes)
     unless (← operandType ctx slice) == .bytes do throwError "expected Slice U8 length operand"
     return .byteSliceLength slice
+  if (← read).wordBits && (head e ``HAnd.hAnd 6 || head e ``HOr.hOr 6 ||
+      head e ``HXor.hXor 6 || head e ``Complement.complement 3) then
+    let args := e.getAppArgs
+    let unary := args.size == 3
+    let ty ← scalar args[0]!
+    -- Lean elaborates the output parameter to the underlying scalar family.
+    -- Keep the source operand aliases and the precise typeclass instance.
+    let signed := ty == .i32
+    let width := mkConst (if signed then ``Aeneas.Std.IScalarTy.I32 else ``Aeneas.Std.UScalarTy.U32)
+    let family := mkConst (if signed then ``Aeneas.Std.IScalar else ``Aeneas.Std.UScalar)
+    unless (ty == .u32 || signed) && expected == some ty &&
+        (unary || (args[1]! == args[0]! && args[2]! == mkApp family width)) do
+      throwError "expected a homogeneous i32 or u32 bitwise expression"
+    let inst := if unary then
+        if signed then ``Aeneas.Std.instComplementIScalar else ``Aeneas.Std.instComplementUScalar
+      else if head e ``HAnd.hAnd 6 then
+        if signed then ``Aeneas.Std.instHAndIScalar else ``Aeneas.Std.instHAndUScalar
+      else if head e ``HOr.hOr 6 then
+        if signed then ``Aeneas.Std.instHOrIScalar else ``Aeneas.Std.instHOrUScalar
+      else
+        if signed then ``Aeneas.Std.instHXorIScalar else ``Aeneas.Std.instHXorUScalar
+    unless args[if unary then 1 else 3]! == mkApp (mkConst inst) width do
+      throwError "expected an Aeneas bitwise instance"
+    let left ← expression ctx (fuel-1) args[if unary then 2 else 4]! (some ty)
+    unless (← operandType ctx left) == ty do throwError "wrong bitwise left operand type"
+    if unary then return .complement left
+    let right ← expression ctx (fuel-1) args[5]! (some ty)
+    unless (← operandType ctx right) == ty do throwError "wrong bitwise right operand type"
+    let op : WordOp := if head e ``HAnd.hAnd 6 then .and else if head e ``HOr.hOr 6 then .or else .xor
+    return .word op left right
   if (← read).signedCasts && head e ``Aeneas.Std.IScalar.hcast 3 then
     let args := e.getAppArgs
     unless args[0]! == mkConst ``Aeneas.Std.IScalarTy.I32 &&
@@ -1166,6 +1198,10 @@ private def termExpr : ScalarExpr → String
   | .param i => s!"(.param {i})"
   | .local i => s!"(.local {i})"
   | .literal v => s!"(.literal ⟨{v.val}, by decide⟩)"
+  | .word op a b =>
+    let opName := match op with | .and => "and" | .or => "or" | .xor => "xor"
+    s!"(.word .{opName} {termExpr a} {termExpr b})"
+  | .complement a => s!"(.complement {termExpr a})"
   | .signedLiteral n _ => s!"(.signedLiteral ({n}) (by decide))"
   | .byteLiteral v => s!"(.byteLiteral ⟨{v.val}, by decide⟩)"
   | .cast target value => s!"(.cast {typeTerm target} {termExpr value})"
@@ -2531,6 +2567,8 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .field _ _ base => pure ("encodeExpr_field_bytes", [← bytesExpr base])
     | .record _ fields => pure ("encodeExpr_record_bytes", ← fields.mapM bytesExpr)
     | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
+    | .word _ a b => pure ("encodeExpr_word_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .complement a => pure ("encodeExpr_complement_bytes", [← bytesExpr a])
     | .resultOk _ value => pure ("encodeExpr_resultOk_bytes", [← bytesExpr value])
     | .resultErr _ value => pure ("encodeExpr_resultErr_bytes", [← bytesExpr value])
     | _ => pure ("", [])
@@ -2624,6 +2662,10 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .param i => params[i]!
   | .local i => locals[i]!
   | .literal n => s!"({n.val}#u32)"
+  | .word op a b =>
+    let syntaxOp := match op with | .and => " &&& " | .or => " ||| " | .xor => " ^^^ "
+    "(" ++ sourceOperand records params locals a ++ syntaxOp ++ sourceOperand records params locals b ++ ")"
+  | .complement a => "(~~~" ++ sourceOperand records params locals a ++ ")"
   | .signedLiteral n _ => s!"(({n})#i32)"
   | .byteLiteral n => s!"({n.val}#u8)"
   | .byteSliceLength slice => "(Aeneas.Std.Slice.len " ++ sourceOperand records params locals slice ++ ")"
@@ -2763,7 +2805,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
-    (staticText := false) (freshRecords := false) (signedRem := false) : IO UInt32 := do
+    (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2878,7 +2920,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -3016,6 +3058,19 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | .bind (.option .i32) (.trySignedRem (.param 0) (.param 1))
         (.matchOption (.local 0) (.ret (.signedLiteral ..)) (.ret (.local 1))) => pure ()
     | _ => throw refuse
+  if wordBits then
+    let refuse := IO.userError "expected direct bitwise operations on i32 or u32 parameters"
+    unless entries.length == roots.length && hosted.isEmpty &&
+        records.isEmpty && enums.isEmpty do throw refuse
+    for entry in entries do
+      let ty := entry.result
+      unless (ty == .u32 || ty == .i32) && entry.loopInfo.isNone do throw refuse
+      match entry.tree with
+      | .ret (.word _ (.param 0) (.param 1)) =>
+        unless entry.parameters == [ty, ty] do throw refuse
+      | .ret (.complement (.param 0)) =>
+        unless entry.parameters == [ty] do throw refuse
+      | _ => throw refuse
   if signedCasts then
     let refuse := IO.userError "expected a direct signed i32 to u32 cast"
     unless entries.length == roots.length && hosted.isEmpty &&
@@ -3450,6 +3505,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       (borrowedText := true) (stringChoices := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--option-values"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (optionValues := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--word-bits"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (wordBits := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-casts"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedCasts := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-fields"] := args then

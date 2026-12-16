@@ -4,21 +4,12 @@ use super::*;
 const SHAPE: &str = "expected a direct signed i32 to u32 cast";
 
 pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
-    let doc = signed_signature::read(input)?;
-    let raw: Value = serde_json::from_slice(input).map_err(|_| SHAPE)?;
-    if roots.is_empty()
-        || roots.len() > 256
-        || raw.get("source_target").is_some()
-        || !doc.records.is_empty()
-        || !doc.enums.is_empty()
-        || !doc.hosts.is_empty()
-        || doc.functions.iter().map(|f| &f.name).ne(roots)
-        || doc.functions.iter().any(|f| {
-            !matches!(f.parameters.as_slice(), [Scalar::Named(Primitive::I32)])
-                || !matches!(f.result, Scalar::Named(Primitive::U32))
-                || f.body != serde_json::json!(["ret", ["cast", "u32", ["param", 0]]])
-        })
-    {
+    let doc = signed_signature::direct(input, roots, SHAPE)?;
+    if doc.functions.iter().any(|f| {
+        !matches!(f.parameters.as_slice(), [Scalar::Named(Primitive::I32)])
+            || !matches!(f.result, Scalar::Named(Primitive::U32))
+            || f.body != serde_json::json!(["ret", ["cast", "u32", ["param", 0]]])
+    }) {
         return Err(SHAPE.into());
     }
     lower_scalar_document(doc, roots, Features::SignedCasts)

@@ -148,6 +148,12 @@ theorem encodeExpr_some_bytes (value : ScalarExpr) :
     encodeExpr (.some value) = "[\"some\"," ++ encodeExpr value ++ "]" := rfl
 theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
     encode (.matchOption subject no yes) = "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]" := rfl
+theorem encodeExpr_word_bytes (op : WordOp) (a b : ScalarExpr) :
+    encodeExpr (.word op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_complement_bytes (a : ScalarExpr) :
+    encodeExpr (.complement a) = "[\"bit_not\"," ++ encodeExpr a ++ "]" := rfl
+
 theorem encodeExpr_resultOk_bytes (err : Scalar) (value : ScalarExpr) :
     encodeExpr (.resultOk err value) = "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExpr value ++ "]" := rfl
 theorem encodeExpr_resultErr_bytes (ok : Scalar) (value : ScalarExpr) :
@@ -254,6 +260,8 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_none_bytes
 #print axioms encodeExpr_some_bytes
 #print axioms encode_matchOption_bytes
+#print axioms encodeExpr_word_bytes
+#print axioms encodeExpr_complement_bytes
 #print axioms encodeExpr_resultOk_bytes
 #print axioms encodeExpr_resultErr_bytes
 #print axioms encode_matchResult_bytes

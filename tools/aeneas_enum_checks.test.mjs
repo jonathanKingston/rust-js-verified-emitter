@@ -208,7 +208,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(nestedVectors.generatedSourceSha256,vectorRows.generatedSourceSha256);
  assert.equal(nestedVectors.constSha256,vectorRows.constSha256);
  assert.deepEqual(nestedVectors.cases,vectorRows.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),nestedVectors.exporterSha256);
+ const directWord=JSON.parse(fs.readFileSync(new URL('./fixtures/direct-word-enum-replay.json',import.meta.url)));
+ assert.equal(directWord.previousSha256,'b176a773617437f0d5879516d13f4153bb78cb421f2f0610599afacbd3a3c2c0');
+ assert.equal(hash(new URL('./fixtures/vector-nested-enum-replay.json',import.meta.url)),directWord.previousSha256);
+ assert.equal(directWord.generatedSourceSha256,nestedVectors.generatedSourceSha256);
+ assert.equal(directWord.constSha256,nestedVectors.constSha256);
+ assert.deepEqual(directWord.cases,nestedVectors.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),directWord.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

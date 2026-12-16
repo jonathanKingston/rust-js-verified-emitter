@@ -58,6 +58,24 @@ pub(super) fn read(input: &[u8]) -> Result<Document> {
     })
 }
 
+/// A direct scalar profile cannot carry pointer layout, hosts or auxiliary
+/// declarations. Reject even a null source_target before closing the roots.
+pub(super) fn direct(input: &[u8], roots: &[String], shape: &'static str) -> Result<Document> {
+    let doc = read(input)?;
+    let raw: Value = serde_json::from_slice(input).map_err(|_| shape)?;
+    if roots.is_empty()
+        || roots.len() > 256
+        || raw.get("source_target").is_some()
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
+        || doc.functions.iter().map(|f| &f.name).ne(roots)
+    {
+        return Err(shape.into());
+    }
+    Ok(doc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
