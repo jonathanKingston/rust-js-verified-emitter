@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       parallel_aeneas_fixtures:
-        description: Run the two-worker Aeneas fixture shadow experiment
+        description: Use two fixture workers (off runs the serial reference)
         type: boolean
         default: false
 
@@ -254,7 +254,7 @@ jobs:
       - name: Run the complete verification suite
         shell: bash
         env:
-          VETCH_AENEAS_FIXTURE_WORKERS: ${{ github.event_name == 'workflow_dispatch' && inputs.parallel_aeneas_fixtures && '2' || '1' }}
+          VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
