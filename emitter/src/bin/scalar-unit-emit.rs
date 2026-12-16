@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--word-bits|--checked-words|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -123,13 +123,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 | "--live-f64-reads"
                 | "--live-front-removal"
                 | "--live-vector-updates"
+                | "--mixed-vector-reads"
+                | "--mixed-vector-updates"
         )
     {
         let path = Path::new(output);
         if path.extension().is_none_or(|ext| ext != "mjs") {
             return Err("expected .mjs output".into());
         }
-        let (js, types) = if flag == "--live-front-removal" {
+        let (js, types) = if flag == "--mixed-vector-reads" {
+            compilation::word_vectors::emit_mixed_aeneas(&input, &manifest)?
+        } else if flag == "--mixed-vector-updates" {
+            compilation::word_vectors::emit_mixed_updates(&input, &manifest)?
+        } else if flag == "--live-front-removal" {
             compilation::word_vectors::emit_front_removal(&input, &manifest)?
         } else if flag == "--live-f64-reads" {
             compilation::word_vectors::compile_f64_reads(&input, &manifest)?.emit()?

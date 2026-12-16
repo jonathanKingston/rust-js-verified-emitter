@@ -3179,7 +3179,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (promotedChoices := false)
     (ownedLiterals := false) (liveIndex := false)
-    (liveUpdate := false) (signedCasts := false) (optionValues := false)
+    (liveUpdate := false) (mixedReads := false) (mixedUpdates := false)
+    (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (wrappingStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
@@ -3329,10 +3330,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         removals.all (fun e => (frontRemovePushes records e).isSome) do
       throw (IO.userError "expected a checked vector front removal")
   if liveUpdate then
+    -- Only the vector roots receive a capacity assumption. A companion
+    -- has no vector parameter and must carry the unconditional theorem.
+    let updates := entries.filter (fun e => !scalarOffset e)
     unless sourceTarget.isSome && !privateProductResults && vectorAppend &&
         hosted.isEmpty && enums.isEmpty && entries.length == roots.length &&
-        entries.all (fun entry => (liveUpdateCount records entry).isSome) do
-      throw (IO.userError "expected closed live vector transfers or push chains")
+        !updates.isEmpty && (entries.any scalarOffset == mixedUpdates) &&
+        updates.all (fun entry => (liveUpdateCount records entry).isSome) do
+      throw (IO.userError (if mixedUpdates then
+        "expected live vector updates and independent checked scalar offsets"
+        else "expected closed live vector transfers or push chains"))
   if realReads then
     unless liveIndex && records.isEmpty && entries.all (fun f =>
         f.result == .f64 && f.loopInfo.isNone && match f.parameters, f.tree with
@@ -3342,7 +3349,17 @@ private def exportClosed (moduleText rootsText output certificate reference : St
             (.vectorIndex .f64 (.param 0) (.local 0)) => true
         | _, _ => false) do
       throw (IO.userError "expected direct f64 vector reads")
-  if liveIndex then
+  if mixedReads then
+    -- Preserve certificate slots while requiring a uniform vector family.
+    -- Row and nested reads also require the original borrow witness.
+    let reads := entries.filter (fun e => !scalarOffset e)
+    unless liveIndex && !realReads && sourceTarget.isSome && !privateProductResults &&
+        hosted.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.any scalarOffset && !reads.isEmpty &&
+        (reads.all (liveIndexBody records) ||
+          reads.all (fun e => liveRowRead records e || liveNestedRead e)) do
+      throw (IO.userError "expected independent vector reads and checked scalar offsets")
+  else if liveIndex then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty &&
         enums.isEmpty && entries.length == roots.length &&
         (realReads || entries.all (liveIndexBody records) ||
@@ -3751,7 +3768,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do
           let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")
           pure (liveUpdateProof n)
-        else if liveUpdate then do
+        else if liveUpdate && !scalarOffset entry then do
           let some count := liveUpdateCount records entry | throw (IO.userError "missing push schedule")
           pure (liveUpdateProof count)
         else pure ("","",[])
@@ -3828,6 +3845,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
     else if livePair then "{\"live_aeneas_pair\":"
+    else if mixedReads then "{\"mixed_aeneas_index\":"
+    else if mixedUpdates then "{\"mixed_aeneas_update\":"
     else if liveUpdate then "{\"live_aeneas_update\":"
     else if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
   let documentCode := if encapsulated then
@@ -3928,6 +3947,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (signedStores := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--mixed-vector-updates"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (vectorAppend := true) (liveUpdate := true) (mixedUpdates := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--live-vector-updates"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
@@ -3942,6 +3966,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (liveIndex := true) (realReads := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--mixed-vector-reads"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (liveIndex := true) (mixedReads := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--live-vector-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

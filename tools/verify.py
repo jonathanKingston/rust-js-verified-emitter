@@ -46,8 +46,8 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
             verify_cli_package.browser(chrome, flags, retirement / "cli",
                                        retirement / "cli/equivalence")
             checks = [
-                ("browser/aeneas-live-index-test.html", "LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS",
-                 "Chromium matched fixed arrays and live optional, signed, unsigned and Boolean vector operations, f64 reads, front removals, field reloads and wrapping writes across the frozen emitter, LLBC and Aeneas."),
+                ("browser/aeneas-live-index-test.html", "LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS AND MUTABLE WORD REMOVAL PASS AND OWNED WORD REMOVAL PASS AND ROW PROJECTIONS PASS AND ROW APPENDS PASS AND NESTED READS PASS AND STORE RELOADS PASS AND WRAPPING FIELD WRITES PASS AND MIXED VECTOR READS AND UPDATES PASS",
+                 "Chromium matched fixed arrays and live optional, signed, unsigned and Boolean vector operations, f64 reads, front removals, field reloads, wrapping writes and mixed vector operations across the frozen emitter, LLBC and Aeneas."),
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
                 (f"browser/aeneas-bounded-bytes-test.html?run={retirement.name}", "BOUNDED VIEWS PASS",
@@ -64,8 +64,8 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
                 ("browser/core-events-test.html", "CORE EVENTS PASS", "Chromium passed stable private handler identity, live state, queued dispatch and stop with the checked DOM host."),
                 ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
                 ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
-                ("browser/aeneas-word-bits-test.html", "WORD BITS PASS AND LIVE COMPANIONS PASS",
-                 "Chromium checked signed literal matches, scalar Copy choices, word operations, signed and linked negation, independent checked offsets, wrapping, checked methods, chained Option handling and public Option results against native Rust, the frozen emitter, LLBC and Aeneas."),
+                ("browser/aeneas-word-bits-test.html", "WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS",
+                 "Chromium checked signed literal matches, scalar Copy choices, word operations, signed and linked negation, independent checked offsets with vector reads, wrapping, checked methods, chained Option handling and public Option results against native Rust, the frozen emitter, LLBC and Aeneas."),
                 ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS AND FIELD PATHS AND OWNED DROPS PASS", "Chromium passed freshly extracted Aeneas records, original promoted UTF-8 choices and fresh owned strings, nested updates, private calls, signed casts, scalar Option results and live record updates."),
                 ("browser/export-names-test.html", "EXPORT NAMES PASS", "Chromium passed reserved module exports for both shared frontends."),
                 ("browser/llbc-records-test.html", "LLBC RECORDS PASS", "Chromium passed 48 freshly extracted LLBC record/nested-update cases."),

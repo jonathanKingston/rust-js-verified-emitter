@@ -7,8 +7,8 @@ import {requireLeanRejection} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {falseClaim,mutateProgramCertificate,withoutSourceProofs} from './aeneas_certificate.mjs';
 import {replaceUnique} from './record_rejection_checks.mjs';
-import {wrappingControls} from './aeneas_wrapping_store_controls.mjs';
 import {bindFrontRemoval} from './aeneas_front_removal.mjs';
+import {wrappingControls} from './aeneas_wrapping_store_controls.mjs';
 import {arrayCases} from './aeneas_fixed_array_checks.mjs';
 import {groups,selection} from './aeneas_live_vector_cases.mjs';
 const [bundle,bin,out]=process.argv.slice(2).map(x=>resolve(x));
@@ -47,6 +47,32 @@ function signedOracle(update,api,rows) {
  }
  return signed.length*(update?3:2);
 }
+function mixedUpdateOracle(key,api,rows) {
+ assert.equal(rows.length,12);
+ for(const [n,b,...values] of rows){
+  const next=values.pop();
+  if(key==='mixedAppends'){
+   const [tag,active,other,flag]=values,items=[];
+   assert.equal(api.add(items,n),undefined);
+   assert.deepEqual(items,[{tag,active}]);
+   assert.equal(api.add_flag(items,b),undefined);
+   assert.deepEqual(items,[{tag,active},{tag:other,active:flag}]);
+  }else{
+   const [before,after,packed]=values;
+   const x=[!b],y=[!b];
+   assert.equal(api.moved(x),x);
+   assert.deepEqual(x,before);
+   assert.equal(api.put(x,b),undefined);
+   assert.deepEqual(x,after);
+   assert.equal(api.pack(y,b),y);
+   assert.deepEqual(y,packed);
+  }
+  if(next===null)assert.throws(()=>api.plus(n),{name:'Error',message:'Rust panic'});
+  else assert.equal(api.plus(n),next);
+ }
+ return rows.length*(key==='mixedAppends'?3:4);
+}
+
 function updateOracle(key, api, names, rows) {
  const transfers=key==='transfers';
  assert.equal(rows.length,transfers?62:12);
@@ -90,7 +116,7 @@ function fixedNative({names,file,source,ok,api}){
 }
 
 async function group(key) {
- const {names,mode,exportMode,envelope,update,fixed,signed,optional,real,removal,source:filename}=selection(key);
+ const {names,mode,exportMode,envelope,mixedUpdate,update,fixed,signed,optional,real,removal,source:filename}=selection(key);
  const d=join(out,key);mkdirSync(d);
  const file=x=>join(d,x);
  const env={LEAN_PATH:d+':'+process.env.LEAN_PATH};
@@ -166,11 +192,14 @@ async function group(key) {
  if(fixed){
   record.native=fixedNative({names,file,source,ok,api});
  }else{
-  ok('native-build','rustc',[...opts,'--cfg','native_oracle',source,'-o',file('native')],rust);
+  const oracle=mixedUpdate?'mixed_oracle':key==='mixedProjections'?'projection_oracle':'native_oracle';
+  ok('native-build','rustc',[...opts,'--cfg',oracle,source,'-o',file('native')],rust);
   const lines=ok('native',file('native'),[]).trim().split('\n');
   const rows=key==='rows'||key==='rowWrites'||key==='nestedRows'?lines.map(l=>l.split(' ').map(JSON.parse)):lines.map(JSON.parse);
   save(file('rows.json'),rows);
-  if(key==='wrappingStore'){
+  if(mixedUpdate){
+   record.native=mixedUpdateOracle(key,api,rows);
+  }else if(key==='wrappingStore'){
    assert.equal(rows.length,12);
    for(const [tag,active,saved,sibling,offset] of rows){
     const sample={tag,active};
@@ -195,6 +224,14 @@ async function group(key) {
     }
    }
    record.native=rows.length;
+  }else if(key==='mixedProjections'){
+   assert.equal(rows.length,12);
+   for(const [n,b,...expected] of rows){
+    const items=[{tag:n,active:!b},{tag:0,active:b}],matrix=[[n],[0,1,n+1]];
+    assert.deepEqual([api.tags(items),api.inner(matrix),api.plus(n),api.active(items),
+      api.nested(matrix),api.flag([[!b,b]])],expected);
+   }
+   record.native=6*rows.length;
   }else if(key==='nestedRows'){
    assert.equal(rows.length,12);
    for(const [n,b,x,y,z] of rows){
@@ -485,9 +522,56 @@ function reloadControls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  checked('restored',cert);
 }
 
+// Re-hashing the original module after changing a dictionary cannot
+// authorize the scalar root in either mixed collection mode.
+function changeOffsetCopy(get) {
+ const steps=get('plus').body.Structured.body.statements;
+ const [step]=steps.filter(s=>s.kind.Assign?.[1]?.BinaryOp);
+ const role=step.kind.Assign[1].BinaryOp[1].Copy[1].Untagged.kind.TraitImpl;
+ assert(Number.isSafeInteger(role.id));
+ role.id++;
+}
+function mixedUpdateControls({key,mode,file,cert,invoke,env,kernel,record,doc,original,policy,manifest,envelope,malformed,reject,refusedExport}){
+ const rows=key==='mixedAppends';
+ const updates='expected live vector updates and independent checked scalar offsets';
+ const offset='Aeneas checked offset disagrees with its Rust declaration';
+ // The capacity domain belongs only to actual pushes. The offset and
+ // identity transfer remain unconditional, even in a combined file.
+ checkCapacity({file,cert,invoke,env,kernel,record},rows?[1,0,1]:[1,0,0,1]);
+ refusedExport('Live.plus',[mode],updates,'OnlyOffset');
+ refusedExport(rows?'Live.add':'Live.put',[mode],updates,'OnlyPush');
+ reject('update-only',doc,manifest,'expected closed live vector transfers or push chains',['--live-vector-updates']);
+ reject('read-only',doc,manifest,'expected independent vector reads and checked scalar offsets',['--mixed-vector-reads']);
+ malformed('changed-constant',u=>u.functions[1].body[2][1]++,offset);
+ malformed('changed-arithmetic',u=>u.functions[1].body[0]='sub',offset);
+ malformed('unchecked-offset',u=>u.functions[1].body[0]='mul','expected a checked u32 offset');
+ malformed('changed-element',u=>u.functions[0].parameters[0].vector='u32');
+ const contradictory=contradictoryWitness(file,original,policy,envelope,reject);
+ contradictory('wrong-offset-copy',changeOffsetCopy,offset);
+ contradictory('private-offset',get=>get('plus').item_meta.attr_info.public=false,'expected an unhosted word vector root');
+ if(rows){
+  const mismatch='Aeneas row operation disagrees with the Rust vector, projection or initializer';
+  malformed('changed-flag',u=>u.functions[0].body[3][2][1][1]=true,mismatch);
+  malformed('wrong-record',u=>u.records[0].name='Live.Other',mismatch);
+  contradictory('lost-loan',get=>{
+   get('add').body.Structured.body.statements[2].kind.Assign[1].Ref.kind='Shared';
+  },'word vector move, borrow or result mismatch');
+ }else{
+  const {functions}=JSON.parse(original)[envelope];
+  assert.deepEqual(functions[0].body,functions[3].body);
+  // The two push bodies are identical in functional IR. Keep the Rust
+  // witness for borrowed put separate from the two owning operations.
+  malformed('lost-move',u=>u.functions[2].body=['ret',['param',1]]);
+  contradictory('wrong-effect',get=>{
+   const a=get('moved'),b=get('pack');
+   [a.item_meta.name,b.item_meta.name]=[b.item_meta.name,a.item_meta.name];
+  },'functional vector update does not match its Rust ownership or push schedule');
+ }
+}
+
 async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,exportArgs,roots,targetArgs}) {
- const {mode,envelope,update,fixed,signed,optional,real,removal}=selection(key);
- const invalid=removal?'expected a checked vector front removal':real?'expected direct f64 vector reads':update?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
+ const {mode,envelope,mixedUpdate,update,fixed,signed,optional,real,removal}=selection(key);
+ const invalid=removal?'expected a checked vector front removal':real?'expected direct f64 vector reads':update||mixedUpdate?'expected closed live vector transfers or push chains':'expected a closed live vector read with a checked u32 selector';
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
@@ -496,10 +580,6 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   if(reason===invalid)assert.equal(r.stderr.trim(),'scalar unit refused: '+invalid);
   absent(pair(js));record.refusals.push(name);
  };
- if(fixed){
-  fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject});
-  return;
- }
  // The batch process itself must succeed. Only its single, exact
  // semantic refusal is evidence and neither artifact may exist.
  const refusedExport=(name,flags,reason,tag='refused',args=targetArgs,context=env)=>{
@@ -519,12 +599,19 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   wrappingControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,reject,refusedExport});
   return;
  }
- reject('ordinary',doc,manifest,'Aeneas scalar JSON:',[]);
- if(key==='wordReload'||key==='boolReload'){
-  reloadControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,reject,roots,exportArgs,targetArgs});
+ if(fixed){
+  fixedControls({file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject});
   return;
  }
- reject('private',save(file('private.json'),original.replace(envelope,'private_aeneas_result')));
+ reject('ordinary',doc,manifest,'Aeneas scalar JSON:',[]);
+ if(key==='wordReload'||key==='boolReload'){
+  reloadControls({key,file,doc,cert,original,policy,manifest,invoke,env,kernel,checked,record,reject,roots,exportArgs,targetArgs});
+  return;
+ }
+ const projected=key==='mixedProjections';
+ const independent='expected independent vector reads and checked scalar offsets';
+ reject('private',save(file('private.json'),original.replace(envelope,'private_aeneas_result')),
+   manifest,projected?independent:mixedUpdate?'expected live vector updates and independent checked scalar offsets':invalid);
  const malformed=(name,mutate,reason)=>{
   const value=JSON.parse(original);mutate(value[envelope]);
   assert.notDeepEqual(value,JSON.parse(original));
@@ -622,6 +709,8 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
   malformed('float-vector',u=>u.functions[0].parameters[0].vector='f64','Aeneas scalar JSON:');
   const plain=save(file('unwrapped.json'),JSON.parse(original)[envelope]);
   reject('unwrapped',plain,manifest,'Aeneas scalar JSON:',[]);
+ }else if(mixedUpdate){
+  mixedUpdateControls({key,mode,file,cert,invoke,env,kernel,record,doc,original,policy,manifest,envelope,malformed,reject,refusedExport});
  }else if(key==='rowWrites'){
   const mismatch='Aeneas row operation disagrees with the Rust vector, projection or initializer';
   reject('wrong-mode',doc,manifest,'expected a closed live vector read with a checked u32 selector',['--live-vector-reads']);
@@ -675,6 +764,28 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
     first[2][3][1]=2;first[3][3][1]=1;
    },'functional vector update does not match its Rust ownership or push schedule');
   }
+ }else if(projected){
+  const row='Aeneas row operation disagrees with the Rust vector, projection or initializer';
+  const nested='Aeneas nested read disagrees with the Rust row, leaf or selectors';
+  malformed('changed-field',u=>{u.functions[0].body[3][1][2]=1;u.functions[0].result='bool'},row);
+  malformed('changed-nominal',u=>u.records[0].name='Live.Other',row);
+  malformed('outer-index',u=>u.functions[1].body[2][3][2][1]=2,nested);
+  malformed('inner-index',u=>u.functions[1].body[3][3][2][1]=1,nested);
+  malformed('changed-offset',u=>u.functions[2].body[0]='mul','expected a checked u32 offset');
+  const offsetError='Aeneas checked offset disagrees with its Rust declaration';
+  malformed('changed-constant',u=>u.functions[2].body[2][1]++,offsetError);
+  malformed('changed-arithmetic',u=>u.functions[2].body[0]='sub',offsetError);
+  malformed('cross-root',u=>u.functions[2].body=['call','Live.tags',[['param',0]]],'expected a checked u32 offset');
+  malformed('stale-row',u=>u.functions[4].body[3][2]=['param',0]);
+  malformed('wrong-width',u=>u.functions[5].body[3][3][1]='u32');
+  const contradictory=contradictoryWitness(file,original,policy,envelope,reject);
+  contradictory('wrong-offset-copy',changeOffsetCopy,offsetError);
+  contradictory('wrong-release',get=>{
+   get('tags').body.Structured.body.statements[8].kind.Drop.fn_ptr.generics.regions[0].Body=8;
+  },'word vector release or unwind mismatch');
+  contradictory('wrong-receiver',get=>{
+   get('inner').body.Structured.body.statements[7].kind.Assign[1].Ref.place.kind.Projection[0].kind.Local=5;
+  },'word vector move, borrow or result mismatch');
  }else if(key==='nestedRows'){
   const mismatch='Aeneas nested read disagrees with the Rust row, leaf or selectors';
   const first=u=>u.functions[1].body[2],second=u=>u.functions[1].body[3];
@@ -842,6 +953,10 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  if(optional){
   refusedExport('Live.first',[],'unsupported option payload type');
  }
+ if(projected){
+  refusedExport('Live.tags',[mode],independent,'NoScalar');
+  refusedExport('Live.inner',[mode],independent,'NoScalarNested');
+ }
  if(key==='rows'){
   refusedExport('Live.add',[mode],'expected monomorphic direct functional call');
  }
@@ -866,21 +981,21 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  }
  // The first optional word arm uses zero for both the fallback and
  // selector. Alter the second selector alone, keeping both fallbacks.
- const append=key==='rowWrites',nested=key==='nestedRows',slot=optional||real||append||nested?1:0;
+ const append=key==='rowWrites',nested=projected||key==='nestedRows',slot=optional||real||append||nested||mixedUpdate?1:0;
  // The inner lookup uses a distinct literal so changing it cannot also
  // change the outer lookup in the forged source and encoding proofs.
- const proof=read(cert),n=append?17:nested?2:key==='offsets'||optional?1:0,other=append?18:key==='offsets'?2:3;
+ const proof=read(cert),n=mixedUpdate?1:append?17:nested?2:key==='offsets'||optional?1:0,other=mixedUpdate?2:append?18:key==='offsets'?2:3;
  const from=JSON.stringify(['literal',n]),to=JSON.stringify(['literal',other]);
  const forged=mutateProgramCertificate(proof,slot,'.literal ⟨'+n+', by decide⟩','.literal ⟨'+other+', by decide⟩',from,to);
  const bad=save(file('WrongIndex.lean'),forged);
  const coherent=save(file('BytesOnly.lean'),withoutSourceProofs(forged));
  const first=JSON.stringify(JSON.parse(original)[envelope].functions[slot].body);
- const changed=replaceUnique(first,from,to,'selected index');
+ const changed=replaceUnique(first,from,to,'selected literal');
  writeFileSync(doc,replaceUnique(original,first,changed,'selected function'));
  try{
   checked('coherent-bytes',coherent,'callee-only');
-  falseClaim(invoke('forged-source','lean',[...kernel,bad],env),append?'wrong row initializer':'wrong selector',bad,'source_eq'+slot);
-  falseClaim(invoke('stale-bytes','lean',[...kernel,cert],env),append?'stale row document':'stale selector document',cert,'json_matches');
+  falseClaim(invoke('forged-source','lean',[...kernel,bad],env),mixedUpdate?'wrong checked offset':append?'wrong row initializer':'wrong selector',bad,'source_eq'+slot);
+  falseClaim(invoke('stale-bytes','lean',[...kernel,cert],env),mixedUpdate?'stale offset document':append?'stale row document':'stale selector document',cert,'json_matches');
  }finally{writeFileSync(doc,original)}
  checked('restored',cert);
 }

@@ -182,6 +182,60 @@ pub(crate) fn lower(
         .strip_prefix(br#"{"live_aeneas_update":"#)
         .and_then(|body| body.strip_suffix(b"}"))
         .ok_or(BODY)?;
+    let (source, doc) = bound(inner, roots, artifacts)?;
+    Ok((source, schedules(doc, roots)?))
+}
+
+pub(crate) fn lower_mixed(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::llbc::Source, live_index::mixed::Mixed<Schedules>)> {
+    use live_index::mixed::{Mixed, Slot, lower_offsets};
+    const ERROR: &str = "expected live vector updates and independent checked scalar offsets";
+    let inner = input
+        .strip_prefix(br#"{"mixed_aeneas_update":"#)
+        .and_then(|body| body.strip_suffix(b"}"))
+        .ok_or(ERROR)?;
+    let (source, mut doc) = bound(inner, roots, artifacts)?;
+    let mut slots = Vec::with_capacity(roots.len());
+    let mut vectors = Vec::new();
+    let mut vector_roots = Vec::new();
+    let mut offsets = Vec::new();
+    // Partition once by input type. An invalid update cannot be reinterpreted
+    // as a scalar, nor can a scalar acquire write authority from a neighbor.
+    for decl in doc.functions {
+        if matches!(decl.parameters.as_slice(), [Scalar::Named(Primitive::U32)]) {
+            slots.push(Slot::Scalar(offsets.len()));
+            offsets.push(decl);
+        } else {
+            slots.push(Slot::Vector(vectors.len()));
+            vector_roots.push(decl.name.clone());
+            vectors.push(decl);
+        }
+    }
+    if offsets.is_empty() || vectors.is_empty() {
+        return Err(ERROR.into());
+    }
+    doc.functions = vectors;
+    let vectors = schedules(doc, &vector_roots)?;
+    let scalars = lower_offsets(offsets)?;
+    Ok((
+        source,
+        Mixed {
+            slots,
+            vector_roots,
+            vectors,
+            scalars,
+        },
+    ))
+}
+
+fn bound(
+    inner: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::llbc::Source, Document)> {
     let doc = signed_signature::read(inner)?;
     if roots.is_empty()
         || roots.len() > 256
@@ -193,6 +247,10 @@ pub(crate) fn lower(
         return Err(BODY.into());
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    Ok((source, doc))
+}
+
+fn schedules(doc: Document, roots: &[String]) -> Result<Schedules> {
     if let [layout] = doc.records.as_slice() {
         let actions = doc
             .functions
@@ -200,7 +258,7 @@ pub(crate) fn lower(
             .map(|d| row_schedule(d, layout))
             .collect::<Result<_>>()?;
         validate_live_vectors(doc, roots, Features::LiveUpdates, "update")?;
-        return Ok((source, Schedules::Rows(actions)));
+        return Ok(Schedules::Rows(actions));
     }
     let updates = doc.functions.iter().map(schedule).collect::<Result<_>>()?;
     let program = lower_scalar_document(doc, roots, Features::LiveUpdates)?;
@@ -209,7 +267,7 @@ pub(crate) fn lower(
             .validate(c::PointerWidth::Bits64)
             .map_err(|e| format!("functional vector update: {e}"))?;
     }
-    Ok((source, Schedules::Scalars(updates)))
+    Ok(Schedules::Scalars(updates))
 }
 
 #[cfg(test)]
