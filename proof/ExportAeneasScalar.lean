@@ -1642,6 +1642,50 @@ private def textPresenceTest (entry : ClosedDeclaration) : Bool := Id.run do
     | return false
   return no != yes
 
+-- A hosted word computation can sequence scalar calls and construct a
+-- fresh Vec without giving an import access to the vector. Track the unique
+-- latest vector slot. The statement budget also bounds the number of pushes.
+private def wordChoice (entry : ClosedDeclaration) : Bool := Id.run do
+  unless entry.parameters == [.u32,.u32] && entry.result == .u32 && entry.loopInfo.isNone do
+    return false
+  let .branch (.atom (.equal (.param i) (.literal _))) (.ret (.param j)) (.ret (.literal _)) :=
+    entry.tree | return false
+  return i < 2 && j < 2
+
+private def wordSequence (host : String) (helpers : List String) (slot : Nat)
+    (receiver : ScalarExpr) : Tree → Bool
+  | .bind .u32 (.call fnKey args) body =>
+    slot < 32 && ((fnKey == host && (match args with | [.literal _] => true | _ => false)) ||
+      (helpers.contains fnKey && (match args with | [.local a,.local b] => a < slot && b < slot | _ => false))) &&
+      wordSequence host helpers (slot+1) receiver body
+  | .bind (.vector .u32) (.vectorAppend .u32 base (.local item)) body =>
+    slot < 32 && item < slot && sameReceiver receiver base &&
+      wordSequence host helpers (slot+1) (.local slot) body
+  | .vectorAppend .u32 base (.local item) => item < slot && sameReceiver receiver base
+  | _ => false
+where
+  sameReceiver : ScalarExpr → ScalarExpr → Bool
+    | .vectorEmpty .u32, .vectorEmpty .u32 => true
+    | .local expected, .local actual => expected == actual
+    | _, _ => false
+
+private def hostedValuesUnit (entries : List ClosedDeclaration) (hosted : List HostedSignature)
+    (roots : List String) : Bool := Id.run do
+  let words := hosted.filterMap fun
+    | (fnKey, _, [.u32], .u32) => some fnKey
+    | _ => none
+  let queries := hosted.filterMap fun
+    | (fnKey, _, [.u32], .option .string) => some fnKey
+    | _ => none
+  let [host] := words | return false
+  unless hosted.length == 1 + queries.length && queries.length ≤ 1 do return false
+  let helpers := entries.filter (fun e => !roots.contains e.callee)
+  unless helpers.all wordChoice do return false
+  let builds := fun (e : ClosedDeclaration) => e.parameters.isEmpty && e.loopInfo.isNone &&
+    e.result == .vector .u32 && wordSequence host (helpers.map (·.callee)) 0 (.vectorEmpty .u32) e.tree
+  return entries.any builds && entries.all (fun e => !roots.contains e.callee ||
+    builds e || textPresenceTest e || queries.any (fun fnKey => optionalQuery fnKey e))
+
 -- A fresh, flat record constructed in both arms. Ordinary fields move
 -- the same argument on each path. An optional field is present in
 -- exactly one arm, including when its payload is false or zero.
@@ -2567,7 +2611,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (liveUpdate := false) (signedCasts := false) (optionValues := false)
     (signedStores := false) (textStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
-    (scalarEnumMatch := false) (optionalTextHost := false) : IO UInt32 := do
+    (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -2679,7 +2723,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,optionalTextHost,signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2735,13 +2779,18 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.all optionResultBody do
       throw (IO.userError "expected a scalar Option match returning a Rust Result")
+  if hostedValues then
+    unless sourceTarget.isSome && vectorAppend && records.isEmpty && enums.isEmpty &&
+        hostedValuesUnit entries hosted roots do
+      throw (IO.userError "expected scalar calls building a fresh hosted word vector")
   if optionalTextHost then
     let refuse := IO.userError "expected a guarded u32 query returning nested optional text"
     let [(host, _, [.u32], .option .string)] := hosted | throw refuse
     unless sourceTarget.isSome && records.isEmpty && enums.isEmpty &&
         entries.length == roots.length && entries.all (optionalQuery host) do throw refuse
-  let textPresence := optionValues && records.isEmpty && hosted.isEmpty && enums.isEmpty &&
-    entries.length == roots.length && entries.all textPresenceTest
+  let textPresence := (optionValues && records.isEmpty && hosted.isEmpty && enums.isEmpty &&
+    entries.length == roots.length && entries.all textPresenceTest) ||
+    (hostedValues && entries.any textPresenceTest)
   let fieldOptions := optionValues && !records.isEmpty
   if fieldOptions then
     unless entries.length == roots.length && hosted.isEmpty && enums.isEmpty &&
@@ -2999,7 +3048,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           let frontLaw := if room.isEmpty then "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
             else "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
           "  simpa [" ++ String.intercalate "," (room ++ simps) ++ "] using " ++ frontLaw ++ "\n"
-        else if resultInputs || textPresence || ((liveIndex || optionResults) && entry.parameters.any isOption) then
+        else if resultInputs || ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
@@ -3149,6 +3198,13 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (requestedHosts := requestedHosts) (optionalTextHost := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--source-target64",
+      header, source, leanModule, "--hosted-values"] := args then
+    unless requestedHosts.length == 1 || requestedHosts.length == 2 do
+      throw (IO.userError "hosted values require a bounded host declaration list")
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (requestedHosts := requestedHosts) (vectorAppend := true) (hostedValues := true)
   let hostWireRecords := args.getLast? == some "--host-wire-records"
   let args := if hostWireRecords then args.dropLast else args
   if hostWireRecords && requestedHosts.isEmpty then

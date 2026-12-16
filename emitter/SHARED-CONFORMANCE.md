@@ -443,7 +443,25 @@ assumption in the caller and callee proofs, check exact document bytes
 and reject altered declarations, callees, replies and bytes. JavaScript
 identity, exceptions and re-entry are differential Node and browser tests.
 The host implementation, extraction and JavaScript lowering remain outside
-these proofs. The separate ordered vector construction still needs support.
+these proofs.
+
+The [combined test](../tools/aeneas_hosted_values.mjs) uses the explicit
+`--hosted-values` profile with the same 64-bit source binding and reviewed
+table. It compiles `find`, `absent` and `evaluation_order` into one module
+and keeps the scalar choice helper private. Straight-line calls can bind
+words from a checked import or a pure two-word choice. Each append uses
+a previously computed word and the latest fresh vector. The sequence has
+at most 32 bindings and a final append, so it cannot reach the dense
+array capacity limit. Helpers cannot borrow or return the vector.
+
+Lean checks all four source and callee equations and the exact combined
+document. Each equation uses the common resolver, which depends on the
+two declared host operations. Altering a call argument with matching
+bytes, substituting the host decoder or leaving stale bytes must fail at
+the intended claim. Both build profiles run against the original emitters
+in Node and Chromium, including exceptions at each host call and nested
+re-entry. This selection still requires the original Charon metadata.
+It adds no general mutable vector, arbitrary callback or host guarantee.
 
 ### Option fields in fresh records
 

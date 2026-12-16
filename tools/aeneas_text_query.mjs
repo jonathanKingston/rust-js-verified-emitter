@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
+import {verifyHostedValues} from './aeneas_hosted_values.mjs';
 import {target64} from './aeneas_target64_fixture.mjs';
 import {checkOptionalQuery} from './aeneas_option_value_checks.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
@@ -131,5 +132,6 @@ export async function verifyQuery(f, out, bin, compact, platform) {
     hashes[name]=pair(js).map(hash);
   }
   contracts.check();
+  f.receipt.all=await verifyHostedValues(f,out,bin,compact,platform,{artifacts,header,llbc,flags});
   return hashes;
 }

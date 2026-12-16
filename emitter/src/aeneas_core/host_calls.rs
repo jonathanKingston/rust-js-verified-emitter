@@ -9,8 +9,9 @@ use core_ir as c;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) mod optional_query;
 mod provenance;
+mod sequence;
+pub(super) mod values;
 
 pub(super) fn check_dependency_sources(
     doc: &Document,

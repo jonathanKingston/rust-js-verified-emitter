@@ -20,7 +20,7 @@ pub(crate) mod live_updates;
 pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
-pub(crate) use host_calls::optional_query::lower as lower_optional_query;
+pub(crate) use host_calls::values::{Profile as HostProfile, lower as lower_hosted_values};
 pub(crate) mod products;
 pub(crate) mod render_replay;
 mod source_provenance;
@@ -268,7 +268,7 @@ enum Features<'a> {
     LiveReads,
     SignedCasts,
     OptionValues,
-    OptionalQuery,
+    HostedValues,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -606,7 +606,7 @@ impl Lower<'_> {
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
             }
             ("none", [payload])
-                if matches!(self.features, Features::OptionalQuery)
+                if matches!(self.features, Features::HostedValues)
                     && payload == &serde_json::json!({"option":"string"}) =>
             {
                 let ty = c::OptionPayload::OptionalString;
@@ -615,7 +615,7 @@ impl Lower<'_> {
                     c::Type::Option(ty),
                 ))
             }
-            ("some", [value]) if matches!(self.features, Features::OptionalQuery) => {
+            ("some", [value]) if matches!(self.features, Features::HostedValues) => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 if ty != c::Type::Option(c::OptionPayload::String) {
                     return Err("optional query requires original text reply".into());
@@ -938,7 +938,10 @@ impl Lower<'_> {
             ("vector_append", [element, vector, item])
                 if matches!(
                     self.features,
-                    Features::RenderReplay | Features::FreshVectors | Features::LiveUpdates
+                    Features::RenderReplay
+                        | Features::FreshVectors
+                        | Features::LiveUpdates
+                        | Features::HostedValues
                 ) =>
             {
                 let exit = mode.value()?;
@@ -955,6 +958,10 @@ impl Lower<'_> {
                     .iter()
                     .any(|instruction| !match self.features {
                         Features::LiveUpdates => false,
+                        Features::HostedValues => matches!(
+                            instruction.operation,
+                            c::Operation::VectorEmpty(c::VectorElement::UInt(c::UInt::U32))
+                        ),
                         Features::FreshVectors => matches!(
                             instruction.operation,
                             c::Operation::VectorEmpty(_) | c::Operation::Record { .. }
@@ -1155,7 +1162,9 @@ impl Lower<'_> {
                 }
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
-            ("match_option", [subject, no, yes]) if self.features.is_scalar() => {
+            ("match_option", [subject, no, yes])
+                if self.features.is_scalar() || matches!(self.features, Features::HostedValues) =>
+            {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Option(payload) = ty else {
                     return Err("option match requires an option subject".into());
@@ -1312,7 +1321,7 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("bind", [ty, value, body]) => {
-                let ty: Scalar = if matches!(self.features, Features::OptionalQuery)
+                let ty: Scalar = if matches!(self.features, Features::HostedValues)
                     && ty == &serde_json::json!({"option":"string"})
                 {
                     Scalar::Option {
@@ -1853,6 +1862,9 @@ fn lower_document(
                 dependencies(value, remaining - 1, found, features)?;
                 dependencies(body, remaining - 1, found, features)?;
             }
+            // The hosted-values validator has checked the fresh receiver,
+            // exact prior word slot and absence of nested operations.
+            ("vector_append", [_, _, _]) if matches!(features, Features::HostedValues) => {}
             ("vector_append", [_, vector, value])
                 if matches!(features, Features::RenderReplay | Features::LiveUpdates) =>
             {
@@ -1862,7 +1874,9 @@ fn lower_document(
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
                 if matches!(features, Features::Scalar)
-                    || (tag == "match_option" && features.is_scalar()) =>
+                    || (tag == "match_option"
+                        && (features.is_scalar()
+                            || matches!(features, Features::HostedValues))) =>
             {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;

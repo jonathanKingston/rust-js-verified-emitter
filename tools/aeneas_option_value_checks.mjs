@@ -124,3 +124,53 @@ export function checkOptionalQuery({find}, {install}) {
   install(never,never);
   return {invalid, calls:7};
 }
+
+// Every call receives a new result, and a throw must prevent all later calls.
+export function checkHostedValues(api, platform) {
+  const never=()=>{throw Error('unexpected host call');};
+  platform.install(never,never);
+  const presence=checkTextPresence(api);
+  const query=checkOptionalQuery(api,platform);
+  const tags=[7,8,9], trace=[];
+  function expect(actual, values) {
+    if (!Array.isArray(actual) || actual.length!==values.length || values.some((v,i)=>actual[i]!==v))
+      throw Error('different ordered values');
+  }
+  let previous;
+  for(const replies of [[7,8,9],[0,4,5],[7,0xffffffff,0]]) {
+    trace.length=0;
+    platform.install(never,i=>{trace.push(i);return replies[trace.length-1];});
+    const result=api.evaluation_order();
+    expect(trace,tags);
+    expect(result,[replies[0]===7?replies[1]:0,replies[2]]);
+    if(result===previous) throw Error('reused vector');
+    previous=result;
+    result[0]=12;
+  }
+  for(const stop of tags) {
+    trace.length=0;
+    const marker={};
+    platform.install(never,i=>{trace.push(i);if(i===stop)throw marker;return i;});
+    try {api.evaluation_order();throw Error('lost mark exception');}
+    catch(e){if(e!==marker)throw e;}
+    expect(trace,tags.slice(0,tags.indexOf(stop)+1));
+  }
+  trace.length=0;
+  let active=false,inner;
+  platform.install(never,i=>{
+    trace.push(i);
+    if (!active && i===9) {
+      active=true;
+      inner=api.evaluation_order();
+      active=false;
+    }
+    return active?i+1:i;
+  });
+  const outer=api.evaluation_order();
+  expect(outer,[8,9]);
+  expect(inner,[0,10]);
+  expect(trace,[7,8,9,7,8,9]);
+  if(outer===inner) throw Error('aliased reentrant results');
+  platform.install(never,never);
+  return {presence,query,ordered:3,throws:3,nested:1};
+}

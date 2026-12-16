@@ -248,6 +248,30 @@ pub fn compile_optional_query(
     manifest: &[u8],
     authorized: &[u8],
 ) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_value_hosts(input, manifest, authorized, aeneas_core::HostProfile::Query)
+}
+
+/// Ordered scalar calls can build fresh vectors. No live collection or
+/// borrowed receiver crosses this interface.
+pub fn compile_hosted_values(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    compile_value_hosts(
+        input,
+        manifest,
+        authorized,
+        aeneas_core::HostProfile::Ordered,
+    )
+}
+
+fn compile_value_hosts(
+    input: &[u8],
+    manifest: &[u8],
+    authorized: &[u8],
+    profile: aeneas_core::HostProfile,
+) -> Result<(CompilationUnit, HostTargets), String> {
     let manifest = checked_manifest(manifest)?;
     if !matches!(manifest.boundary, BoundarySpec::Options)
         || manifest.exports.len() != manifest.roots.len()
@@ -263,7 +287,8 @@ pub fn compile_optional_query(
         .source_artifacts
         .as_ref()
         .ok_or("optional query requires source_artifacts")?;
-    let linked = aeneas_core::lower_optional_query(input, &manifest.roots, artifacts, authorized)?;
+    let linked =
+        aeneas_core::lower_hosted_values(input, &manifest.roots, artifacts, authorized, profile)?;
     Ok((
         close_program(
             linked.program,
