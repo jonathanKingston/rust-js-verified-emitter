@@ -705,6 +705,15 @@ mod tests {
     }
 
     #[test]
+    fn pointer_web_crate_exports_match_its_profile() {
+        let profile = include_str!("../../../browser-rust/js-dom/profiles/pointer_events.json");
+        let module = include_str!("../../../browser-rust/js-dom/src/pointer_events_imports.rs");
+        let profile = serde_json::from_str(profile).unwrap();
+        assert_eq!(rust_declarations(&profile).unwrap(), module);
+        generate(&profile).unwrap();
+    }
+
+    #[test]
     fn actual_export_arities_cover_entry_events_frames_and_promise_paths() {
         let mut m: Manifest = serde_json::from_str(r#"{
           "core":"./core.mjs","entry":"mount",
