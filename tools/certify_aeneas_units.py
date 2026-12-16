@@ -41,6 +41,10 @@ FIXTURES = [
     # `TryFrom<u32>` for a field-less enum: a `Result<Enum, ()>` matched in the caller.
     ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
      ["classify", "remapped"], ["--scalar-enum-match"]),
+    # Payload enums inside a function, lowered to tagged records (`tag` + one slot per field),
+    # and returned at the boundary as the default emitter's `{ $tag: "Variant", field: value }`.
+    ("PayloadEnum", "tools/payload_enum.rs", "payload_enum", "PayloadSource",
+     ["tagged_size", "shape"], ["--scalar-enum-match"]),
 ]
 
 KERNEL_REJECTION = re.compile(
@@ -71,6 +75,15 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    # `Rect { w, h }` reads slots 2 and 3; read the `Circle` slot instead of `w`.
+    "payload slot moved": (r"(\$\w+_argument)\[2\];(\s*const \$\w+ = \$\w+_argument\[3\];)", r"\1[1];\2"),
+    # The `Empty` arm compares the tag with 1 (`Rect`) before falling through.
+    "payload tag changed": (r"(const \$\w+ = )1;(\s*const \$\w+ = \$\w+ === \$\w+;)", r"\g<1>2;\2"),
+    # At the boundary: the variant name, a field name, the slot a field shows and the tag tested.
+    "boundary variant renamed": (r'\["\$tag"\]: "Rect"', '["$tag"]: "Rectangle"'),
+    "boundary field renamed": (r'\["w"\]:', '["width"]:'),
+    "boundary slot moved": (r'(\["w"\]: \$\w+)\[2\]', r"\1[3]"),
+    "boundary tag test": (r"(\$\w+_record\[0\] === )1\)", r"\g<1>2)"),
 }
 
 
@@ -86,6 +99,29 @@ EQUIVALENT = {
     ("TryFrom", "remapped", "unit made a number"),
     ("TryFrom", "remapped", "result payload slot"),
 }
+
+
+def payload_views(llbc, unit):
+    """The payload enum a unit's root returns, shown as the Rust enum the LLBC declares:
+    variants in declaration order with their field names (`_0`, … when positional)."""
+    enums = {}
+    for decl in json.loads(llbc.read_text())["translated"]["type_decls"]:
+        if decl and isinstance(decl.get("kind"), dict) and "Enum" in decl["kind"]:
+            short = decl["item_meta"]["name"][-1]["Ident"][0]
+            enums[short] = [[v["name"], [f.get("name") or f"_{i}" for i, f in enumerate(v["fields"])]]
+                            for v in decl["kind"]["Enum"]]
+    views = []
+    document = json.loads(unit.read_text())
+    # Only a root that returns the enum shows it at the boundary.
+    shown = document["functions"][0]["result"]
+    for index, record in enumerate(document.get("records", [])):
+        if shown != {"record": index}:
+            continue
+        variants = enums.get(record["name"].split(".")[-1])
+        slots = [f"{v}_{i}" for v, keys in variants or [] for i in range(len(keys))]
+        if variants and [f["name"] for f in record["fields"]] == ["tag", *slots]:
+            views.append({"record": index, "variants": variants})
+    return views
 
 
 def run(cmd, env=None, check=True):
@@ -140,9 +176,12 @@ def main():
                  f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
             run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
                  "-o", out / f"{fn}Artifact.olean", artifact], env)
-            (out / f"{fn}.manifest.json").write_text(json.dumps({
-                "roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
-                "boundary": "checked_rust_scalars"}))
+            manifest = {"roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
+                        "boundary": "checked_rust_scalars"}
+            views = payload_views(llbc, unit)
+            if views:
+                manifest["payload_views"] = views
+            (out / f"{fn}.manifest.json").write_text(json.dumps(manifest))
             js = out / f"{fn}.mjs"
             run([emitter, "aeneas", unit, out / f"{fn}.manifest.json", js])
             result, certificate = driver(root, env, out, fn, js)

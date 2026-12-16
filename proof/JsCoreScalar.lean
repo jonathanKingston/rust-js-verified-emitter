@@ -56,6 +56,8 @@ inductive SExpr where
   | undef
   /-- `%` of a `u32` by a positive `u32`. -/
   | rem (left right : SExpr)
+  /-- A string literal (a payload enum's `$tag` in a returned object). -/
+  | str (value : String)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -163,6 +165,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
   | .rem a b => match evalE params locals a, evalE params locals b with
     | some (.num x), some (.num y) => if 0 ≤ x ∧ 0 < y then some (.num (x % y)) else none
     | _, _ => none
+  | .str s => some (.str s)
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
