@@ -1,0 +1,489 @@
+//! Generates the JS ABI boundary for a Rust browser controller. No raw JS
+//! expressions are accepted. Browser access is explicit in the manifest.
+use serde::Deserialize;
+use serde_json::Value;
+use std::{collections::BTreeMap, env, fmt::Write, fs, path::Path};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    core: String,
+    entry: String,
+    #[serde(default)]
+    exports: Vec<String>,
+    #[serde(default)]
+    modules: BTreeMap<String, Module>,
+    bindings: BTreeMap<String, Binding>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Module {
+    path: String,
+    export: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Binding {
+    args: u8,
+    #[serde(default)]
+    result: ResultType,
+    #[serde(default)]
+    guarded: bool,
+    op: Op,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResultType {
+    #[default]
+    Void,
+    Handle,
+    Word,
+    Bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Expr {
+    Arg(u8),
+    Handle(u8),
+    Global(String),
+    Module(String),
+    Literal(Value),
+    Member(Box<Expr>, String),
+    Index(Box<Expr>, u8),
+    Call {
+        on: Box<Expr>,
+        method: String,
+        args: Vec<Expr>,
+    },
+    Apply {
+        target: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Construct {
+        target: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Equal(Box<Expr>, Box<Expr>),
+    IsFunction(Box<Expr>),
+    Slot(u8),
+    SlotArg(u8),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Op {
+    Read(Expr),
+    Set {
+        on: Expr,
+        key: String,
+        value: Expr,
+    },
+    Store {
+        slot: u8,
+        value: Expr,
+    },
+    StoreArg {
+        key: u8,
+        value: Expr,
+    },
+    IgnorePromise(Expr),
+    Release(u8),
+    Listen {
+        on: Expr,
+        event: String,
+        callback: String,
+        args: Vec<Expr>,
+        once: bool,
+    },
+    Unlisten(u8),
+    Frame {
+        callback: String,
+        args: Vec<Expr>,
+    },
+    Promise {
+        value: Expr,
+        ok: String,
+        err: String,
+        args: Vec<Expr>,
+        retain_result: bool,
+    },
+}
+
+fn quoted(s: &str) -> String {
+    serde_json::to_string(s).expect("string serialization")
+}
+
+fn name(s: &str) -> Result<&str, String> {
+    let mut chars = s.bytes();
+    if chars
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !matches!(
+            s,
+            "__proto__" | "prototype" | "constructor" | "eval" | "Function"
+        )
+    {
+        Ok(s)
+    } else {
+        Err(format!("invalid binding name: {s:?}"))
+    }
+}
+
+fn module_path(s: &str) -> Result<String, String> {
+    let Some(tail) = s.strip_prefix("./") else {
+        return Err("expected adjacent module path".into());
+    };
+    if tail.is_empty()
+        || !tail.ends_with(".mjs")
+        || tail.split('/').any(|part| {
+            part.is_empty()
+                || part.starts_with('.')
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+    {
+        return Err(format!("invalid module path: {s:?}"));
+    }
+    Ok(quoted(s))
+}
+
+fn arg(i: u8, n: u8) -> Result<String, String> {
+    if i >= n {
+        return Err(format!("argument {i} outside binding arity {n}"));
+    }
+    Ok(format!("a{i}"))
+}
+
+fn slot(i: u8) -> Result<u8, String> {
+    if i >= 64 {
+        return Err(format!("slot {i} outside 64-word state"));
+    }
+    Ok(i)
+}
+
+fn validate_literal(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                name(k)?;
+                validate_literal(v)?;
+            }
+        }
+        Value::Array(values) => {
+            for v in values {
+                validate_literal(v)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn args(a: &[Expr], n: u8, m: &Manifest) -> Result<String, String> {
+    Ok(a.iter()
+        .map(|e| expr(e, n, m))
+        .collect::<Result<Vec<_>, _>>()?
+        .join(", "))
+}
+
+fn expr(e: &Expr, n: u8, m: &Manifest) -> Result<String, String> {
+    Ok(match e {
+        Expr::Arg(i) => arg(*i, n)?,
+        Expr::Handle(i) => format!("object({})", arg(*i, n)?),
+        Expr::Global(k) => {
+            if !matches!(
+                k.as_str(),
+                "window" | "document" | "navigator" | "AudioContext" | "MediaStream"
+            ) {
+                return Err(format!("browser global is not supported: {k:?}"));
+            }
+            format!("globalThis[{}]", quoted(k))
+        }
+        Expr::Module(k) => {
+            if !m.modules.contains_key(k) {
+                return Err(format!("unknown module alias: {k:?}"));
+            }
+            format!("module_{}", name(k)?)
+        }
+        Expr::Literal(v) => {
+            validate_literal(v)?;
+            serde_json::to_string(v).map_err(|e| e.to_string())?
+        }
+        Expr::Member(on, k) => format!("({})?.[{}]", expr(on, n, m)?, quoted(name(k)?)),
+        Expr::Index(on, i) => format!("({})?.[{}]", expr(on, n, m)?, arg(*i, n)?),
+        Expr::Call {
+            on,
+            method,
+            args: a,
+        } => format!(
+            "({})[{}]({})",
+            expr(on, n, m)?,
+            quoted(name(method)?),
+            args(a, n, m)?
+        ),
+        Expr::Apply { target, args: a } => format!("({})({})", expr(target, n, m)?, args(a, n, m)?),
+        Expr::Construct { target, args: a } => {
+            format!("new ({})({})", expr(target, n, m)?, args(a, n, m)?)
+        }
+        Expr::Equal(l, r) => format!("(({}) === ({}))", expr(l, n, m)?, expr(r, n, m)?),
+        Expr::IsFunction(v) => format!("(typeof ({}) === 'function')", expr(v, n, m)?),
+        Expr::Slot(i) => format!("words[{}]", slot(*i)?),
+        Expr::SlotArg(i) => format!("words[{}]", arg(*i, n)?),
+    })
+}
+
+const RUNTIME: &str = r#"const words = new Uint32Array(64);
+const held = new Map();
+let next = 1;
+function keep(value) {
+  if (value == null) return 0;
+  // Never reuse a handle: a stale callback must not address a new object.
+  if (next > 0xffffffff) throw new RangeError("browser handle space exhausted");
+  const id = next++;
+  held.set(id, value);
+  return id;
+}
+function object(id) {
+  return held.get(id);
+}
+"#;
+
+fn generate(m: &Manifest) -> Result<String, String> {
+    let mut out = String::from("// Generated by Vetch browser-host-bindgen. Do not edit.\n");
+    writeln!(out, "import * as core from {};", module_path(&m.core)?).unwrap();
+    for (alias, m) in &m.modules {
+        writeln!(
+            out,
+            "import {{ {} as module_{} }} from {};",
+            name(&m.export)?,
+            name(alias)?,
+            module_path(&m.path)?
+        )
+        .unwrap();
+    }
+    out.push_str(RUNTIME);
+    for (symbol, b) in &m.bindings {
+        let n = b.args;
+        if n > 16 {
+            return Err("browser bindings support at most 16 arguments".into());
+        }
+        let expr = |e: &Expr| expr(e, n, m);
+        let op = match &b.op {
+            Op::Read(v) => {
+                let v = expr(v)?;
+                match b.result {
+                    ResultType::Void => format!("{v};"),
+                    ResultType::Handle => format!("return keep({v});"),
+                    ResultType::Word => format!("return ({v}) >>> 0;"),
+                    ResultType::Bool => format!("return Boolean({v});"),
+                }
+            }
+            Op::Set { on, key, value } if matches!(b.result, ResultType::Void) => format!(
+                "({})[{}] = {};",
+                expr(on)?,
+                quoted(name(key)?),
+                expr(value)?
+            ),
+            Op::Store { slot: i, value } if matches!(b.result, ResultType::Void) => {
+                format!("words[{}] = {};", slot(*i)?, expr(value)?)
+            }
+            Op::StoreArg { key, value } if matches!(b.result, ResultType::Void) => {
+                format!("words[{}] = {};", arg(*key, n)?, expr(value)?)
+            }
+            Op::IgnorePromise(value) if matches!(b.result, ResultType::Void) => {
+                format!("void Promise.resolve({}).catch(() => {{}});", expr(value)?)
+            }
+            Op::Release(i) if matches!(b.result, ResultType::Void) => {
+                format!("held.delete({});", arg(*i, n)?)
+            }
+            Op::Listen {
+                on,
+                event,
+                callback,
+                args: a,
+                once,
+            } if matches!(b.result, ResultType::Handle) => {
+                let args = args(a, n, m)?;
+                if event.is_empty() {
+                    return Err("empty event name".into());
+                }
+                format!(
+                    "const target = {}; const event = {}; const values = [{args}]; const run = () => core.{}(...values); target.addEventListener(event, run, {{once:{once}}}); return keep(() => target.removeEventListener(event, run));",
+                    expr(on)?,
+                    quoted(event),
+                    name(callback)?
+                )
+            }
+            Op::Unlisten(i) if matches!(b.result, ResultType::Void) => {
+                let handle = arg(*i, n)?;
+                format!(
+                    "const remove = object({handle}); held.delete({handle}); if (remove) remove();"
+                )
+            }
+            Op::Frame { callback, args: a } if matches!(b.result, ResultType::Void) => {
+                let args = args(a, n, m)?;
+                format!(
+                    "const values = [{args}]; globalThis.requestAnimationFrame(() => core.{}(...values));",
+                    name(callback)?
+                )
+            }
+            Op::Promise {
+                value,
+                ok,
+                err,
+                args: a,
+                retain_result,
+            } if matches!(b.result, ResultType::Void) && !b.guarded => {
+                let args = args(a, n, m)?;
+                let result = if *retain_result { ", keep(result)" } else { "" };
+                format!(
+                    "const values = [{args}]; let promise; try {{ promise = {}; }} catch (error) {{ core.{}(...values, keep(error)); return; }} Promise.resolve(promise).then(result => core.{}(...values{result}), error => core.{}(...values, keep(error)));",
+                    expr(value)?,
+                    name(err)?,
+                    name(ok)?,
+                    name(err)?
+                )
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported result or guard for binding {symbol:?}"
+                ));
+            }
+        };
+        let formals = (0..n)
+            .map(|i| format!("a{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let symbol = name(symbol)?;
+        if b.guarded {
+            let fallback = match b.result {
+                ResultType::Void => "",
+                ResultType::Bool => " false",
+                _ => " 0",
+            };
+            writeln!(out,"export function binding_{symbol}({formals}) {{ try {{ {op} }} catch {{ return{fallback}; }} }}").unwrap();
+        } else {
+            writeln!(
+                out,
+                "export function binding_{symbol}({formals}) {{ {op} }}"
+            )
+            .unwrap();
+        }
+    }
+    writeln!(out, "core.{}();", name(&m.entry)?).unwrap();
+    Ok(out)
+}
+
+fn run(input: &Path, output: &Path) -> Result<(), String> {
+    let m = fs::read_to_string(input).map_err(|e| e.to_string())?;
+    let m = serde_json::from_str(&m).map_err(|e| e.to_string())?;
+    fs::write(output, generate(&m)?).map_err(|e| e.to_string())
+}
+
+fn compiler_bindings(input: &Path, output: &Path, host: &str) -> Result<(), String> {
+    let m: Manifest = serde_json::from_str(&fs::read_to_string(input).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let host = format!("./{host}");
+    module_path(&host)?;
+    if !m.exports.iter().any(|e| e == &m.entry) {
+        return Err("entry must be an emitted Rust export".into());
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for export in &m.exports {
+        if !names.insert(name(export)?) {
+            return Err(format!("duplicate Rust export {export:?}"));
+        }
+    }
+    let mut imports = BTreeMap::new();
+    for (symbol, binding) in &m.bindings {
+        let callbacks: Vec<&str> = match &binding.op {
+            Op::Listen { callback, .. } | Op::Frame { callback, .. } => vec![callback],
+            Op::Promise { ok, err, .. } => vec![ok, err],
+            _ => vec![],
+        };
+        for callback in callbacks {
+            if !names.contains(callback) {
+                return Err(format!(
+                    "callback is not an emitted Rust export: {callback:?}"
+                ));
+            }
+        }
+        imports.insert(
+            name(symbol)?,
+            [&host[..], &format!("binding_{symbol}")].map(str::to_owned),
+        );
+    }
+    let bindings = serde_json::json!({"export_only":m.exports,"imports":imports});
+    fs::write(
+        output,
+        serde_json::to_vec_pretty(&bindings).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn main() {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let result = match &args[..] {
+        [input, output] => run(Path::new(input), Path::new(output)),
+        [input, flag, output, host] if flag == "--bindings" => {
+            compiler_bindings(Path::new(input), Path::new(output), &host.to_string_lossy())
+        }
+        _ => {
+            eprintln!(
+                "usage: browser-host-bindgen MANIFEST.json OUTPUT.mjs | MANIFEST.json --bindings OUTPUT.json HOST.mjs"
+            );
+            std::process::exit(2);
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("browser binding generation failed: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_nonlocal_modules_source_fragments_and_bad_slots() {
+        for input in [
+            r#"{"core":"https://x.test/core.mjs","entry":"mount","bindings":{}}"#,
+            r#"{"core":"./../core.mjs","entry":"mount","bindings":{}}"#,
+            r#"{"core":"./core.mjs","entry":"constructor","bindings":{}}"#,
+            r#"{"core":"./core.mjs","entry":"mount","bindings":{"x":{"args":1,"op":{"read":{"arg":1}}}}}"#,
+            r#"{"core":"./core.mjs","entry":"mount","bindings":{"x":{"args":0,"op":{"read":{"slot":64}}}}}"#,
+            r#"{"core":"./core.mjs","entry":"mount","bindings":{"x":{"args":0,"op":{"read":{"literal":{"__proto__":{}}}}}}}"#,
+        ] {
+            assert!(
+                generate(&serde_json::from_str(input).unwrap()).is_err(),
+                "{input}"
+            );
+        }
+    }
+    #[test]
+    fn emits_immediate_native_call_and_later_rust_callbacks() {
+        let input = r#"{
+          "core":"./core.mjs","entry":"mount","exports":["mount","opened","failed"],
+          "bindings":{"open":{"args":1,"op":{"promise":{
+            "value":{"call":{"on":{"global":"navigator"},"method":"getDisplayMedia","args":[]}},
+            "ok":"opened","err":"failed","args":[{"arg":0}],"retain_result":true
+          }}}}
+        }"#;
+        let output = generate(&serde_json::from_str(input).unwrap()).unwrap();
+        let call = output
+            .find("try { promise = (globalThis[\"navigator\"])[\"getDisplayMedia\"]();")
+            .unwrap();
+        let resolution = output
+            .find("Promise.resolve(promise).then(result => core.opened(...values, keep(result))")
+            .unwrap();
+        assert!(call < resolution);
+        assert!(output.contains("core.failed(...values, keep(error))"));
+        assert!(output.ends_with("core.mount();\n"));
+    }
+}

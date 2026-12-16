@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build or check one standalone Vetch demo module."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -52,7 +53,7 @@ def build(args):
     output = args.output.absolute()
     if source.suffix != ".rs" or output.suffix != ".mjs":
         raise ValueError("expected a .rs source and .mjs output")
-    bindings = (args.bindings or source.with_name("bindings.json")).resolve(strict=True)
+    bindings = args.bindings or source.with_name("bindings.json")
     browser_manifest = args.browser_bindings
     browser_output = args.browser_output
     if bool(browser_manifest) != bool(browser_output):
@@ -62,6 +63,10 @@ def build(args):
     if browser_manifest:
         browser_manifest = browser_manifest.resolve(strict=True)
         browser_output = browser_output.absolute()
+        manifest = json.loads(browser_manifest.read_text())
+        if (not isinstance(manifest, dict) or manifest.get("core") != "./" + output.name
+                or output.parent.resolve() != browser_output.parent.resolve()):
+            raise ValueError("browser output and Rust module must be adjacent and match the browser manifest core path")
         if browser_output.suffix != ".mjs" or browser_output.resolve() == output.resolve():
             raise ValueError("browser output must be a distinct .mjs file")
     charon = Path(args.charon).resolve(strict=True)
@@ -84,7 +89,6 @@ def build(args):
             "--crate-name", crate, "--crate-type=lib", "--edition=2024",
             "--out-dir", temp, source.name, cwd=source.parent,
             env={**os.environ, "RUST_LOG": "error"})
-        run(emitter, llbc, staged, bindings)
         outputs = [(staged, output)]
         if browser_manifest:
             executable = Path(args.browser_bindgen or os.getenv("VETCH_BROWSER_BINDGEN")
@@ -92,7 +96,11 @@ def build(args):
             staged_browser = (temp / "browser") / browser_output.name
             staged_browser.parent.mkdir()
             run(executable, browser_manifest, staged_browser)
+            if not args.bindings:
+                bindings = temp / "bindings.json"
+                run(executable, browser_manifest, "--bindings", bindings, browser_output.name)
             outputs.append((staged_browser, browser_output))
+        run(emitter, llbc, staged, bindings.resolve(strict=True))
         publish(outputs, args.check)
 
 
