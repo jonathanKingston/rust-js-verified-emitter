@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Compare independently built reference, Core and packaged outputs.
 set -euo pipefail
+# Keep the historical serial default. Explicitly bound the CI experiment.
+jobs=${VETCH_CLI_BUILD_JOBS:-1}
+case "$jobs" in
+    1|2) ;;
+    *) echo 'VETCH_CLI_BUILD_JOBS must be 1 or 2' >&2; exit 2 ;;
+esac
 if [[ $# != 5 ]]; then
   echo 'usage: bash run.sh BUNDLE TARGET CLI_ROOT PROFILES NEW_OUTPUT' >&2
   exit 2
@@ -13,7 +19,7 @@ mkdir "$5"
 out=$(cd "$5" && pwd)
 cd "$(dirname "$0")/../../.."
 RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-export RUSTUP_TOOLCHAIN CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
+export RUSTUP_TOOLCHAIN CARGO_BUILD_JOBS="$jobs" CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0
 here=tools/cli_equivalence/scalar_options
 rustc --print cfg | grep -x 'target_pointer_width="64"'
 extract() {
@@ -32,7 +38,7 @@ extract float float/float-wasm32 --target=wasm32-unknown-unknown
 rustc --edition=2024 -C overflow-checks=on --cfg native_oracle "$here/float.rs" -o "$out/float/float-native"
 rustc --edition=2024 -C overflow-checks=on "$here/native.rs" -o "$out/native"
 cp "$work/inputs/scalar.mjs" "$out/scalar.mjs"
-cargo build --offline --locked -j 1 --target-dir "$target" --manifest-path emitter/Cargo.toml --bin scalar-unit-check
+cargo build --offline --locked -j "$jobs" --target-dir "$target" --manifest-path emitter/Cargo.toml --bin scalar-unit-check
 node "$here/proof_controls.mjs" "$out"
 node "$here/check.mjs" "$work" "$build" "$target/debug/scalar-unit-check" "$out"
 node "$here/float.mjs" "$work" "$build" "$target/debug/scalar-unit-check" "$out/float"
