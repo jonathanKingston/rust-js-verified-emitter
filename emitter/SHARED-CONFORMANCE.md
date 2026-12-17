@@ -1423,6 +1423,33 @@ this envelope. Enum inputs, nested payloads and calls require separate
 support. Source pairing, upstream extraction and the emitted JavaScript
 remain outside the constructor theorem.
 
+### Nested output constructors
+
+The separate `--nested-payload-outputs` mode checks a scalar entry that
+chooses a variant and may call a scalar helper to construct one child.
+The child may be another payload enum or a fieldless tagged enum. Use
+this flag with `--closed-calls --source-target64 HEADER SOURCE.llbc MODULE.lean`
+and the same flag on `scalar-unit-emit aeneas`. Bind both original inputs
+in the scalar manifest. The flat output profile still refuses a nested
+field.
+
+In [the original Rust example](../tools/payload_enum.rs), `event(0, 1, 37, false)`
+calls `shape(1, 37, 1)`. The outer result is a fresh `Draw` with a fresh
+`Rect` whose width is 37 and height is 1. A signal carries a tagged
+`Light` and its original delay. The [reader](src/aeneas_core/nested_outputs.rs)
+checks that each constructor activates one row and places its bound
+helper result exactly once. [Layout validation](src/compilation/payloads/nested_outputs.rs)
+matches local type identities, variants, positional fields and all three
+function signatures against Charon before restoring Rust field names.
+
+[The test](../tools/aeneas_nested_outputs.mjs) checks the extracted
+caller and helpers, exact document bytes and independently changed
+branches. It compares the public values, fresh identities, invalid
+arguments and declarations across native Rust and JavaScript where
+applicable. These proofs cover the functional document. Input pairing,
+field label recovery and JavaScript behavior have separate checks.
+Nested enum arguments and live matching still require a separate path.
+
 ### Live unary payload matches
 
 The separate Aeneas `--payload-reads` mode accepts a single public

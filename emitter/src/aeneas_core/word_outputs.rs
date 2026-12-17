@@ -11,7 +11,7 @@ struct Envelope {
 
 const INVALID: &str = "expected a closed scalar payload constructor";
 
-fn operand(v: &Value) -> bool {
+pub(super) fn operand(v: &Value) -> bool {
     matches!(parts(v), Ok(("param" | "literal" | "boolean", [_])))
 }
 

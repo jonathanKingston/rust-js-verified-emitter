@@ -28,6 +28,7 @@ pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
 pub(crate) use signed_signature::copy_record as lower_signed_copy_record;
+pub(crate) mod nested_outputs;
 pub(crate) mod text_results;
 mod word_bits;
 pub(crate) mod word_methods;
