@@ -50,9 +50,13 @@ included), every push to `main` and manual dispatch.
   read and skips the other source-certificate checks and everything after the
   build; `all` (the default, for local runs) runs both. The merge verdict
   requires both jobs to pass.
-- The TodoMVC demo app's Aeneas proof and browser run (`verify.py --aeneas-todo`,
-  ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
-  It checks a demo, not the compiler, so a break surfaces one merge later.
+- Pushes to `main` and manual runs include the Aeneas TodoMVC proof and
+  browser replay (`verify.py --aeneas-todo`, about 18 minutes). To include
+  them in a full PR check too, add `<!-- verify-aeneas-todo -->` to the PR
+  description before opening it or pushing the next commit. Editing the
+  description alone does not start a run. The marker leaves the change
+  classifier and all required checks intact. A successful full PR run
+  with the marker covers the demo without a second manual workflow.
 
 ## Proof areas
 
