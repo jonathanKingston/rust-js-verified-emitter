@@ -63,6 +63,8 @@ inductive BinOp where
   | band | bor | bxor | ushr
   /-- `<<`: the left operand through ToInt32, shifted by the masked count. -/
   | shl
+  /-- `*`, modelled where the product is exact (at most 2^53 in magnitude). -/
+  | mul
   deriving DecidableEq, Repr
 
 /-- A dense literal has own data properties "0", "1", ... . We only model
@@ -95,6 +97,9 @@ inductive Expr where
   | toNumber (arg : Expr)
   /-- `test ? yes : no`: only a Boolean test is modeled. -/
   | cond (test yes no : Expr)
+  /-- `Math.floor(left / right)`, the only use of `/` modeled: for a
+  non-negative integer `left` and positive integer `right` it is integer division. -/
+  | floorDiv (left right : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -310,6 +315,8 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .ushr, .num x, .num y => .ok (.num ((toUint32 x) >>> (toUint32 y % 32)))
   -- Shifting the unsigned pattern and keeping 32 bits gives the same bits as ToInt32.
   | .shl, .num x, .num y => .ok (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
+  -- A product past 2^53 is rounded by JavaScript: unmodelled.
+  | .mul, .num x, .num y => exact (x * y)
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value
@@ -424,6 +431,14 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         | .bool true => evalExpr f p path ls h y
         | .bool false => evalExpr f p path ls h n
         | _ => .error .stuck
+    | .floorDiv a b => do
+        let (x, h) ← evalExpr f p path ls h a
+        let (y, h) ← evalExpr f p path ls h b
+        match x, y with
+        -- Below 2^53 the rounded quotient never crosses an integer, so the
+        -- floor of JavaScript's `/` is the exact integer quotient.
+        | .num x, .num y => if 0 ≤ x ∧ x ≤ exactLimit ∧ 0 < y then return (.num (x / y), h) else .error .stuck
+        | _, _ => .error .stuck
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
   | 0, _, _, _, _, _ => .error .fuel

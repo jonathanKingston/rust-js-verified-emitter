@@ -81,6 +81,24 @@ theorem sub_fail (x y : U32) (h : x.val < y.val) :
   show UScalar.sub x y = _
   simp [UScalar.sub, h]
 
+theorem div_ok (x y : U32) (h : y.val ≠ 0) :
+    ∃ z : U32, (x / y : Result U32) = .ok z ∧ z.val = x.val / y.val :=
+  UScalar.div_spec x h
+
+theorem div_fail (x y : U32) (h : y.val = 0) : (x / y : Result U32) = .fail .divisionByZero := by
+  have hz : y.bv = 0#32 := by
+    apply BitVec.eq_of_toNat_eq; simpa using h
+  simp only [HDiv.hDiv, UScalar.div, hz]; rfl
+
+theorem rem_ok (x y : U32) (h : y.val ≠ 0) :
+    ∃ z : U32, (x % y : Result U32) = .ok z ∧ z.val = x.val % y.val := by
+  refine ⟨⟨BitVec.umod x.bv y.bv⟩, ?_, ?_⟩
+  · simp [HMod.hMod, UScalar.rem, h]
+  · simp only [UScalar.val]; simp
+
+theorem rem_fail (x y : U32) (h : y.val = 0) : (x % y : Result U32) = .fail .divisionByZero := by
+  simp [HMod.hMod, UScalar.rem, h]
+
 /-! ## Expressions -/
 
 section
