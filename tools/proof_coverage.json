@@ -1,5 +1,5 @@
 {
-  "certified_percent": 37.9,
+  "certified_percent": 38.7,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -133,8 +133,6 @@
       "sum"
     ],
     "tools/result_try.rs": [
-      "chain",
-      "checked_sub",
       "describe",
       "guarded",
       "nested",

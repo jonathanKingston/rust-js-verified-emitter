@@ -715,6 +715,8 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | 0, _ => none
   | _ + 1, [] => some .nil
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  -- `None` in a returned record (Core's packed `Result` slots) is `null`.
+  | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none
