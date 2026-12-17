@@ -590,9 +590,11 @@ async function controls({key,file,doc,cert,original,policy,manifest,invoke,env,k
  const reject=(name,input,spec=manifest,reason=invalid,flags=fixed?[]:[mode])=>{
   const js=file(name+'.mjs');absent(pair(js));
   const r=invoke(name,emit,['aeneas',input,spec,js,...flags],{PATH:''});
-  requireLeanRejection(r,name,'scalar unit refused: '+reason);
+  const expected='scalar unit refused: '+reason;
+  requireLeanRejection(r,key+'/'+name+' expected '+expected+'\n'+r.stderr,expected);
   assert.equal(r.stdout,'');
-  if(reason===invalid)assert.equal(r.stderr.trim(),'scalar unit refused: '+invalid);
+  if(key==='wrappingStore')assert.equal(r.stderr,expected+'\n');
+  else if(reason===invalid)assert.equal(r.stderr.trim(),expected);
   absent(pair(js));record.refusals.push(name);
  };
  // The batch process itself must succeed. Only its single, exact
