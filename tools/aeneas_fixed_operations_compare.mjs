@@ -25,6 +25,7 @@ import * as nestedReads from './aeneas_nested_reads_cases.mjs';
 import * as payloadModule from './aeneas_payload_module_cases.mjs';
 import * as scalarDispatch from './aeneas_scalar_dispatch_cases.mjs';
 import * as booleanMap from './aeneas_boolean_map_cases.mjs';
+import * as indexedEdits from './aeneas_indexed_edits_cases.mjs';
 import * as payloadObservers from './aeneas_payload_observers_cases.mjs';
 import * as signedCopyRecords from './aeneas_signed_copy_records_cases.mjs';
 import {receivers} from './aeneas_effect_companion_cases.mjs';
@@ -71,6 +72,26 @@ async function replay(directory, module, {check, names, lateInvalid}, lateCount 
     if (lateInvalid) {
       assert.equal(proof.stricterLateRefusals, lateCount);
       lateInvalid(await moduleAt(js), key === 'reference');
+    }
+  }
+  if (check === indexedEdits.check) {
+    matchPair(file('aeneas.mjs'),file('llbc.mjs'));
+    for (const name of names) {
+      const bindings=file(name+'-bindings.json');
+      for (const [route,binary] of [['reference',reference],['llbc',llbc]]) {
+        const js=file(name+'-'+route+'.mjs');
+        absent(pair(js));
+        success(run(binary,[file(module+'.llbc'),js,bindings],{PATH:''}),route);
+        if (route==='reference') matchPair(js,file(name+'-legacy.mjs'));
+      }
+      matchPair(file(name+'.mjs'),file(name+'-llbc.mjs'));
+      const ref=await types.surface(file(name+'-reference.mjs'),[name]);
+      for (const route of ['reference','llbc','aeneas']) {
+        const js=file(name+(route==='aeneas'?'':'-'+route)+'.mjs');
+        artifacts[name+'-'+route]=pair(js).map(hash);
+        if (route!=='reference') types.compare(ref,await types.surface(js,[name]),{[name]:name});
+        assert.deepEqual(check(await moduleAt(js),results,[name]),indexedEdits.individual[name]);
+      }
     }
   }
   if (check === stores.check) {
@@ -124,6 +145,7 @@ await replay('aeneas-nested-reads', 'Payload', nestedReads);
 await replay('aeneas-payload-module', 'Payload', payloadModule, 12);
 await replay('aeneas-scalar-dispatch', 'Dispatch', scalarDispatch);
 await replay('aeneas-boolean-map', 'MapSource', booleanMap);
+await replay('aeneas-indexed-edits', 'Linked', indexedEdits);
 await replay('aeneas-payload-observers', 'Payload', payloadObservers);
 await replay('aeneas-signed-copy-records', 'Generics', signedCopyRecords);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, 'Companion', cases);

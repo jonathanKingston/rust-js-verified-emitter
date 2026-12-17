@@ -1820,6 +1820,36 @@ reentrant assignments and exceptions before and after a write. These
 cases compare the original emitter with both shared paths. Only the
 two shared paths must emit identical JavaScript and declarations.
 
+### Indexed removal, toggling and clearing
+
+The opt-in `--live-indexed-edits` route accepts one to three public
+operations on a mutable record containing a vector of flat rows.
+Two wrappers select opposite modes of a private worker. That worker
+stops after the first matching ID. Clearing revisits the same index
+after removing a completed row. Signed indices, different captures
+and calls to a different worker are outside this profile.
+
+The [site check](../proof/AeneasIndexedSites.lean.in) runs against
+the pristine extraction with its opaque removal declaration. The
+[functional proof](../proof/AeneasIndexedEdits.lean.in) runs on a
+separate module with that exact declaration linked to the ordered
+removal model. It checks both steps and loops, wrapper equations,
+cursor widening and the guard before indexing. The
+[driver](../tools/aeneas_indexed_edits_proof.mjs) also checks the exact
+role and unit documents. These byte claims concern the input documents.
+They do not prove the JavaScript printer or Rust allocation behavior.
+
+The [reader](src/aeneas_core/record_updates/indexed.rs) checks
+the source bindings, names, layout, flags and Rust traversal.
+It uses Charon for the live guard, reads, write target, removal,
+release and failure order. An immutable functional result by itself
+cannot establish effects on aliases or exceptions after a setter.
+The ordinary scalar exporter still refuses the vector lengths.
+The [runtime cases](../tools/aeneas_indexed_edits_cases.mjs) cover
+each standalone export and the combined module. They test adjacent
+removals, duplicate IDs, aliases, replacement rows, a length of 2³²,
+shrinking arrays and exceptions on both sides of each mutation.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

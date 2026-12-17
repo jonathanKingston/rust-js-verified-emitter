@@ -4,9 +4,9 @@
 //! the order of captures, comparison, write, increment and failure.
 use super::*;
 use crate::{
-    aeneas_drain::layout::{Field, Owned, Shape},
+    aeneas_drain::layout::{Owned, Shape},
     external_core::{BoolMapLayout, Effects, lower_conditional_bool_map},
-    scalar_core::{dispatch_prefix::nominals, vectors::bounded_map::set_all},
+    scalar_core::vectors::bounded_map::set_all,
 };
 
 const ENTRY: &str = "expected the checked Boolean traversal of the original public receiver";
@@ -31,55 +31,13 @@ struct Traversal {
     layout: Shape,
 }
 
-fn product<'a>(
-    source: &'a l::Source,
-    ns: &str,
-    shape: &Shape,
-    rust_id: l::Id,
-) -> Result<(&'a [Value], String)> {
-    let Shape::Record {
-        nominal: name,
-        fields,
-    } = shape
-    else {
-        return Err(LAYOUT.into());
-    };
-    let decl = local_nominal(source, rust_id, ns, name, LAYOUT)?;
-    let rust = nominals::plain_fields(source, rust_id)?;
-    if !decl.item_meta.attr_info.public
-        || fields.len() != rust.len()
-        || fields.iter().zip(rust).any(|(field, original)| {
-            field.name.is_empty()
-                || original["name"] != field.name
-                || original["is_positional"] != false
-        })
-    {
-        return Err(LAYOUT.into());
-    }
-    Ok((rust, name.clone()))
-}
-
 fn layout(
     source: &l::Source,
     ns: &str,
     role: &Traversal,
     live: &set_all::Witness,
 ) -> Result<(Owned, BoolMapLayout)> {
-    let Shape::Record { fields, .. } = &role.layout else {
-        return Err(LAYOUT.into());
-    };
-    let [
-        Field {
-            kind: Shape::Vector { element },
-            ..
-        },
-    ] = fields.as_slice()
-    else {
-        return Err(LAYOUT.into());
-    };
-    let Shape::Record { fields: row, .. } = element.as_ref() else {
-        return Err(LAYOUT.into());
-    };
+    let (_, row) = traversal::rows(&role.layout, LAYOUT)?;
     if live.pointer_width != c::PointerWidth::Bits64
         || live.model == live.task
         || role.vector_field != 0
@@ -89,26 +47,19 @@ fn layout(
     {
         return Err(ROLES.into());
     }
-    // The source witness checks the actual Vec type, its element identity
-    // and both original borrows. Also check every untouched guard field.
-    let (_, model_name) = product(source, ns, &role.layout, live.model)?;
-    let (rust, row_name) = product(source, ns, element, live.task)?;
-    for (field, original) in row.iter().zip(rust) {
-        let ty = match field.kind {
-            Shape::Bool => json!({"Untagged":{"Scalar":"Bool"}}),
-            Shape::U32 => json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}}),
-            _ => return Err(LAYOUT.into()),
-        };
-        if original["ty"] != ty {
-            return Err(LAYOUT.into());
-        }
-    }
-    let owned = Owned::new(&role.layout)?;
-    let tables = owned.tables();
-    let id = |name: &str| tables.record_ids.get(name).copied().ok_or(LAYOUT);
+    let (owned, model, row) = traversal::layouts(
+        source,
+        ns,
+        &role.layout,
+        live.model,
+        live.task,
+        false,
+        LAYOUT,
+    )?;
+
     let target = BoolMapLayout {
-        model: id(&model_name)?,
-        row: id(&row_name)?,
+        model,
+        row,
         vector_field: role.vector_field,
         bool_field: role.bool_field,
     };

@@ -833,6 +833,33 @@ pub fn compile_boolean_map(
     close_updates(updates, manifest, false)
 }
 
+/// An indexed edit needs the actual Rust call graph as well as the
+/// first-order equations checked against the linked functional source.
+pub fn compile_indexed_updates(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    let names = payloads::result_roots(&manifest.roots)?;
+    if !matches!(manifest.boundary, BoundarySpec::Text)
+        || !(1..=3).contains(&names.len())
+        || manifest.exports.len() != names.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i || e.name != names[i])
+    {
+        return Err("expected original named indexed update exports".into());
+    }
+    let updates = aeneas_core::record_updates::indexed::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    close_updates(updates, manifest, true)
+}
+
 pub fn compile_pair_updates(
     input: &[u8],
     spec: &[u8],

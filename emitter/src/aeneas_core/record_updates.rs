@@ -8,6 +8,8 @@ use serde_json::json;
 pub(crate) mod boolean_map;
 pub(crate) mod dispatch;
 mod flat;
+pub(crate) mod indexed;
+mod traversal;
 pub(crate) use flat::Change;
 mod pair;
 pub(crate) mod projections;
