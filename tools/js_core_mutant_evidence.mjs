@@ -14,7 +14,7 @@ function value(v) {
   if (!v || typeof v !== 'object') return false;
   if (Object.hasOwn(v, 'v') && Object.keys(v).length !== 2) return false;
   switch (v.t) {
-    case 'num': return Number.isInteger(v.v);
+    case 'num': return Number.isInteger(v.v) || (typeof v.v === 'string' && /^big:-?[0-9]+$/.test(v.v));
     case 'bool': return typeof v.v === 'boolean';
     case 'str': return typeof v.v === 'string';
     case 'bytes': return Array.isArray(v.v) && v.v.every(n => Number.isInteger(n) && n >= 0 && n <= 255);

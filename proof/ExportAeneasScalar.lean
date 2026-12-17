@@ -9,6 +9,11 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32. -/
+private def ordNames : List Name :=
+  [``Aeneas.Std.core.cmp.impls.OrdU32.min, ``Aeneas.Std.core.cmp.impls.OrdU32.max,
+   ``Aeneas.Std.core.cmp.impls.OrdU32.clamp, ``Aeneas.Std.UScalar.clamp]
+
 /-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
 literal. The exporter reads it as that literal and the source proof unfolds it. -/
 private def literalConst? (declName : Name) : MetaM (Option Expr) := do
@@ -145,6 +150,15 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- A closure that captures nothing: Aeneas gives it a reducible alias of `Unit`.
+  if let .const aliasName [] := e then
+    -- Only a closure's state (`f.closure`, `f.closure_1`): an empty record erased to a
+    -- `Unit` alias stays refused.
+    let closureState := match aliasName with
+      | .str _ last => last == "closure" || last.startsWith "closure_"
+      | _ => false
+    if closureState && (← isReducible aliasName) &&
+        (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -1015,6 +1029,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  -- `Ord::min`/`max` on u32 return the left operand when it is not past the right one: the
+  -- default emitter prints `(a <= b ? a : b)` and `(a >= b ? a : b)`.
+  if returning && (head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 || head e ``Aeneas.Std.core.cmp.impls.OrdU32.max 2) then
+    let x ← expression ctx (fuel-1) a[0]! (some .u32)
+    let y ← expression ctx (fuel-1) a[1]! (some .u32)
+    let test := if head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 then ScalarExpr.lessEqual x y else .greaterEqual x y
+    return .branch (.atom test) (.ret x) (.ret y)
   -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
   if let some (okT, errT, r) := resultUnwrapSubject? e then
     let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
@@ -1028,6 +1049,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
     return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
+  -- `Ord::clamp` on u32 asserts `low <= high`, then picks `low`, `high` or the value.
+  if head e ``Aeneas.Std.core.cmp.impls.OrdU32.clamp 3 then
+    let v ← expression ctx (fuel-1) a[0]! (some .u32)
+    let low ← expression ctx (fuel-1) a[1]! (some .u32)
+    let high ← expression ctx (fuel-1) a[2]! (some .u32)
+    return .branch (.greater low high) .assertFail
+      (.branch (.less v low) (.ret low) (.branch (.greater v high) (.ret high) (.ret v)))
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
@@ -1119,6 +1147,18 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  -- Checked `u32` division and remainder (a zero divisor fails).
+  if head e ``HDiv.hDiv 6 || head e ``HMod.hMod 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked division is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HDiv.hDiv 6 then .div left right else .rem left right
+  -- Checked `u32` multiplication (overflow fails).
+  if head e ``HMul.hMul 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked multiplication is currently limited to u32"
+    return .mul (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
   if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
     unless ← isDefEq a[0]! (mkConst ``Aeneas.Std.U32) do
@@ -1280,6 +1320,9 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .div a b => s!"(.div {termExpr a} {termExpr b})"
+  | .rem a b => s!"(.rem {termExpr a} {termExpr b})"
+  | .mul a b => s!"(.mul {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorAppend element vector value =>
@@ -1616,6 +1659,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
     if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+    if ordNames.contains used then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -2081,6 +2125,9 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .div a b => pure ("encode_div_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .rem a b => pure ("encode_rem_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .mul a b => pure ("encode_mul_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
@@ -2242,8 +2289,10 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   return definitions ++ stepProof ++ proof
 
 -- Proof construction only; unclosed goals restore state before the original fallback.
-private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) (ordered := false) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  -- `Ord::min`/`max`/`clamp` test the same order as the tree with other operands.
+  if ordered then "  scalar_order_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on options are split under the shared source bind.
   if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on results are split the same way.
@@ -2353,6 +2402,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+        if ordNames.contains used then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2519,6 +2569,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
+    let ordered := textCalls.any ordNames.contains
+    let textCalls := if textCalls.contains ``Aeneas.Std.core.cmp.impls.OrdU32.clamp
+      then textCalls ++ [``Aeneas.Std.UScalar.clamp] else textCalls
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
@@ -2577,7 +2630,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ sourceProofTactic entry.tree program simps ++
+        unfold ++ sourceProofTactic entry.tree program simps ordered ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.
@@ -2794,7 +2847,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     " program = include_str " ++ reprStr reference ++ " := by\n" ++
     "  byte_string_prepare\n" ++
     "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
-    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes, encode_mul_bytes,\n" ++
     "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
     "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
     "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++

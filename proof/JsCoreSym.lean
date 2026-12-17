@@ -57,7 +57,16 @@ def helper? (fn : Function) : Option Op :=
         isEmptyElse no = true then
       if bop = .add ∧ cop = .gt ∧ bound = 4294967295 then some .add
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else if bop = .mul ∧ cop = .gt ∧ bound = 4294967295 then some .mul
       else none
+    else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
     else none
   | _, _ => none
 
@@ -255,6 +264,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       -- Exact sums and differences of 32-bit integers (wrapping arithmetic).
       | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide) else none
       | .sub => if ta.word ∧ tb.word then some (.scalar (.sum .sub sa sb) .wide) else none
+      | .mul => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
       | .strictEq, some b => some (.scalar (.boolean b) .bool)

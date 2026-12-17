@@ -620,10 +620,8 @@ message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
 string literal as an unknown value (`havoc`, which stands for any value), and
 a local holding one may be copied; neither may be used as a scalar. Its
 soundness case is immediate, since a string literal and a read of a bound
-local always evaluate. With it the executor reads `branching`'s `both`,
-`either` and `classify`, whose panics carry messages; they are not certified
-yet, because the checker does not yet relate a call to a callee that is
-neither a loop nor a single step (`rhs` binds a checked unit, then returns).
+local always evaluate. With it the executor reads `branching`'s `both`, `either` and `classify`,
+whose panics carry messages. The fixtures below certify `both` and `either`.
 
 `const_items.rs` gives `capped`, `enabled` and `tier`, which read Rust
 `const` items (`LIMIT`, `ENABLED`, `Tier::TOP`). Aeneas makes each a closed
@@ -634,11 +632,75 @@ constants, so this fixture is translated one export at a time
 (`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
 `*` and bit operators, which the checker does not read yet.
 
+The exporter also reads `Ord::min`, `max` and `clamp` on `u32`. `min` and
+`max` become a branch on `a <= b` (or `a >= b`) returning `a` or `b`, the
+shape the default emitter prints as `(a <= b ? a : b)`; Aeneas defines them as
+`if b < a then b else a`, so such sources are proved by `scalar_order_finish`, which splits both sides and closes
+each case by `omega` when plain simplification leaves the two tests apart.
+`clamp` becomes the assertion `low <= high` (a failed assertion, which the
+checker relates to the emitter's `throw`) followed by the two comparisons in
+the order of Aeneas's `UScalar.clamp` and the emitter's `$clamp` helper. The
+edits for these swap the chosen arms, return `high` for a value below `low`,
+and drop the `low > high` check.
+
 Its edits are a loop bound or step changed, a checked add dropped, a negation
-dropped, a literal changed, a condition negated, and a constant returned in
-place of the result. They are not run on `nested`: refuting a false claim about two
+dropped, a literal changed, a condition negated, a constant returned in place
+of the result, a checked subtract made an add and a `<` made a `>`. They are not run on `nested`: refuting a false claim about two
 nested loops makes the kernel exhaust memory, and the loop edits are covered
 by the single-loop exports.
+
+`tools/aeneas_closure_fixture.rs` holds closures called directly: one that
+captures nothing, one that captures a `u32`, two chained, and one that
+branches on its capture. Aeneas gives each closure a type (a reducible alias of
+`Unit` when it captures nothing, of the captured value's type when it captures
+one) and a `call` function taking the closure and the argument. The exporter
+reads the alias of `Unit` as `()`; the call is an ordinary call of a function
+of the unit, which the checker inlines. The default emitter passes the
+closure as `{ _0: k }` and the argument as `[x]`, which the executor reads as a
+record and a dense array. A tail call whose callee returns a checked add
+(`return $add(a, b)` once inlined) is read as `let x = a + b; return x`
+(`tailBind`, with `evalT_tailBind` proving the two evaluate alike), so it
+checks as any other call. Closures with several captures (a tuple), closures
+passed to a generic `F: Fn*` parameter and the `Option` combinators are not
+read yet.
+
+`u32` division and remainder are certified. JsCore parses `*` (see below; an
+operand beyond `2^53` or a negative zero product is stuck) and
+`Math.floor(a / b)` (a quotient of two safe non-negative integers with a
+positive divisor; anything else is stuck), and `/` only inside it. The
+executor reads the default emitter's `$u32_div` and `$u32_rem` (a throw when
+the divisor is `0`, then the quotient or `%`) as checked operations that panic
+on a zero divisor, as Aeneas's `/` and `%` on `U32` fail. The exporter reads
+`HDiv` and `HMod` on `U32` as `Tree.div` and `Tree.rem`, whose `source_eq`
+cases use `UScalar.div_spec` and `rem_spec`.
+
+`u32` multiplication is certified too. JsCore's `*` now follows IEEE-754:
+products of safe integers are rounded to the nearest double (ties to even, as
+`roundDouble`), and the fuzz compares products past `2^53` exactly against
+Node's (as `BigInt` digits). The executor reads `$u32_mul` (`const product =
+left * right`, a throw when it is above `0xffffffff`, then the product) as a
+checked multiplication: a rounded product above `2^53` is still above the
+bound, so the throw matches Aeneas's overflow. The exporter reads `HMul` on
+`U32` as `Tree.mul` (`UScalar.mul_equiv`). This certifies `tools/bit_ops.rs`'s
+`mul_u32`, `div_u32`, `rem_u32` and `even`, and `tools/closures.rs`'s
+`direct` (`|v| v * v`) and `captured` (`|v| v * k`). Their edits make a
+multiplication an addition and a remainder a division.
+
+An inlined callee may now take several steps (`let r = x % 2;` then a branch
+returning `Some(x / 2)` or `None`): each bound value is one checked step, and
+the caller's rest runs after the callee's last local. A callee arm that
+returns a checked operation directly (`return $u32_div(x, 2)` once inlined)
+reads as `let y = x / 2; return y`, as a tail call does. This certifies
+`tools/iterators.rs`'s `classify`, `halves` and `parity_code`, which call
+`half` and `parity`. Aeneas cannot translate that file whole (other functions
+use iterator adapters it lacks), so each of these exports is translated with
+only what it calls (`PER_EXPORT_AENEAS`). Their edits add a division made a
+remainder and a changed divisor.
+
+A bound value may also be a branch of such steps, a panic or a failed
+`assert!`, and Aeneas's `if !e { A } else { B }` checks against JavaScript's
+`if (e) B else A`. This certifies `branching`'s `both` and `either`, whose
+right operand calls a function that asserts.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word

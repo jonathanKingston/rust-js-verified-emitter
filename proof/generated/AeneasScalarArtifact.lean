@@ -16,7 +16,7 @@ theorem source_eq (p0 : U32) (p1 : Bool) :
 theorem json_matches : document "CounterModel.update_count" [.u32,.bool] .u32 program = include_str "../../dist/counter-aeneas.json" := by
   byte_string_prepare
   (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,
-    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,
+    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes, encode_mul_bytes,
     encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,
     encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,
     encodeExpr_greater_bytes, encodeExpr_not_bytes])
