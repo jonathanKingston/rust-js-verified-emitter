@@ -78,6 +78,7 @@ private structure ExportState where
   instance arguments; their definitions join every source proof's simp set. -/
   inlined : List Name := []
   reassociated : Bool := false
+  substitutedOk : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -1680,6 +1681,16 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         if let some flat := reassociateBind e inlinedValue then
           modify fun state => {state with reassociated := true}
           return ← reify ctx locals (fuel-1) flat returning calls expected
+      -- An inlined body returning a value of a type the IR has no layout for
+      -- (an instance of a generic struct) is substituted into the continuation,
+      -- and reads of its fields reduce. The proof rewrites with bind_ok.
+      if (changed || !(← get).inlined.isEmpty) && head inlinedValue ``Aeneas.Std.Result.ok 2 then
+        let admitted ← try let _ ← scalar alpha; pure true catch _ => pure false
+        unless admitted do
+          let substituted := mkApp (continuationLambda alpha continuation) inlinedValue.getAppArgs[1]!
+          modify fun state => {state with substitutedOk := true}
+          return ← reify ctx locals (fuel-1) (reduceRecordProjections (← getEnv) substituted.headBeta)
+            returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
     -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
     -- | Break residual => from_residual T (FromSame E) residual` is a match on
@@ -5279,7 +5290,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let negationSimps := entry.negationRules.map (fun n => "_root_." ++ n.toString)
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
     let simps := negationSimps ++ [program] ++ callRules.flatten ++ inlinedRules ++
-      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++
+      (if state.substitutedOk then ["Aeneas.Std.bind_ok"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "AeneasScalar.WordOp.apply","evalWrapping","evalShift","AeneasScalar.ShiftOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       (if wordBits && signedMatch entry.result entry.tree then ["IScalar.eq_equiv_bv_eq", "AeneasScalar.i32_cases"] else []) ++
