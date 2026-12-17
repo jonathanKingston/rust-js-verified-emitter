@@ -127,8 +127,14 @@ MUTATIONS = {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
                             r"return \4;\n\2} else {\n\3return \1;"),
-    "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
-                                r"\4(\2);\n\3\1(\5);"),
+    # A default method can call the same instance twice before the
+    # other receiver is used. Swap distinct callees and keep each argument
+    # in place. Intervening straight-line bindings must survive unchanged.
+    "trait instances swapped": (
+        r"(\$\w+_kernel)\((\$\w+)\);"
+        r"((?:\n[ \t]+const \$\w+ = [^;{}\n]+;)*?\n[ \t]+const \$\w+ = )"
+        r"(?!\1\()(\$\w+_kernel)\((?!\2\))(\$\w+)\);", r"\4(\2);\3\1(\5);",
+    ),
     # Match the call, never the formal parameters. Both inputs can denote
     # the same value (e.g. sides_total adds 4 and 4), so change the operand.
     "sum operand changed": (r"(= \$\w+_checkedAddU32\(\$\w+, )\$\w+\)", r"\g<1>17)"),
@@ -519,7 +525,8 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             for label, (pattern, replacement) in mutations.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:
-                    if table or move or field or label in BYTE_MUTATIONS:
+                    if (table or move or field or label in BYTE_MUTATIONS or
+                            (name == "GenericDispatch" and label == "trait instances swapped")):
                         raise AssertionError(f"{name}.{fn}: missing mutation target for {label}")
                     continue
                 if (name, fn, label) in EQUIVALENT:
