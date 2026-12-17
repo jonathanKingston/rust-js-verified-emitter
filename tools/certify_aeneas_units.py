@@ -99,14 +99,17 @@ FIXTURES = [
      ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
+    ("BitOpsArith", "tools/bit_ops.rs", "bit_ops", "BitOpsArithSource", ["mul_u32", "div_u32", "rem_u32", "even"]),
+    ("ClosureCalls", "tools/closures.rs", "closures", "ClosureCallsSource", ["direct", "captured"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
+                   "BitOpsArith", "ClosureCalls"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
-PER_EXPORT_AENEAS = {"ConstItems", "Iterators"}
+PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 
 # Both closed claims use the same kernel proof, with no elaborator retry.
 # Only a mismatch at the expected decidable proposition is a refusal.
@@ -187,6 +190,7 @@ EQUIVALENT = {
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
+# Helper edits skip the module's own `function $u32_*` definitions and change call sites.
 DEFAULT_MUTATIONS = {
     "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
     "step changed": (r"\$sub\((\w+), 1\)", r"$sub(\1, 2)"),
@@ -197,7 +201,9 @@ DEFAULT_MUTATIONS = {
     "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
     "subtract made add": (r"\$sub\(", "$add("),
     "comparison flipped": (r"\$lt\(", "$gt("),
-    "division made remainder": (r"\$u32_div\(", "$u32_rem("),
+    "division made remainder": (r"(?<!function )\$u32_div\(", "$u32_rem("),
+    "multiplication made addition": (r"(?<!function )\$u32_mul\(", "$add("),
+    "remainder made division": (r"(?<!function )\$u32_rem\(", "$u32_div("),
     "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
 }
 
@@ -211,6 +217,14 @@ def default_edits(name, fn, text):
     if (name, fn) == ("DefaultLoops", "nested"):
         missing = {"loop bound", "step changed", "checked add dropped", "condition negated"} - edits.keys()
         if missing:
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    if name == "Iterators":
+        required = {"literal changed", "condition negated", "remainder made division", "divisor changed"}
+        if fn in {"classify", "halves"}:
+            required.add("division made remainder")
+        if fn == "halves":
+            required.add("returned a constant")
+        if missing := required - edits.keys():
             raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
     return edits.items()
 
@@ -401,15 +415,19 @@ def reject_duplicate_formal(root, env, out, fn, js, text):
     bad, count = re.subn(r"(function \$\w+_checkedAddU32\()(\$\w+), \$\w+\)", r"\1\2, \2)", text)
     if count != 1 or bad == text:
         raise AssertionError(f"{fn}: expected one checked-add helper declaration")
+    reject_malformed(root, env, out, fn, js, bad, "duplicate formal")
+
+
+def reject_malformed(root, env, out, fn, js, bad, label, extra=()):
     with tempfile.TemporaryDirectory(dir=out) as scratch:
         edited = Path(scratch) / js.name
         edited.write_text(bad)
-        result, certificate = invoke_driver(root, env, out, fn, edited)
+        result, certificate = invoke_driver(root, env, out, fn, edited, copy_imports(edited, extra))
         diagnostic = "Aeneas translation validation rejected the JavaScript modules: they do not parse as JsCore."
-        require_rejection(result, f"{fn} duplicate formal", diagnostic)
+        require_rejection(result, f"{fn} {label}", diagnostic)
         if result.stdout or result.stderr != diagnostic + "\n" or os.path.lexists(certificate):
             raise AssertionError(f"{fn}: unexpected parser output or partial certificate")
-    print(f"  {fn}: duplicate formal rejected by parser", flush=True)
+    print(f"  {fn}: {label} rejected by parser", flush=True)
 
 
 def kernel(env, out, certificate):
@@ -511,6 +529,15 @@ def certify(root, env, out, label, fn, js, extra=(), *, literal=False, move=Fals
     print(f"{label}: certified", flush=True)
 
 
+def copy_imports(edited, extra):
+    imports = []
+    for spec, runtime in extra:
+        copy = edited.with_name(runtime.name)
+        copy.write_bytes(runtime.read_bytes())
+        imports.append((spec, copy))
+    return imports
+
+
 def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=False, move=False, field=False):
     """The kernel must refute the certificate of the edited module."""
     if mutated == text:
@@ -520,12 +547,7 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=F
     with tempfile.TemporaryDirectory(dir=out) as scratch:
         edited = Path(scratch) / js.name
         edited.write_text(mutated)
-        imports = []
-        for spec, runtime in extra:
-            copy = edited.with_name(runtime.name)
-            copy.write_bytes(runtime.read_bytes())
-            imports.append((spec, copy))
-        certificate = driver(root, env, out, fn, edited, imports)
+        certificate = driver(root, env, out, fn, edited, copy_imports(edited, extra))
         checked = kernel(env, edited.parent, certificate)
         require_kernel_refusal(checked, certificate, f"{fn} mutation {label}",
                                guard=fn if literal else None, require_guard=label in BYTE_MUTATIONS,
@@ -598,6 +620,13 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
             certified.append(fn)
             text = js.read_text()
+            if name == "Iterators":
+                # Retain the historical malformed module as a separate parser control.
+                declaration = "function $u32_div("
+                if text.count(declaration) != 1 or text.count("function $u32_rem(") != 1:
+                    raise AssertionError(f"{fn}: expected both unsigned helpers")
+                bad = text.replace(declaration, "function $u32_rem(")
+                reject_malformed(root, env, out, fn, js, bad, "duplicate helper", extra)
             for label, mutated in default_edits(name, fn, text):
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused.append([fn, label])

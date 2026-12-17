@@ -39,6 +39,26 @@ class AeneasUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, name):
                     units.default_edits("DefaultLoops", "nested", source.replace(before, ""))
 
+    def test_iterator_mutations_change_calls_and_require_their_targets(self):
+        helpers = ("function $u32_div(left, right) { return Math.floor(left / right); }\n"
+                   "function $u32_rem(left, right) { return left % right; }\n")
+        body = "v1 = 0; if (v2) { v3 = $u32_rem(v4, 2); }"
+        division = "v5 = $u32_div(v6, 2);"
+        source = helpers + body + division
+        for fn, program in [("classify", source), ("halves", source + "v0 = v2; return v0;\n}"),
+                            ("parity_code", helpers + body)]:
+            with self.subTest(fn=fn):
+                edits = dict(units.default_edits("Iterators", fn, program))
+                self.assertEqual(edits["remainder made division"], program.replace("$u32_rem(v4", "$u32_div(v4"))
+                if fn == "parity_code":
+                    self.assertNotIn("division made remainder", edits)
+                else:
+                    self.assertEqual(edits["division made remainder"], program.replace("$u32_div(v6", "$u32_rem(v6"))
+                    with self.assertRaisesRegex(AssertionError, "division made remainder"):
+                        units.default_edits("Iterators", fn, program.replace(division, ""))
+                with self.assertRaisesRegex(AssertionError, "remainder made division"):
+                    units.default_edits("Iterators", fn, program.replace("$u32_rem(v4", "$u32_div(v4"))
+
     def test_driver_must_certify_the_selected_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -108,7 +128,8 @@ class AeneasUnitTests(unittest.TestCase):
             js.write_text(text)
 
             def check(rc, stdout="", stderr=diagnostic, partial=False):
-                def invoke(root, env, folder, fn, edited):
+                def invoke(root, env, folder, fn, edited, imports):
+                    self.assertEqual(imports, [])
                     self.assertNotEqual(edited.parent, out)
                     self.assertEqual(edited.read_text(), text.replace("$x, $y", "$x, $x"))
                     cert = edited.with_name("Gadd.lean")

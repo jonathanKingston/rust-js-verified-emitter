@@ -23,6 +23,7 @@ noncomputable def operation (op : Op) (x y : U32) : Result U32 :=
   match op with
   | .add => x + y
   | .sub => x - y
+  | .mul => x * y
   | .div => x / y
   | .rem => x % y
 
@@ -77,6 +78,15 @@ theorem agrees_answer {model : Result U32} (op : Op) (x y : U32) (h : Heap)
     · apply bad (sub_fail x y (Nat.lt_of_not_ge room))
       simp only [Op.apply]
       omega
+  | mul =>
+    by_cases room : x.val * y.val ≤ U32.max
+    · obtain ⟨z,ok,value⟩ := mul_ok x y room
+      exact good z ok (by simp [Op.apply,value])
+    · apply bad (mul_fail x y (Nat.lt_of_not_ge room))
+      rw [u32_max] at room
+      simp only [Op.apply,u32Max]
+      intro ⟨_,fits⟩
+      exact room (by exact_mod_cast fits)
   | div =>
     by_cases zero : y.val = 0
     · exact bad (div_fail x y zero) (by simp [Op.apply, zero])

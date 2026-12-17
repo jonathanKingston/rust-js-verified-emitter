@@ -81,7 +81,8 @@ partial def stepOk : Json → Bool
 /-- Tags of the bound values `chkB` reads. -/
 partial def boundOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b] =>
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
     exprOk a && exprOk b
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
@@ -97,7 +98,8 @@ partial def treeOk : Json → Bool
   | .arr #[.str "word_array_get", .arr es,
       .arr #[.str "cast", .str "usize", .arr #[.str "literal", n]]] =>
     es.all exprOk && n.getNat?.toOption.any (fun i => i < es.size && i < 2^32)
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b] =>
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
     exprOk a && exprOk b
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n

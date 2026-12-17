@@ -190,6 +190,7 @@ theorem encode_trySignedRem_bytes (a b : ScalarExpr) : encode (.trySignedRem a b
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_div_bytes (a b : ScalarExpr) : encode (.div a b) = "[\"div\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_rem_bytes (a b : ScalarExpr) : encode (.rem a b) = "[\"rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_mul_bytes (a b : ScalarExpr) : encode (.mul a b) = "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_matchEnum_bytes (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree)) :
     encode (.matchEnum id subject arms) =
       "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]" := rfl
@@ -271,6 +272,7 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encode_sub_bytes
 #print axioms encode_div_bytes
 #print axioms encode_rem_bytes
+#print axioms encode_mul_bytes
 #print axioms encode_bind_bytes
 #print axioms encode_branch_bytes
 #print axioms encode_call_bytes
