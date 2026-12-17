@@ -6,12 +6,14 @@ import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {absent, hash, load, matchPair, moduleAt, pair, read, refusal, root, save} from './cli_parity/checks.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
+import * as paired from './aeneas_payload_pairs_cases.mjs';
 import * as cases from './aeneas_tagged_reads_cases.mjs';
 
 const pick = process.argv[7] === '--pick';
 const mapping = process.argv[7] === '--map';
-assert.equal(process.argv.length, pick || mapping ? 8 : 7);
-const {names, inputs, check, lateInvalid, expected} = mapping ? cases.mapped : pick ? cases.direct : cases.borrowed;
+const binary = process.argv[7] === '--pairs';
+assert.equal(process.argv.length, pick || mapping || binary ? 8 : 7);
+const {names, inputs, check, lateInvalid, expected} = binary ? paired : mapping ? cases.mapped : pick ? cases.direct : cases.borrowed;
 const [name] = names;
 const [stage, bundle, bin, out, runtime] = process.argv.slice(2, 7).map(v => resolve(v));
 const file = s => join(out, s);
@@ -26,11 +28,18 @@ function isolated() {
 const source = pick ? isolated() : join(root, 'tools/payload_enum.rs');
 f.receipt.extraction = f.extract('Payload', 'PayloadSource', source);
 const {artifacts, header, llbc, flags} = target64(f, file, 'Payload');
-const roots = ['PayloadSource.' + name], flag = mapping ? '--payload-maps' : '--payload-reads';
-const envelope = mapping ? 'aeneas_payload_maps' : 'aeneas_payload_reads';
+const roots = ['PayloadSource.' + name], flag = binary ? '--payload-pairs' : mapping ? '--payload-maps' : '--payload-reads';
+const envelope = binary ? 'aeneas_payload_pairs' : mapping ? 'aeneas_payload_maps' : 'aeneas_payload_reads';
 const plain = f.invoke('plain', 'lean', f.exportArgs('Payload', roots, 'plain', flags));
 f.refused(plain, 'functional enum requires a closed U32 discriminant observer',
   'uncaught exception: ', 'plain', ['.json', '.lean']);
+if (binary) {
+  for (const other of ['--payload-reads','--payload-maps']) {
+    const tag = other.slice(2);
+    f.refused(f.invoke(tag,'lean',f.exportArgs('Payload',roots,tag,[...flags,other])),
+      'expected a direct exhaustive payload read', 'uncaught exception: ', tag, ['.json','.lean']);
+  }
+}
 if (mapping) {
   for (const [other, reason] of [['--payload-reads','expected a direct payload observation'],
     ['--payload-outputs','expected u8/u32 matcher']]) {
@@ -52,19 +61,20 @@ assert.deepEqual(unit.records, [{name: type, fields: variants.map((name, i) =>
 }))]);
 const proof = read(cert);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
-const count = pick || mapping ? 1 : 2;
+const count = pick || mapping || binary ? 1 : 2;
 assert.deepEqual(unit.functions.map(f => f.name), count === 1 ? roots : [...roots,'PayloadSource.size']);
 requireClosedCompletion(kernel('positive', cert), proof, name, count);
 {
-  // Reuse the first field in the second slot while repairing every byte
-  // witness. Both the direct and borrowed match must fail at the source claim.
+  // Repeat a field or use the wrong argument while repairing every byte
+  // witness. Reject the changed operand at the original source claim.
   const dir = file('wrong');
   mkdirSync(dir);
-  const before = '["field",2,1,["local",0]]', after = '["field",2,0,["local",0]]';
+  const [before,after,from,to] = binary
+    ? ['["field",1,0,["local",1]]','["field",1,0,["local",0]]','(.field 1 0 (.local 1))','(.field 1 0 (.local 0))']
+    : ['["field",2,1,["local",0]]','["field",2,0,["local",0]]','(.field 2 1 (.local 0))','(.field 2 0 (.local 0))'];
   assert.equal(read(doc).split(before).length, 2);
   save(join(dir, 'unit.json'), read(doc).replace(before, after));
-  const wrong = mutateProgramCertificate(proof, count - 1,
-    '(.field 2 1 (.local 0))', '(.field 2 0 (.local 0))', before, after);
+  const wrong = mutateProgramCertificate(proof, count - 1, from, to, before, after);
   const coherent = withoutSourceProofs(wrong);
   requireClosedCompletion(kernel('coherent', save(join(dir, 'Bytes.lean'), coherent)),
     coherent, 'coherent payload mutation', count, 'callee-only');
@@ -84,12 +94,14 @@ for (const dest of [js, file('repeat.mjs')]) {
 matchPair(js, file('repeat.mjs'));
 assert.doesNotMatch(read(js), /\bimport\b/);
 const reader = u => u.functions.at(-1).body;
-const pairArm = u => mapping ? reader(u)[2][3][2] : reader(u)[2][3];
+const pairArm = u => binary ? reader(u)[3][3] : mapping ? reader(u)[2][3][2] : reader(u)[2][3];
 const guard = 'expected one guarded match on the original payload argument';
-const disagree = 'functional arms disagree with source payload observations';
+const badTree = 'expected ordered binary payload decisions';
+const disagree = binary ? 'functional decisions disagree with source payload observations' :
+  'functional arms disagree with source payload observations';
 const layout = 'invalid functional payload layout';
 const stale = 'Aeneas source artifact byte binding mismatch';
-const signature = 'expected one unary payload reader and at most one helper';
+const signature = binary ? 'expected one binary payload reader' : 'expected one unary payload reader and at most one helper';
 const nominal = 'Aeneas payload output disagrees with Rust signature or nominal layout';
 const forwarding = 'invalid payload forwarding call';
 const edits = [
@@ -107,8 +119,16 @@ const edits = [
   ['wrong-result', u => { u.functions.at(-1).result = 'bool'; }, signature],
   ['wrong-input', u => { u.functions[0].parameters[0].record = 2; }, signature],
   ['swapped-reads', u => { const arm = pairArm(u); [arm[1],arm[2]] = [arm[2],arm[1]]; }, disagree],
-  ['repeated-read', u => { pairArm(u)[2] = pairArm(u)[1]; }, disagree],
-  ...mapping ? [
+  ['repeated-read', u => { pairArm(u)[2] = pairArm(u)[1]; }, binary ? badTree : disagree],
+  ...binary ? [
+    ['missing-second', u => { u.functions[0].parameters.pop(); }, signature],
+    ['wrong-second', u => { u.functions[0].parameters[1].record=1; }, signature],
+    ['wrong-receiver', u => { reader(u)[3][1][3][1]=0; }, badTree],
+    ['wrong-guard', u => { reader(u)[2][3][1][2][1]=1; }, disagree],
+    ['guard-reused', u => { reader(u)[2][3][2][1][2]=0; }, disagree],
+    ['wrong-fallthrough', u => { reader(u)[3][2][3][1][1]=7; }, disagree],
+    ['missing-branch', u => { reader(u)[3][2][2][2]=['ret',['literal',0]]; }, badTree],
+  ] : mapping ? [
     ['empty-sum', u => { reader(u)[2][2][3][1][2][2] = ['none',{record:3}]; }, guard],
     ['wrong-default', u => { reader(u)[2][2][2] = reader(u)[2][2][3]; }, guard],
     ['changed-variant', u => { reader(u)[3] = reader(u)[2][2][3]; }, disagree],
@@ -117,10 +137,10 @@ const edits = [
     ['changed-empty', u => { reader(u)[2][2][3][1][1] = 1; }, disagree],
     ['wrong-default', u => { reader(u)[2][2][2] = ['ret',['literal',0]]; }, guard],
   ],
-  ['missing-arm', u => { reader(u)[2] = reader(u)[2][2]; }, guard],
-  ['wrong-local', u => { pairArm(u)[1][3][1] = 1; }, 'out-of-scope scalar value'],
+  ['missing-arm', u => { reader(u)[2] = reader(u)[2][2]; }, binary ? badTree : guard],
+  ['wrong-local', u => { pairArm(u)[1][3][1] = binary ? 2 : 1; }, 'out-of-scope scalar value'],
   ['extra-function', u => { u.functions.push({...u.functions.at(-1),name:'Other.f'}); }, mapping ? 'expected one unary payload map' : pick ? forwarding : signature],
-  ...pick || mapping ? [] : [
+  ...pick || mapping || binary ? [] : [
     ['wrong-helper', u => { u.functions[0].body[1] = u.functions[1].name = 'PayloadSource.light'; }, guard],
     ['bypass-helper', u => { u.functions[0].body = u.functions[1].body; }, forwarding],
   ],

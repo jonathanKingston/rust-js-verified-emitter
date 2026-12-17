@@ -314,6 +314,36 @@ the compiler and differential tests. No JavaScript equivalence theorem
 is claimed. Nested payloads, binary matches and helper calls in a map
 remain outside this profile.
 
+### Matching two live payload arguments
+
+Use `--closed-calls --source-target64 HEADER LLBC LEAN --payload-pairs`
+to export a single binary reader. Give the emitter the same source
+artifacts and `--payload-pairs`. Both arguments must have the same
+nominal enum type with u32 fields. The result is a u32. The
+[reader](src/compilation/payloads/live/tagged/pairs.rs) checks the
+argument identities, selected rows, literal guards, field order and
+checked addition in both validated graphs. It rejects unsupported
+control flow and additional field reads.
+
+In [`pair`](../tools/payload_enum.rs), a circle on the left and a
+non-circle on the right cause Rust to match the right argument again.
+A getter can change its tag between these tests. The Aeneas equation
+uses the first tag for both decisions. The live kernel repeats the
+observation only when Charon records it on the same receiver, the
+literal table already occurs in the functional tree, and the table
+returns the original answer at the selected tag. A match that succeeds
+immediately skips the second test. Validation still visits both inputs.
+
+Lean checks the extracted function, its callee and the exact functional
+document. The [model](../proof/LlbcLivePayloads.lean) separately proves
+the stable result and the behavior of a second read that changes or
+throws. The [differential tests](../tools/aeneas_payload_pairs_cases.mjs)
+check aliases, reads with side effects, exception prefixes, overflow
+and signed zero in Node and Chromium. Three invalid post-validation
+values have stricter refusals than the legacy emitter. The graph
+comparison, JavaScript printer and browser behavior remain outside the
+model proof. This profile does not admit nested payload types or calls.
+
 ### Wrapping and checked operations in one module
 
 The [combined fixture](../tools/aeneas_word_methods.mjs) selects all 23

@@ -7,7 +7,7 @@ mod flow;
 mod live;
 pub use live::{
     LiveUnit, compile_live, compile_live_aeneas, compile_live_products, compile_tagged_maps,
-    compile_tagged_reads, emit_mixed_products,
+    compile_tagged_pairs, compile_tagged_reads, emit_mixed_products,
 };
 pub mod option_results;
 mod question;

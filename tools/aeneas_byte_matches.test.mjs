@@ -62,6 +62,8 @@ test('closed matcher proofs expand metadata before simplification without auxili
    'a scalar companion must not inherit a push capacity premise');
  assert(exporter.includes('let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do'),
    'only a removal receives the vector room premise');
+ assert(exporter.includes('let payloadCases := if payloadPairs then "cases p0 <;> cases p1" else "cases p0"'));
+ assert(exporter.includes('let calleeFinish := if payloadReads then\n        s!"{payloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)'));
  assert(exporter.includes(String.raw`unfold ++ facts ++
         (if frontRemoval && !scalarOffset entry then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
@@ -103,7 +105,7 @@ test('closed matcher proofs expand metadata before simplification without auxili
                "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"]
             else []) ++ "]\n"
         else if payloadReads then
-          "  cases p0 <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
+          "  " ++ payloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && !scalarOffset entry) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||
