@@ -202,7 +202,7 @@ impl Module {
     }
 
     /// `Option<&str>`.
-    fn optional_str(&self, ty: &Type) -> bool {
+    pub(super) fn optional_str(&self, ty: &Type) -> bool {
         matches!(ty, Type::Adt(adt) if self.is_option(adt)
             && self.option_item(adt).is_some_and(|item| item.get().borrowed_str()))
     }
@@ -224,7 +224,7 @@ impl Module {
             }))
     }
 
-    fn option_item(&self, adt: &Adt) -> Option<Untagged<Type>> {
+    pub(super) fn option_item(&self, adt: &Adt) -> Option<Untagged<Type>> {
         let [item] = adt.generics.get("types")?.as_slice() else {
             return None;
         };
@@ -537,6 +537,13 @@ impl FunctionEmitter<'_> {
             }
             (Some("core"), Some("str"), "len", [text])
                 if borrowed_str(text.ty()) && dest.unsigned("Usize") =>
+            {
+                self.emission.helpers.insert(Helper::Text);
+                format!("$utf8.encode({}).length", args[0])
+            }
+            (Some("alloc"), Some("string"), "len", [text])
+                if matches!(text.ty(), Type::Ref(_, base, Mutability::Shared) if module.is_string(base.get()))
+                    && dest.unsigned("Usize") =>
             {
                 self.emission.helpers.insert(Helper::Text);
                 format!("$utf8.encode({}).length", args[0])
