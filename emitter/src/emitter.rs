@@ -1677,9 +1677,11 @@ impl<'a> FunctionEmitter<'a> {
             }
             // Checked `u8` `+` and `-`. On bytes, `u32` subtraction panics exactly when
             // the `u8` one does, so `-` reuses the runtime's checked `$sub`.
-            Rvalue::BinaryOp(op @ (BinaryOp::Add(Overflow::Panic) | BinaryOp::Sub(Overflow::Panic)), left, right)
-                if target.unsigned("U8") && left.ty().unsigned("U8") && right.ty().unsigned("U8") =>
-            {
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Add(Overflow::Panic) | BinaryOp::Sub(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U8") && left.ty().unsigned("U8") && right.ty().unsigned("U8") => {
                 if self.module.bindings.checked_add_only {
                     return Err("add-only runtime requested for a non-add scalar operation".into());
                 }
