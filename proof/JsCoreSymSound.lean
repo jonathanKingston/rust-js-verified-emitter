@@ -72,7 +72,7 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
     cases ha : evalE params locals a with
     | none => simp [ha] at h
     | some va => rw [iha va ha]; rw [ha] at h; exact h
-  | rem a b iha ihb =>
+  | rem a b iha ihb | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
     intro v h
     simp only [evalE] at h ⊢
     cases ha : evalE params locals a with
@@ -81,6 +81,12 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
       cases hb : evalE params locals b with
       | none => cases va <;> simp [ha, hb] at h
       | some vb => rw [iha va ha, ihb vb hb]; rw [ha, hb] at h; exact h
+  | toU32 a iha =>
+    intro v h
+    simp only [evalE] at h ⊢
+    cases ha : evalE params locals a with
+    | none => simp [ha] at h
+    | some va => rw [iha va ha]; rw [ha] at h; exact h
 
 theorem hasTy_u32 {v : Value} (h : hasTy v .u32) : ∃ n, v = .num n ∧ 0 ≤ n ∧ n ≤ u32Max := by
   cases v <;> simp_all [hasTy]
@@ -98,6 +104,8 @@ def okTy (h : Heap) : Value → Ty → Bool
   | .num n, .u32 => decide (0 ≤ n ∧ n ≤ u32Max)
   | .bool _, .bool => true
   | .num n, .u8 => decide (0 ≤ n ∧ n ≤ 255)
+  | .num n, .i32 => decide (-2147483648 ≤ n ∧ n < 2147483648)
+  | .num n, .wide => decide (-17179869184 < n ∧ n < 17179869184)
   | .ref a, .bytes => match h[a]? with
     | some (.bytes cs) => decide ((cs.length : Int) ≤ u32Max)
     | _ => false
@@ -814,10 +822,11 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .lit _, _ => rfl
   | .boolean _, _ => rfl
   | .less a b, h | .greater a b, h | .lessEq a b, h | .greaterEq a b, h | .equal a b, h
-  | .different a b, h | .plus a b, h | .rem a b, h => by
+  | .different a b, h | .plus a b, h | .rem a b, h | .bit _ a b, h | .sum _ a b, h
+  | .shl a b, h | .shr a b, h => by
     simp only [SExpr.below, Bool.and_eq_true] at h
     simp only [evalE, evalE_below L M a h.1, evalE_below L M b h.2]
-  | .not a, h => by
+  | .not a, h | .toU32 a, h => by
     simp only [SExpr.below] at h
     simp only [evalE, evalE_below L M a h]
   | .byteLen _, _ => rfl
@@ -1060,6 +1069,57 @@ theorem litBool_eval {s : SExpr} {b : Bool} (h : litBool s = some b) {ps} {lv : 
   · cases h; rfl
   · cases h; rfl
   · cases h
+theorem den_i32 {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .i32) w) :
+    ∃ x, w = .num x ∧ evalE ps lv s = some (.num x) := by
+  obtain ⟨h1, h2⟩ := h
+  cases w <;> simp [hasTy] at h2
+  exact ⟨_, rfl, h1⟩
+
+theorem den_wide {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .wide) w) :
+    ∃ x, w = .num x ∧ evalE ps lv s = some (.num x) := by
+  obtain ⟨h1, h2⟩ := h
+  cases w <;> simp [hasTy] at h2
+  exact ⟨_, rfl, h1⟩
+
+theorem den_word_range {lv : List Value} {s : SExpr} {t : Ty} {w : Value} (ht : t.word)
+    (h : SVal.Den ps base lv (.scalar s t) w) :
+    ∃ x, w = .num x ∧ evalE ps lv s = some (.num x) ∧ -2147483648 ≤ x ∧ x ≤ 4294967295 := by
+  rcases ht with rfl | rfl
+  · obtain ⟨x, rfl, hx, h0, h1⟩ := den_u32 h; exact ⟨x, rfl, hx, by omega, h1⟩
+  · obtain ⟨h1, h2⟩ := h
+    cases w <;> simp [hasTy] at h2
+    exact ⟨_, rfl, h1, by omega, by omega⟩
+
+theorem den_word {lv : List Value} {s : SExpr} {t : Ty} {w : Value} (ht : t.word)
+    (h : SVal.Den ps base lv (.scalar s t) w) : ∃ x, w = .num x ∧ evalE ps lv s = some (.num x) := by
+  rcases ht with rfl | rfl
+  · obtain ⟨x, rfl, hx, -⟩ := den_u32 h; exact ⟨x, rfl, hx⟩
+  · exact den_i32 h
+
+theorem bitwise_i32 (f : Nat → Nat → Nat) (x y : Int) : hasTy (bitwise f x y) .i32 := by
+  simp only [bitwise, hasTy, ofInt32Bits]
+  have := Nat.mod_lt (f (toUint32 x) (toUint32 y)) (by decide : 4294967296 > 0)
+  split <;> omega
+
+theorem ushr_zero (x : Int) : binary .ushr (.num x) (.num 0) = .ok (.num (toUint32 x)) := by
+  simp [binary, toUint32]
+
+theorem toUint32_le (x : Int) : 0 ≤ (toUint32 x : Int) ∧ (toUint32 x : Int) ≤ u32Max := by
+  simp only [toUint32, u32Max]; omega
+
+theorem shl_i32 (x y : Int) :
+    hasTy (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296))) .i32 := by
+  simp only [hasTy, ofInt32Bits]
+  have := Nat.mod_lt (toUint32 x <<< (toUint32 y % 32)) (by decide : 4294967296 > 0)
+  split <;> omega
+
+theorem shr_u32 (x y : Int) :
+    0 ≤ ((toUint32 x >>> (toUint32 y % 32) : Nat) : Int) ∧ ((toUint32 x >>> (toUint32 y % 32) : Nat) : Int) ≤ u32Max := by
+  have h1 : toUint32 x >>> (toUint32 y % 32) ≤ toUint32 x := by
+    rw [Nat.shiftRight_eq_div_pow]; exact Nat.div_le_self _ _
+  have h2 := toUint32_le x
+  generalize toUint32 x >>> (toUint32 y % 32) = n at h1 ⊢
+  omega
 
 theorem den_bool {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .bool) w) :
     ∃ b, w = .bool b ∧ evalE ps lv s = some (.bool b) := by
@@ -1138,8 +1198,26 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
         intro r hr
         simp [evalExpr, eval_max hfa, eval_max' hfb, hr, bind, Except.bind, pure, Except.pure]
       cases op
-      · simp at hv
-      · simp at hv
+      · -- add, exact on 32-bit operands
+        dsimp only at hv
+        split at hv
+        · rename_i hty
+          simp only [Option.some.injEq] at hv; subst hv
+          obtain ⟨x, rfl, hx, hx0, hx1⟩ := den_word_range hty.1 hwa
+          obtain ⟨y, rfl, hy, hy0, hy1⟩ := den_word_range hty.2 hwb
+          refine ⟨.num (x + y), ⟨by simp [evalE, hx, hy], by simp only [hasTy]; omega⟩, _, run _ ?_⟩
+          simp only [binary]; unfold exact; rw [if_pos (by unfold exactLimit; omega)]
+        · cases hv
+      · -- sub
+        dsimp only at hv
+        split at hv
+        · rename_i hty
+          simp only [Option.some.injEq] at hv; subst hv
+          obtain ⟨x, rfl, hx, hx0, hx1⟩ := den_word_range hty.1 hwa
+          obtain ⟨y, rfl, hy, hy0, hy1⟩ := den_word_range hty.2 hwb
+          refine ⟨.num (x - y), ⟨by simp [evalE, hx, hy], by simp only [hasTy]; omega⟩, _, run _ ?_⟩
+          simp only [binary]; unfold exact; rw [if_pos (by unfold exactLimit; omega)]
+        · cases hv
       · -- lt
         dsimp only at hv
         split at hv
@@ -1196,6 +1274,12 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx⟩ := den_u8 hwa
             obtain ⟨y, rfl, hy⟩ := den_u8 hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · obtain ⟨x, rfl, hx⟩ := den_i32 hwa
+            obtain ⟨y, rfl, hy⟩ := den_i32 hwb
+            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · obtain ⟨x, rfl, hx⟩ := den_wide hwa
+            obtain ⟨y, rfl, hy⟩ := den_wide hwb
+            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
         · cases hv
       · -- ne
         dsimp only at hv
@@ -1212,6 +1296,12 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
           · obtain ⟨x, rfl, hx⟩ := den_u8 hwa
             obtain ⟨y, rfl, hy⟩ := den_u8 hwb
+            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · obtain ⟨x, rfl, hx⟩ := den_i32 hwa
+            obtain ⟨y, rfl, hy⟩ := den_i32 hwb
+            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · obtain ⟨x, rfl, hx⟩ := den_wide hwa
+            obtain ⟨y, rfl, hy⟩ := den_wide hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
         · cases hv
       · -- rem, by a positive literal
@@ -1239,6 +1329,50 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
             exact ⟨by simp [evalE, hx, hx0, hm', hmu]; omega, by simp only [hasTy]; omega⟩
           · cases hv
         · cases hv
+      all_goals first
+        | -- band, bor, bxor
+          dsimp only at hv
+          split at hv
+          · rename_i hty
+            simp only [Option.some.injEq] at hv; subst hv
+            obtain ⟨x, rfl, hx⟩ := den_word hty.1 hwa
+            obtain ⟨y, rfl, hy⟩ := den_word hty.2 hwb
+            exact ⟨_, ⟨by simp [evalE, hx, hy, BitOp.bits], bitwise_i32 _ _ _⟩, _, run _ rfl⟩
+          · cases hv
+        | -- ushr, by zero
+          dsimp only at hv
+          split at hv
+          · split at hv
+            · rename_i hty
+              simp only [Option.some.injEq] at hv; subst hv
+              obtain ⟨hta, rfl⟩ := hty
+              obtain ⟨x, rfl, hx⟩ : ∃ x, wa = .num x ∧ evalE ps lv sa = some (.num x) := by
+                rcases hta with hta | rfl
+                · exact den_word hta hwa
+                · exact den_wide hwa
+              obtain ⟨y, rfl, hy, -⟩ := den_u32 hwb
+              have hy0 : y = 0 := by simp [evalE, u32Max] at hy; omega
+              subst hy0
+              exact ⟨_, ⟨by simp [evalE, hx], by simpa only [hasTy] using toUint32_le x⟩, _, run _ (ushr_zero x)⟩
+            · cases hv
+          · split at hv
+            · rename_i hty
+              simp only [Option.some.injEq] at hv; subst hv
+              obtain ⟨hta, rfl⟩ := hty
+              obtain ⟨x, rfl, hx⟩ := den_word hta hwa
+              obtain ⟨y, rfl, hy, -⟩ := den_u32 hwb
+              exact ⟨_, ⟨by simp [evalE, hx, hy], by simpa only [hasTy] using shr_u32 x y⟩, _, run _ rfl⟩
+            · cases hv
+        | -- shl
+          dsimp only at hv
+          split at hv
+          · rename_i hty
+            simp only [Option.some.injEq] at hv; subst hv
+            obtain ⟨hta, rfl⟩ := hty
+            obtain ⟨x, rfl, hx⟩ := den_word hta hwa
+            obtain ⟨y, rfl, hy, -⟩ := den_u32 hwb
+            exact ⟨_, ⟨by simp [evalE, hx, hy], shl_i32 _ _⟩, _, run _ rfl⟩
+          · cases hv
     · rename_i x ha hb
       obtain ⟨wa, hwa, fa, hfa⟩ := pureE_sound he hh p path a _ ha
       obtain ⟨wb, hwb, fb, hfb⟩ := pureE_sound he hh p path b _ hb
@@ -2075,6 +2209,8 @@ theorem call_good : ∀ path sh n g vs T, symCall (k + 1) p path sh n g vs = som
             | u32 => exact (okTy_iff _ _ (by decide)).2 ht'
             | u8 => exact (okTy_iff _ _ (by decide)).2 ht'
             | bool => exact (okTy_iff _ _ (by decide)).2 ht'
+            | i32 => exact (okTy_iff _ _ (by decide)).2 ht'
+            | wide => exact (okTy_iff _ _ (by decide)).2 ht'
           have hok := hok' hw.2
           simp only [hok, ↓reduceIte] at hc
           exact ⟨30, _, hc, rfl, hh, hn⟩
@@ -3147,6 +3283,11 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | «not» a iha => simp only [SExpr.canon, evalE, iha]
   | plus a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | rem a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | bit op a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | toU32 a iha => simp only [SExpr.canon, evalE, iha]
+  | sum op a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | shl a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | shr a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
   | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
 
@@ -3513,6 +3654,8 @@ theorem init_den (vs : List Value) (h0 : Heap) (fuel : Nat) : ∀ (qs : List Nam
         have hk := hok.1
         cases v <;> simp [okTy] at hk
         simp only [hasTy, u32Max]; omega
+      | i32 => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
+      | wide => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
   | [], _ :: _, _, hl, _ => by simp at hl
   | _ :: _, [], _, hl, _ => by simp at hl
 
