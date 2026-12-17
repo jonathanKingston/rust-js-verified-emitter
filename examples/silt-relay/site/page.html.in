@@ -54,7 +54,6 @@
   </div>
 </div>
 </section>
-<footer>Original game. Station logic runs in Rust compiled to WebAssembly.</footer>
 </main>
 <!-- Browser entry goes here after Vetch emits the renderer and controls. -->
 </body>
