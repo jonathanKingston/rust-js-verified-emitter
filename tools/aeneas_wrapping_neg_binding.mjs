@@ -60,8 +60,16 @@ export function bindCheckedNeg(text, llbc) {
   return link(text,llbc,'checked_neg','AeneasCheckedNeg',[['I32','checkedWord']]);
 }
 
-function link(text,llbc,op,provider,models) {
-  const header = '\npublic import Aeneas\n@[expose] public section\n';
+// Link both modeled families from one untouched extraction. The second
+// pass accepts the exact header produced by the first, never a user alias.
+export function bindWordNegations(text,llbc) {
+  const wrapped = bindWrappingNeg(text,llbc);
+  return link(wrapped,llbc,'checked_neg','AeneasCheckedNeg',[['I32','checkedWord']],
+    'public import AeneasWrappingNeg\n');
+}
+
+function link(text,llbc,op,provider,models,prior = '') {
+  const header = '\npublic import Aeneas\n' + prior + '@[expose] public section\n';
   assert.equal(text.split(header).length,2);
   let linked = text, count = 0;
   for (const [width,model] of models) {

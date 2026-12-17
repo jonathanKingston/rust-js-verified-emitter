@@ -155,17 +155,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mode = args.next_if(|arg| {
         matches!(
             arg.as_str(),
-            "--fresh-vectors" | "--fresh-records" | "--signed-remainder" | "--text-values"
+            "--fresh-vectors"
+                | "--fresh-records"
+                | "--word-methods"
+                | "--signed-remainder"
+                | "--text-values"
         )
     });
     let [frontend, input, manifest]: [String; 3] = args.collect::<Vec<_>>().try_into().map_err(
-        |_| "usage: scalar-unit-check [--trap-kind] [--fresh-vectors|--fresh-records|--signed-remainder|--text-values] FRONTEND INPUT MANIFEST",
+        |_| "usage: scalar-unit-check [--trap-kind] [--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values] FRONTEND INPUT MANIFEST",
     )?;
     let unit = if mode.as_deref() == Some("--text-values") {
         if frontend != "aeneas" {
             return Err("text values require Aeneas".into());
         }
         llbc_emit_js::compilation::compile_text_values(&fs::read(input)?, &fs::read(manifest)?)?
+    } else if mode.as_deref() == Some("--word-methods") {
+        if frontend != "aeneas" {
+            return Err("word methods require Aeneas".into());
+        }
+        llbc_emit_js::compilation::compile_word_methods(&fs::read(input)?, &fs::read(manifest)?)?
     } else if mode.as_deref() == Some("--signed-remainder") {
         if frontend != "aeneas" {
             return Err("signed remainder requires Aeneas".into());

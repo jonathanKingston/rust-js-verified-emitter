@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-reads|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-reads|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -92,6 +92,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             flag.as_str(),
             "--fresh-vectors"
                 | "--fresh-records"
+                | "--word-methods"
                 | "--signed-remainder"
                 | "--text-values"
                 | "--word-bits"
@@ -106,7 +107,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         if path.extension().is_none_or(|ext| ext != "mjs") {
             return Err("expected .mjs output".into());
         }
-        let unit = if flag == "--signed-remainder" {
+        let unit = if flag == "--word-methods" {
+            compilation::compile_word_methods(&input, &manifest)?
+        } else if flag == "--signed-remainder" {
             compilation::compile_guarded_remainder(&input, &manifest)?
         } else if flag == "--fresh-records" {
             compilation::compile_fresh_records(&input, &manifest)?

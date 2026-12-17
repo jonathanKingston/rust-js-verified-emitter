@@ -144,7 +144,7 @@ fn checked_path(
     None
 }
 
-fn matches_operation(function: &c::Function, fallback: Option<i32>) -> bool {
+pub(super) fn matches_operation(function: &c::Function, fallback: Option<i32>) -> bool {
     let Some(n) = fallback else {
         return authentic(function);
     };
@@ -160,7 +160,7 @@ fn matches_operation(function: &c::Function, fallback: Option<i32>) -> bool {
         && visited.len() == function.blocks.len()
 }
 
-fn fallback(body: &Value) -> Result<Option<i32>> {
+pub(super) fn fallback(body: &Value) -> Result<Option<i32>> {
     if body == &json!(["signed_rem", ["param", 0], ["param", 1]]) {
         return Ok(None);
     }

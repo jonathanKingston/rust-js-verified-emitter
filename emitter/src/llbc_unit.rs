@@ -108,6 +108,33 @@ pub fn lower_unit(
     Ok(lower_hosted(source, roots, profile, &[], false)?.0)
 }
 
+/// Reuse unhosted LLBC lowering but also verify the declaration identity
+/// at every public and private call index of an independent translation.
+pub(crate) fn lower_with_declarations(
+    source: &l::Source,
+    roots: &[String],
+    profile: c::PointerWidth,
+    declarations: &[l::Id],
+) -> Result<Program> {
+    let lowered = lower_configured(
+        source,
+        roots,
+        profile,
+        &[],
+        false,
+        None,
+        PrivateDependencies::default(),
+    )?;
+    if lowered.calls.len() != declarations.len()
+        || declarations.iter().enumerate().any(|(index, id)| {
+            lowered.calls.get(id).map(|sig| sig.function) != Some(c::FunctionId(index))
+        })
+    {
+        return Err("unexpected word method declaration or helper identity".into());
+    }
+    Ok(lowered.into_artifacts().0)
+}
+
 pub(crate) fn lower_hosted(
     source: &l::Source,
     roots: &[String],

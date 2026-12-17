@@ -3703,6 +3703,19 @@ private def signedMatch : Tree → Bool
       | _ => signedMatch tail
   | _ => false
 
+private def wrappedMethod (e : ClosedDeclaration) : Bool :=
+  (e.result == .u32 || e.result == .i32) && match e.tree with
+  | .ret (.wrap op (.param 0) (.param 1)) => e.parameters == [e.result, op.rightType e.result]
+  | .ret (.wrap .sub (.literal n) (.param 0)) => n.val == 0 && e.result == .u32 && e.parameters == [.u32]
+  | .ret (.wrap .sub (.signedLiteral n _) (.param 0)) => n == 0 && e.result == .i32 && e.parameters == [.i32]
+  | _ => false
+
+private def checkedRemainder (e : ClosedDeclaration) : Bool :=
+  e.parameters == [.i32,.i32] && e.result == .i32 && match e.tree with
+  | .bind (.option .i32) (.trySignedRem (.param 0) (.param 1))
+      (.matchOption (.local 0) (.ret (.signedLiteral ..)) (.ret (.local 1))) => true
+  | _ => false
+
 private def exportClosed (moduleText rootsText output certificate reference : String) (nominals : Array Name := #[]) (sourceEnv : Option Environment := none)
     (sourceTarget : Option AeneasSourceTarget.Header := none) (borrowedText := false)
     (vectorAppend := false) (privateProductResults := false) (privateVectors := false)
@@ -3720,6 +3733,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) (enumResults := false) (scalarResults := false)
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) : IO UInt32 := do
+  let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -3811,7 +3825,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let choice ← if wordBits then specializeCopyChoice moduleText.toName body else pure none
       let body := (choice.map Prod.fst).getD body
       let negation ← if wordBits || checkedWords then
-          linkedNegation moduleText.toName callee body checkedWords
+          let linked ← linkedNegation moduleText.toName callee body checkedWords
+          if methodGroup && linked.isNone then linkedNegation moduleText.toName callee body false
+          else pure linked
         else pure none
       let (body, negationRules) := negation.getD (body, [])
       let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body signatureType
@@ -4041,7 +4057,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         enums.isEmpty && entries.all scalarOptionValue &&
         entries.all (fun entry => some entry.result == (entries.head?).map (·.result)) do
       throw (IO.userError "expected a direct or conditional scalar Option result")
-  if signedRem then
+  if methodGroup then
+    let publicEntries := entries.take roots.length
+    let helpers := entries.drop roots.length
+    unless sourceTarget.isSome && publicEntries.map (·.callee) == roots &&
+        records.isEmpty && enums.isEmpty && hosted.isEmpty && entries.all (·.loopInfo.isNone) &&
+        publicEntries.any wrappedMethod && publicEntries.any (fun e => checkedRoot e helpers) &&
+        (publicEntries.filter checkedRemainder).length == 1 && helpers.all checkedHandler &&
+        publicEntries.all (fun e => wrappedMethod e || checkedRemainder e || checkedRoot e helpers) do
+      throw (IO.userError "expected ordered wrapping and checked methods with one guarded remainder")
+  else if signedRem then
     let refuse := IO.userError "expected a direct signed word remainder with two ordered arguments"
     let [entry] := entries | throw refuse
     unless sourceTarget.isSome && roots.length == 1 && hosted.isEmpty && records.isEmpty &&
@@ -4052,7 +4077,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | .bind (.option .i32) (.trySignedRem (.param 0) (.param 1))
         (.matchOption (.local 0) (.ret (.signedLiteral ..)) (.ret (.local 1))) => pure ()
     | _ => throw refuse
-  if checkedWords then
+  if checkedWords && !methodGroup then
     let helpers := entries.drop roots.length
     unless (entries.take roots.length).map (·.callee) == roots &&
         records.isEmpty && enums.isEmpty && hosted.isEmpty &&
@@ -4084,7 +4109,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless helpers.all checkedHandler &&
           (entries.take roots.length).all (fun e => checkedRoot e helpers) do
         throw (IO.userError "expected checked word roots with immediate Option consumption")
-  if wordBits then
+  if wordBits && !methodGroup then
     let refuse := IO.userError "expected direct bitwise operations on i32 or u32 parameters"
     unless entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty && entries.any (fun e => !scalarOffset e) do throw refuse
@@ -4279,6 +4304,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   let mut encodingState : EncodingState := {}
   let mut byteLemmas : List String := []
   for (((entry,parameters),loopPlan),i) in ((entries.zip plans).zip loopPlans).zipIdx do
+    -- Keep ordinary methods, optional consumers and guarded remainders
+    -- on their original proof paths, including the actual declaration ID.
+    let signedRem := signedRem && (!methodGroup || checkedRemainder entry)
+    let checkedWords := checkedWords && !(methodGroup && (signedRem || wrappedMethod entry))
     let program := s!"program{i}"
     programs := programs ++ s!"def {program} : Tree := {term entry.tree}\n"
     let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
@@ -4436,12 +4465,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       if let .bind _ _ (.matchOption _ (.ret (.signedLiteral n _)) _) := entry.tree then
         let fallback := s!"(I32.ofIntCore ({n}) (by decide))"
         proofs := proofs ++
-          "theorem checked_eq0 (p0 p1 : I32) : remOr " ++ fallback ++ " (guardSignedRem p0 p1 " ++
-          "(evalCalls calls [Value.signed p0,Value.signed p1] [] program0)) = remOr " ++ fallback ++
+          s!"theorem checked_eq{i} (p0 p1 : I32) : remOr " ++ fallback ++ " (guardSignedRem p0 p1 " ++
+          s!"(evalCalls calls [Value.signed p0,Value.signed p1] [] {program})) = remOr " ++ fallback ++
           " (checkedSignedRem p0 p1) := by\n" ++
           "  cases hr : I32.checked_rem p0 p1 <;>\n" ++
-          "    simpa [program0,evalCalls,evalExpr,evalTryRem,hr,bind_tc_eq] using guardTryRem_spec p0 p1 " ++ fallback ++
-          "\n#print axioms checked_eq0\n"
+          s!"    simpa [{program},evalCalls,evalExpr,evalTryRem,hr,bind_tc_eq] using guardTryRem_spec p0 p1 " ++ fallback ++
+          s!"\n#print axioms checked_eq{i}\n"
       else
         proofs := proofs ++
           "theorem checked_eq0 (p0 p1 : I32) : guardSignedRem p0 p1 " ++
@@ -4477,6 +4506,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if enumResults then "{\"aeneas_enum_results\":"
     else if ownedLiterals then "{\"aeneas_owned_literals\":"
     else if promotedChoices then "{\"aeneas_promoted_choices\":"
+    else if methodGroup then "{\"guarded_word_methods\":"
     else if signedRem then "{\"guarded_signed_rem\":"
     else if freshRecords then "{\"fresh_aeneas_record\":"
     else if frontRemoval then "{\"live_aeneas_remove_front\":"
@@ -4538,6 +4568,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (wordPayloads := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--word-methods"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (signedRem := true) (wordBits := true) (checkedWords := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--signed-remainder"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

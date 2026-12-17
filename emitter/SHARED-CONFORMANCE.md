@@ -291,6 +291,32 @@ misuse. These certificates cover the extracted functional equations
 and serialized document. Native, emitted JavaScript and browser behavior
 are checked separately.
 
+### Wrapping and checked operations in one module
+
+The [combined fixture](../tools/aeneas_word_methods.mjs) selects all 23
+public functions in [wrapping_checked.rs](../tools/wrapping_checked.rs)
+and both private Option consumers. Export with
+`--closed-calls --source-target64 HEADER LLBC LEAN --word-methods`.
+Supply the same source artifacts and `--word-methods` to the Aeneas
+interpreter or emitter. The scalar boundary requires ordered exports.
+
+The [reader](src/aeneas_core/word_methods.rs) accepts direct wrapping
+operations, checked operations consumed locally or by private handlers,
+and exactly one signed checked remainder with a literal fallback.
+The original Charon declarations authenticate the three opaque negation
+models and the missing Rust remainder guard. The reader compares the
+ordered Core operations, call targets, arguments, constants and return
+values on both Option paths. It ignores copies and jumps, requires all
+blocks to be covered and refuses a second split in the same body.
+Only the functional translation supplies the emitted code.
+
+The Lean certificate checks the functional declarations, callees,
+serialized document and the guarded remainder equation. The agreement
+check between the two Core programs and the JavaScript backend remain
+outside that proof. The fixture compares the interpreter, native Rust,
+both JavaScript frontends and the frozen reference. It separately tests
+the public TypeScript surface, negative zero and malformed inputs.
+
 ### Public checked arithmetic results
 
 The `--checked-words` path also accepts direct `Option<u32>` and

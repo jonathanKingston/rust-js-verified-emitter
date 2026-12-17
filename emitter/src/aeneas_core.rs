@@ -27,6 +27,7 @@ mod signed_casts;
 mod signed_signature;
 pub(crate) mod text_results;
 mod word_bits;
+pub(crate) mod word_methods;
 pub(crate) mod word_outputs;
 pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
@@ -326,6 +327,7 @@ enum Features<'a> {
     LiveReads,
     SignedCasts,
     WordBits,
+    WordMethods,
     CheckedWords,
     EnumResults,
     ScalarResults(Option<scalar_results::InnerPack>),
@@ -344,6 +346,14 @@ enum Features<'a> {
 }
 
 impl Features<'_> {
+    fn for_declaration(self, declaration: &Declaration) -> Self {
+        if matches!(self, Self::WordMethods) {
+            word_methods::profile(declaration)
+        } else {
+            self
+        }
+    }
+
     fn is_scalar(self) -> bool {
         matches!(
             self,
@@ -2255,7 +2265,12 @@ fn lower_document(
         if matches!(features, Features::FreshVectors) {
             fresh_vectors::check(declaration)?;
         } else {
-            dependencies(&declaration.body, 128, &mut found, features)?;
+            dependencies(
+                &declaration.body,
+                128,
+                &mut found,
+                features.for_declaration(declaration),
+            )?;
         }
         for name in found {
             if hosts.contains_key(&name) {
@@ -2351,7 +2366,7 @@ fn lower_document(
                 signature,
                 budget: 127,
                 expression_budget: 4096,
-                features,
+                features: features.for_declaration(d),
                 joins: vec![],
                 wire_results: BTreeMap::new(),
                 loops: vec![],

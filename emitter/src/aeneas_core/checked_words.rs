@@ -64,7 +64,7 @@ fn bind(v: &Value, word: c::Type, left: Value, right: Value) -> Result<&Value> {
     Ok(tail)
 }
 
-fn handler(f: &Declaration) -> bool {
+pub(super) fn handler(f: &Declaration) -> bool {
     let [Scalar::Option { option }] = f.parameters.as_slice() else {
         return false;
     };
@@ -86,7 +86,7 @@ fn handler(f: &Declaration) -> bool {
         && *yes == json!(["ret", ["local", 0]])
 }
 
-fn root(f: &Declaration, helpers: &[Declaration], used: &mut Vec<String>) -> Result<()> {
+pub(super) fn root(f: &Declaration, helpers: &[Declaration], used: &mut Vec<String>) -> Result<()> {
     // x.checked_neg() lowers to 0i32.checked_sub(x), with the option
     // passed immediately to the same closed consumer as binary subtraction.
     let (word, tail, unary) = match f.parameters.as_slice() {

@@ -120,7 +120,7 @@ fn signed_match(f: &Declaration) -> Result<bool> {
     Ok(!keys.is_empty() && *node == serde_json::json!(["ret", ["param", 0]]))
 }
 
-fn direct(f: &Declaration) -> Result<()> {
+pub(super) fn direct(f: &Declaration) -> Result<()> {
     if word_choice(f) || pipeline(f)? || signed_match(f)? {
         return Ok(());
     }

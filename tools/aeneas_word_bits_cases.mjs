@@ -138,3 +138,11 @@ export const negation = wordCases(['sneg', 'neg_shift', 'explicit_if'], {neg_shi
 export const checkedNeg = wordCases(['checked_neg_i32'], {checked_neg_i32:['i32']}, false);
 export const wrappingNeg = wordCases(['wrapping_neg_u32', 'wrapping_neg_i32'],
   {wrapping_neg_u32:['u32'], wrapping_neg_i32:['i32']}, false);
+
+// The complete public surface of wrapping_checked.rs in source order.
+// Preserve the signed remainder and its MIN / -1 fallback in this group.
+const together = ['u32', 'i32'].flatMap(ty =>
+  ['add', 'sub', 'mul', 'neg', 'shl', 'shr'].map(op => 'wrapping_' + op + '_' + ty))
+  .concat(methods, 'checked_rem_i32', 'checked_neg_i32');
+export const wordMethods = wordCases(together, {...wrappingShifts,
+  wrapping_neg_u32: ['u32'], wrapping_neg_i32: ['i32'], checked_neg_i32: ['i32']}, false);

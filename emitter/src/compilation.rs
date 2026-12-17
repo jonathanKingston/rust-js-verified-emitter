@@ -191,6 +191,27 @@ pub fn compile_guarded_remainder(input: &[u8], manifest: &[u8]) -> Result<Compil
     )
 }
 
+/// Paired source and direct scalar exports only. Use the LLBC lowering
+/// to check the method bodies. Only the functional program is emitted.
+pub fn compile_word_methods(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let mut manifest = checked_manifest(manifest)?;
+    let files = manifest
+        .source_artifacts
+        .take()
+        .ok_or("word methods require source_artifacts")?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars) || !ordered_direct(&manifest) {
+        return Err("word methods require ordered scalar exports".into());
+    }
+    let program = aeneas_core::word_methods::lower(input, &manifest.roots, &files)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )
+}
+
 pub fn compile_option_inputs(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
     let mut manifest = checked_manifest(manifest)?;
     let artifacts = manifest.source_artifacts.take();
