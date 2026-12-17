@@ -12,13 +12,21 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Unit> {
     {
         return Err("expected a closed scalar Result manifest".into());
     }
+    let lowered = scalar_results::lower(input, &manifest.roots)?;
+    finish(manifest, lowered, BTreeMap::new())
+}
+
+pub(super) fn finish(
+    manifest: super::super::Manifest,
+    lowered: scalar_results::Lowered,
+    mut sums: BTreeMap<RecordId, Sum>,
+) -> Result<Unit> {
     let scalar_results::Lowered {
         inner_pack,
         mut records,
         mut functions,
         observers,
-    } = scalar_results::lower(input, &manifest.roots)?;
-    let mut sums = BTreeMap::new();
+    } = lowered;
     let mut packers = Vec::new();
     // Use the same typed two-slot elimination as the LLBC nested
     // Result path. No synthetic helper may shadow a source declaration.

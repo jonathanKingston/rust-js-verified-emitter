@@ -24,6 +24,7 @@ mod promoted_choices;
 pub(crate) mod record_options;
 pub(crate) mod result_inputs;
 pub(crate) mod scalar_results;
+pub(crate) mod tagged_results;
 pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
@@ -338,6 +339,7 @@ enum Features<'a> {
     EnumResults,
     ScalarResults(Option<scalar_results::InnerPack>),
     WordOutputs,
+    TaggedResults,
     GuardedRemainder,
     OptionValues,
     RecordOptions,
@@ -374,6 +376,7 @@ impl Features<'_> {
                 | Self::EnumResults
                 | Self::ScalarResults(_)
                 | Self::WordOutputs
+                | Self::TaggedResults
         )
     }
 
@@ -394,6 +397,7 @@ impl Features<'_> {
                 | Self::EnumResults
                 | Self::ScalarResults(_)
                 | Self::WordOutputs
+                | Self::TaggedResults
                 | Self::LiveUpdates
         )
     }
@@ -772,7 +776,7 @@ impl Lower<'_> {
                 let payload = match (self.features, payload.as_str()) {
                     (Features::OptionValues, Some("string")) => OptionPayload::String,
                     (Features::OptionValues, Some("i32")) => OptionPayload::I32,
-                    (Features::WordOutputs, _) => {
+                    (Features::WordOutputs | Features::TaggedResults, _) => {
                         let Scalar::Record { record } = serde_json::from_value(payload.clone())
                             .map_err(|_| "expected absent payload slot")?
                         else {
@@ -792,7 +796,12 @@ impl Lower<'_> {
             ("some", [value]) if self.features.is_scalar() => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
-                    c::Type::Record(id) if matches!(self.features, Features::WordOutputs) => {
+                    c::Type::Record(id)
+                        if matches!(
+                            self.features,
+                            Features::WordOutputs | Features::TaggedResults
+                        ) =>
+                    {
                         c::OptionPayload::Record(id)
                     }
                     c::Type::I32 | c::Type::String
@@ -811,10 +820,18 @@ impl Lower<'_> {
                 ))
             }
             (tag @ ("result_ok" | "result_err"), [other, value])
-                if let Features::ScalarResults(pack) = self.features =>
+                if matches!(
+                    self.features,
+                    Features::ScalarResults(_) | Features::TaggedResults
+                ) =>
             {
                 let (payload, ty) = self.expression(value, frame, out)?;
-                let (layout, arm, packed) = scalar_results::constructor(tag, other, ty, pack)?;
+                let (layout, arm, packed) = if let Features::ScalarResults(pack) = self.features {
+                    scalar_results::constructor(tag, other, ty, pack)?
+                } else {
+                    let (layout, arm) = tagged_results::constructor(tag, other, ty)?;
+                    (layout, arm, None)
+                };
                 let payload = if let Some(function) = packed {
                     self.push(
                         out,
@@ -1490,7 +1507,9 @@ impl Lower<'_> {
                 let err = self.payload_edge(&frame, layout.payload(c::ResultArm::Err), no, mode)?;
                 c::Terminator::MatchResult { result, ok, err }
             }
-            ("match_result", [subject, ok, err]) if matches!(self.features, Features::Scalar) => {
+            ("match_result", [subject, ok, err])
+                if matches!(self.features, Features::Scalar | Features::TaggedResults) =>
+            {
                 let (result, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Result(layout) = ty else {
                     return Err("result match requires a result subject".into());
@@ -1619,6 +1638,10 @@ impl Lower<'_> {
                     checked_words::ty(ty)?
                 } else if matches!(self.features, Features::EnumResults) {
                     enum_results::ty(ty)?
+                } else if matches!(self.features, Features::TaggedResults)
+                    && ty.get("result").is_some()
+                {
+                    Scalar::DataResult(tagged_results::result(ty)?)
                 } else if matches!(self.features, Features::ScalarResults(_))
                     && *ty == serde_json::json!({"result":["u32","u32"]})
                 {
@@ -2240,13 +2263,15 @@ fn lower_document(
                 if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
-                if matches!(features, Features::Scalar | Features::ScalarResults(_))
-                    || (tag == "match_option"
-                        && (features.is_scalar()
-                            || matches!(
-                                features,
-                                Features::HostedValues | Features::GuardedRemainder
-                            ))) =>
+                if matches!(
+                    features,
+                    Features::Scalar | Features::ScalarResults(_) | Features::TaggedResults
+                ) || (tag == "match_option"
+                    && (features.is_scalar()
+                        || matches!(
+                            features,
+                            Features::HostedValues | Features::GuardedRemainder
+                        ))) =>
             {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;
@@ -2292,6 +2317,11 @@ fn lower_document(
             }
         }
         index += 1;
+    }
+    if matches!(features, Features::TaggedResults)
+        && doc.functions.iter().map(|f| &f.name).ne(&order)
+    {
+        return Err("unexpected or unreachable tagged Result helper".into());
     }
     if matches!(features, Features::EnumResults) && doc.functions.iter().map(|f| &f.name).ne(&order)
     {

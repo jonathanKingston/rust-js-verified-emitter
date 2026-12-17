@@ -1354,6 +1354,7 @@ time (
             check node "$2/tools/aeneas_enum_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-enum-results" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_scalar_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-direct-results" "$1/dist/scalar.mjs" --direct
             check node "$2/tools/aeneas_scalar_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-scalar-results" "$1/dist/scalar.mjs"
+            check node "$2/tools/aeneas_tagged_results.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-tagged-results" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_word_outputs.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-word-outputs" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_word_outputs.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-pick-outputs" "$1/dist/scalar.mjs" --pick
             check node "$2/tools/aeneas_tagged_reads.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-tagged-reads" "$1/dist/scalar.mjs"

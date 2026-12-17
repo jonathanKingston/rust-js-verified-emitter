@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--vector-module|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--mixed-text-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--mixed-borrowed-writes|--signed-casts|--signed-copy-records|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--owned-projections|--live-scalar-dispatch|--live-boolean-map|--live-copy|--live-indexed-edits|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--nested-payload-outputs|--nested-payload-reads|--payload-module|--payload-records|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--vector-module|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--mixed-text-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--mixed-borrowed-writes|--signed-casts|--signed-copy-records|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--owned-projections|--live-scalar-dispatch|--live-boolean-map|--live-copy|--live-indexed-edits|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--tagged-results|--result-module|--payload-outputs|--nested-payload-outputs|--nested-payload-reads|--payload-module|--payload-records|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -12,7 +12,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = fs::read(manifest)?;
     use llbc_emit_js::compilation::{self, HostTargets};
     if frontend == "aeneas"
-        && matches!(options,[flag] if flag == "--record-options" || flag == "--option-results" || flag=="--result-inputs" || flag=="--text-results" || flag=="--scalar-results" || flag=="--mixed-products" || flag=="--payload-module" || flag=="--nested-payload-reads" || flag=="--nested-payload-outputs" || flag=="--payload-outputs" || flag=="--payload-records" || flag=="--payload-reads" || flag=="--payload-maps" || flag=="--payload-pairs")
+        && matches!(options,[flag] if flag == "--record-options" || flag == "--option-results" || flag=="--result-inputs" || flag=="--text-results" || flag=="--scalar-results" || flag=="--tagged-results" || flag=="--result-module" || flag=="--mixed-products" || flag=="--payload-module" || flag=="--nested-payload-reads" || flag=="--nested-payload-outputs" || flag=="--payload-outputs" || flag=="--payload-records" || flag=="--payload-reads" || flag=="--payload-maps" || flag=="--payload-pairs")
     {
         let path = Path::new(output);
         if path.extension().is_none_or(|ext| ext != "mjs") {
@@ -46,6 +46,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             (unit.emit()?, unit.declarations()?)
         } else if options[0] == "--payload-outputs" {
             let unit = compilation::payloads::word_outputs::compile_aeneas(&input, &manifest)?;
+            (unit.emit()?, unit.declarations()?)
+        } else if options[0] == "--result-module" {
+            compilation::payloads::emit_result_group(&input, &manifest)?
+        } else if options[0] == "--tagged-results" {
+            let unit = compilation::payloads::tagged_results::compile_aeneas(&input, &manifest)?;
             (unit.emit()?, unit.declarations()?)
         } else if options[0] == "--scalar-results" {
             let unit = compilation::payloads::scalar_results::compile_aeneas(&input, &manifest)?;

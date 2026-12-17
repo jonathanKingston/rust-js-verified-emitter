@@ -86,6 +86,7 @@ private structure ExportContext where
   payloadPairs : Bool := false
   payloadRecords : Bool := false
   nestedPayloads : Bool := false
+  taggedResults : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -277,6 +278,15 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
         (policy.optionalTextHost && (payload == .string || payload == .option .string)) do
       throwError "unsupported option payload type"
     return .option payload
+  -- Read the error layout before the (possibly nominal) success type.
+  -- Index zero belongs to the sole tagged sum in this profile.
+  if policy.taggedResults && head e ``Aeneas.Std.core.result.Result 2 then
+    let failure ← scalar e.getAppArgs[1]! (fuel-1)
+    let success ← scalar e.getAppArgs[0]! (fuel-1)
+    unless failure == .record 0 && (← get).payloadBases == [0] &&
+        (success == .u32 || success == .unit || (success matches .record _)) do
+      throwError "expected a tagged error with a word, unit or record success"
+    return .result success failure
   if (policy.optionResults || policy.resultInputs || policy.textResults || policy.scalarResults) && head e ``Aeneas.Std.core.result.Result 2 then
     let success ← scalar e.getAppArgs[0]! (fuel-1)
     let failure ← scalar e.getAppArgs[1]! (fuel-1)
@@ -860,7 +870,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     if let .ctorInfo ctor ← getConstInfo declName then
       let .record id ← scalar (mkConst ctor.induct) | throwError "expected record ctor"
       unless a.size == ctor.numFields do throwError "functional ctor field count"
-      if (← read).wordPayloads && (!(← read).payloadRecords || id == 0) then
+      if (← read).wordPayloads && (!((← read).payloadRecords || (← read).taggedResults) || id == 0) then
         let records ← getRecords
         let index := id + ctor.cidx + 1
         let some arm := records[index]? | throwError "missing payload constructor"
@@ -1238,7 +1248,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let info ← getConstInfo matcher.matcherName
     if let .forallE _ _ (.forallE _ discrType _ _) _ := info.type then
       if head discrType ``Aeneas.Std.core.result.Result 2 && !(← read).privateEnumResult &&
-          !(← read).resultInputs && !(← read).scalarResults then
+          !(← read).resultInputs && !(← read).scalarResults && !(← read).taggedResults then
         let .result okTy errTy ← scalar discrType | throwError "expected result matcher subject"
         unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 && matcher.alts.size == 2 do
           throwError "unsupported result matcher shape"
@@ -1300,7 +1310,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let info ← getConstInfo matcher.matcherName
     let .forallE _ _ rest _ := info.type | throwError "expected matcher motive"
     let .forallE _ discrType rest _ := rest | throwError "expected matcher discriminant"
-    if ((← read).resultInputs || (← read).scalarResults) && head discrType ``Aeneas.Std.core.result.Result 2 then
+    if ((← read).resultInputs || (← read).scalarResults || (← read).taggedResults) && head discrType ``Aeneas.Std.core.result.Result 2 then
       let .result first second ← scalar discrType | throwError "expected checked scalar Result matcher"
       let .lam _ _ target .default := matcher.motive | throwError "expected explicit scalar Result motive"
       unless !target.hasLooseBVar 0 && matcher.alts.size == 2 do
@@ -1390,7 +1400,9 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let policy ← read
     let nestedRead := policy.nestedPayloads && policy.payloadReads
     let bases := (← get).payloadBases
-    let payloadMatch ← if nestedRead then do
+    let payloadMatch ← if policy.taggedResults then do
+        pure ((← get).payloadType == discrType.getAppFn.constName? && (← get).payloadType.isSome)
+      else if nestedRead then do
         pure ((← scalar discrType) matches .record _)
       else if policy.payloadPairs || policy.payloadRecords then do
         pure ((← scalar discrType) == .record 0)
@@ -1400,13 +1412,18 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       let records ← getRecords
       let .record base ← scalar discrType | throwError "expected a direct exhaustive payload read"
       let extra := if policy.payloadRecords then 1 else 0
-      unless !target.hasLooseBVar 0 && (locals == 0 ||
+      unless !target.hasLooseBVar 0 && (policy.taggedResults || locals == 0 ||
           ((policy.payloadPairs || policy.payloadRecords || nestedRead) && locals == 1)) &&
-          (if nestedRead then bases.contains base && records[base]!.fields.size == matcher.alts.size
+          (if nestedRead || policy.taggedResults then
+             bases.contains base && records[base]!.fields.size == matcher.alts.size
            else base == 0 && records.size == matcher.alts.size + 1 + extra) do
         throwError "expected a direct exhaustive payload read"
       let subject ← expression ctx fuel matcher.discrs[0]! (some (.record base))
       match subject with
+      | .local i =>
+        unless policy.taggedResults do throwError "expected a payload parameter"
+        unless i+1 == locals && (← operandType ctx subject) == .record base do
+          throwError "expected a fresh tagged Result error"
       | .param index =>
         unless index == locals do throwError "expected payload arguments in order"
       | .field id _ (.local 0) =>
@@ -1559,10 +1576,11 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
     -- | Break residual => from_residual T (FromSame E) residual` is a match on
     -- `r` whose Err arm returns `Err(e)` unchanged.
+    let branchValue := if (← read).taggedResults then value.consumeMData else value
     -- The scalar Result profile checks the immediate binder, both residual
     -- arguments and the selected From instance in wordTryContinuation below.
-    if !(← read).scalarResults && head value ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
-      let va := value.getAppArgs
+    if !(← read).scalarResults && head branchValue ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
+      let va := branchValue.getAppArgs
       let .result okTy errTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) va[0]! va[1]!)
         | throwError "unsupported ? operand type"
       let subject ← expression ctx fuel va[2]! (some (.result okTy errTy))
@@ -1570,7 +1588,8 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       -- The function's own result type: the Err arm returns Err(e) at that type.
       let some (.result outOk outErr) := expected | throwError "? requires a Result-returning body"
       unless outErr == errTy do throwError "? requires the same error type (From conversions are unsupported)"
-      let some matcher ← matchMatcherApp? body | throwError "expected ? ControlFlow match"
+      let some matcher ← matchMatcherApp? (if (← read).taggedResults then body.consumeMData else body)
+        | throwError "expected ? ControlFlow match"
       unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 &&
           matcher.alts.size == 2 && matcher.discrs[0]!.consumeMData == .bvar 0 do
         throwError "unsupported ? ControlFlow match shape"
@@ -4327,7 +4346,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) (enumResults := false) (scalarResults := false)
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false)
     (payloadPairs := false) (payloadRecords := false) (nestedPayloads := false) (copyProjections := false) (signedCopyRecords := false)
-    (enumHelpers := false) : IO UInt32 := do
+    (enumHelpers := false) (taggedResults := false) (boundScalarResults := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -4474,12 +4493,29 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
   let nestedRead := nestedPayloads && payloadReads
-  if nestedRead then
+  if taggedResults then
+    unless wordPayloads && sourceTarget.isSome && state.payloadBases == [0] &&
+        enums.isEmpty && hosted.isEmpty && entries.all (fun e => e.loopInfo.isNone &&
+        e.parameters.all (fun t => t == .u32 || t == .bool)) do
+      throw (IO.userError "expected first-order tagged Results")
+    let slots := 1 + records[0]!.fields.size
+    unless records.size == slots+1 && records[slots]!.fields.map (·.ty) == #[.u32,.u32] &&
+        entries.length ≤ 32 && entries.any (fun e => e.result == .result (.record slots) (.record 0)) &&
+        entries.all (fun e =>
+          if e.result == .u32 then
+            match e.tree with
+            | .bind (.result (.record id) (.record 0)) (.call ..)
+                (.matchResult (.local 0) _ (.matchOption (.field 0 0 (.local 1)) ..)) => id == slots
+            | _ => false
+          else !hasOptionMatch e.tree && [.result (.record slots) (.record 0), .result .unit (.record 0),
+            .result .u32 (.record 0)].contains e.result) do
+      throw (IO.userError "expected tagged errors and a checked two-word record")
+  else if nestedRead then
     unless wordPayloads && sourceTarget.isSome && roots.length == 1 && enums.isEmpty && hosted.isEmpty &&
         state.payloadBases.length ≥ 2 && entries.length ≤ 2 &&
         state.payloadBases.foldl (fun n id => n + 1 + records[id]!.fields.size) 0 == records.size &&
@@ -4695,7 +4731,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         records.size == 1 && records[0]!.complete && !records[0]!.product &&
           !records[0]!.erased && records[0]!.fields.map (·.ty) == #[.u32]
       else records.isEmpty
-    unless sourceTarget.isNone && hosted.isEmpty && layout && enums.isEmpty &&
+    unless sourceTarget.isSome == boundScalarResults && hosted.isEmpty && layout && enums.isEmpty &&
         entries.any scalarResultBody &&
         (entries.take roots.length).all (fun e => scalarResultBody e || scalarOffset e ||
           scalarRecovery entries e || scalarTryChain entries e || nestedWordResult entries e ||
@@ -4969,11 +5005,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← if nestedPayloads then
       pure (String.join (state.payloadBases.reverse.map fun id =>
         payloadCodec records id ++ if nestedRead then nestedDecoder records id else ""))
-    else if payloadRecords then do
+    else if payloadRecords || taggedResults then do
       let count := records.size - 1
       let product ← codecDefinitions records (List.range count)
       let sum := records.extract 0 count
-      pure (payloadCodec sum ++ product ++ if entries.length == 4 then payloadDecoder sum else "")
+      pure (payloadCodec sum ++ product ++ if payloadRecords && entries.length == 4 then payloadDecoder sum else "")
     else if wordPayloads then pure (payloadCodec records ++ if payloadReads then payloadDecoder records else "")
     else codecDefinitions records (signedCopy := signedCopyRecords)) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
@@ -4985,7 +5021,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       "AeneasScalar.evalVectorLength_mapped" ::
         decodedVectors.map (fun element => vectorDecoderName element ++ "_roundtrip_mapped")
     else []
-  let codecIds := if nestedPayloads then state.payloadBases else if payloadRecords then [0, records.size - 1] else List.range (if wordPayloads then 1 else records.size)
+  let codecIds := if nestedPayloads then state.payloadBases else if payloadRecords || taggedResults then [0, records.size - 1] else List.range (if wordPayloads then 1 else records.size)
   let codecNames := codecIds.map (fun id => s!"encodeRecord{id}") ++ (enums.toList.zipIdx.flatMap (fun (info,id) => (List.range info.constructors.size).map (fun index => s!"enum_observe{id}_{index}")))
   let layouts := layoutTerms records
   let mut programs := ""
@@ -5139,6 +5175,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
               | .vectorRemoveFront (.record 0) 1 (.param 0) => "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
+        else if taggedResults && entry.result == .u32 then
+          -- The checked observer binds a Result before inspecting its error.
+          -- Case splitting on the tag first would lose the successful record.
+          let lemmas := String.intercalate "," simps
+          "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
+          ",evalCalls,evalArguments,evalExpr,AeneasScalar.encodeResult," ++
+          "Aeneas.Std.bind_assoc,Aeneas.Std.bind_ok,pure_tc_eq,bind_tc_eq]\n" ++
+          "  refine congrArg (Aeneas.Std.bind _) (funext fun v => ?_)\n" ++
+          "  cases v with\n  | Ok _ => scalar_finish [" ++ lemmas ++ "]\n" ++
+          "  | Err f => cases f <;> scalar_finish [" ++ lemmas ++ "]\n"
         else if scalarResults && scalarTryChain entries entry then
           "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
           ",evalCalls,evalArguments,evalExpr,pure_tc_eq,bind_tc_eq,AeneasScalar.encodeResult," ++
@@ -5226,13 +5272,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := wordPayloads || scalarResults || optionInputs || recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if nestedRead then "{\"aeneas_nested_reads\":"
+  let resultEnvelope := if taggedResults then "{\"aeneas_tagged_results\":"
+    else if nestedRead then "{\"aeneas_nested_reads\":"
     else if payloadPairs then "{\"aeneas_payload_pairs\":"
     else if payloadMaps then "{\"aeneas_payload_maps\":"
     else if payloadReads then "{\"aeneas_payload_reads\":"
     else if payloadRecords then "{\"aeneas_payload_records\":"
     else if nestedPayloads then "{\"aeneas_nested_payloads\":"
     else if wordPayloads then "{\"aeneas_payload_outputs\":"
+    else if boundScalarResults then "{\"aeneas_bound_scalar_results\":"
     else if scalarResults then "{\"aeneas_scalar_results\":"
     else if enumResults then "{\"aeneas_enum_results\":"
     else if ownedLiterals then "{\"aeneas_owned_literals\":"
@@ -5308,6 +5356,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (wordPayloads := true) (payloadReads := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--tagged-results"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (wordPayloads := true) (taggedResults := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--payload-outputs"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
@@ -5370,6 +5423,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--enum-helpers"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (enumHelpers := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--bound-scalar-results"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (scalarResults := true) (boundScalarResults := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--scalar-results"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (scalarResults := true)

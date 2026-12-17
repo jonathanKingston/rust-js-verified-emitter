@@ -419,10 +419,60 @@ pub(crate) struct Lowered {
     pub(crate) observers: BTreeSet<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bound {
+    aeneas_bound_scalar_results: BoundArithmetic,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoundArithmetic {
+    version: u32,
+    source_target: source_provenance::SourceTarget,
+    #[serde(default, deserialize_with = "error_record")]
+    records: Option<Record>,
+    functions: Vec<Declaration<Output, String>>,
+}
+
+pub(crate) struct Checked {
+    pub source: crate::llbc::Source,
+    pub product: Option<String>,
+    pub program: Lowered,
+}
+
+pub(crate) fn bound(
+    input: &[u8],
+    roots: &[String],
+    artifacts: &SourceArtifacts,
+) -> Result<Checked> {
+    let doc = serde_json::from_slice::<Bound>(input)
+        .map_err(|_| INVALID)?
+        .aeneas_bound_scalar_results;
+    let source = source_provenance::bound_source(Some(&doc.source_target), Some(artifacts))?;
+    let product = doc.records.as_ref().map(|row| row.name.clone());
+    let program = arithmetic(
+        Arithmetic {
+            version: doc.version,
+            records: doc.records,
+            functions: doc.functions,
+        },
+        roots,
+    )?;
+    Ok(Checked {
+        source,
+        product,
+        program,
+    })
+}
+
 pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<Lowered> {
     let doc = serde_json::from_slice::<Envelope>(input)
         .map_err(|_| INVALID)?
         .aeneas_scalar_results;
+    arithmetic(doc, roots)
+}
+fn arithmetic(doc: Arithmetic, roots: &[String]) -> Result<Lowered> {
     if doc.version != 1
         || roots.is_empty()
         || roots.len() > 256

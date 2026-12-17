@@ -8,7 +8,7 @@ mod live;
 pub use live::{
     LiveUnit, compile_live, compile_live_aeneas, compile_live_products, compile_nested_reads,
     compile_tagged_maps, compile_tagged_pairs, compile_tagged_reads, emit_group,
-    emit_mixed_products,
+    emit_mixed_products, emit_result_group,
 };
 pub mod nested_outputs;
 pub mod option_results;
@@ -17,6 +17,7 @@ pub mod result_inputs;
 mod results;
 pub mod scalar_results;
 mod schema;
+pub mod tagged_results;
 pub mod word_outputs;
 
 use super::{checked_llbc, checked_manifest};

@@ -85,6 +85,16 @@ test('closed matcher proofs expand metadata before simplification without auxili
               | .vectorRemoveFront (.record 0) 1 (.param 0) => "AeneasFrontRemoval.front (.record 0) 1 encodeRecord0 p0"
               | _ => "AeneasFrontRemoval.pushFront p0 p1 0 (by simpa only [U32.max_eq] using room0)"
             "  simpa [" ++ lemmas ++ "] using " ++ frontLaw ++ "\n"
+        else if taggedResults && entry.result == .u32 then
+          -- The checked observer binds a Result before inspecting its error.
+          -- Case splitting on the tag first would lose the successful record.
+          let lemmas := String.intercalate "," simps
+          "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
+          ",evalCalls,evalArguments,evalExpr,AeneasScalar.encodeResult," ++
+          "Aeneas.Std.bind_assoc,Aeneas.Std.bind_ok,pure_tc_eq,bind_tc_eq]\n" ++
+          "  refine congrArg (Aeneas.Std.bind _) (funext fun v => ?_)\n" ++
+          "  cases v with\n  | Ok _ => scalar_finish [" ++ lemmas ++ "]\n" ++
+          "  | Err f => cases f <;> scalar_finish [" ++ lemmas ++ "]\n"
         else if scalarResults && scalarTryChain entries entry then
           "  simp [" ++ String.intercalate "," ([program] ++ callRules.flatten) ++
           ",evalCalls,evalArguments,evalExpr,pure_tc_eq,bind_tc_eq,AeneasScalar.encodeResult," ++

@@ -2076,3 +2076,31 @@ The signed boundary rejects negative zero. JavaScript and declarations
 are checked by repeated generation, native and reference comparisons,
 strict TypeScript and Chromium. The earlier projection JavaScript proofs
 remain separate. No general signed record JavaScript theorem is claimed.
+
+### Returning tagged errors from checked calls
+
+[The Result workload](../tools/result_try.rs) exercises a flat error
+enum, a success record with two `u32` fields and a checked observer.
+The opt-in Aeneas `--tagged-results` traversal checks the selected
+callee at each `?`, the type of its residual and the selected match arm.
+For example, `guarded(true, u32::MAX, 1)` returns a flag error before
+calling `span`. With `false` the addition runs and panics. A failure
+inside the observer also remains a panic.
+
+The [proof and runtime checks](../tools/aeneas_tagged_results.mjs)
+export the three tagged roots individually and together, then export
+the other five roots with `--bound-scalar-results`. All five documents
+carry the same source and target header. Lean checks the source,
+callees and exact document bytes separately. The [reader](src/aeneas_core/tagged_results.rs)
+uses retained Charon declarations for identity and payload labels.
+The [module builder](src/compilation/payloads/live/result_group.rs)
+accepts two disjoint groups from one extraction, with ordered indices
+and no imports, under `scalar-unit-emit aeneas … --result-module`.
+It preserves the public export names. It rejects reordered indices,
+changed layouts and mismatched source headers before writing output.
+
+This profile requires both extracted inputs. The source certificates
+do not establish a general correctness theorem for JavaScript output.
+[Runtime comparisons](../tools/aeneas_tagged_results_cases.mjs) check
+the generated exports, error payloads, overflow and invalid arguments
+against native Rust and the existing JavaScript boundary.

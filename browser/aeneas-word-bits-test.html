@@ -12,6 +12,7 @@ import * as paired from '../tools/aeneas_payload_pairs_cases.mjs';
 import * as tagged from '../tools/aeneas_tagged_reads_cases.mjs';
 import * as optionSums from '../tools/aeneas_option_field_sums_cases.mjs';
 import * as scalarResults from '../tools/aeneas_scalar_results_cases.mjs';
+import * as taggedResults from '../tools/aeneas_tagged_results_cases.mjs';
 import * as sections from '../tools/aeneas_sections_cases.mjs';
 import * as mixed from '../tools/aeneas_mixed_reads_cases.mjs';
 import * as receiversMixed from '../tools/aeneas_mixed_result_reads_cases.mjs';
@@ -49,6 +50,16 @@ async function replay(dir, {check,lateInvalid}, counts) {
       lateInvalid(selection,name==='reference');
       for (const [key,n] of Object.entries(counts)) {
         if (single[key]!==n) throw Error('incomplete selected projection '+name+' '+key);
+      }
+    }
+    if (check === taggedResults.checkAll) {
+      for(const [stem,expected] of Object.entries(taggedResults.individual)) {
+        const path=stem+'-'+name+'.mjs';
+        const api=await import(new URL(path,base));
+        const result=stem==='tagged'?taggedResults.check(api,native):taggedResults.checkOne(api,native,stem);
+        for(const [key,n] of Object.entries(expected)) {
+          if(result[key]!==n)throw Error(path+' incomplete '+key);
+        }
       }
     }
     if (check === indexedEdits.check) {
@@ -89,6 +100,7 @@ await replay('aeneas-option-arithmetic', optionArithmetic, {valid: 5, panics: 2,
 await replay('aeneas-enum-results', enumResults, {valid: 22, panics: 1, invalid: 22});
 await replay('aeneas-direct-results', scalarResults.direct, {valid: 10, signedZero: 1, invalid: 12});
 await replay('aeneas-scalar-results', scalarResults, {valid: 1400, panics: 125, first: 450, second: 309, signedZero: 21, invalid: 121});
+await replay('aeneas-tagged-results', taggedResults.whole, taggedResults.expected);
 await replay('aeneas-word-outputs', wordOutputs, wordOutputs.expected);
 await replay('aeneas-pick-outputs', wordOutputs.either, wordOutputs.either.expected);
 await replay('aeneas-tagged-reads', tagged.borrowed, tagged.borrowed.expected);

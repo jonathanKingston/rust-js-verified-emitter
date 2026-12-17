@@ -485,7 +485,9 @@ jobs:
             target/browser-fixtures/aeneas-direct-results/report.json
             target/browser-fixtures/aeneas-direct-results/comparison.json
             target/browser-fixtures/aeneas-scalar-results/report.json
+            target/browser-fixtures/aeneas-tagged-results/report.json
             target/browser-fixtures/aeneas-scalar-results/comparison.json
+            target/browser-fixtures/aeneas-tagged-results/comparison.json
             target/browser-fixtures/aeneas-word-outputs/report.json
             target/browser-fixtures/aeneas-word-outputs/comparison.json
             target/browser-fixtures/aeneas-pick-outputs/report.json

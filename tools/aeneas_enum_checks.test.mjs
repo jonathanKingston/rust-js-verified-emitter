@@ -535,7 +535,16 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(combinedClosure,{
   ...nestedRead,sourceBase:'69dbcbdcd3e70157ddad36a362be5728e13bbcef',otherParent:'9239ecb373a812b6333620977f58fcb2718a5dec',
   previousSha256:enumBefore,mainSha256:hash(new URL('./fixtures/closure-enum-replay.json',import.meta.url)),
+  exporterSha256:'b4a07a81dfa81d43543bbc981bb7ff2189644e04ea5585412bb71b2968b4b743',
+ });
+ const taggedPrevious=hash(new URL('./fixtures/combined-closure-enum-replay.json',import.meta.url));
+ assert.equal(taggedPrevious,'7cd3ce37426f5e528ce992f23b555c9238555fcbbf70bdd0f1388edd8f79beb6');
+ const taggedError=JSON.parse(fs.readFileSync(new URL('./fixtures/tagged-enum-replay.json',import.meta.url)));
+ assert.deepEqual(taggedError,{
+  sourceBase:'02c4df8587dd165e8bc5fa1a41fe0aa295a3035f',previousSha256:taggedPrevious,
+  mainSha256:combinedClosure.mainSha256,generatedSourceSha256:combinedClosure.generatedSourceSha256,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
+  cases:combinedClosure.cases,
  });
  assert.deepEqual(combinedClosure.cases,closure.cases);
  assert.equal(combinedClosure.generatedSourceSha256,closure.generatedSourceSha256);

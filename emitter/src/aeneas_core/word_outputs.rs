@@ -15,7 +15,7 @@ pub(super) fn operand(v: &Value) -> bool {
     matches!(parts(v), Ok(("param" | "literal" | "boolean", [_])))
 }
 
-fn constructor(tree: &Value, count: usize, depth: usize) -> Result<()> {
+pub(super) fn constructor(tree: &Value, count: usize, depth: usize) -> Result<()> {
     if depth == 0 {
         return Err("payload constructor depth exceeded".into());
     }
@@ -191,13 +191,14 @@ fn lower_rows(
     doc: Document<Declaration, Record<Value>>,
     roots: &[String],
 ) -> Result<(String, crate::compilation::Program)> {
-    lower_with_product(doc, roots, None)
+    lower_with_product(doc, roots, None, Features::WordOutputs)
 }
 
-fn lower_with_product(
+pub(super) fn lower_with_product(
     doc: Document<Declaration, Record<Value>>,
     roots: &[String],
     product: Option<Record>,
+    features: Features<'_>,
 ) -> Result<(String, crate::compilation::Program)> {
     let [outer, rows @ ..] = doc.records.as_slice() else {
         return Err(INVALID.into());
@@ -262,7 +263,7 @@ fn lower_with_product(
             source_target: None,
         },
         roots,
-        Features::WordOutputs,
+        features,
     )?;
     Ok((nominal, program))
 }
@@ -458,6 +459,7 @@ pub(crate) fn product(
             name: product.clone(),
             fields: data,
         }),
+        Features::WordOutputs,
     )?;
     Ok(ProductOutput {
         source,

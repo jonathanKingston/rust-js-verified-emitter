@@ -4,7 +4,9 @@
 use super::*;
 mod functional;
 mod group;
+mod result_group;
 pub use group::emit as emit_group;
+pub use result_group::emit as emit_result_group;
 mod nested;
 mod tagged;
 pub use functional::{compile_live_aeneas, emit_mixed_products};

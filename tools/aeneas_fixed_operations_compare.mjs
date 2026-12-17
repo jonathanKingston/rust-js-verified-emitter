@@ -14,6 +14,7 @@ import * as tagged from './aeneas_tagged_reads_cases.mjs';
 import {wordMethods} from './aeneas_word_bits_cases.mjs';
 import * as optionSums from './aeneas_option_field_sums_cases.mjs';
 import * as scalarResults from './aeneas_scalar_results_cases.mjs';
+import * as taggedResults from './aeneas_tagged_results_cases.mjs';
 import * as sections from './aeneas_sections_cases.mjs';
 import * as mixed from './aeneas_mixed_reads_cases.mjs';
 import * as receiversMixed from './aeneas_mixed_result_reads_cases.mjs';
@@ -89,6 +90,27 @@ async function replay(directory, module, {check, names, lateInvalid}, lateCount 
       lateInvalid(await moduleAt(selected),key==='reference');
     }
   }
+  if (check === taggedResults.checkAll) {
+    for(const [stem,expected] of Object.entries(taggedResults.individual)) {
+      const selected=stem==='tagged'?taggedResults.names:[stem];
+      const identity=Object.fromEntries(selected.map(n=>[n,n]));
+      for(const [key,binary] of [['reference',reference],['llbc',llbc]]) {
+        const js=file(stem+'-'+key+'.mjs');
+        absent(pair(js));
+        success(run(binary,[file(module+'.llbc'),js,file(stem+'-bindings.json')],{PATH:''}),key);
+        if(key==='reference')matchPair(js,file(stem+'-legacy.mjs'));
+      }
+      const ref=await types.surface(file(stem+'-reference.mjs'),selected);
+      for(const key of ['reference','llbc','aeneas']) {
+        const js=file(stem+'-'+key+'.mjs');
+        artifacts[stem+'-'+key]=pair(js).map(hash);
+        if(key!=='reference')types.compare(ref,await types.surface(js,selected),identity);
+        const api=await moduleAt(js);
+        assert.deepEqual(stem==='tagged'?taggedResults.check(api,results):
+          taggedResults.checkOne(api,results,stem),expected);
+      }
+    }
+  }
   if (check === indexedEdits.check) {
     matchPair(file('aeneas.mjs'),file('llbc.mjs'));
     for (const name of names) {
@@ -139,6 +161,7 @@ await replay('aeneas-option-arithmetic', 'Optional', optionArithmetic);
 await replay('aeneas-enum-results', 'Conversions', enumResults);
 await replay('aeneas-direct-results', 'Difference', scalarResults.direct);
 await replay('aeneas-scalar-results', 'Difference', scalarResults);
+await replay('aeneas-tagged-results', 'Probe', taggedResults.whole);
 await replay('aeneas-word-outputs', 'Payload', wordOutputs);
 await replay('aeneas-pick-outputs', 'Payload', wordOutputs.either);
 await replay('aeneas-tagged-reads', 'Payload', tagged.borrowed);
