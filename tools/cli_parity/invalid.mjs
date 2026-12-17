@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {absent, load, pair, read, refusal, run, save} from './checks.mjs';
 import {roots, usage} from './cases.mjs';
 
-export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
+export const unitUsage = 'usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]';
 
 export async function checkInvalid({counter,host,combined,projected,policy,prod,unit,config,old,direct,bridge,
   invoke,path,types,unknown,unused,report}) {
@@ -25,6 +25,15 @@ export async function checkInvalid({counter,host,combined,projected,policy,prod,
     const flag='--'+mode;
     direct(mode+'-llbc',host,roots.host,{flags:['--host-bindings',policy,flag],reason:unitUsage});
     for (const [label,flags] of [['alone',[flag]],['repeated',['--host-bindings',policy,flag,flag]]]) {
+      const id=mode+'-'+label,output=path('direct/'+id+'.mjs');
+      invoke('direct/'+id,unit,['aeneas',host,policy,output,...flags],[output],unitUsage);
+    }
+  }
+  for (const mode of ['word-methods','payload-outputs','payload-reads','payload-maps','payload-pairs']) {
+    const flag='--'+mode;
+    direct(mode+'-llbc',host,roots.host,{flags:[flag],reason:unitUsage});
+    for (const [label,flags] of [['repeated',[flag,flag]],['mixed',[flag,'--option-inputs']],
+      ['host',['--host-bindings',policy,flag]]]) {
       const id=mode+'-'+label,output=path('direct/'+id+'.mjs');
       invoke('direct/'+id,unit,['aeneas',host,policy,output,...flags],[output],unitUsage);
     }

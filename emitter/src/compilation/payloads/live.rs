@@ -5,7 +5,7 @@ use super::*;
 mod functional;
 mod tagged;
 pub use functional::{compile_live_aeneas, emit_mixed_products};
-pub use tagged::{compile_tagged_maps, compile_tagged_reads};
+pub use tagged::{compile_tagged_maps, compile_tagged_pairs, compile_tagged_reads};
 
 #[cfg(test)]
 mod tests;

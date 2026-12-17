@@ -105,9 +105,22 @@ struct Maps {
     aeneas_payload_maps: Document<Declaration, Record<Value>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pairs {
+    aeneas_payload_pairs: Document<Declaration, Record<Value>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObservationMode {
+    Read,
+    Map,
+    Pair,
+}
+
 pub(crate) fn read(
     input: &[u8],
-    mapping: bool,
+    mode: ObservationMode,
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
 ) -> Result<(
@@ -116,7 +129,13 @@ pub(crate) fn read(
     Vec<String>,
     crate::compilation::Program,
 )> {
-    let doc = if mapping {
+    let mapping = mode == ObservationMode::Map;
+    let pairs = mode == ObservationMode::Pair;
+    let doc = if pairs {
+        serde_json::from_slice::<Pairs>(input)
+            .map_err(|e| format!("Aeneas payload pairs: {e}"))?
+            .aeneas_payload_pairs
+    } else if mapping {
         serde_json::from_slice::<Maps>(input)
             .map_err(|e| format!("Aeneas payload maps: {e}"))?
             .aeneas_payload_maps
@@ -127,6 +146,22 @@ pub(crate) fn read(
     };
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
     let names: Vec<_> = doc.functions.iter().map(|f| f.name.clone()).collect();
+    if pairs {
+        let [f] = doc.functions.as_slice() else {
+            return Err("expected one binary payload reader".into());
+        };
+        if roots != names
+            || !matches!(
+                f.parameters.as_slice(),
+                [Scalar::Record { record: 0 }, Scalar::Record { record: 0 }]
+            )
+            || !matches!(f.result, Scalar::Named(Primitive::U32))
+        {
+            return Err("expected one binary payload reader".into());
+        }
+        let (nominal, program) = lower_rows(doc, roots)?;
+        return Ok((source, nominal, names, program));
+    }
     if mapping && names.len() != 1 {
         return Err("expected one unary payload map".into());
     }

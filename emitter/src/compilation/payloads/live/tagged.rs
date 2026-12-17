@@ -1,11 +1,12 @@
-//! Live observations for a unary match, optionally behind one forwarding
+//! Live observations for unary or binary matches, optionally behind one forwarding
 //! call. Recover the same selected computation from both validated Core
 //! graphs. Only the Aeneas computation is specialized for publication.
 //! The Rust graph additionally witnesses the order and number of reads.
 use super::*;
 
 mod mapping;
-use crate::aeneas_core;
+mod pairs;
+use crate::aeneas_core::{self, word_outputs::ObservationMode};
 use c::{Block, Edge, Function, Instruction, Terminator as End};
 
 const BAD: &str = "expected one guarded match on the original payload argument";
@@ -298,14 +299,20 @@ fn kernel(plan: &mut Plan, arms: &[Arm], result: Type) -> Function {
 }
 
 pub fn compile_tagged_reads(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
-    compile_match(input, spec, false)
+    compile_match(input, spec, ObservationMode::Read)
 }
 
 pub fn compile_tagged_maps(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
-    compile_match(input, spec, true)
+    compile_match(input, spec, ObservationMode::Map)
 }
 
-fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
+pub fn compile_tagged_pairs(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
+    compile_match(input, spec, ObservationMode::Pair)
+}
+
+fn compile_match(input: &[u8], spec: &[u8], mode: ObservationMode) -> Result<LiveUnit> {
+    let mapping = mode == ObservationMode::Map;
+    let pairs = mode == ObservationMode::Pair;
     let mut spec = checked_manifest(spec)?;
     let ([root], [export]) = (spec.roots.as_slice(), spec.exports.as_slice()) else {
         return Err(BAD.into());
@@ -313,12 +320,8 @@ fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
     if !matches!(spec.boundary, crate::compilation::BoundarySpec::Scalars) || export.function != 0 {
         return Err(BAD.into());
     }
-    let (source, nominal, names, mut program) = aeneas_core::word_outputs::read(
-        input,
-        mapping,
-        &spec.roots,
-        spec.source_artifacts.as_ref(),
-    )?;
+    let (source, nominal, names, mut program) =
+        aeneas_core::word_outputs::read(input, mode, &spec.roots, spec.source_artifacts.as_ref())?;
     let ns = root.split_once('.').ok_or(BAD)?.0.to_owned();
     spec.roots = result_roots(&spec.roots)?;
     let mut ctx = prepare(&source, &spec, false)?;
@@ -340,7 +343,13 @@ fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
         } else {
             Ty::Owned(WORD)
         };
-        if output != result
+        if pairs {
+            if output != result
+                || !matches!(params.as_slice(), [Ty::Owned(Type::Record(a)), Ty::Owned(Type::Record(b))] if a == b)
+            {
+                return Err(BAD.into());
+            }
+        } else if output != result
             || !matches!(
                 params.as_slice(),
                 [Ty::Owned(Type::Record(_)) | Ty::Shared(Type::Record(_))]
@@ -357,7 +366,7 @@ fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
     {
         return Err(BAD.into());
     }
-    let [Type::Record(outer)] = *witness[0].parameters.as_slice() else {
+    let [Type::Record(outer), ..] = *witness[0].parameters.as_slice() else {
         return Err(BAD.into());
     };
     let count = outer.0;
@@ -374,13 +383,29 @@ fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
         vec![],
     )
     .map_err(|e| e.to_string())?;
+    if pairs && !ctx.tuples.is_empty() {
+        // The local (x, y) tuple does not participate in the public layout.
+        // Drop its schema only after validating the entire source graph.
+        if ctx.tuples.as_slice() != [c::RecordId(count + 1)]
+            || ctx.records.len() != count + 2
+            || ctx.records[count + 1]
+                .fields
+                .iter()
+                .map(|f| f.ty)
+                .ne([Type::Record(outer); 2])
+        {
+            return Err(BAD.into());
+        }
+        ctx.tuples.pop();
+        ctx.records.pop();
+    }
     word_outputs::labels(ctx, &ns, nominal, outer, &mut program.records)?;
     let pure = crate::compilation::close_program(program, profile, spec, vec![], None)?;
     if names.len() == 2 {
         forward(original.functions()[0].ir())?;
         forward(pure.functions()[0].ir())?;
     }
-    if mapping
+    if (mapping || pairs)
         && pure
             .records()
             .iter()
@@ -390,10 +415,8 @@ fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
         return Err(BAD.into());
     }
     let observer = names.len() - 1;
-    let arms = roles(pure.functions()[observer].ir(), count, false, mapping)?;
-    if roles(original.functions()[observer].ir(), count, true, mapping)? != arms {
-        return Err("functional arms disagree with source payload observations".into());
-    }
+    let functional = pure.functions()[observer].ir();
+    let source = original.functions()[observer].ir();
     let mut functions = pure
         .functions()
         .iter()
@@ -401,7 +424,16 @@ fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
         .collect::<Vec<_>>();
     let mut plan = Plan::default();
     plan.roots.insert(0, c::FunctionId(functions.len()));
-    functions.push(kernel(&mut plan, &arms, functions[0].result));
+    let observed = if pairs {
+        pairs::kernel(&mut plan, functional, source, count)?
+    } else {
+        let arms = roles(functional, count, false, mapping)?;
+        if roles(source, count, true, mapping)? != arms {
+            return Err("functional arms disagree with source payload observations".into());
+        }
+        kernel(&mut plan, &arms, functions[0].result)
+    };
+    functions.push(observed);
     let sums = BTreeMap::from([(OUTER, Sum::Tagged)]);
     let capabilities = plan
         .effects
