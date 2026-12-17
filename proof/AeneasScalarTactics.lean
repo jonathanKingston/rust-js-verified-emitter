@@ -31,6 +31,25 @@ elab "scalar_finish" "[" decls:ident,* "]" : tactic => do
         unless remaining.isEmpty do throwError "unresolved scalar equivalence"
   setGoals []
 
+/- `scalar_finish` for sources that call `Ord::min`/`max`/`clamp`: the library tests the same
+order with other operands than the tree, so after simplification both sides are split and each
+case is closed by arithmetic. Proof construction only; the kernel checks every case. -/
+elab "scalar_order_finish" "[" decls:ident,* "]" : tactic => do
+  evalTactic (← `(tactic| simp [$[$decls:ident],*, AeneasPredicate.or_branch, AeneasPredicate.and_branch, AeneasPredicate.bool_false_branch]))
+  for goal in ← getGoals do
+    goal.withContext do
+      try goal.refl
+      catch _ =>
+        setGoals [goal]
+        try
+          evalTactic (← `(tactic| split_ifs <;> first | rfl | (exfalso; omega) | (simp_all; omega) |
+            (apply congrArg (fun x : Aeneas.Std.U32 => Aeneas.Std.Result.ok (AeneasScalar.Value.uint x))
+             apply Aeneas.Std.UScalar.eq_of_val_eq
+             omega)))
+        catch _ => throwError "unresolved scalar equivalence"
+        unless (← getGoals).isEmpty do throwError "unresolved scalar equivalence"
+  setGoals []
+
 /- Source matches on an option returned by a call are split only after both
 sides bind the same source computation. Each case is closed by the same
 simplification; proof construction only, every resulting term is kernel checked. -/
