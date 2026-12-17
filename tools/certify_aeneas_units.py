@@ -83,7 +83,14 @@ FIXTURES = [
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u8", "lt_u8"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
-     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total"],
+     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
+      "swapped_left", "swapped_flag", "tiles"],
+     ["--inline-record-calls"]),
+    # The default emitter's own monomorphisation (emitter/src/monomorphise.rs).
+    # Struct receivers are not covered here yet: the checker does not read the
+    # default emitter's record objects (`v1.side`) passed to helper functions.
+    ("DefaultGenerics", "tools/generics.rs", "generics", "GenericsModel",
+     ["pick_u32", "pick_bool", "sides_total", "swapped_left", "swapped_flag"],
      ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
@@ -93,7 +100,7 @@ FIXTURES = [
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOpsArith", "ClosureCalls"}
+                   "BitOpsArith", "ClosureCalls", "DefaultGenerics"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
@@ -149,6 +156,8 @@ MUTATIONS = {
                             r"return \4;\n\2} else {\n\3return \1;"),
     "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
                                 r"\4(\2);\n\3\1(\5);"),
+    "returned field swapped": (r"(function \$\w+_block\((\$\w+), (\$\w+)\) \{\n\s*return )\$\w+;",
+                               lambda m: m.group(1) + (m.group(2) if m.group(0).endswith(m.group(3) + ";") else m.group(3)) + ";"),
     # Match the call, never the formal parameters. Both inputs can denote
     # the same value (e.g. sides_total adds 4 and 4), so change the operand.
     "sum operand changed": (r"(= \$\w+_checkedAddU32\(\$\w+, )\$\w+\)", r"\g<1>17)"),
@@ -167,6 +176,10 @@ EQUIVALENT = {
     # fires; testing `>= 33` instead changes nothing.
     ("Wrapping", "wrapping_shl_u32", "shift guard widened"),
     ("Wrapping", "wrapping_shr_u32", "shift guard widened"),
+    # Charon keeps every method of an impl a module reaches. These exports never
+    # call Rect's overriding `doubled`, the first `+ 1` in their modules.
+    *(("DefaultGenerics", fn, "checked add dropped")
+      for fn in ["sides_total", "swapped_left", "swapped_flag"]),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
@@ -195,7 +208,7 @@ def default_edits(name, fn, text):
     edits = {}
     for label, (pattern, replacement) in DEFAULT_MUTATIONS.items():
         edited, count = re.subn(pattern, replacement, text, count=1)
-        if count:
+        if count and edited != text and (name, fn, label) not in EQUIVALENT:
             edits[label] = edited
     if (name, fn) == ("DefaultLoops", "nested"):
         missing = {"loop bound", "step changed", "checked add dropped", "condition negated"} - edits.keys()
@@ -371,7 +384,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
                 refused.append([fn, label])
     else:
         if name not in PER_EXPORT_AENEAS:
-            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports)
+            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports, *flags)
         for fn in exports:
             out = out_root / name
             if name in PER_EXPORT_AENEAS:

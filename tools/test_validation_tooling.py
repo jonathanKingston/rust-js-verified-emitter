@@ -25,6 +25,27 @@ from validation_timing import Timings
 
 
 class AeneasUnitTests(unittest.TestCase):
+    def test_generic_default_edits_skip_only_unchanged_or_known_equivalent_edits(self):
+        source = "v1 = $add(v2, 1); if (v3) { v4 = 7; } v5 = (v3 ? v6 : v6);"
+        for fn in ("sides_total", "swapped_left", "swapped_flag"):
+            edits = dict(units.default_edits("DefaultGenerics", fn, source))
+            self.assertEqual(set(edits), {"condition negated", "literal changed"})
+        for group, fn in (("DefaultGenerics", "pick_u32"), ("Other", "swapped_left")):
+            edits = dict(units.default_edits(group, fn, source.replace(": v6", ": v7")))
+            self.assertIn("checked add dropped", edits)
+            self.assertIn("chosen arms swapped", edits)
+            self.assertTrue(all(edit != source.replace(": v6", ": v7") for edit in edits.values()))
+
+    def test_generic_field_and_sum_mutations_preserve_distinct_formals(self):
+        for value, other in (("$a", "$b"), ("$b", "$a")):
+            text = "function $x_block($a, $b) {\n  return " + value + ";\n}"
+            changed = re.sub(*units.MUTATIONS["returned field swapped"], text, count=1)
+            self.assertEqual(changed, text.replace("return " + value, "return " + other))
+        helper = "function $x_checkedAddU32($a, $b) { return $a + $b; }\n"
+        call = "const $v = $x_checkedAddU32($a, $b);"
+        changed = re.sub(*units.MUTATIONS["sum operand changed"], helper + call, count=1)
+        self.assertEqual(changed, helper + "const $v = $x_checkedAddU32($a, 17);")
+
     def test_nested_loop_edits_are_required(self):
         source = "v4 = $gt(v5, 0); if (v4) { v11 = $add(v10, 1); v12 = $sub(v6, 1); }"
         edits = dict(units.default_edits("DefaultLoops", "nested", source))
