@@ -197,6 +197,9 @@ inductive Tree where
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   -- The some arm binds the payload as the next local.
   | matchOption (subject : ScalarExpr) (none some : Tree)
+  /-- Checked `u32` division and remainder: a zero divisor fails. -/
+  | div (left right : ScalarExpr)
+  | rem (left right : ScalarExpr)
   -- Each arm binds its payload as the next local.
   | matchResult (subject : ScalarExpr) (ok err : Tree)
   | shift (op : ShiftOp) (left right : ScalarExpr)
@@ -499,6 +502,10 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some .optNone => evalWith params locals no
       | some (.optSome value) => evalWith params (locals ++ [value]) yes
       | _ => .fail .undef
+  | .div a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x / y) | _, _ => .fail .undef
+  | .rem a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x % y) | _, _ => .fail .undef
   | .matchResult subject ok err => match evalExpr params locals subject with
       | some (.resOk value) => evalWith params (locals ++ [value]) ok
       | some (.resErr value) => evalWith params (locals ++ [value]) err
@@ -711,6 +718,8 @@ def encode : Tree → String
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
   | .matchOption subject no yes => "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]"
+  | .div a b => "[\"div\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .rem a b => "[\"rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .matchResult subject ok err => "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]"
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String

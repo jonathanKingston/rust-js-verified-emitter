@@ -16,6 +16,7 @@ export: Charon starts from that function, so the module holds it and what it
 calls, and imports SCALAR_MJS (the Lean-generated scalar runtime). Every listed
 export must be certified against its Aeneas tree in the same way, and the edits
 in DEFAULT_MUTATIONS must be refuted.
+Fixtures in PER_EXPORT_AENEAS are also translated by Aeneas one export at a time.
 
 --only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
@@ -40,7 +41,7 @@ FIXTURES = [
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
-     ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
+     ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
@@ -57,6 +58,9 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
+    ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
+     ["direct", "captured", "chained", "picked"]),
+    ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
     ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
@@ -83,7 +87,7 @@ FIXTURES = [
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -91,7 +95,7 @@ NO_MUTATIONS = {"nested"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
-PER_EXPORT_AENEAS = {"ConstItems"}
+PER_EXPORT_AENEAS = {"ConstItems", "Iterators"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -167,6 +171,10 @@ DEFAULT_MUTATIONS = {
     "literal changed": (r"(\bv\d+ = )(\d+);", lambda m: f"{m.group(1)}{int(m.group(2)) + 1};"),
     "condition negated": (r"if \((v\d+)\) \{", r"if (!\1) {"),
     "returned a constant": (r"(v0 = )(v\d+);(\s*return v0;\n\})", r"\g<1>12345;\3"),
+    "subtract made add": (r"\$sub\(", "$add("),
+    "comparison flipped": (r"\$lt\(", "$gt("),
+    "division made remainder": (r"\$u32_div\(", "$u32_rem("),
+    "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
 }
 
 

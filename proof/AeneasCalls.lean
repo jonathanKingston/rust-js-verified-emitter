@@ -55,6 +55,10 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | some .optNone => evalCalls calls params locals no
       | some (.optSome value) => evalCalls calls params (locals ++ [value]) yes
       | _ => .fail .undef
+  | .div a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x / y) | _, _ => .fail .undef
+  | .rem a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x % y) | _, _ => .fail .undef
   | .matchResult subject ok err => match evalExpr params locals subject with
       | some (.resOk value) => evalCalls calls params (locals ++ [value]) ok
       | some (.resErr value) => evalCalls calls params (locals ++ [value]) err
