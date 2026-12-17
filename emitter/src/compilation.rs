@@ -317,6 +317,44 @@ fn direct_scalars(
     )
 }
 
+/// Independent borrowed text and Boolean vector exports share one source
+/// binding. Only the validated text program gets the Rust string boundary.
+pub fn emit_mixed_text_reads(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
+    const ORDER: &str = "expected ordered independent text and vector exports";
+    let mut manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Text) {
+        return Err(ORDER.into());
+    }
+    payloads::result_roots(&manifest.roots)?;
+    let mut views =
+        aeneas_core::mixed_text_reads(input, &manifest.roots, manifest.source_artifacts.as_ref())?;
+    let (order, indexed) = word_vectors::split_reads(
+        &views.source,
+        &mut manifest,
+        &views.indices,
+        views.reads,
+        ORDER,
+    )?;
+    string_arguments::verify(&views.source, &manifest, &mut views.text)?;
+    let profile = core_ir::PointerWidth::Bits64;
+    let text = close_at_boundary(
+        views.text,
+        profile,
+        manifest,
+        vec![],
+        None,
+        Boundary::CheckedRustStrings,
+    )?;
+    let output = backend_js::ClosedModule::new(profile)
+        .with_unit(&text)
+        .and_then(|m| m.with_vectors(&indexed.0))
+        .and_then(|m| m.finish(&order))
+        .map_err(|e| e.to_string())?;
+    let mut declarations = crate::declarations::emit(&text)?;
+    declarations.push_str(&indexed.declarations()?);
+    Ok((output.source().to_owned(), declarations))
+}
+
 /// Functional text values with the original public string diagnostics.
 /// Source correspondence is checked separately by the Lean certificates.
 pub fn compile_text_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {

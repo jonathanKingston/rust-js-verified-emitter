@@ -1635,3 +1635,23 @@ mutable-storage lowering must preserve or explicitly replace.
   express. This documents existing raw-JS behavior, not a policy; the shared
   boundary must choose one. Getter, proxy, reentrant host and nested-alias
   inputs were not tested.
+
+### Independent returned string views and Boolean vector reads
+
+The opt-in `--mixed-text-reads` profile uses `--borrowed-text` and a
+64-bit source target on the exporter, with the checked Rust text
+boundary on the reader. It accepts independent shared string returns
+(identity or trim) and constant-index Boolean vector reads. Both groups
+must be present. All roots use the same extracted module. The reader
+checks the Rust loan, lifetime and vector index against Charon and
+preserves the original export slots when it assembles both Oxc sections.
+
+The [source fixture](../tools/cli_equivalence/mixed_text_reads.rs) retains
+the original `mix_text_norm_words_bit` module. The [proof checks](../tools/aeneas_mixed_text_reads.mjs)
+link the existing pinned trim model before certifying the extracted
+calls and exact functional document. Separate tests change the returned
+view or index while supplying consistent bytes, change the loan or
+lifetime, and check for partial output. The [runtime comparison](../tools/aeneas_mixed_text_reads_cases.mjs)
+covers Rust whitespace, lone surrogate rejection, reentry, a changing
+length including 2^32, and exception identity at each read. Getter
+behavior is tested separately from the pure Lean equations.

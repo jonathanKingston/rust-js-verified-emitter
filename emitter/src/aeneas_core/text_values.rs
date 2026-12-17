@@ -44,6 +44,10 @@ pub(crate) fn moves(
     }
     let source =
         super::source_provenance::bound_source(doc.source_target.as_ref(), Some(artifacts))?;
+    Ok((lower_bound(doc, roots)?, source))
+}
+
+fn lower_bound(doc: super::Document, roots: &[String]) -> Result<Program> {
     for decl in &doc.functions {
         if matches!(decl.result, super::Scalar::Named(super::Primitive::Str)) {
             let ("ret" | "str_trim", [input]) = parts(&decl.body)? else {
@@ -54,8 +58,81 @@ pub(crate) fn moves(
             }
         }
     }
-    let program = super::lower_scalar_document(doc, roots, super::Features::Scalar)?;
-    Ok((program, source))
+    super::lower_scalar_document(doc, roots, super::Features::Scalar)
+}
+
+pub(crate) struct Views {
+    pub source: crate::llbc::Source,
+    pub text: Program,
+    pub indices: Vec<usize>,
+    pub reads: Vec<super::LiveVector>,
+}
+
+pub(crate) fn mixed(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&super::SourceArtifacts>,
+) -> Result<Views> {
+    use super::{Element, ElementPrimitive, Primitive, Scalar};
+    const INVALID: &str = "expected independent borrowed text and Boolean vector reads";
+    let bytes = input
+        .strip_prefix(br#"{"mixed_aeneas_text_index":"#)
+        .and_then(|s| s.strip_suffix(b"}"))
+        .ok_or(INVALID)?;
+    let mut doc = document(bytes)?;
+    if doc.version != 1
+        || roots.is_empty()
+        || roots.len() > 256
+        || !doc.hosts.is_empty()
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || doc.functions.iter().map(|d| &d.name).ne(roots)
+    {
+        return Err(INVALID.into());
+    }
+    let source = super::source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let (mut indices, mut vector_names, mut vector_fns) = (vec![], vec![], vec![]);
+    let mut text_names = vec![];
+    for (index, decl) in std::mem::take(&mut doc.functions).into_iter().enumerate() {
+        match (decl.parameters.as_slice(), decl.result) {
+            ([Scalar::Named(Primitive::Str)], Scalar::Named(Primitive::Str)) => {
+                text_names.push(decl.name.clone());
+                doc.functions.push(decl);
+            }
+            (
+                [
+                    Scalar::Vector {
+                        vector: Element::Named(ElementPrimitive::Bool),
+                    },
+                ],
+                Scalar::Named(Primitive::Bool),
+            ) => {
+                indices.push(index);
+                vector_names.push(decl.name.clone());
+                vector_fns.push(decl);
+            }
+            _ => return Err(INVALID.into()),
+        }
+    }
+    if indices.is_empty() || text_names.is_empty() {
+        return Err(INVALID.into());
+    }
+    let vectors = super::Document {
+        version: doc.version,
+        records: vec![],
+        enums: vec![],
+        hosts: vec![],
+        source_target: doc.source_target.take(),
+        functions: vector_fns,
+    };
+    let reads = super::live_index::direct_reads(vectors, &vector_names)?;
+    let text = lower_bound(doc, &text_names)?;
+    Ok(Views {
+        source,
+        text,
+        indices,
+        reads,
+    })
 }
 
 pub(crate) fn lower(bytes: &[u8], roots: &[String]) -> Result<Program> {

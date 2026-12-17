@@ -4,7 +4,9 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod text_values;
-pub(crate) use text_values::{lower as lower_text_values, moves as bound_text_values};
+pub(crate) use text_values::{
+    lower as lower_text_values, mixed as mixed_text_reads, moves as bound_text_values,
+};
 pub(crate) mod checked_words;
 mod fresh_records;
 pub(crate) use fresh_records::lower as lower_fresh_records;

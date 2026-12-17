@@ -4097,7 +4097,19 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   -- Two independent receiver families, one source-target binding. Each
   -- root must satisfy its own complete single-family predicate.
   let resultReads := resultInputs && liveIndex
-  if resultReads then
+  let textReads := stringChoices && liveIndex
+  if textReads then
+    let bit := fun (e : ClosedDeclaration) =>
+      e.parameters == [.vector .bool] && liveIndexBody records e
+    let view := fun (e : ClosedDeclaration) =>
+      e.parameters == [.str] && e.result == .str && e.loopInfo.isNone &&
+        ((e.tree matches .text .trim (.param 0)) || (e.tree matches .ret (.param 0)))
+    unless sourceTarget.isSome && borrowedText && !privateProductResults && records.isEmpty &&
+        hosted.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.any bit && entries.any view &&
+        entries.all (fun e => bit e || view e) do
+      throw (IO.userError "expected independent borrowed text and Boolean vector reads")
+  else if resultReads then
     let read := fun (e : ClosedDeclaration) =>
       e.parameters == [.vector .u32, .u32] && liveIndexBody records e
     let observe := fun (e : ClosedDeclaration) =>
@@ -4157,7 +4169,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         target == consumer.callee && consumer.parameters == [.str, .u32] &&
         consumer.result == .u32 && consumer.loopInfo.isNone &&
         (consumer.tree matches .ret (.param 1)) do throw refuse
-  if stringChoices then
+  if stringChoices && !textReads then
     -- Public projections copy immutable contents. A direct view may pass
     -- through the pinned trim model. Choices must select an input unchanged.
     let refuse := IO.userError "expected a closed choice between borrowed text parameters"
@@ -4693,6 +4705,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if frontRemoval then "{\"live_aeneas_remove_front\":"
     else if realReads then "{\"live_aeneas_f64_index\":"
     else if textResults then "{\"live_aeneas_text_result\":"
+    else if textReads then "{\"mixed_aeneas_text_index\":"
     else if resultReads then "{\"mixed_aeneas_result_index\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
@@ -4868,6 +4881,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (recordOptions := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--borrowed-text", "--mixed-text-reads"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (liveIndex := true) (borrowedText := true) (stringChoices := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--mixed-result-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

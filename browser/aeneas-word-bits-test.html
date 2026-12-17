@@ -15,6 +15,7 @@ import * as scalarResults from '../tools/aeneas_scalar_results_cases.mjs';
 import * as sections from '../tools/aeneas_sections_cases.mjs';
 import * as mixed from '../tools/aeneas_mixed_reads_cases.mjs';
 import * as receiversMixed from '../tools/aeneas_mixed_result_reads_cases.mjs';
+import * as textReadsMixed from '../tools/aeneas_mixed_text_reads_cases.mjs';
 import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
 import {companions} from '../tools/aeneas_companion_cases.mjs';
 import * as optionResults from '../tools/aeneas_checked_returns_cases.mjs';
@@ -62,6 +63,7 @@ await replay('aeneas-word-methods', words.wordMethods, {valid: 2589, panics: 0, 
 await replay('aeneas-sections', sections, {valid: 64, invalid: 30, histories: 6, cuts: 99});
 await replay('aeneas-mixed-reads', mixed, {valid: 42, invalid: 36, histories: 32});
 await replay('aeneas-mixed-result-reads', receiversMixed, receiversMixed.expected);
+await replay('aeneas-mixed-text-reads', textReadsMixed, textReadsMixed.expected);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS';
 </script>

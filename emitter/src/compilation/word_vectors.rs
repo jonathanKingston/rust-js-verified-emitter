@@ -271,7 +271,53 @@ pub fn emit_mixed_updates(input: &[u8], spec: &[u8]) -> Result<(String, String),
     emit_sections(manifest, mixed.slots, mixed.scalars, vectors)
 }
 
-pub(super) fn checked_mixed_reads(
+// Keep order and export identity common to both receiver pairings. Each
+// remaining root is checked by its own decoder after the vector partition.
+pub(super) fn split_reads(
+    source: &l::Source,
+    manifest: &mut super::Manifest,
+    indices: &[usize],
+    vectors: Vec<crate::aeneas_core::LiveVector>,
+    invalid: &str,
+) -> Result<(Vec<String>, Unit), String> {
+    if manifest.exports.len() != manifest.roots.len()
+        || indices.len() != vectors.len()
+        || indices.is_empty()
+        || indices.len() >= manifest.roots.len()
+    {
+        return Err(invalid.into());
+    }
+    let mut names = BTreeSet::new();
+    let mut order = Vec::new();
+    let mut vector_roots = Vec::new();
+    let mut vector_exports = Vec::new();
+    let roots = std::mem::take(&mut manifest.roots);
+    let exports = std::mem::take(&mut manifest.exports);
+    for (i, (root, mut export)) in roots.into_iter().zip(exports).enumerate() {
+        if export.function != i
+            || !names.insert(export.name.clone())
+            || !backend_js::is_binding_name(&export.name)
+        {
+            return Err(invalid.into());
+        }
+        backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
+        order.push(export.name.clone());
+        if indices.get(vector_roots.len()) == Some(&i) {
+            export.function = vector_roots.len();
+            vector_roots.push(root);
+            vector_exports.push(export);
+        } else {
+            export.function = manifest.roots.len();
+            manifest.roots.push(root);
+            manifest.exports.push(export);
+        }
+    }
+    let indexed = checked_mixed_reads(source, &vector_roots, vector_exports, vectors)?;
+
+    Ok((order, indexed))
+}
+
+fn checked_mixed_reads(
     source: &l::Source,
     roots: &[String],
     exports: Vec<super::ExportSpec>,
