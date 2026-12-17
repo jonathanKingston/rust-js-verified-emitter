@@ -91,12 +91,19 @@ impl Type {
         matches!(self, Self::Scalar(Scalar::Float(name)) if name == "F64")
     }
 
+    fn f32(&self) -> bool {
+        matches!(self, Self::Scalar(Scalar::Float(name)) if name == "F32")
+    }
+
     /// The JavaScript guard for a scalar that crosses the public boundary.
     fn scalar_guard(&self) -> Option<(&'static str, Helper)> {
         if self.unsigned("U32") {
             Some(("$u32", Helper::U32))
         } else if self.i32() {
             Some(("$i32", Helper::I32))
+        } else if self.f32() {
+            // Generated source functions are $f<Charon id> or $rust_<name>.
+            Some(("$guard_f32", Helper::F32))
         } else if self.f64() {
             Some(("$f64", Helper::F64))
         } else if self.boolean() {
@@ -137,7 +144,7 @@ impl Type {
     }
 
     fn public_type(&self) -> Option<&'static str> {
-        if self.unsigned("U32") || self.i32() || self.f64() {
+        if self.unsigned("U32") || self.i32() || self.f64() || self.f32() {
             Some("number")
         } else if self.boolean() {
             Some("boolean")
@@ -171,6 +178,13 @@ fn constant(value: &Constant) -> Result<String> {
             } else {
                 number.to_string()
             })
+        }
+        ConstantKind::Float(float) if float.ty == "F32" => {
+            let bits = float
+                .bits
+                .parse::<u32>()
+                .map_err(|_| format!("invalid f32 bits: {}", float.bits))?;
+            Ok(f64_literal(f64::from(f32::from_bits(bits))))
         }
         ConstantKind::Float(float) if float.ty == "F64" => {
             let bits = float
@@ -239,7 +253,8 @@ fn identity_cast(target: &Type, source: &Type) -> bool {
         || (target.unsigned("U32") && (source.unsigned("U8") || source.unsigned("U32")))
         || (target.i32() && (source.unsigned("U8") || source.i32()))
         || (target.f64()
-            && (source.unsigned("U8") || source.unsigned("U32") || source.i32() || source.f64()))
+            && (source.unsigned("U8") || source.unsigned("U32") || source.i32() || source.f64() || source.f32()))
+        || (target.f32() && source.f32())
 }
 
 /// The literal a `const` initializer returns, when its body is just
@@ -276,7 +291,9 @@ fn const_literal(decl: &Declaration) -> Result<Option<String>> {
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
 fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
-    if target.unsigned("U8") && (source.word() || source.i32() || source.char_()) {
+    if target.f32() && source.f64() {
+        Some((format!("Math.fround({value})"), None))
+    } else if target.unsigned("U8") && (source.word() || source.i32() || source.char_()) {
         // `&` reads the 32-bit pattern, so this keeps the low byte of either.
         Some((format!("({value} & 255)"), None))
     } else if target.word() && source.i32() {
@@ -385,6 +402,7 @@ enum Helper {
     Index,
     U32,
     I32,
+    F32,
     F64,
     I32Ops,
     U32Ops,
@@ -443,6 +461,13 @@ impl Helper {
                 r#"function $i32(value) {
   if (!Number.isInteger(value) || value < -0x80000000 || value > 0x7fffffff || Object.is(value, -0)) {
     throw new RangeError("Expected a Rust i32");
+  }
+}"#
+            }
+            Self::F32 => {
+                r#"function $guard_f32(value) {
+  if (typeof value !== "number" || !Object.is(value, Math.fround(value))) {
+    throw new TypeError("Expected an f32 Number");
   }
 }"#
             }
@@ -1520,6 +1545,7 @@ impl<'a> FunctionEmitter<'a> {
                     || ty.unsigned("U8")
                     || ty.i32()
                     || ty.f64()
+                    || ty.f32()
                     || ty.boolean()
                     || ty.char_()
                     // A JS function reference is immutable, like the fn pointer it lowers.
@@ -1651,7 +1677,8 @@ impl<'a> FunctionEmitter<'a> {
             }
             Rvalue::BinaryOp(op, left, right)
                 if (left.ty().i32() && right.ty().i32())
-                    || (left.ty().f64() && right.ty().f64()) =>
+                    || (left.ty().f64() && right.ty().f64())
+                    || (left.ty().f32() && right.ty().f32()) =>
             {
                 self.signed_or_float(op, left, right, target)
             }
@@ -1706,7 +1733,7 @@ impl<'a> FunctionEmitter<'a> {
                 Ok(format!("$i32_checked(0 - {})", self.operand(operand)?))
             }
             Rvalue::UnaryOp(UnaryOp::Neg(Overflow::Wrap), operand)
-                if target.f64() && operand.ty().f64() =>
+                if (target.f64() && operand.ty().f64()) || (target.f32() && operand.ty().f32()) =>
             {
                 Ok(format!("(-{})", self.operand(operand)?))
             }
@@ -1929,7 +1956,8 @@ impl<'a> FunctionEmitter<'a> {
         right: &Operand,
         target: &Type,
     ) -> Result<String> {
-        let float = left.ty().f64();
+        let f32 = left.ty().f32();
+        let float = f32 || left.ty().f64();
         let a = self.operand(left)?;
         let b = self.operand(right)?;
         let compare = |operator: &str| Ok(format!("({a} {operator} {b})"));
@@ -1937,6 +1965,9 @@ impl<'a> FunctionEmitter<'a> {
             op,
             BinaryOp::Lt | BinaryOp::Gt | BinaryOp::Le | BinaryOp::Ge
         ) {
+            if f32 {
+                return Err("f32 comparisons are not supported".into());
+            }
             if !target.boolean() {
                 return Err("comparisons must produce bool".into());
             }
@@ -1948,7 +1979,10 @@ impl<'a> FunctionEmitter<'a> {
             };
         }
         if float {
-            if !target.f64() {
+            if f32 && !target.f32() {
+                return Err("f32 arithmetic must produce f32".into());
+            }
+            if !f32 && !target.f64() {
                 return Err("f64 arithmetic must produce f64".into());
             }
             let operator = match op {
@@ -1957,9 +1991,16 @@ impl<'a> FunctionEmitter<'a> {
                 BinaryOp::Mul(Overflow::Wrap) => "*",
                 BinaryOp::Div(Overflow::Ub) => "/",
                 BinaryOp::Rem(Overflow::Ub) => "%",
+                _ if f32 => return Err("unsupported f32 operation".into()),
                 _ => return Err("unsupported f64 operation".into()),
             };
-            return compare(operator);
+            // Round each Rust operation; rounding only at the public return
+            // would change intermediates, e.g. (16777216f32 + 1.0) - 16777216.0.
+            return if f32 {
+                Ok(format!("Math.fround({a} {operator} {b})"))
+            } else {
+                compare(operator)
+            };
         }
         if !target.i32() {
             return Err("i32 arithmetic must produce i32".into());

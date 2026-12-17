@@ -403,6 +403,16 @@ def verify_signed_float(bundle, rust_env, temp):
     verify_shared_numeric(output, native, temp)
 
 
+@timed("single-precision float scalars")
+def verify_float32(bundle, rust_env, temp):
+    output = emit_fixture("float32", bundle, rust_env, temp)
+    native = temp / "float32-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-O", "-C", "overflow-checks=on",
+         "tools/float32_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/float32.mjs", native, output])
+
+
 @timed("remainder, bitwise and shift scalars")
 def verify_bit_ops(bundle, rust_env, temp):
     output = emit_fixture("bit_ops", bundle, rust_env, temp)
@@ -1023,6 +1033,7 @@ def verify_all(args):
             verify_calls(ROOT, bundle, native_env, temp)
         verify_branching(bundle, native_env, temp)
         verify_signed_float(bundle, native_env, temp)
+        verify_float32(bundle, native_env, temp)
         verify_bit_ops(bundle, native_env, temp)
         verify_wrapping_checked(bundle, native_env, temp)
         verify_compare_not(bundle, native_env, temp)
