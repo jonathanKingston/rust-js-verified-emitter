@@ -9,6 +9,11 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32. -/
+private def ordNames : List Name :=
+  [``Aeneas.Std.core.cmp.impls.OrdU32.min, ``Aeneas.Std.core.cmp.impls.OrdU32.max,
+   ``Aeneas.Std.core.cmp.impls.OrdU32.clamp, ``Aeneas.Std.UScalar.clamp]
+
 /-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
 literal. The exporter reads it as that literal and the source proof unfolds it. -/
 private def literalConst? (declName : Name) : MetaM (Option Expr) := do
@@ -46,6 +51,7 @@ private structure ExportState where
   instance arguments; their definitions join every source proof's simp set. -/
   inlined : List Name := []
   reassociated : Bool := false
+  substitutedOk : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -189,6 +195,15 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false, #[]⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- A closure that captures nothing: Aeneas gives it a reducible alias of `Unit`.
+  if let .const aliasName [] := e then
+    -- Only a closure's state (`f.closure`, `f.closure_1`): an empty record erased to a
+    -- `Unit` alias stays refused.
+    let closureState := match aliasName with
+      | .str _ last => last == "closure" || last.startsWith "closure_"
+      | _ => false
+    if closureState && (← isReducible aliasName) &&
+        (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -342,6 +357,7 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .resultOk err value => return .result (← operandType ctx value) err
   | .resultErr ok value => return .result ok (← operandType ctx value)
   | .boolean _ | .equal .. | .different .. | .less .. | .greater .. | .lessEqual .. | .greaterEqual .. | .not _ => return .bool
+  | .word .. | .wrap .. | .complement _ => return .u32
 
 -- New text/vector types are value/codec groundwork, not an operation policy.
 private def refuseCollectionComparison (ctx : List (Option (ScalarExpr × Scalar)))
@@ -591,6 +607,35 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       return .some value
     | _ => throwError "unsupported functional Option constructor"
   if head e ``Bool.not 1 then return .not (← expression ctx (fuel-1) a[0]!)
+  if head e ``HAnd.hAnd 6 || head e ``HOr.hOr 6 || head e ``HXor.hXor 6 then
+    let u32 := mkConst ``Aeneas.Std.U32
+    unless (← isDefEq a[0]! u32) && (← isDefEq a[1]! u32) && (← isDefEq a[2]! u32) do
+      throwError "bitwise operators are currently limited to u32"
+    unless expected.all (· == .u32) do throwError "bitwise result type mismatch"
+    let op := if head e ``HAnd.hAnd 6 then WordOp.and else if head e ``HOr.hOr 6 then WordOp.or else WordOp.xor
+    -- The operator's meaning is not trusted here: source_eq proves it in the kernel.
+    let left ← expression ctx (fuel-1) a[4]! (some .u32)
+    let right ← expression ctx (fuel-1) a[5]! (some .u32)
+    unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
+      throwError "bitwise operand type mismatch"
+    return .word op left right
+  if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 || head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 ||
+      head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 || head e ``Aeneas.Std.core.num.U32.wrapping_shr 2 then
+    unless expected.all (· == .u32) do throwError "wrapping result type mismatch"
+    let left ← expression ctx (fuel-1) a[0]! (some .u32)
+    let right ← expression ctx (fuel-1) a[1]! (some .u32)
+    unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
+      throwError "wrapping operand type mismatch"
+    let op := if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then WrapOp.add
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then .sub
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 then .shl else .shr
+    return .wrap op left right
+  if head e ``Complement.complement 3 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) do throwError "bitwise not is currently limited to u32"
+    unless expected.all (· == .u32) do throwError "bitwise not result type mismatch"
+    let value ← expression ctx (fuel-1) a[2]! (some .u32)
+    unless (← operandType ctx value) == .u32 do throwError "bitwise not operand type mismatch"
+    return .complement value
   if head e ``BEq.beq 4 then
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
@@ -844,6 +889,14 @@ private def reassociateBind (outer inner : Expr) : Option Expr :=
   let body := rebuiltOuter (mkApp (innerCont.liftLooseBVars 0 1) (.bvar 0)).headBeta
   some (mkAppN inner.getAppFn ((innerArgs.set! innerResultIndex outerResult).set! innerContIndex
     (.lam `y innerAlpha body .default)))
+
+/-- `Result::unwrap`/`expect` (a match whose Err arm panics) and `unwrap_or` (a
+match whose Err arm returns the default), with the Ok payload as local `locals`. -/
+private def resultUnwrapSubject? (e : Expr) : Option (Expr × Expr × Expr) :=
+  let a := e.getAppArgs
+  if head e ``Aeneas.Std.core.result.Result.unwrap 4 then some (a[0]!, a[1]!, a[3]!)
+  else if head e ``Aeneas.Std.core.result.Result.expect 5 then some (a[0]!, a[1]!, a[3]!)
+  else none
 
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
@@ -1111,7 +1164,33 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  -- `Ord::min`/`max` on u32 return the left operand when it is not past the right one: the
+  -- default emitter prints `(a <= b ? a : b)` and `(a >= b ? a : b)`.
+  if returning && (head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 || head e ``Aeneas.Std.core.cmp.impls.OrdU32.max 2) then
+    let x ← expression ctx (fuel-1) a[0]! (some .u32)
+    let y ← expression ctx (fuel-1) a[1]! (some .u32)
+    let test := if head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 then ScalarExpr.lessEqual x y else .greaterEqual x y
+    return .branch (.atom test) (.ret x) (.ret y)
+  -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
+  if let some (okT, errT, r) := resultUnwrapSubject? e then
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+    let subject ← expression ctx fuel r (some resTy)
+    return .matchResult subject (.ret (.local locals)) .panic
+  if head e ``Aeneas.Std.Result.ok 2 && head a[1]! ``Aeneas.Std.core.result.Result.unwrap_or 4 then
+    let ua := a[1]!.getAppArgs
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) ua[0]! ua[1]!)
+    let .result okTy _ := resTy | throwError "unsupported unwrap_or operand type"
+    let subject ← expression ctx fuel ua[2]! (some resTy)
+    let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
+    return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
+  -- `Ord::clamp` on u32 asserts `low <= high`, then picks `low`, `high` or the value.
+  if head e ``Aeneas.Std.core.cmp.impls.OrdU32.clamp 3 then
+    let v ← expression ctx (fuel-1) a[0]! (some .u32)
+    let low ← expression ctx (fuel-1) a[1]! (some .u32)
+    let high ← expression ctx (fuel-1) a[2]! (some .u32)
+    return .branch (.greater low high) .assertFail
+      (.branch (.less v low) (.ret low) (.branch (.greater v high) (.ret high) (.ret v)))
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   -- A function whose body is a single `assert!` returns unit or fails.
@@ -1135,7 +1214,74 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         if let some flat := reassociateBind e inlinedValue then
           modify fun state => {state with reassociated := true}
           return ← reify ctx locals (fuel-1) flat returning calls expected
+      -- An inlined body returning a value of a type the IR has no layout for
+      -- (an instance of a generic struct) is substituted into the continuation,
+      -- and reads of its fields reduce. The proof rewrites with bind_ok.
+      if (changed || !(← get).inlined.isEmpty) && head inlinedValue ``Aeneas.Std.Result.ok 2 then
+        let admitted ← try let _ ← scalar alpha; pure true catch _ => pure false
+        unless admitted do
+          let substituted := mkApp (continuationLambda alpha continuation) inlinedValue.getAppArgs[1]!
+          modify fun state => {state with substitutedOk := true}
+          return ← reify ctx locals (fuel-1) (reduceRecordProjections (← getEnv) substituted.headBeta)
+            returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
+    -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
+    -- | Break residual => from_residual T (FromSame E) residual` is a match on
+    -- `r` whose Err arm returns `Err(e)` unchanged.
+    if head value ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
+      let va := value.getAppArgs
+      let .result okTy errTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) va[0]! va[1]!)
+        | throwError "unsupported ? operand type"
+      let subject ← expression ctx fuel va[2]! (some (.result okTy errTy))
+      unless (← operandType ctx subject) == .result okTy errTy do throwError "? operand type mismatch"
+      -- The function's own result type: the Err arm returns Err(e) at that type.
+      let some (.result outOk outErr) := expected | throwError "? requires a Result-returning body"
+      unless outErr == errTy do throwError "? requires the same error type (From conversions are unsupported)"
+      let some matcher ← matchMatcherApp? body | throwError "expected ? ControlFlow match"
+      unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 &&
+          matcher.alts.size == 2 && matcher.discrs[0]!.consumeMData == .bvar 0 do
+        throwError "unsupported ? ControlFlow match shape"
+      let info ← getConstInfo matcher.matcherName
+      let .forallE _ _ (.forallE _ discrType rest _) _ := info.type | throwError "expected ? matcher alternatives"
+      unless head discrType ``Aeneas.Std.core.ops.control_flow.ControlFlow 2 do
+        throwError "expected ? ControlFlow subject"
+      let cfArgs := discrType.getAppArgs
+      let mut rest := rest
+      let mut okArm : Option Tree := none
+      let mut errArm : Option Tree := none
+      for i in [:2] do
+        let .forallE _ altType next _ := rest | throwError "missing ? alternative type"
+        let .forallE _ _ patternType _ := altType | throwError "unsupported ? alternative"
+        let .lam _ _ armBody .default := matcher.alts[i]! | throwError "expected explicit ? alternative"
+        unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+          throwError "unsupported dependent ? pattern"
+        let pattern := patternType.getAppArgs[0]!
+        let patternFor := fun (ctor : Name) => mkApp3 (mkConst ctor [.zero,.zero]) cfArgs[0]! cfArgs[1]! (.bvar 0)
+        if pattern == patternFor ``Aeneas.Std.core.ops.control_flow.ControlFlow.Continue && okArm.isNone then
+          -- The Continue payload is the Ok value; the ControlFlow binder itself is not a local.
+          okArm := some (← reify (some (.local locals, okTy) :: none :: ctx) (locals+1) (fuel-1)
+            armBody returning calls expected)
+        else if pattern == patternFor ``Aeneas.Std.core.ops.control_flow.ControlFlow.Break && errArm.isNone then
+          let armBody := armBody.consumeMData
+          unless head armBody ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual 5 do
+            throwError "? Break arm must return from_residual"
+          let ra := armBody.getAppArgs
+          let sameFrom := mkApp (mkConst ``Aeneas.Std.core.convert.FromSame [.zero]) va[1]!
+          unless ra[3]!.consumeMData == sameFrom && ra[4]!.consumeMData == .bvar 0 do
+            throwError "? requires the reflexive From conversion"
+          errArm := some (.ret (.resultErr outOk (.local locals)))
+        else throwError "? match requires one Continue and one Break alternative"
+        rest := next
+      let (some okBranch, some errBranch) := (okArm, errArm) | throwError "? match requires both alternatives"
+      return .matchResult subject okBranch errBranch
+    -- `let x ← r.unwrap()` (or `expect`): the Ok arm runs the rest with the
+    -- payload as `x`; the Err arm panics.
+    if let some (okT, errT, r) := resultUnwrapSubject? value then
+      let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+      let .result okTy _ := resTy | throwError "unsupported unwrap operand type"
+      let subject ← expression ctx fuel r (some resTy)
+      return .matchResult subject
+        (← reify (some (.local locals, okTy) :: ctx) (locals+1) (fuel-1) body returning calls expected) .panic
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
@@ -1150,6 +1296,32 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  -- Checked `u32` division and remainder (a zero divisor fails).
+  if head e ``HDiv.hDiv 6 || head e ``HMod.hMod 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked division is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HDiv.hDiv 6 then .div left right else .rem left right
+  -- Checked `u32` multiplication (overflow fails).
+  if head e ``HMul.hMul 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked multiplication is currently limited to u32"
+    return .mul (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
+  -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
+  if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
+    unless ← isDefEq a[0]! (mkConst ``Aeneas.Std.U32) do
+      throwError "shifts are currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    -- A count is a `u32`, or a non-negative `i32` literal (`x << 16` is `x <<< 16#i32`).
+    let right ← if ← isDefEq a[1]! (mkConst ``Aeneas.Std.U32) then expression ctx fuel a[5]!
+      else if (← isDefEq a[1]! (mkConst ``Aeneas.Std.I32)) && head a[5]! ``Aeneas.Std.I32.ofInt 2 then do
+        let n := a[5]!.getAppArgs[0]!
+        let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+        let .lit (.natVal n) := n | throwError "expected a non-negative i32 shift count literal"
+        if h : n < 32 then pure (.literal ⟨n, by omega⟩) else throwError "i32 shift count literal out of range"
+      else throwError "shifts are currently limited to a u32 count or an i32 literal"
+    return .shift (if head e ``HShiftLeft.hShiftLeft 6 then .left else .right) left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   if (← read).privateVectorIndex && head e ``Aeneas.Std.alloc.vec.Vec.index 6 then
     let usize := mkConst ``Aeneas.Std.Usize
@@ -1233,6 +1405,16 @@ private def strLiteralArguments (text : String) : String :=
   let term := if compactLiteral text then quotedLiteral text else stringTerm text
   term ++ " (by rw [Aeneas.Std.U32.max_eq]; decide +kernel)"
 
+private def wordOpName : WordOp → String
+  | .and => "and"
+  | .or => "or"
+  | .xor => "xor"
+
+private def wordOpSource : WordOp → String
+  | .and => "&&&"
+  | .or => "|||"
+  | .xor => "^^^"
+
 private def termExpr : ScalarExpr → String
   | .unit => ".unit"
   | .vectorEmpty element => s!"(.vectorEmpty {elementTerm element})"
@@ -1267,6 +1449,9 @@ private def termExpr : ScalarExpr → String
   | .some value => s!"(.some {termExpr value})"
   | .resultOk err value => s!"(.resultOk {typeTerm err} {termExpr value})"
   | .resultErr ok value => s!"(.resultErr {typeTerm ok} {termExpr value})"
+  | .word op a b => s!"(.word .{wordOpName op} {termExpr a} {termExpr b})"
+  | .wrap op a b => s!"(.wrap .{match op with | .add => "add" | .sub => "sub" | .shl => "shl" | .shr => "shr"} {termExpr a} {termExpr b})"
+  | .complement a => s!"(.complement {termExpr a})"
 
 private def textOpTerm : TextOp → String
   | .isEmpty => ".isEmpty"
@@ -1284,6 +1469,9 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .div a b => s!"(.div {termExpr a} {termExpr b})"
+  | .rem a b => s!"(.rem {termExpr a} {termExpr b})"
+  | .mul a b => s!"(.mul {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorAppend element vector value =>
@@ -1308,6 +1496,7 @@ private def term : Tree → String
       String.intercalate "," (initial.map termExpr) ++ "] " ++ termStep body ++ ")"
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
   | .matchResult subject ok err => s!"(.matchResult {termExpr subject} {term ok} {term err})"
+  | .shift op a b => s!"(.shift .{match op with | .left => "left" | .right => "right"} {termExpr a} {termExpr b})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -1619,6 +1808,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
     if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+    if ordNames.contains used then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -2116,6 +2306,9 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .some value => pure ("encodeExpr_some_bytes", [← bytesExpr value])
     | .resultOk _ value => pure ("encodeExpr_resultOk_bytes", [← bytesExpr value])
     | .resultErr _ value => pure ("encodeExpr_resultErr_bytes", [← bytesExpr value])
+    | .word _ a b => pure ("encodeExpr_word_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .wrap _ a b => pure ("encodeExpr_wrap_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .complement a => pure ("encodeExpr_complement_bytes", [← bytesExpr a])
     | _ => pure ("", [])
   let literalProof := match e with
     | .strLiteral text _ => if compactLiteral text then some (longStrLiteralProof text) else none
@@ -2133,6 +2326,9 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .div a b => pure ("encode_div_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .rem a b => pure ("encode_rem_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .mul a b => pure ("encode_mul_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
@@ -2151,6 +2347,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .loop _ _ initial body => pure ("encode_loop_bytes", (← initial.mapM bytesExpr) ++ [← bytesStep body])
     | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
     | .matchResult subject ok err => pure ("encode_matchResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
+    | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
@@ -2221,6 +2418,11 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .some value => "(some " ++ sourceOperand records params locals value ++ ")"
   | .resultOk _ value => "(Aeneas.Std.core.result.Result.Ok " ++ sourceOperand records params locals value ++ ")"
   | .resultErr _ value => "(Aeneas.Std.core.result.Result.Err " ++ sourceOperand records params locals value ++ ")"
+  | .word op a b => "(" ++ sourceOperand records params locals a ++ " " ++ wordOpSource op ++ " " ++
+      sourceOperand records params locals b ++ ")"
+  | .wrap op a b => "(Aeneas.Std.core.num.U32." ++ op.tag ++ " " ++ sourceOperand records params locals a ++ " " ++
+      sourceOperand records params locals b ++ ")"
+  | .complement a => "(~~~" ++ sourceOperand records params locals a ++ ")"
   | .strLiteral text _ => "(Aeneas.Std.toStr " ++ strLiteralArguments text ++ ")"
 
 private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
@@ -2288,12 +2490,14 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   return definitions ++ stepProof ++ proof
 
 -- Proof construction only; unclosed goals restore state before the original fallback.
-private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) (payloadTypes : List String := []) : String :=
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) (payloadTypes : List String := []) (ordered := false) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
   -- Payload enums (and records holding them) are split by constructor,
   -- for parameters first and then under each shared source bind.
   if !payloadTypes.isEmpty then
     "  scalar_payload_finish [" ++ String.intercalate "," payloadTypes ++ "] [" ++ String.intercalate "," simps ++ "]\n" else
+  -- `Ord::min`/`max`/`clamp` test the same order as the tree with other operands.
+  if ordered then "  scalar_order_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on options are split under the shared source bind.
   if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on results are split the same way.
@@ -2403,6 +2607,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+        if ordNames.contains used then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2605,11 +2810,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
+    let ordered := textCalls.any ordNames.contains
+    let textCalls := if textCalls.contains ``Aeneas.Std.core.cmp.impls.OrdU32.clamp
+      then textCalls ++ [``Aeneas.Std.UScalar.clamp] else textCalls
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
     let simps := [program] ++ callRules.flatten ++ inlinedRules ++
-      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++
+      (if state.substitutedOk then ["Aeneas.Std.bind_ok"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","AeneasScalar.ShiftOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2643,7 +2852,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
       (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else []) ++
       (if entries.any (fun e => isResult e.result || hasResultMatch e.tree) then
-        ["AeneasScalar.encodeResult"] else []) ++
+        ["AeneasScalar.encodeResult", "Aeneas.Std.core.result.Result.unwrap",
+         "Aeneas.Std.core.result.Result.expect", "Aeneas.Std.core.result.Result.unwrap_or",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual",
+         "Aeneas.Std.core.convert.FromSame", "Aeneas.Std.core.convert.FromSame.from"] else []) ++
       (if payloadIds.isEmpty then [] else
         ["AeneasScalar.u32_literal_bv_eq", "AeneasScalar.sameValue", "AeneasScalar.sameValues"] ++
           payloadIds.flatMap (fun id => [s!"decodePayload{id}", s!"decodePayloadLax{id}"]))
@@ -2662,7 +2875,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ sourceProofTactic entry.tree program simps payloadCases ++
+        unfold ++ sourceProofTactic entry.tree program simps payloadCases ordered ++
         "#print axioms source_eq" ++ toString i ++ "\n"
       -- A callee that takes a payload enum decodes it exactly, so every
       -- argument list either fails or runs the program (the checker's FnsOk).
@@ -2882,7 +3095,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
-  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, AeneasScalar.WrapOp.apply, AeneasScalar.ShiftOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
   -- Keep the source and exact include_str claims unchanged. Simplify the
   -- tree into string fragments before asking the kernel to compare bytes.
   -- Whole-document rfl duplicates the reduction of nested branch encoders.
@@ -2896,7 +3109,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     " program = include_str " ++ reprStr reference ++ " := by\n" ++
     "  byte_string_prepare\n" ++
     "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
-    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes, encode_mul_bytes,\n" ++
     "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
     "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
     "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++
