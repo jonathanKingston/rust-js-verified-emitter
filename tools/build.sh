@@ -1128,8 +1128,9 @@ time (
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasByteSlices.olean" "$2/proof/AeneasByteSlices.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasUnsigned.olean" "$2/proof/AeneasUnsigned.lean"
+        # Both shards: this also compiles AeneasScalarMatcher, which ExportAeneasScalar imports.
+        check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"
         if on_main; then
-            check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"
             check node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
         fi
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopState.olean" "$2/proof/AeneasLoopState.lean"
