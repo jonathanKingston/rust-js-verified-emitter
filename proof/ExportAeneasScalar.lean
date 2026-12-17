@@ -4020,13 +4020,20 @@ private def wordPipeline (entry : ClosedDeclaration) : Bool :=
   | [.u32, .u32], .u32, .arithmetic _ (.param 0) (.param 1) => true
   | _, _, _ => false
 
--- A sequence of signed literal tests on the same immutable argument.
--- Keep the final fallback and the order of the source alternatives.
-private def signedMatch : Tree → Bool
-  | .branch (.atom (.equal (.param 0) (.signedLiteral ..))) (.ret (.signedLiteral ..)) tail =>
-      match tail with
-      | .ret (.param 0) => true
-      | _ => signedMatch tail
+-- All tests read the same signed argument. A signed result may preserve that
+-- argument. An unsigned classification needs a literal in every arm.
+private def signedMatch (result : Scalar) : Tree → Bool
+  | .branch (.atom (.equal (.param 0) (.signedLiteral ..))) (.ret value) tail =>
+      match result, value with
+      | .i32, .signedLiteral .. =>
+        match tail with
+        | .ret (.param 0) => true
+        | _ => signedMatch result tail
+      | .u32, .literal _ =>
+        match tail with
+        | .ret (.literal _) => true
+        | _ => signedMatch result tail
+      | _, _ => false
   | _ => false
 
 private def wrappedMethod (e : ClosedDeclaration) : Bool :=
@@ -4514,7 +4521,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let ty := entry.result
       unless entry.loopInfo.isNone do throw refuse
       if scalarOffset entry || entry.choiceEquation.isSome || wordPipeline entry then continue
-      if entry.parameters == [.i32] && ty == .i32 && signedMatch entry.tree then continue
+      if entry.parameters == [.i32] && signedMatch ty entry.tree then continue
       unless ty == .u32 || ty == .i32 do throw refuse
       match entry.tree with
       | .bind .unit (.branch (.atom (.not (.equal (.param 0) (.signedLiteral ..))))
@@ -4751,7 +4758,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
       "AeneasScalar.WordOp.apply","evalWrapping","evalShift","AeneasScalar.ShiftOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
-      (if wordBits && signedMatch entry.tree then ["IScalar.eq_equiv_bv_eq", "AeneasScalar.i32_cases"] else []) ++
+      (if wordBits && signedMatch entry.result entry.tree then ["IScalar.eq_equiv_bv_eq", "AeneasScalar.i32_cases"] else []) ++
       (match entry.tree with
        | .negate .. => ["evalNegate"]
        | .arithmetic .. => ["evalArithmetic"]

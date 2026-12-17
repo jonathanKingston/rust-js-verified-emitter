@@ -1,5 +1,9 @@
 export const names = ['select_signed'];
+export const unsigned = {names: ['sign'], check: (api, native) => checkSwitch(api, native, unsigned.names)};
 export function check(api, native) {
+  return checkSwitch(api, native, names);
+}
+function checkSwitch(api, native, names) {
   if (Object.keys(api).join() !== names[0]) throw Error('unexpected signed match exports');
   const fn = api[names[0]], seen = new Set();
   for (const line of native.trim().split('\n')) {

@@ -94,13 +94,20 @@ fn word_choice(f: &Declaration) -> bool {
 // a field read (with observable getters) for a repeated local test.
 fn signed_match(f: &Declaration) -> Result<bool> {
     if !matches!(f.parameters.as_slice(),[x] if x.core()==c::Type::I32)
-        || f.result.core() != c::Type::I32
+        || !matches!(f.result.core(), c::Type::I32 | U32)
     {
         return Ok(false);
     }
     let literal = |v: &Value| match parts(v).ok()? {
         ("signed_literal", [n]) => i32::try_from(n.as_i64()?).ok(),
         _ => None,
+    };
+    let result_literal = |v: &Value| match f.result.core() {
+        c::Type::I32 => literal(v).is_some(),
+        U32 => {
+            matches!(parts(v), Ok(("literal", [n])) if n.as_u64().is_some_and(|x| u32::try_from(x).is_ok()))
+        }
+        _ => false,
     };
     let mut node = &f.body;
     let mut keys = std::collections::BTreeSet::new();
@@ -112,14 +119,22 @@ fn signed_match(f: &Declaration) -> Result<bool> {
             return Ok(false);
         };
         if *left != serde_json::json!(["param", 0])
-            || literal(value).is_none()
+            || !result_literal(value)
             || !literal(tag).is_some_and(|n| keys.insert(n))
         {
             return Ok(false);
         }
         node = next;
     }
-    Ok(!keys.is_empty() && *node == serde_json::json!(["ret", ["param", 0]]))
+    let ("ret", [fallback]) = parts(node)? else {
+        return Ok(false);
+    };
+    Ok(!keys.is_empty()
+        && match f.result.core() {
+            c::Type::I32 => *fallback == serde_json::json!(["param", 0]),
+            U32 => result_literal(fallback),
+            _ => false,
+        })
 }
 
 pub(super) fn direct(f: &Declaration) -> Result<()> {
@@ -438,6 +453,62 @@ mod tests {
             let mut altered = raw.clone();
             *altered["functions"][0].pointer_mut(path).unwrap() = bad;
             assert!(compile(&altered).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn signed_dispatch_checks_the_width_of_every_unsigned_outcome() {
+        let roots = ["math.rank".to_string()];
+        let raw = json!({"version":1,"functions":[{"name":"math.rank",
+            "parameters":["i32"],"result":"u32",
+            "body":["branch",["equal",["param",0],["signed_literal",i32::MIN]],
+                ["ret",["literal",u32::MAX]],
+                ["branch",["equal",["param",0],["signed_literal",-1]],
+                    ["ret",["literal",0]],["ret",["literal",2147483648u32]]]]}]});
+        let input = |v: &Value| serde_json::to_vec(v).unwrap();
+        let compile = |v: &Value| lower(&input(v), &roots);
+        assert!(super::super::lower(&input(&raw), &roots).is_err());
+        for width in [c::PointerWidth::Bits32, c::PointerWidth::Bits64] {
+            let f = compile(&raw)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(width)
+                .unwrap();
+            for (n, answer) in [
+                (i32::MIN, u32::MAX),
+                (-1, 0),
+                (0, 2147483648),
+                (i32::MAX, 2147483648),
+            ] {
+                assert_eq!(
+                    f.execute(&[c::Value::I32(n)]),
+                    Ok(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u64::from(answer)
+                    })
+                );
+            }
+        }
+        for (path, bad) in [
+            ("/parameters/0", json!("u32")),
+            ("/result", json!("i32")),
+            ("/body/1/2", json!(["literal", 0])),
+            ("/body/1/2/1", json!(2147483648i64)),
+            ("/body/2/1/1", json!(4294967296u64)),
+            ("/body/3/2/1", json!(["signed_literal", 0])),
+            ("/body/3/1/2/1", json!(i32::MIN)),
+            ("/body/3/1/1", json!(["param", 1])),
+            ("/body/3/3/1", json!(["param", 0])),
+            ("/body/3/3/1/1", json!(-1)),
+            ("/body/3/3/1/1", json!(1.5)),
+            ("/body/3/3", json!(["call", "math.rank", []])),
+        ] {
+            let mut changed = raw.clone();
+            *changed["functions"][0].pointer_mut(path).unwrap() = bad;
+            assert!(compile(&changed).is_err(), "{path}");
         }
     }
 

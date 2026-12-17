@@ -46,6 +46,7 @@ await replay('aeneas-checked-returns', optionResults, {valid: 146, none: 19, som
 await replay('aeneas-negation', words.negation, {valid: 176, panics: 86, invalid: 44, signedZero: 16, negativeResults: 0});
 await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, signedZero: 8});
 await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
+await replay('aeneas-signed-classification', signedMatches.unsigned, {valid: 9, invalid: 13, signedZero: 1});
 await replay('aeneas-wrapping-neg', words.wrappingNeg, {valid: 22, panics: 0, invalid: 22, signedZero: 1, negativeResults: 0});
 await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, invalid: 11, signedZero: 1, negativeResults: 0});
 await replay('aeneas-option-inputs', optionInputs, {valid: 15, malformed: 28, histories: 16});
@@ -73,5 +74,5 @@ await replay('aeneas-payload-records', payloadRecords, payloadRecords.expected);
 await replay('aeneas-payload-observers', payloadObservers, payloadObservers.expected);
 await replay('aeneas-signed-copy-records', signedCopyRecords, signedCopyRecords.expected);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS AND BORROWED WRITES PASS AND PAYLOAD RECORDS PASS AND PAYLOAD OBSERVERS PASS AND SIGNED COPY RECORDS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS AND BORROWED WRITES PASS AND PAYLOAD RECORDS PASS AND PAYLOAD OBSERVERS PASS AND SIGNED COPY RECORDS PASS AND SIGNED CLASSIFICATION PASS';
 </script>

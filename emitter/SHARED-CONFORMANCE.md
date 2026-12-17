@@ -461,12 +461,20 @@ A separate kernel check establishes equality of each changed literal.
 The original Charon extraction and projection remain trusted inputs.
 
 With `--word-bits`, the exporter and reader accept a series of i32
-literal tests on one scalar parameter. Every matching arm returns
-an i32 constant and the fallback returns that parameter. The reader
-checks bounds before interpreting a residue as a signed integer.
+literal tests on one scalar parameter. A signed result uses i32
+constants for the matching arms and returns the parameter on a miss.
+For an unsigned result, every arm including the fallback must return
+a u32 constant. The reader checks bounds before interpreting a residue
+as a signed integer and rejects duplicate tests.
+
 The [fixture](../tools/aeneas_signed_matches.mjs) checks the corrected
-source, callee and exact byte obligations, and repeats the comparison
-on native Rust, the reference, shared LLBC and Aeneas in Chromium.
+source, callee and exact functional document bytes, then compares the
+generated modules against native Rust, the reference and shared LLBC.
+Chromium replays the same inputs. The unsigned case selects
+[`sign`](../tools/signed_float.rs) with Charon's `--start-from` because
+the pinned Aeneas cannot extract the floating-point functions in the
+same file. This covers a selected root only. The generated JavaScript
+is tested by comparison and reproducibility.
 
 ### Checked arithmetic on live record fields
 

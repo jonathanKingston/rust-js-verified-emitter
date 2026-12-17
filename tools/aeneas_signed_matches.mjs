@@ -7,32 +7,41 @@ import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {requireLeanRejection, requireLeanSuccess} from './lean_rejection.mjs';
 import {absent, hash, load, matchPair, moduleAt, pair, read, refusal, root, save} from './cli_parity/checks.mjs';
 import {signedPatterns} from './aeneas_signed_patterns.mjs';
-import {check, names} from './aeneas_signed_matches_cases.mjs';
+import * as matches from './aeneas_signed_matches_cases.mjs';
 
-assert.equal(process.argv.length,7);
-const [stage, bundle, bin, out, runtime] = process.argv.slice(2).map(v => resolve(v));
+const classify = process.argv[7] === '--unsigned-result';
+assert.equal(process.argv.length, classify ? 8 : 7);
+const {check, names} = classify ? matches.unsigned : matches;
+const [stage, bundle, bin, out, runtime] = process.argv.slice(2, 7).map(v => resolve(v));
 const file = name => join(out, name);
 mkdirSync(out);
 const f = functionalFixture({root, stage, bundle, out, lean: 'lean', integrated: true});
-const source = join(root, 'tools/select_signed.rs');
-assert.equal(hash(source), '0ae7bc2ae2faef2cf4709d2c2add412a799edd4b1cba06cdd7ec1225adae39bd');
+// Keep the mixed integer/float source intact. Request only the public sign
+// function because the pinned Aeneas cannot extract its floating siblings.
+const source = join(root, classify ? 'tools/signed_float.rs' : 'tools/select_signed.rs');
+assert.equal(hash(source), classify
+  ? '4a2d4b596c09ec1ac8690f3b3eb6240ed88b59dddff2b1d96ee82c7094821788'
+  : '0ae7bc2ae2faef2cf4709d2c2add412a799edd4b1cba06cdd7ec1225adae39bd');
 const llbc = file('Signed.llbc'), raw = file('Raw.lean'), lean = file('Signed.lean');
 f.run('charon', join(bundle, 'charon'), ['rustc', '--preset=aeneas', '--sysroot=default',
-  '--no-dedup-serialized-ast', '--dest-file=' + llbc, '--', '--crate-name=signed', '--crate-type=lib',
+  '--no-dedup-serialized-ast', ...(classify ? ['--start-from=crate::sign'] : []),
+  '--dest-file=' + llbc, '--', classify ? '--crate-name=signed_float' : '--crate-name=signed', '--crate-type=lib',
   '--edition=2024', '-C', 'overflow-checks=on', source]);
 f.run('aeneas', join(bundle, 'aeneas'), ['-backend', 'lean', llbc, '-dest', out, '-namespace', 'MatchSource']);
 renameSync(lean, raw);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 const error = requireLeanRejection(kernel('raw', raw), 'signed matching');
-const line = read(raw).split('\n').findIndex(s => s.startsWith('def select_signed ')) + 1;
+const line = read(raw).split('\n').findIndex(s => s.startsWith('def ' + names[0] + ' ')) + 1;
 assert(line > 0);
+const column = classify ? 47 : 52;
 assert.deepEqual(error.split('\n').filter(s => s.includes('error:')), [
-  raw + ':' + line + ':52: error: Failed to compile pattern matching: Stuck at',
-  raw + ':' + line + ':52: error: elabDoMatch: `sorryAx` is not a matcher',
+  raw + ':' + line + ':' + column + ': error: Failed to compile pattern matching: Stuck at',
+  raw + ':' + line + ':' + column + ': error: elabDoMatch: `sorryAx` is not a matcher',
 ]);
 const input = load(llbc);
 const corrected = signedPatterns(read(raw), input);
-assert.deepEqual(corrected.tags, [-1, 0]);
+assert.deepEqual(corrected.tags, classify ? [-1, 0, 1] : [-1, 0]);
+assert.equal(corrected.source, read(raw).replace('(-1)#iscalar', '4294967295#iscalar'));
 assert.throws(() => signedPatterns(read(raw).replace('(-1)#iscalar', '(-2)#iscalar'), input), /pattern spelling/);
 const over = structuredClone(input);
 const sw = over.translated.fun_decls.flatMap(d => d?.body?.Structured?.body?.statements ?? [])
@@ -69,8 +78,12 @@ const doc = file('unit.json'), cert = file('unit.lean'), proof = read(cert);
 requireClosedCompletion(kernel('positive', cert), proof, 'signed matches', 1);
 const [fn] = load(doc).functions;
 const branch = (tag, value, tail) => ['branch', ['equal', ['param', 0], ['signed_literal', tag]],
-  ['ret', ['signed_literal', value]], tail];
-assert.deepEqual(fn.body, branch(-1, 0, branch(0, 1, ['ret', ['param', 0]])));
+  ['ret', [classify ? 'literal' : 'signed_literal', value]], tail];
+assert.deepEqual(fn.parameters, ['i32']);
+assert.equal(fn.result, classify ? 'u32' : 'i32');
+assert.deepEqual(fn.body, classify
+  ? branch(-1, 1, branch(0, 2, branch(1, 3, ['ret', ['literal', 0]])))
+  : branch(-1, 0, branch(0, 1, ['ret', ['param', 0]])));
 const old = '["signed_literal",-1]', changed = '["signed_literal",-2]';
 const forged = mutateProgramCertificate(proof, 0, '.signedLiteral (-1)', '.signedLiteral (-2)', old, changed);
 const wrong = file('wrong');
@@ -89,7 +102,7 @@ const emit = join(bin,'scalar-unit-emit');
 const plain = file('plain.mjs');
 absent(pair(plain));
 refusal(f.invoke('plain', emit, ['aeneas', doc, spec, plain]), 'plain',
-  'scalar unit refused: Aeneas scalar JSON: data did not match any variant of untagged enum Scalar at line 1 column 82',
+  'scalar unit refused: Aeneas scalar JSON: data did not match any variant of untagged enum Scalar at line 1 column ' + (classify ? 73 : 82),
   pair(plain));
 const js = file('aeneas.mjs');
 for(const dest of [js, file('repeat.mjs')]) {
@@ -103,7 +116,12 @@ for(const [label,edit] of [
   ['unsigned', b => { b[1][2] = ['literal', 0]; }],
   ['duplicate', b => { b[3][1][2][1] = -1; }],
   ['subject', b => { b[3][1][1][1] = 1; }],
-  ['fallback', b => { b[3][3] = ['ret', ['signed_literal', 1]]; }],
+  ...(classify ? [
+    ['late-signed', b => { b[3][3][2][1] = ['signed_literal', 3]; }],
+    ['negative', b => { b[2][1][1] = -1; }],
+    ['overflow', b => { b[3][3][3][1][1] = 4294967296; }],
+    ['fallback', b => { b[3][3][3] = ['ret', ['param', 0]]; }],
+  ] : [['fallback', b => { b[3][3] = ['ret', ['signed_literal', 1]]; }]]),
   ['effect', b => { b[2] = ['negate', ['param', 0]]; }],
 ]) {
   const corrupt = load(doc), dest = file(label + '.mjs');
@@ -118,6 +136,7 @@ copyFileSync(runtime, file('scalar.mjs'));
 f.run('legacy',join(bin,'llbc-emit-js'),[llbc,legacy,bindings]);
 const native = file('native');
 f.run('rustc','rustc',['--edition=2024','-Dwarnings','-C','overflow-checks=on',
+  ...(classify ? ['--cfg', 'unsigned_result'] : []),
   join(root,'tools/aeneas_signed_matches_native.rs'),'-o',native]);
 const rows = f.run('rows',native,[]);
 f.receipt.result = check(await moduleAt(js),rows);
