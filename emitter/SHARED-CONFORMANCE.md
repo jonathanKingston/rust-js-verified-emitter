@@ -1683,3 +1683,23 @@ signed zero and exceptions before and after a visible write. These
 JavaScript observations are outside the pure source equations. For
 a getter returning an invalid u32 after validation the shared paths
 refuse before writing. The old emitter stores the invalid value.
+
+### Records containing a fresh enum value
+
+The opt-in `--payload-records` profile checks a scalar constructor call
+whose result fills one field of a fresh Rust record. Other fields come
+from Boolean or u32 parameters. This covers the unchanged [tag function](../tools/payload_enum.rs).
+For example, `tag(5, 1, 7)` returns a fresh object with `id` equal to 5 and
+`shape` equal to `{ $tag: "Rect", w: 7, h: 5 }`. Both the enclosing object
+and its shape are fresh on each call.
+
+The [exporter](../proof/ExportAeneasScalar.lean) keeps the constructor
+and caller in separate equations. The [reader](src/compilation/payloads/word_outputs.rs)
+checks the original Charon signatures and field order and restores
+the erased Rust labels. Control flow comes from the Aeneas document.
+The [fixture](../tools/aeneas_payload_records.mjs) checks changes to
+the caller and helper independently, including coherent and stale
+document bytes. It also checks nominal, binding and signature refusals.
+The existing scalar and bare enum profiles still refuse the enclosing
+record. This profile does not admit nested enum inputs or observation
+of an enum field through a borrowed record.

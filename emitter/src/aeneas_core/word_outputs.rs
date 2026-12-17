@@ -191,6 +191,14 @@ fn lower_rows(
     doc: Document<Declaration, Record<Value>>,
     roots: &[String],
 ) -> Result<(String, crate::compilation::Program)> {
+    lower_with_product(doc, roots, None)
+}
+
+fn lower_with_product(
+    doc: Document<Declaration, Record<Value>>,
+    roots: &[String],
+    product: Option<Record>,
+) -> Result<(String, crate::compilation::Program)> {
     let [outer, rows @ ..] = doc.records.as_slice() else {
         return Err(INVALID.into());
     };
@@ -240,6 +248,9 @@ fn lower_rows(
             fields,
         });
     }
+    if let Some(product) = product {
+        records.push(product);
+    }
     let nominal = outer.name.clone();
     let program = lower_scalar_document(
         Document {
@@ -254,4 +265,113 @@ fn lower_rows(
         Features::WordOutputs,
     )?;
     Ok((nominal, program))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Products {
+    aeneas_payload_records: Document<Declaration, Record<Value>>,
+}
+
+pub(crate) struct ProductOutput {
+    pub source: crate::llbc::Source,
+    pub nominal: String,
+    pub product: String,
+    pub helper: String,
+    pub program: crate::compilation::Program,
+}
+
+/// Only a value produced by the checked scalar constructor can fill the
+/// nested field. It cannot come from a borrowed input or a private slot.
+pub(crate) fn product(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<ProductOutput> {
+    const BAD: &str = "expected a fresh record with one scalar payload constructor";
+    let Products {
+        aeneas_payload_records: mut doc,
+    } = serde_json::from_slice(input).map_err(|e| format!("Aeneas payload record: {e}"))?;
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let [root, helper] = doc.functions.as_slice() else {
+        return Err(BAD.into());
+    };
+    let layout = doc.records.pop().ok_or(BAD)?;
+    let id = doc.records.len();
+    if roots != std::slice::from_ref(&root.name)
+        || root.name == helper.name
+        || !matches!(root.result, Scalar::Record { record } if record == id)
+        || !matches!(helper.result, Scalar::Record { record: 0 })
+        || !root
+            .parameters
+            .iter()
+            .chain(&helper.parameters)
+            .all(|p| matches!(p, Scalar::Named(Primitive::U32 | Primitive::Bool)))
+    {
+        return Err(BAD.into());
+    }
+    let ("bind", [ty, call, result]) = parts(&root.body)? else {
+        return Err(BAD.into());
+    };
+    let ("call", [name, args]) = parts(call)? else {
+        return Err(BAD.into());
+    };
+    let ("ret", [value]) = parts(result)? else {
+        return Err(BAD.into());
+    };
+    let ("record", [index, fields]) = parts(value)? else {
+        return Err(BAD.into());
+    };
+    let fields = fields.as_array().ok_or(BAD)?;
+    let param = |x: &Value| matches!(parts(x), Ok(("param", [_])));
+    if ty != &json!({"record":0})
+        || *name != helper.name
+        || !args
+            .as_array()
+            .is_some_and(|a| a.len() == helper.parameters.len() && a.iter().all(param))
+        || *index != id
+        || layout.fields.len() != fields.len()
+        || fields.len() > 64
+    {
+        return Err(BAD.into());
+    }
+    let mut data = Vec::new();
+    let mut nested = false;
+    for (field, arg) in layout.fields.into_iter().zip(fields) {
+        let ty = if field.ty == json!({"record":0}) && !nested && arg == &json!(["local", 0]) {
+            nested = true;
+            Scalar::Record { record: 0 }
+        } else if field.ty == "bool" && param(arg) {
+            Scalar::Named(Primitive::Bool)
+        } else if field.ty == "u32" && param(arg) {
+            Scalar::Named(Primitive::U32)
+        } else {
+            return Err(BAD.into());
+        };
+        data.push(Field {
+            name: field.name,
+            ty,
+        });
+    }
+    if !nested {
+        return Err(BAD.into());
+    }
+    constructor(&helper.body, id.checked_sub(1).ok_or(BAD)?, 33)?;
+    let helper = helper.name.clone();
+    let product = layout.name;
+    let (nominal, program) = lower_with_product(
+        doc,
+        roots,
+        Some(Record {
+            name: product.clone(),
+            fields: data,
+        }),
+    )?;
+    Ok(ProductOutput {
+        source,
+        nominal,
+        product,
+        helper,
+        program,
+    })
 }
