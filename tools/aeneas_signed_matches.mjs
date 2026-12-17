@@ -1,3 +1,4 @@
+import {replaySelection} from './aeneas_selection_replay.mjs';
 import assert from 'node:assert/strict';
 import {copyFileSync, mkdirSync, renameSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -29,6 +30,7 @@ f.run('charon', join(bundle, 'charon'), ['rustc', '--preset=aeneas', '--sysroot=
   '--edition=2024', '-C', 'overflow-checks=on', source]);
 f.run('aeneas', join(bundle, 'aeneas'), ['-backend', 'lean', llbc, '-dest', out, '-namespace', 'MatchSource']);
 renameSync(lean, raw);
+if (classify) replaySelection(f, file, bundle, source, 'signed_float', 'MatchSource', names, raw);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 const error = requireLeanRejection(kernel('raw', raw), 'signed matching');
 const line = read(raw).split('\n').findIndex(s => s.startsWith('def ' + names[0] + ' ')) + 1;

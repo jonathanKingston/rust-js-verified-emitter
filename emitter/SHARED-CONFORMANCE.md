@@ -2148,3 +2148,37 @@ also tests fresh record identity and overflow. The generic JavaScript
 checker cannot certify the recursive record call tree. Its current
 parser also rejects the combined JavaScript module. Ordinary public
 compiler invocation and default selection are unchanged.
+
+### Selected local roots in a complete LLBC file
+
+The [opt-in selector](../tools/aeneas_local_roots.mjs) takes the original
+compact Charon bytes and an ordered, nonempty selection of distinct
+public functions. It follows direct calls to earlier local definitions
+and keeps referenced scalar records and the unit type. The selection
+preserves table positions, type IDs and the complete bodies of reachable
+functions. The pinned Aeneas prepasses inspect bodies outside the declaration
+order. Only unselected, unreachable local bodies become opaque in the
+temporary input. No opaque definition supplies a call implementation.
+
+[The replay](../tools/aeneas_selection_replay.mjs) checks the input hash,
+retained IDs, ordering and exact projected bytes against a reconstruction
+from the original file. It also asks Charon to extract just these roots
+independently from the same Rust and checks for byte-identical generated
+Lean before the existing kernel checks or any signed-pattern correction.
+This is a reproducibility check. The selector and upstream translation
+remain outside the Lean proof.
+
+The [loop test](../tools/aeneas_selected_loops.mjs) exercises six public
+roots and their private helper in the unchanged [loop source](../tools/loop_fixture.rs).
+It checks missing and forged helpers, duplicate and private selections,
+a changed helper with coherent document bytes and the stale proof.
+The browser and native tests include overflow, late initialization,
+simultaneous updates, signed zero, fresh records and deep iteration.
+The signed arithmetic, cast, classification and guarded remainder tests
+use the same selection check on the mixed numeric source. The remainder
+still requires the separate original Charon guard and target witness.
+
+This path does not admit outer-loop exits, infinite loops or floating
+arithmetic. Selecting those roots still passes their bodies to extraction,
+where unsupported operations fail. A selected subset cannot certify an
+entire module. The default command and its acceptance rules are unchanged.

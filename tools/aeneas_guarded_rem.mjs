@@ -1,5 +1,6 @@
 // The pinned IScalar.rem and Rust disagree at MIN % -1. Keep their
 // equations separate and require an independent checked Charon witness.
+import {replaySelection} from './aeneas_selection_replay.mjs';
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
@@ -33,6 +34,7 @@ if(selected){
   assert.equal(hash(source),'4a2d4b596c09ec1ac8690f3b3eb6240ed88b59dddff2b1d96ee82c7094821788');
   assert.equal(hash(source),hash(path));
   f.receipt.extraction=f.extract(module,namespace,path,false,'signed_float',[symbol]);
+  replaySelection(f, file, bundle, path, 'signed_float', namespace, [symbol], file(module+'.lean'));
 }else{
   f.receipt.extraction=f.extract(module,namespace,source,false,checked?'wrapping_checked':rows[0].name);
 }

@@ -1,3 +1,4 @@
+import {replaySelection} from './aeneas_selection_replay.mjs';
 import assert from 'node:assert/strict';
 import {copyFileSync, mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
@@ -20,6 +21,7 @@ assert.equal(hash(source), '4a2d4b596c09ec1ac8690f3b3eb6240ed88b59dddff2b1d96ee8
 // remainder with its independent Rust overflow witness out of this claim.
 const ns = 'OperationSource';
 f.receipt.extraction = f.extract('WordBits', ns, source, false, 'signed_float', names);
+replaySelection(f, file, bundle, source, 'signed_float', ns, names, file('WordBits.lean'));
 const roots = names.map(n => ns + '.' + n);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 const flag = casts ? '--signed-casts' : '--word-bits';
