@@ -22,9 +22,12 @@ const shape = 'expected a direct scalar Copy choice';
 copyFileSync(join(root, 'tools/fixtures/ChoiceControls.lean'), file('ChoiceControls.lean'));
 f.run('controls', 'lean', [...f.kernel, '-o', file('ChoiceControls.olean'), file('ChoiceControls.lean')]);
 for (const [label, module, selected, flags, diagnostic] of [
-  ['ordinary', 'Generics', [roots[0]], [], mono],
+  ['ordinarySigned', 'Generics', [roots[2]], [],
+    'unsupported or erased nominal functional type: Aeneas.Std.I32'],
+  ['ordinaryRecursive', 'Generics', ['Choices.repeated'], [], mono],
   ['open', 'Generics', ['Choices.pick'], mode, 'polymorphic source declaration'],
-  ['wrongOrder', 'ChoiceControls', ['ChoiceControls.wrongOrder'], mode, mono],
+  ['wrongOrder', 'ChoiceControls', ['ChoiceControls.wrongOrder'], mode,
+    'expected direct bitwise operations on i32 or u32 parameters'],
   ...['wrongDictionary', 'foreign', 'otherBody'].map(name =>
     [name, 'ChoiceControls', ['ChoiceControls.' + name], mode, shape]),
 ]) {
@@ -44,6 +47,13 @@ for (const [i, fn] of unit.functions.entries()) {
 }
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 requireClosedCompletion(kernel('positive', cert), proof, 'specialized choices', roots.length);
+// Local generic inlining now reads pick_u32 without the word profile.
+// Check its own source, callee and exact JSON, then compare the complete
+// declaration with the independently specialized one in the word module.
+f.run('ordinary', 'lean', f.exportArgs('Generics', [roots[0]], 'ordinary', []));
+const plainProof = read(file('ordinary.lean'));
+requireClosedCompletion(kernel('ordinaryProof', file('ordinary.lean')), plainProof, 'ordinary choice', 1);
+assert.deepEqual(load(file('ordinary.json')), {version: 1, functions: [unit.functions[0]]});
 const wrong = file('wrong');
 mkdirSync(wrong);
 const before = '["param",1]', after = '["param",2]';
@@ -88,7 +98,8 @@ f.run('rustc', 'rustc', ['--edition=2024', '-Dwarnings', '-C', 'overflow-checks=
 const results = f.run('rows', native, []);
 f.receipt.result = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), f.receipt.result);
-f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'Generics.llbc', 'Generics.lean',
+f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'ordinary.json', 'ordinary.lean',
+  'Generics.llbc', 'Generics.lean',
   'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'scalar.mjs', 'rows.stdout']
   .map(name => [name, hash(file(name))]));
 f.receipt.complete = true;
