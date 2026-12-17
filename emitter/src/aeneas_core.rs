@@ -1328,25 +1328,34 @@ impl Lower<'_> {
                 if matches!(tag, "add" | "sub") || matches!(self.features, Features::WordBits) =>
             {
                 let exit = mode.value()?;
-                let (left, _) = self.expression(a, &frame, &mut out)?;
-                let (right, _) = self.expression(b, &frame, &mut out)?;
-                let result = self.push(
-                    &mut out,
-                    c::Operation::Binary {
-                        ty: c::UInt::U32,
-                        op: match tag {
-                            "add" => c::Arithmetic::Add,
-                            "sub" => c::Arithmetic::Sub,
-                            "mul" => c::Arithmetic::Mul,
-                            "div" => c::Arithmetic::Div,
-                            "rem" => c::Arithmetic::Rem,
-                            _ => return Err("unknown scalar arithmetic operator".into()),
-                        },
-                        overflow: c::Overflow::Checked,
-                        left,
-                        right,
-                    },
-                );
+                let (left, left_type) = self.expression(a, &frame, &mut out)?;
+                let (right, right_type) = self.expression(b, &frame, &mut out)?;
+                let op = match tag {
+                    "add" => c::Arithmetic::Add,
+                    "sub" => c::Arithmetic::Sub,
+                    "mul" => c::Arithmetic::Mul,
+                    "div" => c::Arithmetic::Div,
+                    "rem" => c::Arithmetic::Rem,
+                    _ => return Err("unknown scalar arithmetic operator".into()),
+                };
+                let operation = match (left_type, right_type) {
+                    (c::Type::I32, c::Type::I32)
+                        if matches!(self.features, Features::WordBits) && tag != "rem" =>
+                    {
+                        c::Operation::Numeric(c::Numeric::CheckedI32 { op, left, right })
+                    }
+                    (c::Type::UInt(c::UInt::U32), c::Type::UInt(c::UInt::U32)) => {
+                        c::Operation::Binary {
+                            ty: c::UInt::U32,
+                            op,
+                            overflow: c::Overflow::Checked,
+                            left,
+                            right,
+                        }
+                    }
+                    _ => return Err("incompatible checked arithmetic operands".into()),
+                };
+                let result = self.push(&mut out, operation);
                 self.finish_value(index, result, &frame, exit)
             }
             (

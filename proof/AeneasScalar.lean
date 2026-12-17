@@ -79,11 +79,11 @@ def encodeVector {α : Type} (element : VectorElement) (encode : α → Value)
 
 /-- Checked products and quotients are computations, including when a
     divisor is a literal. Failure must stop the remaining binds. -/
-inductive U32Op where
+inductive ProductOp where
   | mul | div | rem
   deriving Repr
 
-def U32Op.tag : U32Op → String
+def ProductOp.tag : ProductOp → String
   | .mul => "mul"
   | .div => "div"
   | .rem => "rem"
@@ -210,7 +210,7 @@ inductive Tree where
   | ret (value : ScalarExpr)
   | add (left right : ScalarExpr)
   | sub (left right : ScalarExpr)
-  | arithmetic (op : U32Op) (left right : ScalarExpr)
+  | arithmetic (op : ProductOp) (left right : ScalarExpr)
   | negate (operand : ScalarExpr)
   | shift (op : ShiftOp) (left right : ScalarExpr)
   | branch (condition : Condition) (yes no : Tree)
@@ -413,6 +413,7 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .different a b => do return .boolean (!(← equalValues (← evalExpr params locals a) (← evalExpr params locals b)))
   | .less a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => some (.boolean (decide (x < y)))
+      | some (.signed x), some (.signed y) => some (.boolean (decide (x < y)))
       | some (.byte x), some (.byte y) => some (.boolean (decide (x < y)))
       | some (.usize x), some (.usize y) => some (.boolean (decide (x < y))) | _, _ => none
   | .greater a b => match evalExpr params locals a, evalExpr params locals b with
@@ -421,6 +422,7 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
       | some (.usize x), some (.usize y) => some (.boolean (decide (x > y))) | _, _ => none
   | .lessEqual a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => some (.boolean (decide (x ≤ y)))
+      | some (.signed x), some (.signed y) => some (.boolean (decide (x ≤ y)))
       | some (.byte x), some (.byte y) => some (.boolean (decide (x ≤ y)))
       | some (.usize x), some (.usize y) => some (.boolean (decide (x ≤ y))) | _, _ => none
   | .greaterEqual a b => match evalExpr params locals a, evalExpr params locals b with
@@ -615,13 +617,19 @@ noncomputable def evalTryRem (a b : Option Value) : Result Value :=
       | some z => .optSome (.signed z))
   | _, _ => .fail .undef
 
-def evalArithmetic (op : U32Op) (left right : Option Value) : Result Value :=
+def evalArithmetic (op : ProductOp) (left right : Option Value) : Result Value :=
   match left, right with
   | some (.uint x), some (.uint y) =>
     match op with
     | .mul => do return .uint (← x * y)
     | .div => do return .uint (← x / y)
     | .rem => do return .uint (← x % y)
+  | some (.signed x), some (.signed y) =>
+    match op with
+    | .mul => do return .signed (← x * y)
+    | .div => do return .signed (← x / y)
+    -- Only the guarded signedRem node has the Rust overflow check.
+    | .rem => .fail .undef
   | _, _ => .fail .undef
 
 /-- Negation is fallible at the signed minimum. -/
@@ -653,7 +661,9 @@ mutual
 noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
   | .add a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
+      | some (.uint x), some (.uint y) => do return .uint (← x + y)
+      | some (.signed x), some (.signed y) => do return .signed (← x + y)
+      | _, _ => .fail .undef
   | .trySignedRem a b => evalTryRem (evalExpr params locals a) (evalExpr params locals b)
   | .signedRem a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
@@ -662,7 +672,9 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .negate a => evalNegate (evalExpr params locals a)
   | .shift op a b => evalShift op (evalExpr params locals a) (evalExpr params locals b)
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
+      | some (.uint x), some (.uint y) => do return .uint (← x - y)
+      | some (.signed x), some (.signed y) => do return .signed (← x - y)
+      | _, _ => .fail .undef
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalWith params locals yes else evalWith params locals no
       | none => .fail .undef

@@ -90,6 +90,44 @@ fn word_choice(f: &Declaration) -> bool {
             ])
 }
 
+fn signed_literal(v: &Value) -> Option<i32> {
+    match parts(v).ok()? {
+        ("signed_literal", [n]) => i32::try_from(n.as_i64()?).ok(),
+        _ => None,
+    }
+}
+
+// The second checked operation must consume the successful first result.
+// A signed remainder needs the separate Rust overflow witness.
+fn signed_pipeline(f: &Declaration) -> Result<bool> {
+    let offset = |step: &Value, input: &str| {
+        matches!(parts(step), Ok(("add" | "sub", [a, b]))
+            if *a == serde_json::json!([input, 0]) && signed_literal(b).is_some())
+    };
+    let args = |a: &Value, b: &Value| {
+        *a == serde_json::json!(["param", 0]) && *b == serde_json::json!(["param", 1])
+    };
+    Ok(
+        match (f.parameters.as_slice(), f.result.core(), parts(&f.body)?) {
+            ([x, y], c::Type::Bool, ("ret", [test]))
+                if x.core() == c::Type::I32 && y.core() == c::Type::I32 =>
+            {
+                matches!(parts(test)?, ("equal" | "less" | "less_equal", [a, b]) if args(a, b))
+            }
+            ([x, y], c::Type::I32, ("add" | "sub" | "mul" | "div", [a, b])) => {
+                x.core() == c::Type::I32 && y.core() == c::Type::I32 && args(a, b)
+            }
+            ([x], c::Type::I32, ("bind", [ty, first, second])) => {
+                x.core() == c::Type::I32
+                    && ty == "i32"
+                    && offset(first, "param")
+                    && offset(second, "local")
+            }
+            _ => false,
+        },
+    )
+}
+
 // The subject is a checked i32 parameter. The caller cannot substitute
 // a field read (with observable getters) for a repeated local test.
 fn signed_match(f: &Declaration) -> Result<bool> {
@@ -98,12 +136,8 @@ fn signed_match(f: &Declaration) -> Result<bool> {
     {
         return Ok(false);
     }
-    let literal = |v: &Value| match parts(v).ok()? {
-        ("signed_literal", [n]) => i32::try_from(n.as_i64()?).ok(),
-        _ => None,
-    };
     let result_literal = |v: &Value| match f.result.core() {
-        c::Type::I32 => literal(v).is_some(),
+        c::Type::I32 => signed_literal(v).is_some(),
         U32 => {
             matches!(parts(v), Ok(("literal", [n])) if n.as_u64().is_some_and(|x| u32::try_from(x).is_ok()))
         }
@@ -120,7 +154,7 @@ fn signed_match(f: &Declaration) -> Result<bool> {
         };
         if *left != serde_json::json!(["param", 0])
             || !result_literal(value)
-            || !literal(tag).is_some_and(|n| keys.insert(n))
+            || !signed_literal(tag).is_some_and(|n| keys.insert(n))
         {
             return Ok(false);
         }
@@ -138,7 +172,7 @@ fn signed_match(f: &Declaration) -> Result<bool> {
 }
 
 pub(super) fn direct(f: &Declaration) -> Result<()> {
-    if word_choice(f) || pipeline(f)? || signed_match(f)? {
+    if word_choice(f) || pipeline(f)? || signed_match(f)? || signed_pipeline(f)? {
         return Ok(());
     }
     if f.result.core() == c::Type::I32 {
@@ -453,6 +487,66 @@ mod tests {
             let mut altered = raw.clone();
             *altered["functions"][0].pointer_mut(path).unwrap() = bad;
             assert!(compile(&altered).is_err(), "{path}");
+        }
+    }
+
+    #[test]
+    fn signed_pipeline_checks_operands_result_and_order() {
+        let roots = ["math.combine".to_string()];
+        let compile = |params: Value, result: &str, body: Value| {
+            let raw = json!({"version":1,"functions":[{"name":roots[0],
+                "parameters":params,"result":result,"body":body}]});
+            lower(&serde_json::to_vec(&raw).unwrap(), &roots)
+        };
+        let params = json!(["i32", "i32"]);
+        for op in ["add", "sub", "mul", "div", "less", "less_equal", "equal"] {
+            let cmp = matches!(op, "less" | "less_equal" | "equal");
+            let ty = if cmp { "bool" } else { "i32" };
+            let body = |i: u32| {
+                let expr = json!([op, ["param", 0], ["param", i]]);
+                if cmp { json!(["ret", expr]) } else { expr }
+            };
+            for width in [c::PointerWidth::Bits32, c::PointerWidth::Bits64] {
+                compile(params.clone(), ty, body(1))
+                    .unwrap()
+                    .functions
+                    .into_iter()
+                    .next()
+                    .unwrap()
+                    .validate(width)
+                    .unwrap();
+            }
+            assert!(compile(params.clone(), ty, body(0)).is_err());
+            assert!(compile(params.clone(), "u32", body(1)).is_err());
+            assert!(compile(json!(["i32", "u32"]), ty, body(1)).is_err());
+        }
+        for op in ["rem", "signed_rem", "try_signed_rem"] {
+            assert!(
+                compile(
+                    params.clone(),
+                    "i32",
+                    json!([op, ["param", 0], ["param", 1]])
+                )
+                .is_err()
+            );
+        }
+        let bind = json!([
+            "bind",
+            "i32",
+            ["sub", ["param", 0], ["signed_literal", i32::MIN]],
+            ["add", ["local", 0], ["signed_literal", i32::MAX]]
+        ]);
+        assert!(compile(json!(["i32"]), "i32", bind.clone()).is_ok());
+        for (path, bad) in [
+            ("/1", json!("u32")),
+            ("/2/2/1", json!(-2147483649_i64)),
+            ("/3/1", json!(["param", 0])),
+            ("/3/1/1", json!(1)),
+            ("/3/2/1", json!(2147483648_i64)),
+        ] {
+            let mut forged = bind.clone();
+            *forged.pointer_mut(path).unwrap() = bad;
+            assert!(compile(json!(["i32"]), "i32", forged).is_err());
         }
     }
 

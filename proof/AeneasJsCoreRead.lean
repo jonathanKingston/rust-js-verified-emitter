@@ -90,7 +90,18 @@ def LocalsRel (ctx : Ctx) (JL : List Value) (env : List SExpr) (L : List AValue)
   env.length = L.length ∧ ∀ (i : Nat) v s, L[i]? = some v → env[i]? = some s →
     ∃ w, evalE ctx JL s = some w ∧ Enc ctx v w
 
+-- The evaluator also orders signed inputs. This JavaScript checker has
+-- only unsigned numeric encodings. Derive the exclusion from the actual
+-- operand relation so that no new premise is required of the caller.
+theorem excludes_signed {ctx : Ctx} {a : Option AValue} {e : Option Value}
+    (h : ∀ v, a = some v → ∃ w, e = some w ∧ Enc ctx v w) :
+    ∀ x : I32, a ≠ some (.signed x) := by
+  intro x hx
+  obtain ⟨_, _, henc⟩ := h _ hx
+  exact henc
+
 theorem less_cases {P L : List AValue} {a b : AeneasScalar.ScalarExpr} {r : AValue}
+    (ha : ∀ x : I32, AeneasScalar.evalExpr P L a ≠ some (.signed x))
     (h : AeneasScalar.evalExpr P L (.less a b) = some r) :
     ∃ va vb n m, AeneasScalar.evalExpr P L a = some va ∧ AeneasScalar.evalExpr P L b = some vb ∧
       numOf va = some n ∧ numOf vb = some m ∧ r = .boolean (decide (n < m)) := by
@@ -98,6 +109,7 @@ theorem less_cases {P L : List AValue} {a b : AeneasScalar.ScalarExpr} {r : AVal
   split at h
   all_goals first
     | (simp at h; done)
+    | (rename_i x y hx hy; exact (ha x hx).elim)
     | (rename_i x y hx hy
        refine ⟨_, _, _, _, hx, hy, rfl, rfl, ?_⟩
        simp only [Option.some.injEq] at h
@@ -119,6 +131,7 @@ theorem greater_cases {P L : List AValue} {a b : AeneasScalar.ScalarExpr} {r : A
        simp [UScalar.lt_equiv, UScalar.le_equiv, GT.gt, GE.ge])
 
 theorem lessEqual_cases {P L : List AValue} {a b : AeneasScalar.ScalarExpr} {r : AValue}
+    (ha : ∀ x : I32, AeneasScalar.evalExpr P L a ≠ some (.signed x))
     (h : AeneasScalar.evalExpr P L (.lessEqual a b) = some r) :
     ∃ va vb n m, AeneasScalar.evalExpr P L a = some va ∧ AeneasScalar.evalExpr P L b = some vb ∧
       numOf va = some n ∧ numOf vb = some m ∧ r = .boolean (decide (n ≤ m)) := by
@@ -126,6 +139,7 @@ theorem lessEqual_cases {P L : List AValue} {a b : AeneasScalar.ScalarExpr} {r :
   split at h
   all_goals first
     | (simp at h; done)
+    | (rename_i x y hx hy; exact (ha x hx).elim)
     | (rename_i x y hx hy
        refine ⟨_, _, _, _, hx, hy, rfl, rfl, ?_⟩
        simp only [Option.some.injEq] at h
@@ -247,7 +261,8 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
   | .less a b, s, hs, v, hv => by
     cases ha : readE env a <;> cases hb : readE env b <;> simp [readE, ha, hb] at hs
     subst hs; rename_i sa sb
-    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := less_cases hv
+    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := less_cases
+      (AeneasJsCoreRead.excludes_signed (readE_sound hP hL a sa ha)) hv
     obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
     obtain ⟨wb, ewb, eb⟩ := readE_sound hP hL b sb hb vb hvb
     refine ⟨_, ?_, rfl⟩
@@ -263,7 +278,8 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
   | .lessEqual a b, s, hs, v, hv => by
     cases ha : readE env a <;> cases hb : readE env b <;> simp [readE, ha, hb] at hs
     subst hs; rename_i sa sb
-    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := lessEqual_cases hv
+    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := lessEqual_cases
+      (AeneasJsCoreRead.excludes_signed (readE_sound hP hL a sa ha)) hv
     obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
     obtain ⟨wb, ewb, eb⟩ := readE_sound hP hL b sb hb vb hvb
     refine ⟨_, ?_, rfl⟩
@@ -514,6 +530,7 @@ theorem arith_rel (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) (op : Op)
   cases va <;> cases vb <;>
     (try (cases op <;> simp only [AeneasScalar.evalWith, hva, hvb, reduceCtorEq, ite_true, ite_false] <;>
       exact rel_undef _ _))
+  all_goals try exact False.elim enca
   rename_i x y
   simp [Enc] at enca encb; subst enca encb
   rw [ea, eb]

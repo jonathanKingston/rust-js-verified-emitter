@@ -476,6 +476,26 @@ the pinned Aeneas cannot extract the floating-point functions in the
 same file. This covers a selected root only. The generated JavaScript
 is tested by comparison and reproducibility.
 
+### Signed arithmetic and comparisons
+
+The opt-in word profile also takes direct pairs of i32 arguments for
+`+`, `-`, `*`, `/`, `<`, `<=` and `==`. It accepts two successive checked
+constant additions or subtractions when the second reads the first
+result. Failure stops the computation. Division checks zero and the
+minimum divided by minus one. Remainder still requires the separate
+Rust overflow witness.
+
+The [nine-root check](../tools/aeneas_signed_operations.mjs) selects
+the unchanged integer operations including negation from
+[`signed_float.rs`](../tools/signed_float.rs). It proves source and
+callee equations and exact functional document bytes. It rejects
+changed operations and literals even with consistent byte proofs.
+The [native driver](../tools/signed_float_native.rs), frozen reference,
+shared LLBC and generated Aeneas modules exercise the same cases.
+The unsigned JavaScript checker retains its original input relation.
+These signed outputs have differential tests and repeatable builds,
+with general JavaScript correspondence still open.
+
 ### Checked arithmetic on live record fields
 
 Supply the original Charon and Lean files with the checked 64-bit source

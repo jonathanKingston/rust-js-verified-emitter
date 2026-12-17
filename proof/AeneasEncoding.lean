@@ -167,7 +167,7 @@ theorem encodeExpr_resultErr_bytes (ok : Scalar) (value : ScalarExpr) :
 theorem encode_matchResult_bytes (subject : ScalarExpr) (ok err : Tree) :
     encode (.matchResult subject ok err) = "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
-theorem encode_arithmetic_bytes (op : U32Op) (a b : ScalarExpr) :
+theorem encode_arithmetic_bytes (op : ProductOp) (a b : ScalarExpr) :
     encode (.arithmetic op a b) =
       "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 

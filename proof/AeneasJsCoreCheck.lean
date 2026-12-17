@@ -422,7 +422,8 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
   | .less a b, s, hs, v, hv => by
     cases ha : readE penv env a <;> cases hb : readE penv env b <;> simp [readE, ha, hb] at hs
     subst hs; rename_i sa sb
-    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := less_cases hv
+    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := less_cases
+      (AeneasJsCoreRead.excludes_signed (readE_sound hP hL a sa ha)) hv
     obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
     obtain ⟨wb, ewb, eb⟩ := readE_sound hP hL b sb hb vb hvb
     refine ⟨_, ?_, rfl⟩
@@ -438,7 +439,8 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
   | .lessEqual a b, s, hs, v, hv => by
     cases ha : readE penv env a <;> cases hb : readE penv env b <;> simp [readE, ha, hb] at hs
     subst hs; rename_i sa sb
-    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := lessEqual_cases hv
+    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, rfl⟩ := lessEqual_cases
+      (AeneasJsCoreRead.excludes_signed (readE_sound hP hL a sa ha)) hv
     obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a sa ha va hva
     obtain ⟨wb, ewb, eb⟩ := readE_sound hP hL b sb hb vb hvb
     refine ⟨_, ?_, rfl⟩
@@ -1348,6 +1350,7 @@ theorem arith_out (calls : AeneasScalar.CallResolver) (hP : ParamsRel ctx JL pen
   cases va <;> cases vb <;>
     (try (cases op <;> simp only [AeneasScalar.evalCalls, hva, hvb, reduceCtorEq, ite_true, ite_false] <;>
       exact ⟨fun y h => by simp at h, fun e h ne => (undef e h ne).elim⟩))
+  all_goals try exact False.elim enca
   rename_i x y
   simp [Enc] at enca encb; subst enca encb
   rw [ea, eb]
@@ -1995,13 +1998,14 @@ theorem facts_branch {ctx : Ctx} {P : List AValue} {JL : List Value} {penv : Lis
   | less a b =>
     simp only [newFacts] at hs
     simp only [AeneasJsCoreSound.condExpr] at he h0
-    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, hr⟩ := less_cases he
-    simp only [AeneasScalar.Value.boolean.injEq] at hr
-    have hlt : n < m := by simpa using hr.symm
     cases ha : readE penv env a <;> simp only [ha, Option.toList_none, Option.toList_some, List.not_mem_nil,
       List.mem_singleton] at hs
     subst hs
     cases hbb : readE penv env b <;> simp [readE, ha, hbb, Bind.bind, Option.bind] at h0
+    obtain ⟨va, vb, n, m, hva, hvb, hn, hm, hr⟩ := less_cases
+      (AeneasJsCoreRead.excludes_signed (readE_sound ctx P JL penv env L hP hL a _ ha)) he
+    simp only [AeneasScalar.Value.boolean.injEq] at hr
+    have hlt : n < m := by simpa using hr.symm
     obtain ⟨w, hw, e⟩ := readE_sound ctx P JL penv env L hP hL a _ ha va hva
     have := num_bound (readE_sound ctx P JL penv env L hP hL b _ hbb vb hvb) hm
     exact ⟨n, by rw [hw, enc_num e hn], by omega⟩

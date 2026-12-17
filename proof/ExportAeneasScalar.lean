@@ -209,7 +209,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if policy.realReads && e == mkConst ``UInt64 then return .f64
   if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
-  -- A checked negation binds the concrete IScalar instance result.
+  -- Checked i32 operations bind the concrete IScalar instance result.
   if policy.wordBits && e == mkApp (mkConst ``Aeneas.Std.IScalar) (mkConst ``Aeneas.Std.IScalarTy.I32) then
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
@@ -1533,12 +1533,35 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let operand ← expression ctx fuel a[3]! (some .i32)
     unless (← operandType ctx operand) == .i32 do throwError "expected an i32 negation operand"
     return .negate operand
+  -- Aeneas exposes the expanded IScalar type for literals and binders.
+  -- Require the pinned, fallible i32 instance in both spellings. Remainder
+  -- stays on the separate path with the retained Rust overflow guard.
+  if (← read).wordBits && expected == some .i32 &&
+      (head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 ||
+       head e ``HMul.hMul 6 || head e ``HDiv.hDiv 6) then
+    let width := mkConst ``Aeneas.Std.IScalarTy.I32
+    let expanded := mkApp (mkConst ``Aeneas.Std.IScalar) width
+    let isWord := fun ty => ty == mkConst ``Aeneas.Std.I32 || ty == expanded
+    let (inst, make) : Name × (ScalarExpr → ScalarExpr → Tree) :=
+      if head e ``HAdd.hAdd 6 then (``Aeneas.Std.instHAddIScalarResult, Tree.add)
+      else if head e ``HSub.hSub 6 then (``Aeneas.Std.instHSubIScalarResult, Tree.sub)
+      else if head e ``HMul.hMul 6 then (``Aeneas.Std.instHMulIScalarResult, Tree.arithmetic .mul)
+      else (``Aeneas.Std.instHDivIScalarResult, Tree.arithmetic .div)
+    unless isWord a[0]! && isWord a[1]! &&
+        a[2]! == mkApp (mkConst ``Aeneas.Std.Result [.zero]) expanded &&
+        a[3]! == mkApp (mkConst inst) width do
+      throwError "expected the pinned checked i32 arithmetic instance"
+    let left ← expression ctx fuel a[4]! (some .i32)
+    let right ← expression ctx fuel a[5]! (some .i32)
+    unless (← operandType ctx left) == .i32 && (← operandType ctx right) == .i32 do
+      throwError "wrong checked i32 arithmetic operand type"
+    return make left right
   if (← read).wordBits && (head e ``HMul.hMul 6 || head e ``HDiv.hDiv 6 ||
       head e ``HMod.hMod 6) then
     let width := mkConst ``Aeneas.Std.UScalarTy.U32
     let u32 := mkConst ``Aeneas.Std.U32
     let expanded := mkApp (mkConst ``Aeneas.Std.UScalar) width
-    let (op, inst) : U32Op × Name :=
+    let (op, inst) : ProductOp × Name :=
       if head e ``HMul.hMul 6 then (.mul, ``Aeneas.Std.instHMulUScalarResult)
       else if head e ``HDiv.hDiv 6 then (.div, ``Aeneas.Std.instHDivUScalarResult)
       else (.rem, ``Aeneas.Std.instHModUScalarResult)
@@ -4009,8 +4032,24 @@ private def wordStep (arity slot : Nat) (t : Tree) : Bool :=
 
 -- The order in the binds is observable if an earlier computation fails.
 -- Only u32 locals can cross these steps. Both slots are consumed in order.
+private def signedOffset (input : ScalarExpr) : Tree → Bool
+  | .add operand (.signedLiteral ..) | .sub operand (.signedLiteral ..) =>
+      match input, operand with
+      | .param 0, .param 0 | .local 0, .local 0 => true
+      | _, _ => false
+  | _ => false
+
 private def wordPipeline (entry : ClosedDeclaration) : Bool :=
   match entry.parameters, entry.result, entry.tree with
+  | [.i32, .i32], .bool, .ret (.equal (.param 0) (.param 1))
+  | [.i32, .i32], .bool, .ret (.less (.param 0) (.param 1))
+  | [.i32, .i32], .bool, .ret (.lessEqual (.param 0) (.param 1))
+  | [.i32, .i32], .i32, .add (.param 0) (.param 1)
+  | [.i32, .i32], .i32, .sub (.param 0) (.param 1)
+  | [.i32, .i32], .i32, .arithmetic .mul (.param 0) (.param 1)
+  | [.i32, .i32], .i32, .arithmetic .div (.param 0) (.param 1) => true
+  | [.i32], .i32, .bind .i32 first second =>
+    signedOffset (.param 0) first && signedOffset (.local 0) second
   | [.u32], .bool, .bind .u32 step (.ret (.equal (.local 0) (.literal _))) =>
     wordStep 1 0 step
   | [.u32, .u32], .u32, .bind .u32 first (.bind .u32 second

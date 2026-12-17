@@ -1338,6 +1338,7 @@ time (
             check node "$2/tools/aeneas_copy_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-copy-choices" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_signed_matches.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-signed-matches" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_signed_matches.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-signed-classification" "$1/dist/scalar.mjs" --unsigned-result
+            check node "$2/tools/aeneas_signed_operations.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-signed-operations" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-wrapping-neg" --wrapping-neg
             check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-checked-neg" --checked-neg
             check node "$2/tools/aeneas_option_inputs.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-option-inputs"

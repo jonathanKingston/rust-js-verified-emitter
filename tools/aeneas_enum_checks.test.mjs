@@ -478,7 +478,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(classification.previousSha256,hash(new URL('./fixtures/combined-shift-enum-replay.json',import.meta.url)));
  assert.equal(classification.generatedSourceSha256,joinedShift.generatedSourceSha256);
  assert.deepEqual(classification.cases,joinedShift.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),classification.exporterSha256);
+ const signedOps=JSON.parse(fs.readFileSync(new URL('./fixtures/signed-operations-enum-replay.json',import.meta.url)));
+ assert.equal(signedOps.previousSha256,'d44fab16f5d54c0d536ae0af25939c5c76cbc4a122a8253a0620628412055c48');
+ assert.equal(signedOps.previousSha256,hash(new URL('./fixtures/signed-classification-enum-replay.json',import.meta.url)));
+ assert.equal(signedOps.generatedSourceSha256,classification.generatedSourceSha256);
+ assert.deepEqual(signedOps.cases,classification.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),signedOps.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

@@ -5,12 +5,13 @@ import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, sav
 import * as optionResults from './aeneas_checked_returns_cases.mjs';
 import * as copyChoices from './aeneas_copy_choices_cases.mjs';
 import * as signedMatches from './aeneas_signed_matches_cases.mjs';
+import * as signedOperations from './aeneas_signed_operations_cases.mjs';
 import * as words from './aeneas_word_bits_cases.mjs';
 
 const profile = process.argv[5];
 const suite = new Map([[undefined, words], ['--wrapping', words.wrapping],
   ['--checked', words.checked], ['--chain', words.chain], ['--returns', optionResults], ['--negate', words.negation], ['--copy-choices', copyChoices],
-  ['--signed-matches', signedMatches], ['--signed-classification', signedMatches.unsigned], ['--wrapping-neg', words.wrappingNeg],
+  ['--signed-operations', signedOperations], ['--signed-matches', signedMatches], ['--signed-classification', signedMatches.unsigned], ['--wrapping-neg', words.wrappingNeg],
   ['--checked-neg', words.checkedNeg]]).get(profile);
 assert(suite && process.argv.length === (profile ? 6 : 5));
 const {check, names} = suite;
