@@ -335,13 +335,15 @@ jobs:
         shell: bash
         env:
           VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
+          # The certificate mutation tests and fixture certificates run in
+          # "Pinned Linux certificates" on a second runner.
+          VETCH_BUILD_SHARD: main
           # The TodoMVC demo app's Aeneas proof (~18 min) runs on pushes to main
           # and manual runs, not on pull requests (see CI.md, "CI tiers").
           AENEAS_TODO: ${{ github.event_name != 'pull_request' && '--aeneas-todo' || '' }}
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
-          export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
           export VALIDATION_PROFILE_JSONL="$RUNNER_TEMP/certificate-timings.jsonl"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
             --chrome "$CHROME" --chrome-no-sandbox ${AENEAS_TODO:+"$AENEAS_TODO"} \
@@ -359,7 +361,6 @@ jobs:
         with:
           name: compiler-verification-log
           path: |
-            ${{ runner.temp }}/aeneas-fixture-manifest.json
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
@@ -555,9 +556,132 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  certs:
+    name: Pinned Linux certificates
+    needs: [changes, quick]
+    # The certificate half of the full gate (VETCH_BUILD_SHARD=certs in
+    # tools/build.sh): runs beside "Pinned Linux verification" whenever it runs.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.full == 'true' && needs.quick.outputs.route != 'browser-proofs')) }}
+    runs-on: ubuntu-24.04
+    # Main run 49659454926 reached the 180-minute limit while tests were
+    # still passing. Leave headroom for the full suite; individual proof and
+    # subprocess budgets remain fixed.
+    timeout-minutes: 240
+    env:
+      CI: "true"
+      # This clean job does not reuse Cargo outputs. Avoid debug info and
+      # incremental objects filling the runner while certificates are staged.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Require change classification and quick checks to pass first
+        if: needs.changes.result != 'success' || needs.quick.result != 'success'
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          QUICK: ${{ needs.quick.result }}
+        run: |
+          echo "::error::Classification '$CHANGES', quick checks '$QUICK'; the full gate was not run."
+          exit 1
+
+      # The full gate now fills the runner's ~14 GB of free disk; drop
+      # preinstalled SDKs this workflow never uses before anything is built.
+      - name: Free runner disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h /
+
+      - name: Check out a clean source tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the original opt-in TodoMVC revision
+        id: original-todo
+        shell: bash
+        run: echo "ref=$(cat tools/fixtures/original-todo-revision)" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the pinned original TodoMVC source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.original-todo.outputs.ref }}
+          path: target/original-todo-repo
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.12.12
+
+      - name: Install Chromium system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            ca-certificates curl unzip fonts-liberation libasound2t64 \
+            libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 \
+            libnspr4 libnss3 libx11-6 libxcb1 libxcomposite1 libxdamage1 \
+            libxext6 libxfixes3 libxkbcommon0 libxrandr2
+
+      # Download caches only: no target/, dist/, .olean or successful-check cache.
+      - name: Restore pinned toolchain archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/compiler-toolchains/downloads
+          key: toolchain-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/setup_ci.sh', 'rust-toolchain.toml', 'lean-toolchain') }}
+
+      - name: Restore Cargo dependency downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Install pinned compiler and browser toolchains
+        run: bash tools/setup_ci.sh "$RUNNER_TEMP/compiler-toolchains"
+
+      - name: Install locked npm dependencies and prepare Lean dependencies
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          npm ci --include=dev
+          python3 tools/prepare_proof.py "$AENEAS_DIR"
+
+      - name: Build and check the certificate shard
+        shell: bash
+        env:
+          VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
+          VETCH_BUILD_SHARD: certs
+        run: |
+          source "$RUNNER_TEMP/compiler-toolchains/env.sh"
+          export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
+          export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
+          bash tools/build.sh "$AENEAS_DIR" 2>&1 | tee "$RUNNER_TEMP/certificate-shard.log"
+          test -s "$VETCH_AENEAS_FIXTURE_MANIFEST"
+
+      - name: Preserve certificate shard log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: certificate-shard-log
+          path: |
+            ${{ runner.temp }}/certificate-shard.log
+            ${{ runner.temp }}/aeneas-fixture-manifest.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   merge-gate:
     name: Vetch merge gate
-    needs: [changes, quick, areas, verify]
+    needs: [changes, quick, areas, verify, certs]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -574,6 +698,7 @@ jobs:
           FULL: ${{ needs.changes.outputs.full }}
           QUICK: ${{ needs.quick.result }}
           PINNED: ${{ needs.verify.result }}
+          CERTS: ${{ needs.certs.result }}
           ROUTE: ${{ needs.quick.outputs.route }}
           AREA_RESULT: ${{ needs.areas.result }}
-        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$ROUTE" "$AREA_RESULT"
+        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$ROUTE" "$AREA_RESULT" "$CERTS"
