@@ -373,11 +373,23 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(checkedMultiply.models).sort(),Object.keys(combinedClosure.models).sort());
  for(const key of ['kernelFlags','actualSourceSha256','positives','refusals'])
   assert.deepEqual(checkedMultiply[key],combinedClosure[key],key);
+ const beforeReplace=hash(readCapture('combined-multiply-loop-replay'));
+ assert.equal(beforeReplace,'98f4128790cd32acf003ac8fb479c5c3051c99e1c6a4bc062f8125c64c3160c7');
+ const replaceReplay=JSON.parse(readCapture('replace-loop-replay'));
+ const prior={...checkedMultiply};
+ delete prior.otherParent;
+ assert.deepEqual(replaceReplay,{
+  ...prior,sourceBase:'f2f38fa55038cb3c84cdea20d057c005a87dc293',previousSha256:beforeReplace,models:replaceReplay.models,
+ });
+ assert.deepEqual(Object.keys(replaceReplay.models).sort(),Object.keys(checkedMultiply.models).sort());
  for(const [model,row] of Object.entries(replay.models)){
   assert.match(checkedMultiply.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(checkedMultiply.models[model].sourceSha256,combinedClosure.models[model].sourceSha256,model);
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),checkedMultiply.models[model].sourceSha256,model);
+  assert.match(replaceReplay.models[model].compiledSha256,/^[0-9a-f]{64}$/);
+  if(!['AeneasScalar','AeneasEncoding','AeneasBorrowedText'].includes(model))
+   assert.equal(replaceReplay.models[model].sourceSha256,checkedMultiply.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),replaceReplay.models[model].sourceSha256,model);
   assert.match(multiply.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(multiply.models[model].sourceSha256,closure.models[model].sourceSha256,model);

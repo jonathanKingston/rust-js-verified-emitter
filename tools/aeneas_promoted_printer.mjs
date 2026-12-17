@@ -162,3 +162,42 @@ export function ownedSequence(source, doc) {
   }
   return {source: lines.join('\n'), bytes: texts.map(t => [...Buffer.from(t)])};
 }
+
+// Charon materializes the replacement before the pattern. Reconstruct the
+// two quoted operands only on the exact witnessed direct-call line.
+export function replacementLiterals(source, doc, plan) {
+  assert.equal(doc.charon_version, '0.1.336');
+  assert.equal(doc.has_errors, false);
+  const {preset, fun_decls: functions, global_decls: globals} = doc.translated;
+  assert.equal(preset, 'Aeneas');
+  const lines = source.split('\n');
+  const owners = new Set();
+  for (const {owner, call} of plan.sites) {
+    assert(!owners.has(owner));
+    owners.add(owner);
+    const fn = functions[owner];
+    assert.equal(fn.def_id, owner);
+    assert.equal(fn.item_meta.is_local, true);
+    const [name, index] = fn.item_meta.name.at(-1).Ident;
+    assert.match(name, /^[a-zA-Z_][a-zA-Z_0-9]*$/);
+    assert.equal(index, 0);
+    const steps = fn.body.Structured.body.statements.map(s => s.kind);
+    assert.equal(steps.length, 16);
+    assert.deepEqual(steps[9].Call.call.func.Regular, call);
+    assert.equal(call.kind.Fun, plan.roles.replace);
+    const pattern = literal(steps[8].Assign[1].Ref, globals);
+    const replacement = literal(steps[5].Assign[1].Ref, globals);
+    const starts = lines.flatMap((line, i) => line.startsWith('def ' + name + ' ') ? [i] : []);
+    assert.equal(starts.length, 1);
+    const line = starts[0];
+    const receiver = /^def \w+ \((\w+) : Str\) : Result String := do$/.exec(lines[line]);
+    assert(receiver, 'expected one borrowed parameter');
+    const body = quote => '  alloc.str.Str.replace ' + receiver[1] +
+      ' (toStr ' + quote(pattern) + ') (toStr ' + quote(replacement) + ')';
+    assert.equal(lines[line + 1], body(printed), 'unrecognized literal replacement');
+    lines[line + 1] = body(quoted);
+  }
+  assert(owners.size > 0);
+  assert.equal(lines.filter(s => s.includes('  alloc.str.Str.replace ')).length, owners.size);
+  return lines.join('\n');
+}

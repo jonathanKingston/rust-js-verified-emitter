@@ -253,8 +253,14 @@ theorem encode_vectorAppend_bytes (element : VectorElement) (vector value : Scal
     encode (.vectorAppend element vector value) = "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]" := rfl
 
+theorem encode_replace_bytes (needle : String) (n : needle.toByteArray.size ≤ Aeneas.Std.U32.max)
+    (value : String) (v : value.toByteArray.size ≤ Aeneas.Std.U32.max) (operand : ScalarExpr) :
+    encode (.text (.replace needle n value v) operand) =
+      "[\"str_replace\"," ++ encodeExpr (.strLiteral needle n) ++ "," ++
+        encodeExpr (.strLiteral value v) ++ "," ++ encodeExpr operand ++ "]" := rfl
+
 theorem encode_text_bytes (op : TextOp) (operand : ScalarExpr) :
-    encode (.text op operand) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]" := rfl
+    encode (.text op operand) = op.prefix ++ encodeExpr operand ++ "]" := rfl
 
 theorem encodeCondition_atom_bytes (e : ScalarExpr) : encodeCondition (.atom e) = encodeExpr e := rfl
 theorem encodeCondition_less_bytes (a b : ScalarExpr) : encodeCondition (.less a b) = "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl

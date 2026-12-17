@@ -2182,3 +2182,36 @@ This path does not admit outer-loop exits, infinite loops or floating
 arithmetic. Selecting those roots still passes their bodies to extraction,
 where unsupported operations fail. A selected subset cannot certify an
 entire module. The default command and its acceptance rules are unchanged.
+
+## Aeneas literal replacement
+
+The opt-in Lean exporter accepts `--literal-replacement` with an exact
+64-bit source header, original LLBC and bound Lean file. The public
+compiler entry is `scalar-unit-emit aeneas ... --text-values`. This
+profile checks a direct `&str` receiver and two promoted string literals.
+The same module may contain shared views, an owned String move, an empty
+test and checked u32 offsets. Dynamic patterns, indirect calls and
+mutable loans remain outside this profile.
+
+Charon supplies the Pattern and StrSearcher identities, lifetime arguments
+and exact moved operands. The direct call checker requires three distinct local moves. The ordinary borrowed
+pattern planner still requires its Copy evidence. The projection keeps
+the ID tables and specializes only witnessed sites. Each printed literal
+must match its original promoted global. The pinned Lean model consumes
+Unicode scalar values left to right, matches non-overlapping occurrences
+and inserts at both ends and between scalars for an empty pattern.
+The returned value is owned. Checked Core operations preserve argument
+positions even though the Rust body loads the replacement first.
+
+The [fixture](../tools/aeneas_literal_replacement.mjs) uses all five
+exports of [returned_views.rs](../tools/cli_equivalence/returned_views.rs).
+It checks the original input, callee and source claims, exact functional
+bytes, coherent forgeries, stale proofs, invalid UTF-8, alias and trait
+refusals, native Rust and Core observations and repeat generation.
+The [package comparison](../tools/aeneas_text_moves_compare.mjs) checks
+the frozen production CLI and the standalone shared LLBC package, including
+strict declarations. The older explicit `--shared` invocation refused
+this full input in the local replay. Browser coverage uses all three
+independent outputs. Exact functional byte claims end at the exported
+document. The JS replace implementation, Charon-to-Aeneas projection and
+source-authority bridge still require separate preservation arguments.

@@ -1153,7 +1153,7 @@ def verify_all(args):
             run(["node", "tools/aeneas_option_results_compare.mjs",
                  call_fixtures / "aeneas-records" / suite, retirement / "cli/build/package",
                  retirement / "cli/target-reference/debug/llbc-emit-js", suite])
-        for profile in ("moves", "projections"):
+        for profile in ("moves", "projections", "replacement"):
             run(["node", "tools/aeneas_text_moves_compare.mjs",
                  call_fixtures / f"aeneas-text-{profile}", retirement / "cli/build/package",
                  retirement / "cli/target-reference/debug/llbc-emit-js", profile])

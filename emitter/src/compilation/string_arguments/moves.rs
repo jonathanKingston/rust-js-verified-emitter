@@ -14,6 +14,11 @@ const WORD: Type = Type::UInt(UInt::U32);
 #[derive(PartialEq)]
 enum Role {
     Move,
+    IsEmpty,
+    Replace {
+        pattern: std::sync::Arc<str>,
+        replacement: std::sync::Arc<str>,
+    },
     Offset(Arithmetic, u32),
 }
 
@@ -27,6 +32,34 @@ fn role(body: &Function) -> Result<Role> {
     let Terminator::Return(out) = block.terminator else {
         return Err(BAD.into());
     };
+    if ty == Type::Str && body.parameters == [ty] {
+        match (body.result, block.instructions.as_slice()) {
+            (Type::Bool, [test])
+                if test.result == out
+                    && matches!(test.operation, Operation::StrIsEmpty(input) if input == arg) =>
+            {
+                return Ok(Role::IsEmpty);
+            }
+            (Type::String, [value, needle, call]) if call.result == out => {
+                let Operation::Literal(Value::Str(replacement)) = &value.operation else {
+                    return Err(BAD.into());
+                };
+                let Operation::Literal(Value::Str(pattern)) = &needle.operation else {
+                    return Err(BAD.into());
+                };
+                if matches!(call.operation, Operation::StrReplace {text, pattern, replacement}
+                    if text == arg && pattern == needle.result && replacement == value.result)
+                {
+                    return Ok(Role::Replace {
+                        pattern: pattern.clone(),
+                        replacement: replacement.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+        return Err(BAD.into());
+    }
     if body.parameters != [ty] || body.result != ty {
         return Err(BAD.into());
     }
@@ -182,6 +215,13 @@ pub(in crate::compilation) fn verify(
                 {
                     return Err("expected an owned String input and output".into());
                 }
+                let checked = lower(source, declaration, &mut text, None)?;
+                has_text = true;
+                role(&checked)?
+            }
+            Role::IsEmpty | Role::Replace { .. } => {
+                // Recheck the original Pattern declaration, caller, loans,
+                // exact promoted literals and their positions independently.
                 let checked = lower(source, declaration, &mut text, None)?;
                 has_text = true;
                 role(&checked)?

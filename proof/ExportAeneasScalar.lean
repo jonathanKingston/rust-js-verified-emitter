@@ -119,6 +119,7 @@ private structure ExportContext where
   taggedResults : Bool := false
   closedInstances : Bool := false
   genericModule : Bool := false
+  literalReplace : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -527,6 +528,11 @@ private def uncurryApplication (e : Expr) : Option Expr :=
     some (mkApp2 args[3]! (mkProj ``Prod 0 args[4]!) (mkProj ``Prod 1 args[4]!)).headBeta
   else none
 
+private def replacesText (callee : Name) : MetaM Bool := do
+  let builtin := ``AeneasBorrowedText.replace
+  if callee == builtin then return true
+  return (← getConstInfo callee).value?.map Expr.consumeMData == some (mkConst builtin)
+
 private def borrowedTextCall (callee : Name) : MetaM (Option TextOp) := do
   let value := (← getConstInfo callee).value?.map Expr.consumeMData
   let pointsTo (builtin : Name) := callee == builtin || value == some (mkConst builtin)
@@ -572,6 +578,22 @@ private def reifyOptionalBranches {α : Type} (label : String) (discrType motive
   let (some someBranch, some noneBranch) := (present, absent)
     | throwError "expected both {label} alternatives"
   return (someBranch, noneBranch)
+
+private def textLiteral (e : Expr) (expected : Option Scalar) : ExportM ScalarExpr := do
+  unless head e ``Aeneas.Std.toStr 2 do throwError "expected a literal str argument"
+  let args := e.getAppArgs
+  let .lit (.strVal text) := args[0]! | throwError "expected a closed borrowed string literal"
+  unless expected.all (· == .str) do throwError "borrowed string literal type mismatch"
+  let sourceBound := args[1]!
+  let .forallE _ _ (.forallE _ boundType _ _) _ := (← getConstInfo ``Aeneas.Std.toStr).type
+    | throwError "expected exact Aeneas toStr signature"
+  unless !sourceBound.hasLooseBVars && !sourceBound.hasFVar &&
+      (← isDefEq (← inferType sourceBound) (boundType.instantiate1 args[0]!)) do
+    throwError "expected a closed source UTF-8 width proof"
+  if bound : text.toByteArray.size ≤ Aeneas.Std.U32.max then
+    return .strLiteral text bound
+  else
+    throwError "borrowed string literal exceeds U32 byte width"
 
 mutual
 private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (e : Expr) (expected : Option Scalar := none) : ExportM ScalarExpr := do
@@ -620,19 +642,7 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
         throwError "functional enum discriminant operand or result type mismatch"
       return .enumTag id operand
   if (← read).privateStrLiterals && head e ``Aeneas.Std.toStr 2 then
-    let args := e.getAppArgs
-    let .lit (.strVal text) := args[0]! | throwError "expected a closed borrowed string literal"
-    unless expected.all (· == .str) do throwError "borrowed string literal type mismatch"
-    let sourceBound := args[1]!
-    let .forallE _ _ (.forallE _ boundType _ _) _ := (← getConstInfo ``Aeneas.Std.toStr).type
-      | throwError "expected exact Aeneas toStr signature"
-    unless !sourceBound.hasLooseBVars && !sourceBound.hasFVar &&
-        (← isDefEq (← inferType sourceBound) (boundType.instantiate1 args[0]!)) do
-      throwError "expected a closed source UTF-8 width proof"
-    if bound : text.toByteArray.size ≤ Aeneas.Std.U32.max then
-      return .strLiteral text bound
-    else
-      throwError "borrowed string literal exceeds U32 byte width"
+    return ← textLiteral e expected
   if head e ``Aeneas.Std.alloc.vec.Vec.new 1 then
     let .vector element ← scalar (← inferType e)
       | throwError "expected typed Vec::new result"
@@ -1935,6 +1945,15 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless (← operandType ctx vector) == vectorType && (← operandType ctx value) == elementScalar element do
       throwError "functional Vec::push operand type mismatch"
     return .vectorAppend element vector value
+  if (← read).literalReplace && a.size == 3 then
+    if let .const callee [] := e.getAppFn then
+      if ← replacesText callee then
+        let operand ← expression ctx fuel a[0]! (some .str)
+        unless (operand matches .param 0) && (← operandType ctx operand) == .str &&
+            expected == some .string do throwError "expected a shared str replacement receiver"
+        let .strLiteral needle n ← textLiteral a[1]! (some .str) | throwError "expected a literal pattern"
+        let .strLiteral value v ← textLiteral a[2]! (some .str) | throwError "expected a literal replacement"
+        return .text (.replace needle n value v) operand
   if (← read).borrowedText && a.size == 1 then
     if let .const callee [] := e.getAppFn then
       if let some op ← borrowedTextCall callee then
@@ -2051,6 +2070,8 @@ private def termExpr : ScalarExpr → String
 
 private def textOpTerm : TextOp → String
   | .isEmpty => ".isEmpty"
+  | .replace needle _ value _ =>
+    "(.replace " ++ strLiteralArguments needle ++ " " ++ strLiteralArguments value ++ ")"
   | .toOwned => ".toOwned"
   | .asStr => ".asStr"
   | .trim => ".trim"
@@ -4061,6 +4082,9 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorRemoveFront _ _ vector => pure ("encode_vectorRemoveFront_bytes", [← bytesExpr vector])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
+    | .text (.replace needle n value v) operand =>
+      pure ("encode_replace_bytes", [← bytesExpr (.strLiteral needle n),
+        ← bytesExpr (.strLiteral value v), ← bytesExpr operand])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
     | .wordArrayGet values index =>
       pure ("encode_wordArrayGet_bytes", (← values.mapM bytesExpr) ++ [← bytesExpr index])
@@ -4478,7 +4502,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false)
     (payloadPairs := false) (payloadRecords := false) (nestedPayloads := false) (copyProjections := false) (signedCopyRecords := false)
     (enumHelpers := false) (taggedResults := false) (boundScalarResults := false)
-    (closedInstances := false) (genericModule := false) : IO UInt32 := do
+    (closedInstances := false) (genericModule := false) (literalReplace := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -4621,7 +4645,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let mut textCalls := []
       for used in body.getUsedConstants do
         if (← getMatcherInfo? used).isSome then matchers := matchers ++ [used]
-        if borrowedText && (← borrowedTextCall used).isSome then
+        if borrowedText && ((← borrowedTextCall used).isSome || (literalReplace && (← replacesText used))) then
           unless validName used.toString do throwError "invalid borrowed text source name"
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
@@ -4649,7 +4673,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances,genericModule⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances,genericModule,literalReplace⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -4854,6 +4878,18 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         target == consumer.callee && consumer.parameters == [.str, .u32] &&
         consumer.result == .u32 && consumer.loopInfo.isNone &&
         (consumer.tree matches .ret (.param 1)) do throw refuse
+  if literalReplace then
+    let replacement := fun (e : ClosedDeclaration) =>
+      e.parameters == [.str] && e.result == .string &&
+        (e.tree matches .text (.replace ..) (.param 0))
+    unless sourceTarget.isSome && borrowedText && hosted.isEmpty && records.isEmpty &&
+        enums.isEmpty && entries.length == roots.length && entries.any replacement &&
+        entries.all (fun e => e.loopInfo.isNone && (replacement e || scalarOffset e ||
+          (e.parameters == [.string] && e.result == .string && (e.tree matches .ret (.param 0))) ||
+          (e.parameters == [.str] && e.result == .bool && (e.tree matches .text .isEmpty (.param 0))) ||
+          (e.parameters == [.str] && e.result == .str &&
+            ((e.tree matches .ret (.param 0)) || (e.tree matches .text .trim (.param 0)))))) do
+      throw (IO.userError "expected a literal str replacement and independent text or offset roots")
   if stringChoices && !textReads then
     -- Public projections copy immutable contents. A direct view may pass
     -- through the pinned trim model. Choices must select an input unchanged.
@@ -5085,7 +5121,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     if entry.parameters.contains .usize || entry.result == .usize || entry.result == .bytes then
       throw (IO.userError "public Aeneas usize/slice results are outside current admission")
   for entry in entries.take roots.length do
-    if !stringChoices && entry.result == .str then
+    if !stringChoices && !literalReplace && entry.result == .str then
       throw (IO.userError "public borrowed string results are outside current admission")
   for record in records do
     if record.fields.any (fun field => match field.ty with | .optionalRecord _ => true | _ => false) then
@@ -5689,6 +5725,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (liveIndex := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--literal-replacement"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (borrowedText := true) (literalReplace := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--borrowed-text", "--string-choices"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

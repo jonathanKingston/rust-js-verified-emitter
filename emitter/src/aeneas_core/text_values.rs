@@ -44,10 +44,14 @@ pub(crate) fn moves(
     }
     let source =
         super::source_provenance::bound_source(doc.source_target.as_ref(), Some(artifacts))?;
-    Ok((lower_bound(doc, roots)?, source))
+    Ok((lower_bound(doc, roots, super::Features::BoundText)?, source))
 }
 
-fn lower_bound(doc: super::Document, roots: &[String]) -> Result<Program> {
+fn lower_bound(
+    doc: super::Document,
+    roots: &[String],
+    features: super::Features,
+) -> Result<Program> {
     for decl in &doc.functions {
         if matches!(decl.result, super::Scalar::Named(super::Primitive::Str)) {
             let ("ret" | "str_trim", [input]) = parts(&decl.body)? else {
@@ -58,7 +62,7 @@ fn lower_bound(doc: super::Document, roots: &[String]) -> Result<Program> {
             }
         }
     }
-    super::lower_scalar_document(doc, roots, super::Features::Scalar)
+    super::lower_scalar_document(doc, roots, features)
 }
 
 pub(crate) struct Views {
@@ -126,7 +130,7 @@ pub(crate) fn mixed(
         functions: vector_fns,
     };
     let reads = super::live_index::direct_reads(vectors, &vector_names)?;
-    let text = lower_bound(doc, &text_names)?;
+    let text = lower_bound(doc, &text_names, super::Features::Scalar)?;
     Ok(Views {
         source,
         text,

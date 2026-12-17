@@ -11,6 +11,7 @@ import * as owned from '../tools/aeneas_owned_literals_cases.mjs';
 import * as finiteVector from '../tools/aeneas_finite_vector_cases.mjs';
 import * as fields from '../tools/aeneas_field_arithmetic_cases.mjs';
 import * as stores from '../tools/aeneas_field_stores_cases.mjs';
+import {check as checkReplacement} from '../tools/aeneas_literal_replacement_cases.mjs';
 import {check as checkTextView, checkOffset as checkViewOffset} from '../tools/aeneas_text_projections_cases.mjs';
 import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
 import {checkFreshRecord} from '../tools/aeneas_fresh_record_checks.mjs';
@@ -120,6 +121,10 @@ try {
     checkRemainder((await import('../target/browser-fixtures/aeneas-records/guarded-rem/'+name+'.mjs')).mod_signed);
   for (const name of ['legacy','owned','llbc','ordinary','compact'])
     checkRemainder((await import('../target/browser-fixtures/aeneas-records/checked-rem/'+name+'.mjs')).checked_rem_i32,true);
+  const replacements = new URL('../target/browser-fixtures/aeneas-text-replacement/', import.meta.url);
+  const replacementRows = await (await fetch(new URL('rows.stdout', replacements))).text();
+  for (const name of ['reference', 'llbc', 'aeneas'])
+    checkReplacement(await import(new URL(name + '.mjs', replacements)), replacementRows);
   const views = new URL('../target/browser-fixtures/aeneas-text-projections/', import.meta.url);
   const viewRows = await (await fetch(new URL('rows.stdout', views))).text();
   for (const name of ['reference', 'llbc', 'aeneas'])

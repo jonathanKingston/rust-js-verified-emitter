@@ -194,6 +194,8 @@ inductive Condition where
   deriving Repr
 inductive TextOp where
   | isEmpty | toOwned | trim | asStr
+  | replace (needle : String) (needleBound : needle.toByteArray.size ≤ U32.max)
+      (value : String) (valueBound : value.toByteArray.size ≤ U32.max)
   deriving Repr
 
 def TextOp.input : TextOp → Scalar
@@ -202,7 +204,7 @@ def TextOp.input : TextOp → Scalar
 
 def TextOp.result : TextOp → Scalar
   | .isEmpty => .bool
-  | .toOwned => .string
+  | .toOwned | .replace .. => .string
   | .trim | .asStr => .str
 
 mutual
@@ -530,6 +532,8 @@ def evalVectorIndex (element : VectorElement) : Option Value → Option Value �
   | _, _ => .fail .undef
 
 def evalText : TextOp → Option Value → Result Value
+  | .replace needle n value v, some (.str view) => do
+    return .string (← AeneasBorrowedText.replace view (Aeneas.Std.toStr needle n) (Aeneas.Std.toStr value v))
   | .isEmpty, some (.str view) => do return .boolean (← AeneasBorrowedText.isEmpty view)
   | .toOwned, some (.str view) => do return .string (← AeneasBorrowedText.toOwned view)
   | .trim, some (.str view) => do return .str (← AeneasBorrowedText.trim view)
@@ -913,11 +917,13 @@ def encodeCondition : Condition → String
   | .less a b => "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .greater a b => "[\"greater\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 
-def TextOp.tag : TextOp → String
-  | .isEmpty => "str_is_empty"
-  | .toOwned => "string_from_str"
-  | .asStr => "string_as_str"
-  | .trim => "str_trim"
+def TextOp.prefix : TextOp → String
+  | .isEmpty => "[\"str_is_empty\","
+  | .toOwned => "[\"string_from_str\","
+  | .asStr => "[\"string_as_str\","
+  | .trim => "[\"str_trim\","
+  | .replace needle _ value _ =>
+      "[\"str_replace\"," ++ encodeStrLiteral needle ++ "," ++ encodeStrLiteral value ++ ","
 
 mutual
 def encode : Tree → String
@@ -953,7 +959,7 @@ def encode : Tree → String
       "," ++ encodeExpr vector ++ "]"
   | .vectorAppend element vector value => "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]"
-  | .text op operand => "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]"
+  | .text op operand => op.prefix ++ encodeExpr operand ++ "]"
   | .byteSliceGet slice index => "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]"
   | .loop result states initial body => "[\"loop\"," ++ encodeScalar result ++ ",[" ++
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++

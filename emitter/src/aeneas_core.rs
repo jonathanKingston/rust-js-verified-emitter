@@ -278,6 +278,23 @@ struct Document<D = Declaration, R = Record> {
     #[serde(default)]
     source_target: Option<source_provenance::SourceTarget>,
 }
+fn str_literal(bytes: &Value) -> Result<String> {
+    let bytes = bytes
+        .as_array()
+        .ok_or("expected UTF-8 byte array for Str literal")?;
+    u32::try_from(bytes.len()).map_err(|_| "functional Str literal exceeds u32 byte length")?;
+    let bytes = bytes
+        .iter()
+        .map(|byte| {
+            let value = byte.as_u64().ok_or("expected u8 byte in Str literal")?;
+            u8::try_from(value).map_err(|_| "Str literal byte out of u8 range")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let literal =
+        String::from_utf8(bytes).map_err(|_| "functional Str literal requires valid UTF-8")?;
+    Ok(literal)
+}
+
 fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let a = v.as_array().ok_or("expected tagged array")?;
     let (tag, args) = a.split_first().ok_or("empty scalar node")?;
@@ -331,6 +348,7 @@ enum Features<'a> {
     Scalar,
     BoundScalar,
     PromotedText,
+    BoundText,
     FreshVectors,
     LiveReads,
     SignedCasts,
@@ -369,6 +387,7 @@ impl Features<'_> {
             Self::Scalar
                 | Self::BoundScalar
                 | Self::PromotedText
+                | Self::BoundText
                 | Self::SignedCasts
                 | Self::WordBits
                 | Self::CheckedWords
@@ -387,6 +406,7 @@ impl Features<'_> {
             Self::Scalar
                 | Self::BoundScalar
                 | Self::PromotedText
+                | Self::BoundText
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
@@ -589,20 +609,7 @@ impl Lower<'_> {
             ("str_literal", [bytes])
                 if self.features.hosted() || matches!(self.features, Features::PromotedText) =>
             {
-                let bytes = bytes
-                    .as_array()
-                    .ok_or("expected UTF-8 byte array for Str literal")?;
-                u32::try_from(bytes.len())
-                    .map_err(|_| "functional Str literal exceeds u32 byte length")?;
-                let bytes = bytes
-                    .iter()
-                    .map(|byte| {
-                        let value = byte.as_u64().ok_or("expected u8 byte in Str literal")?;
-                        u8::try_from(value).map_err(|_| "Str literal byte out of u8 range")
-                    })
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                let literal = String::from_utf8(bytes)
-                    .map_err(|_| "functional Str literal requires valid UTF-8")?;
+                let literal = str_literal(bytes)?;
                 Ok((
                     self.push(out, c::Operation::Literal(c::Value::Str(literal.into()))),
                     c::Type::Str,
@@ -1375,6 +1382,34 @@ impl Lower<'_> {
                     _ => return Err("incompatible checked arithmetic operands".into()),
                 };
                 let result = self.push(&mut out, operation);
+                self.finish_value(index, result, &frame, exit)
+            }
+            ("str_replace", [pattern, replacement, receiver])
+                if matches!(self.features, Features::BoundText) =>
+            {
+                let exit = mode.value()?;
+                let (text, ty) = self.expression(receiver, &frame, &mut out)?;
+                if ty != c::Type::Str {
+                    return Err("expected a borrowed replacement receiver".into());
+                }
+                let literal = |node: &Value| -> Result<c::Operation> {
+                    let ("str_literal", [bytes]) = parts(node)? else {
+                        return Err("expected literal replacement operands".into());
+                    };
+                    Ok(c::Operation::Literal(c::Value::Str(
+                        str_literal(bytes)?.into(),
+                    )))
+                };
+                // Charon loads the replacement before the pattern. Keep the
+                // operation in Rust argument order and preserve both values.
+                let replacement = self.push(&mut out, literal(replacement)?);
+                let pattern = self.push(&mut out, literal(pattern)?);
+                let op = c::Operation::StrReplace {
+                    text,
+                    pattern,
+                    replacement,
+                };
+                let result = self.push(&mut out, op);
                 self.finish_value(index, result, &frame, exit)
             }
             (
@@ -2211,6 +2246,7 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
+            ("str_replace", [_, _, _]) if matches!(features, Features::BoundText) => {}
             ("signed_rem" | "try_signed_rem", [_, _])
                 if matches!(features, Features::GuardedRemainder) => {}
             ("word_array_get", [_, _])

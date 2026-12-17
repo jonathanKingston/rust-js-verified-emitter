@@ -3,13 +3,14 @@ import {mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {absent, Contracts, hash, load, matchPair, moduleAt, pair, read, run, save, success} from './cli_parity/checks.mjs';
 import * as moves from './aeneas_text_moves_cases.mjs';
+import * as replacement from './aeneas_literal_replacement_cases.mjs';
 import * as projections from './aeneas_text_projections_cases.mjs';
 
 const [, , directory, packagePath, oracle, profile = 'moves'] = process.argv;
 assert.ok(process.argv.length === 5 || process.argv.length === 6);
-assert.ok(profile === 'moves' || profile === 'projections');
+assert.ok(['moves','projections','replacement'].includes(profile));
 const [out, pkg, reference] = [directory, packagePath, oracle].map(p => resolve(p));
-const {check, names} = profile === 'moves' ? moves : projections;
+const {check, names} = {moves, projections, replacement}[profile];
 const source = profile === 'moves' ? 'Moves.llbc' : 'Views.llbc';
 const llbc = join(pkg, 'llbc-emit-js-standalone');
 assert.equal(hash(llbc), load(join(pkg, 'package.json')).standalone);
@@ -17,6 +18,8 @@ assert.equal(hash(llbc), load(join(pkg, 'package.json')).standalone);
 const file = p => join(out, p);
 const proof = load(file('report.json'));
 assert.equal(proof.complete, true);
+if (profile === 'replacement')
+  assert.equal(proof.source, hash('tools/cli_equivalence/returned_views.rs'));
 for (const [name, expected] of Object.entries(proof.hashes)) assert.equal(hash(file(name)), expected);
 const dir = file('comparison');
 mkdirSync(dir);

@@ -1397,6 +1397,8 @@ time (
             check node "$2/tools/aeneas_vector_append.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug" --fresh-vectors
             check node "$2/tools/aeneas_text_moves.mjs" "$1" "$3" "$2/target/emitter/debug" \
                 "$2/target/browser-fixtures/aeneas-text-moves" "$1/dist/scalar.mjs"
+            check node "$2/tools/aeneas_literal_replacement.mjs" "$1" "$3" "$2/target/emitter/debug" \
+                "$2/target/browser-fixtures/aeneas-text-replacement" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_text_projections.mjs" "$1" "$3" "$2/target/emitter/debug" \
                 "$2/target/browser-fixtures/aeneas-text-projections" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_text_values.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug"

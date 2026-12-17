@@ -37,6 +37,40 @@ def toOwned (view : Str) : Result String :=
   | some text => .ok text
   | none => .fail .undef
 
+-- Replacement is literal, left to right and non-overlapping. Rust matches
+-- the empty string at scalar boundaries, including both ends of the input.
+def replaceNonempty (first : Char) (rest value : List Char) : Nat → List Char → List Char
+  | 0, input => input
+  | _ + 1, [] => []
+  | fuel + 1, c :: cs =>
+    if first = c ∧ cs.take rest.length = rest then
+      value ++ replaceNonempty first rest value fuel (cs.drop rest.length)
+    else c :: replaceNonempty first rest value fuel cs
+
+def replaceChars (input needle value : List Char) : List Char :=
+  match needle with
+  | [] => value ++ input.flatMap (fun c => c :: value)
+  | first :: rest => replaceNonempty first rest value input.length input
+
+def replace (view pattern replacement : Str) : Result String := do
+  let text ← toOwned view
+  let needle ← toOwned pattern
+  let value ← toOwned replacement
+  .ok (String.ofList (replaceChars text.toList needle.toList value.toList))
+
+theorem empty_pattern (input value : List Char) :
+    replaceChars input [] value = value ++ input.flatMap (fun c => c :: value) := rfl
+
+theorem starts_with_pattern (first : Char) (rest tail value : List Char) :
+    replaceChars (first :: (rest ++ tail)) (first :: rest) value =
+      value ++ replaceNonempty first rest value (rest ++ tail).length tail := by
+  simp [replaceChars, replaceNonempty]
+
+example : replaceChars ['a','a','a','a','a'] ['a','a'] ['$','&'] =
+    ['$','&','$','&','a'] := by decide +kernel
+example : replaceChars ['é','🍂'] [] ['!'] = ['!','é','!','🍂','!'] := by decide +kernel
+example : replaceChars [] [] ['!'] = ['!'] := by decide +kernel
+
 -- A Rust String owns valid UTF-8. The canonical view preserves every byte
 -- and uses the source usize bound rather than the narrower literal helper.
 def ownedBytes (text : String) : List U8 :=
