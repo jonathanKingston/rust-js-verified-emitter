@@ -555,6 +555,29 @@ arm taken. The edits for these modules make an `Ok` an `Err`, invert the
 `r[0]` test, and read the tag where the payload is. Results do not cross the
 export boundary yet.
 
+The `Try` fixture (`tools/aeneas_try_fixture.rs`) certifies Rust's `?` on
+`Result<T, E>`. Aeneas writes `r?` as `branch r` matched on `Continue`/`Break`
+and `from_residual` with the identity `From`; the exporter reads that as a
+match on `r` whose `Err` arm returns `Err(e)`, and the source certificate
+proves the two agree. Helpers that use `?` call other helpers, so the checker
+inlines calls inside inlined helpers (`chkLeafB` takes the call checker `sub`,
+proved sound by `leafAt_sound`, at most eight calls deep) and checks any bound
+step whose last local feeds the rest (`afterCall`). An extra edit makes the
+early `Err` return an `Ok`.
+
+The `Unwrap` fixture certifies `unwrap`, `expect` and `unwrap_or` on a
+`Result` (`parse_unwrap`, `parse_expect`, `parse_or` in `tools/unwrap.rs`).
+The exporter reads `r.unwrap()` and `r.expect(..)` as a match on `r` whose
+`Ok` arm runs the rest with the payload and whose `Err` arm panics, and
+`r.unwrap_or(d)` as a match returning the payload or `d`; the checker needs no
+change.
+
+`recover` in `tools/result_try.rs` (fixture `ResultTry`) matches a
+`Result` and then a literal inside the `Ok` arm. The printer writes 1000 as
+`1e3`, so the JsCore parser accepts an unsigned decimal exponent of at most
+two digits, still bounded by `2^53`; signed and fractional exponents stay
+rejected (`tools/js_core_fuzz.mjs`). An extra edit bumps the exponent.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 #### The default emitter
