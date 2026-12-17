@@ -94,6 +94,8 @@ FIXTURES = [
     ("Moves", "tools/aeneas_text_moves.rs", "moves", "MoveSource", ["keep", "plus", "minus"]),
     ("Bytes", "tools/aeneas_literal_bytes.rs", "bytes", "ByteSource",
      ["bytes_head", "second", "large", "at_max", "table_const", "table_arg"]),
+    ("U8Ops", "tools/u8_ops.rs", "u8_ops", "U8OpsSource",
+     ["id_u8", "widen_u8", "narrow_u32", "less_u8", "at_most_u8", "same_u8", "larger_u8"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
      ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
       "swapped_left", "swapped_flag", "tiles"],
@@ -112,7 +114,7 @@ FIXTURES = [
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOpsArith", "ClosureCalls", "DefaultGenerics"}
+                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
@@ -221,6 +223,8 @@ DEFAULT_MUTATIONS = {
     "multiplication made addition": (r"(?<!function )\$u32_mul\(", "$add("),
     "remainder made division": (r"(?<!function )\$u32_rem\(", "$u32_div("),
     "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
+    "u8 guard widened": (r"> 255\)", "> 256)"),
+    "u8 cast narrowed": (r"% 256\)", "% 255)"),
 }
 
 

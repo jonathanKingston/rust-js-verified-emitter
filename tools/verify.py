@@ -436,6 +436,16 @@ def verify_wrapping_checked(bundle, rust_env, temp):
          temp / "wrapping_checked.llbc", native, output, temp / "shared-methods"])
 
 
+@timed("u8 boundary, comparisons and casts")
+def verify_u8_ops(bundle, rust_env, temp):
+    output = emit_fixture("u8_ops", bundle, rust_env, temp)
+    native = temp / "u8-ops-native"
+    run = partial(subprocess.run, cwd=ROOT, check=True)
+    run(["rustc", "--edition=2024", "-C", "overflow-checks=on",
+         "tools/u8_ops_native.rs", "-o", native], env=rust_env)
+    run(["node", "tools/u8_ops.mjs", native, output])
+
+
 @timed("unsigned ordering and boolean negation")
 def verify_compare_not(bundle, rust_env, temp):
     output = emit_fixture("compare_not", bundle, rust_env, temp)
@@ -1034,6 +1044,7 @@ def verify_all(args):
         verify_bit_ops(bundle, native_env, temp)
         verify_wrapping_checked(bundle, native_env, temp)
         verify_compare_not(bundle, native_env, temp)
+        verify_u8_ops(bundle, native_env, temp)
         verify_const_items(bundle, native_env, temp)
         verify_ranges(bundle, native_env, temp)
         verify_iterators(bundle, native_env, temp)
