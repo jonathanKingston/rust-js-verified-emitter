@@ -59,12 +59,18 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
+     ["sum_or", "sum_code", "is_zero"]),
+    ("Unwrap", "tools/unwrap.rs", "unwrap", "UnwrapSource",
+     ["parse_unwrap", "parse_expect", "parse_or"]),
+    ("ResultTry", "tools/result_try.rs", "result_try", "ResultTrySource",
+     ["recover"]),
     ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
      ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
     ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
      ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32", "pack"]),
     ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
-     ["wrapping_add_u32", "wrapping_sub_u32"]),
+     ["wrapping_add_u32", "wrapping_sub_u32", "wrapping_shl_u32", "wrapping_shr_u32"]),
     # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
@@ -113,6 +119,8 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
+    "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
     "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
     "bitwise or made xor": (r"\| (\$\w+)\) >>> 0", r"^ \1) >>> 0"),
     "bitwise xor made and": (r"\^ (\$\w+)\) >>> 0", r"& \1) >>> 0"),
@@ -124,6 +132,7 @@ MUTATIONS = {
     "left shift made right": (r"(\$\w+) << (\$\w+) >>> 0", r"\1 >>> \2 >>> 0"),
     "right shift made left": (r"= (\$\w+) >>> (\$\w+);", r"= \1 << \2 >>> 0;"),
     "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
+    "shift mask widened": (r"(const \$\w+ = )31;", r"\g<1>63;"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
@@ -140,6 +149,12 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # The first payload read is the unused Err payload before the panic.
+    ("Unwrap", "parse_expect", "result payload slot"),
+    # A wrapping shift masks its count to five bits, so its `>= 32` guard never
+    # fires; testing `>= 33` instead changes nothing.
+    ("Wrapping", "wrapping_shl_u32", "shift guard widened"),
+    ("Wrapping", "wrapping_shr_u32", "shift guard widened"),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.

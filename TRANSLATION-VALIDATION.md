@@ -555,6 +555,29 @@ arm taken. The edits for these modules make an `Ok` an `Err`, invert the
 `r[0]` test, and read the tag where the payload is. Results do not cross the
 export boundary yet.
 
+The `Try` fixture (`tools/aeneas_try_fixture.rs`) certifies Rust's `?` on
+`Result<T, E>`. Aeneas writes `r?` as `branch r` matched on `Continue`/`Break`
+and `from_residual` with the identity `From`; the exporter reads that as a
+match on `r` whose `Err` arm returns `Err(e)`, and the source certificate
+proves the two agree. Helpers that use `?` call other helpers, so the checker
+inlines calls inside inlined helpers (`chkLeafB` takes the call checker `sub`,
+proved sound by `leafAt_sound`, at most eight calls deep) and checks any bound
+step whose last local feeds the rest (`afterCall`). An extra edit makes the
+early `Err` return an `Ok`.
+
+The `Unwrap` fixture certifies `unwrap`, `expect` and `unwrap_or` on a
+`Result` (`parse_unwrap`, `parse_expect`, `parse_or` in `tools/unwrap.rs`).
+The exporter reads `r.unwrap()` and `r.expect(..)` as a match on `r` whose
+`Ok` arm runs the rest with the payload and whose `Err` arm panics, and
+`r.unwrap_or(d)` as a match returning the payload or `d`; the checker needs no
+change.
+
+`recover` in `tools/result_try.rs` (fixture `ResultTry`) matches a
+`Result` and then a literal inside the `Ok` arm. The printer writes 1000 as
+`1e3`, so the JsCore parser accepts an unsigned decimal exponent of at most
+two digits, still bounded by `2^53`; signed and fractional exponents stay
+rejected (`tools/js_core_fuzz.mjs`). An extra edit bumps the exponent.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 #### The default emitter
@@ -683,6 +706,21 @@ checker reads it that way (`complement_js`). Certified from the existing
 fixtures: `not_u32` and `low_byte` in `tools/bit_ops.rs`, and
 `wrapping_add_u32` and `wrapping_sub_u32` in `tools/wrapping_checked.rs`. The
 edits swap `+` for `-`, swap the operands of `-`, and drop the `>>> 0`.
+
+### Wrapping shifts on `u32`
+
+`x.wrapping_shl(n)` and `x.wrapping_shr(n)` shift by `n % 32` and never fail,
+so they export as `ScalarExpr.wrap` like `wrapping_add`. The compact-control
+emitter masks the count as the default emitter does, `m = (n & 31) >>> 0`, and
+then prints the ordinary shift, including its `if (m >= 32) throw` guard. The
+symbolic executor decides that guard: `litBool` reads `(x & k) >>> 0 >= b` with
+`k < b` as `false` (`masked_eval` proves it never holds), so the guard leaves
+no branch. The checker reads `wrap shl a b` as `toU32 (shl a m)` and
+`wrap shr a b` as `shr a m`; `wrap_shl_js` and `wrap_shr_js` prove these equal
+to Aeneas's `wrapping_shl` and `wrapping_shr`. Certified: `wrapping_shl_u32`
+and `wrapping_shr_u32` in `tools/wrapping_checked.rs`. The edits widen the mask
+to 63 (the guard then stays and is refused), swap the shift direction and drop
+the shift; widening the dead guard to `>= 33` changes nothing and is skipped.
 
 ### Shifts on `u32`
 
