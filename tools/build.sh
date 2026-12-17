@@ -1378,6 +1378,8 @@ time (
             check node "$2/tools/aeneas_boolean_map.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-boolean-map" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_indexed_edits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-indexed-edits" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_live_copy.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-live-copy" "$1/dist/scalar.mjs"
+            check node "$2/tools/aeneas_live_copy.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-live-selection" "$1/dist/scalar.mjs" --filtered
+            check node "$2/tools/aeneas_live_copy.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-live-selection-second" "$1/dist/scalar.mjs" --second-source
             check node "$2/tools/aeneas_signed_copy_records.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-signed-copy-records" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_companions.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_companions.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures" "$1/dist/scalar.mjs" --live

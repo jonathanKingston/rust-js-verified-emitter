@@ -21,6 +21,21 @@ export function snapshotTemplate(roles) {
   });
 }
 
+export function selectionTemplate(roles) {
+  const {module,namespace,copy,model,row,output,items,key,done,text,filter,selector,all,active,completed}=roles;
+  for (const name of [module,namespace,roles.root,model,row,output,items,key,done,text,filter,selector,all,active,completed,copy]) {
+    assert(typeof name==='string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(name),'expected a simple selection identifier');
+  }
+  const q=n=>namespace+'.'+n;
+  const names={Module:module,Namespace:namespace,Root:q(roles.root),Model:q(model),Row:q(row),
+    Output:q(output),Items:items,Key:key,Done:done,Text:text,Filter:q(filter),Selector:selector,
+    All:all,Active:active,Completed:completed,Copy:q(copy)};
+  return read(join(root,'proof/AeneasLiveSelection.lean.in')).replace(/@([A-Za-z]+)@/g,(_,part)=>{
+    assert(Object.hasOwn(names,part));
+    return names[part];
+  });
+}
+
 function claims(result,prefix,expected) {
   const lines=result.split('\n').filter(line=>line.includes(' depends on axioms: '));
   const names=lines.map(line=>{
@@ -33,6 +48,13 @@ function claims(result,prefix,expected) {
 }
 
 export function certifySnapshot(f,file,roles) {
+  return certify(f,file,roles,'Snapshot',snapshotTemplate,['source_step','source_loop','source_version']);
+}
+export function certifySelection(f,file,roles) {
+  return certify(f,file,roles,'Selection',selectionTemplate,['source_copy','source_step','source_loop']);
+}
+
+function certify(f,file,roles,kind,template,equations) {
   const {module}=roles;
   const kernel=(name,path,args=[])=>f.invoke(name,'lean',[...f.kernel,...args,path]);
   const compile=(name,path,marker)=>requireLeanSuccess(
@@ -51,15 +73,16 @@ export function certifySnapshot(f,file,roles) {
   const source=save(file(module+'.lean'),linked);
   f.run(module,'lean',[...f.kernel,'-o',file(module+'.olean'),source]);
   const bound=target64(f,file,module);
-  const proof=snapshotTemplate(roles);
-  const receipt=compile('SnapshotProof',save(file('SnapshotProof.lean'),proof),"'SnapshotArtifact.before_index'");
-  claims(receipt,'SnapshotArtifact',['source_step','source_loop','source_version','source_eq','full_width','before_index']);
-  const reader=save(file('ReadSnapshot.lean'),'import SnapshotProof\n\ndef main : IO Unit := IO.print SnapshotArtifact.document\n');
+  const proof=template(roles);
+  const owner=kind+'Artifact',name=kind+'Proof';
+  const receipt=compile(name,save(file(name+'.lean'),proof),"'"+owner+".before_index'");
+  claims(receipt,owner,[...equations,'source_eq','full_width','before_index']);
+  const reader=save(file('ReadSnapshot.lean'),'import '+name+'\n\ndef main : IO Unit := IO.print '+owner+'.document\n');
   const bytes=f.run('read','lean',[...f.kernel,'--run',reader]);
   assert.equal(bytes,f.run('read-repeat','lean',[...f.kernel,'--run',reader]));
   const output=save(file('unit.json'),bytes);
-  const exact='import SnapshotProof\n\ntheorem snapshot_matches : SnapshotArtifact.document = include_str "unit.json" := by rfl\n\n#print axioms snapshot_matches\n';
-  compile('Bytes',save(file('Bytes.lean'),exact),"'snapshot_matches' does not depend on any axioms");
+  const exact='import '+name+'\n\ntheorem copy_document_matches : '+owner+'.document = include_str "unit.json" := by rfl\n\n#print axioms copy_document_matches\n';
+  compile('Bytes',save(file('Bytes.lean'),exact),"'copy_document_matches' does not depend on any axioms");
   assert.equal(hash(file('Pristine.llbc')),bound.header.llbc_sha256);
   assert.equal(hash(source),bound.header.lean_sha256);
   assert.deepEqual(load(output).source_target,bound.header);

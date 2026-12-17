@@ -1879,6 +1879,26 @@ reject malformed integers, strings and Booleans during result construction.
 The document theorem covers the input to Core. Emitted JavaScript and
 declarations have repeat, differential and strict TypeScript checks.
 
+### Filtering live rows into an owned view
+
+The same flag accepts a traversal with a three-way selector, an active
+count and a total count. Both the [conditional traversal](../tools/llbc_conditional_vector_traversal_fixture.rs)
+and [live view](../tools/llbc_live_view_fixture.rs) fixtures use tags
+17, 7 and 9000. The reader checks the declared order and each tag's
+branch against the retained Charon decisions. The selector can change
+between rows and again when constructing the result. The active count
+uses the first observation of each row, including rows later filtered out.
+
+The [Lean equations](../proof/AeneasLiveSelection.lean.in) check the
+actual row copier, loop body, recursive driver, result fields and the
+full-width exit condition on stable inputs. The Charon read schedule
+remains necessary for effects. The [observable cases](../tools/aeneas_live_selection_cases.mjs)
+exercise the whole module and single export, including changing selectors,
+repeated completion reads, row aliases and replacements, a nested call
+and errors at every read. The three late-invalid field differences above
+also apply here. A fourth case returns an invalid selector after validation.
+The original forwards that tag and both shared paths throw a TypeError.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

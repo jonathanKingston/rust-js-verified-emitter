@@ -27,6 +27,7 @@ import * as scalarDispatch from './aeneas_scalar_dispatch_cases.mjs';
 import * as booleanMap from './aeneas_boolean_map_cases.mjs';
 import * as indexedEdits from './aeneas_indexed_edits_cases.mjs';
 import * as liveCopy from './aeneas_live_copy_cases.mjs';
+import * as liveSelection from './aeneas_live_selection_cases.mjs';
 import * as payloadObservers from './aeneas_payload_observers_cases.mjs';
 import * as signedCopyRecords from './aeneas_signed_copy_records_cases.mjs';
 import {receivers} from './aeneas_effect_companion_cases.mjs';
@@ -75,7 +76,7 @@ async function replay(directory, module, {check, names, lateInvalid}, lateCount 
       lateInvalid(await moduleAt(js), key === 'reference');
     }
   }
-  if (check === liveCopy.check) {
+  if (check === liveCopy.check || check === liveSelection.check) {
     matchPair(file('llbc.mjs'),file('aeneas.mjs'));
     for (const [key,binary] of [['reference',reference],['llbc',llbc]]) {
       const selected=file('selected-'+key+'.mjs');
@@ -161,6 +162,8 @@ await replay('aeneas-scalar-dispatch', 'Dispatch', scalarDispatch);
 await replay('aeneas-boolean-map', 'MapSource', booleanMap);
 await replay('aeneas-indexed-edits', 'Linked', indexedEdits);
 await replay('aeneas-live-copy', 'Linked', liveCopy);
+await replay('aeneas-live-selection', 'Linked', liveSelection, 4);
+await replay('aeneas-live-selection-second', 'Linked', liveSelection, 4);
 await replay('aeneas-payload-observers', 'Payload', payloadObservers);
 await replay('aeneas-signed-copy-records', 'Generics', signedCopyRecords);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, 'Companion', cases);
