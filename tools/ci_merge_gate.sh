@@ -2,6 +2,13 @@
 # Given the classifier outputs and job conclusions, decide one required check.
 set -euo pipefail
 
+# The full gate runs on two runners ("Pinned Linux verification" and
+# "Pinned Linux certificates"); both must reach the same conclusion.
+if [[ ${8-missing} != "${5-}" ]]; then
+    echo "Certificate shard '${8-missing}' does not match the full gate '${5-}'." >&2
+    exit 1
+fi
+
 if [[ ${1-} != success ]]; then
     echo "Classification did not pass (${1:-missing})." >&2
     exit 1
