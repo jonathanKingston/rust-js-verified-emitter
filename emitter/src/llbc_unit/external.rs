@@ -12,7 +12,7 @@ pub(super) mod consumed_source;
 mod fixed;
 pub(super) mod nested_store;
 pub(super) use crate::scalar_core::owned_text::projected_mut::edits::replacement;
-mod scalar_writes;
+pub(super) mod scalar_writes;
 #[cfg(test)]
 mod text_store_tests;
 pub(super) mod word_fields;

@@ -1764,6 +1764,34 @@ cover reentrancy, aliasing and the final read. A value that first becomes
 invalid at that read raises a range error on the shared routes. The
 original emitter returns that invalid value.
 
+### A single live write selected by an event code
+
+The opt-in `scalar-unit-emit aeneas --live-scalar-dispatch` path uses
+the [private functional export](../tools/aeneas_scalar_dispatch.mjs)
+and both original source artifacts on the 64-bit target. It accepts
+a public mutable record with one public `u32` field, a code and a raw
+handle. A local constructor wraps the handle. An identity
+`TryFrom<u32, Error = ()>` selects a fieldless enum case. A miss
+returns without writing. A hit stores a literal or the handle, including
+a call to a closed helper that copies the handle.
+
+The [reader](src/aeneas_core/record_updates/dispatch.rs) checks the
+returned record, constructor, conversion and all arms against the
+[Charon witness](src/scalar_core/dispatch_prefix/writes.rs). The latter
+checks the original writable places, loans and cleanup. A returned value
+alone gives no write permission. The shared emitter uses the checked
+schedule directly, so even a write of the old value invokes the setter.
+
+The [Lean model](../proof/CoreDispatchPrefix.lean) proves that distinct
+tags with the same assignments select the same abstract store, even
+when the cases are ordered differently. The fixture checks source and
+callee equations, exact functional document bytes, coherent mutations
+and refusals with no output. [Live tests](../tools/aeneas_scalar_dispatch_cases.mjs)
+cover changing reads, nested calls and exceptions before and after a
+write. The generated JavaScript and declarations must match the direct
+LLBC path byte for byte. This comparison leaves the connection between
+the executable readers, abstract store and JavaScript semantics open.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

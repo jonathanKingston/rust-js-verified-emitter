@@ -5,6 +5,7 @@ use super::*;
 use crate::{compilation::Program, llbc as l};
 use serde_json::json;
 
+pub(crate) mod dispatch;
 mod flat;
 pub(crate) use flat::Change;
 mod pair;

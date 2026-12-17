@@ -8,6 +8,7 @@ pub(crate) mod aeneas_change_apply;
 mod aeneas_ordered;
 pub(crate) mod aeneas_restore;
 mod external;
+pub(crate) use external::scalar_writes::lower as lower_scalar_dispatch;
 pub(crate) use external::{witness_owned_projection, witness_record_update};
 mod fixed_array;
 #[cfg(test)]

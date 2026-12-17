@@ -784,6 +784,31 @@ pub fn compile_owned_projections(
     close_updates(updates, manifest, true)
 }
 
+/// Public writes require the functional state transition and a checked
+/// source-level loan, dispatch and cleanup schedule for the same receiver.
+pub fn compile_scalar_dispatch(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+        return Err("expected one scalar dispatch export".into());
+    };
+    let names = payloads::result_roots(&manifest.roots)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || export.function != 0
+        || export.name != names[0]
+    {
+        return Err("expected the original scalar dispatch export".into());
+    }
+    let updates = aeneas_core::record_updates::dispatch::lower(
+        input,
+        root,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    close_updates(updates, manifest, false)
+}
+
 pub fn compile_pair_updates(
     input: &[u8],
     spec: &[u8],
