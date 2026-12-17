@@ -777,10 +777,8 @@ message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
 string literal as an unknown value (`havoc`, which stands for any value), and
 a local holding one may be copied; neither may be used as a scalar. Its
 soundness case is immediate, since a string literal and a read of a bound
-local always evaluate. With it the executor reads `branching`'s `both`,
-`either` and `classify`, whose panics carry messages; they are not certified
-yet, because the checker does not yet relate a call to a callee that is
-neither a loop nor a single step (`rhs` binds a checked unit, then returns).
+local always evaluate. With it the executor reads `branching`'s `both`, `either` and `classify`,
+whose panics carry messages. The fixtures below certify `both` and `either`.
 
 `const_items.rs` gives `capped`, `enabled` and `tier`, which read Rust
 `const` items (`LIMIT`, `ENABLED`, `Tier::TOP`). Aeneas makes each a closed
@@ -792,10 +790,12 @@ constants, so this fixture is translated one export at a time
 `*` and bit operators, which the checker does not read yet.
 
 Its edits are a loop bound or step changed, a checked add dropped, a negation
-dropped, a literal changed, a condition negated, and a constant returned in
-place of the result. The nested-loop fixture requires all four applicable
-edits. A change to the generated JavaScript that makes one of the edits
-miss its target fails the suite.
+dropped, a literal changed, a condition negated, a constant returned in
+place of the result, a checked subtraction changed to addition, a comparison
+reversed, a division changed to remainder, or a divisor changed.
+The nested-loop fixture requires the loop bound, step, checked addition
+and condition mutations. A missing target for any of those edits fails
+the suite. All additional applicable edits must also be rejected.
 
 The unit suite asks the driver for `--direct-kernel` on both original and
 edited modules. For the closed execution and translation claims,
@@ -806,6 +806,47 @@ to format the error. The proof statements, source bindings, byte checks and
 resource limits are unchanged. The harness requires a kernel mismatch at
 the intended claim. A process or resource failure invalidates the run even
 when the output also contains a mismatch.
+
+`tools/aeneas_closure_fixture.rs` holds closures called directly: one that
+captures nothing, one that captures a `u32`, two chained, and one that
+branches on its capture. Aeneas gives each closure a type (a reducible alias of
+`Unit` when it captures nothing, of the captured value's type when it captures
+one) and a `call` function taking the closure and the argument. The exporter
+reads the alias of `Unit` as `()`; the call is an ordinary call of a function
+of the unit, which the checker inlines. The default emitter passes the
+closure as `{ _0: k }` and the argument as `[x]`, which the executor reads as a
+record and a dense array. A tail call whose callee returns a checked add
+(`return $add(a, b)` once inlined) is read as `let x = a + b; return x`
+(`tailBind`, with `evalT_tailBind` proving the two evaluate alike), so it
+checks as any other call. Closures with several captures (a tuple), closures
+passed to a generic `F: Fn*` parameter and the `Option` combinators are not
+read yet.
+
+`u32` division and remainder are certified. JsCore parses `*` (an exact
+product: a result beyond `2^53` is stuck rather than rounded) and
+`Math.floor(a / b)` (a quotient of two safe non-negative integers with a
+positive divisor; anything else is stuck), and `/` only inside it. The
+executor reads the default emitter's `$u32_div` and `$u32_rem` (a throw when
+the divisor is `0`, then the quotient or `%`) as checked operations that panic
+on a zero divisor, as Aeneas's `/` and `%` on `U32` fail. The exporter reads
+`HDiv` and `HMod` on `U32` as `Tree.div` and `Tree.rem`, whose `source_eq`
+cases use `UScalar.div_spec` and `rem_spec`. `$u32_mul` is not read yet.
+
+An inlined callee may now take several steps (`let r = x % 2;` then a branch
+returning `Some(x / 2)` or `None`): each bound value is one checked step, and
+the caller's rest runs after the callee's last local. A callee arm that
+returns a checked operation directly (`return $u32_div(x, 2)` once inlined)
+reads as `let y = x / 2; return y`, as a tail call does. This certifies
+`tools/iterators.rs`'s `classify`, `halves` and `parity_code`, which call
+`half` and `parity`. Aeneas cannot translate that file whole (other functions
+use iterator adapters it lacks), so each of these exports is translated with
+only what it calls (`PER_EXPORT_AENEAS`). Their edits add a division made a
+remainder and a changed divisor.
+
+A bound value may also be a branch of such steps, a panic or a failed
+`assert!`, and Aeneas's `if !e { A } else { B }` checks against JavaScript's
+`if (e) B else A`. This certifies `branching`'s `both` and `either`, whose
+right operand calls a function that asserts.
 
 ### The scanner build
 

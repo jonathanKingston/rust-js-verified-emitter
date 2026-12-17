@@ -23,6 +23,8 @@ noncomputable def operation (op : Op) (x y : U32) : Result U32 :=
   match op with
   | .add => x + y
   | .sub => x - y
+  | .div => x / y
+  | .rem => x % y
 
 def Agrees (model : Result U32) (js : Except Fault (JsCore.Value × Heap)) : Prop :=
   (∀ r, model = .ok r → ∃ h, js = .ok (.num r.val,h)) ∧
@@ -47,7 +49,7 @@ theorem agrees_answer {model : Result U32} (op : Op) (x y : U32) (h : Heap)
     · intro err he
       rw [he] at same
       simp [Functor.map] at same
-  have bad (fail : operation op x y = .fail .integerOverflow)
+  have bad {err : Error} (fail : operation op x y = .fail err)
       (outside : ¬ (0 ≤ op.apply x.val y.val ∧ op.apply x.val y.val ≤ u32Max)) :
       Agrees model (answer op h x.val y.val) := by
     rw [fail] at same
@@ -75,6 +77,16 @@ theorem agrees_answer {model : Result U32} (op : Op) (x y : U32) (h : Heap)
     · apply bad (sub_fail x y (Nat.lt_of_not_ge room))
       simp only [Op.apply]
       omega
+  | div =>
+    by_cases zero : y.val = 0
+    · exact bad (div_fail x y zero) (by simp [Op.apply, zero])
+    · obtain ⟨z, ok, value⟩ := div_ok x y zero
+      exact good z ok (by simp [Op.apply, zero, value])
+  | rem =>
+    by_cases zero : y.val = 0
+    · exact bad (rem_fail x y zero) (by simp [Op.apply, zero])
+    · obtain ⟨z, ok, value⟩ := rem_ok x y zero
+      exact good z ok (by simp [Op.apply, zero, value])
 
 theorem agrees {p : Program} {path publicName : String} {s : Layout} {form : Form}
     {op : Op} (left right : Bool)

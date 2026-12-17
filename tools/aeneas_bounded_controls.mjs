@@ -45,7 +45,7 @@ export function checkRejections(f,out,emitter,doc,spec,width,index) {
         d.functions[0].parameters[1] = 'usize';
         d.functions[0].body[2][1] = ['param',1];
       }],
-      ['usize-add','Function { function: FunctionId(0), error: TypeMismatch { value: ValueId(5), expected: UInt(U32), actual: UInt(Usize) } }',d => {
+      ['usize-add','incompatible checked arithmetic operands',d => {
         d.functions[0].body = ['bind','usize',['ret',['cast','usize',['param',1]]],
           ['bind','usize',['add',['local',0],['local',0]],
             ['bind','u8',['byte_slice_get',['param',0],['local',1]],['ret',['cast','u32',['local',2]]]]]];
@@ -64,7 +64,8 @@ export function checkRejections(f,out,emitter,doc,spec,width,index) {
     absent(pair(js));
     const r = f.invoke('refuse-'+name,emitter,args);
     const diagnostic = 'scalar unit refused: '+reason;
-    requireLeanRejection(r,name,diagnostic);
+    requireLeanRejection(r,name+'\n'+r.stdout+r.stderr,diagnostic);
+    if (name === 'usize-add') assert.equal(r.stderr,diagnostic+'\n');
     assert.equal(r.stdout,'');
     assert(r.stderr.startsWith(diagnostic),name);
     absent(pair(js));

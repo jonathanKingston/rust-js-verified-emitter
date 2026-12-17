@@ -228,6 +228,15 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- A closure that captures nothing: Aeneas gives it a reducible alias of `Unit`.
+  if let .const aliasName [] := e then
+    -- Only a closure's state (`f.closure`, `f.closure_1`): an empty record erased to a
+    -- `Unit` alias stays refused.
+    let closureState := match aliasName with
+      | .str _ last => last == "closure" || last.startsWith "closure_"
+      | _ => false
+    if closureState && (← isReducible aliasName) &&
+        (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   let policy ← read
   if policy.realReads && e == mkConst ``UInt64 then return .f64
   if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
@@ -1746,6 +1755,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  -- Checked `u32` division and remainder (a zero divisor fails).
+  if head e ``HDiv.hDiv 6 || head e ``HMod.hMod 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked division is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HDiv.hDiv 6 then .div left right else .rem left right
   if head e ``Aeneas.Std.Result.fail 2 && a[1]! == mkConst ``Aeneas.Std.Error.panic then return .panic
   if (← read).privateVectorIndex && head e ``Aeneas.Std.alloc.vec.Vec.index 6 then
     let usize := mkConst ``Aeneas.Std.Usize
@@ -1929,6 +1945,8 @@ private def term : Tree → String
   | .signedRem a b => s!"(.signedRem {termExpr a} {termExpr b})"
   | .trySignedRem a b => s!"(.trySignedRem {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .div a b => s!"(.div {termExpr a} {termExpr b})"
+  | .rem a b => s!"(.rem {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorRemoveFront element id vector =>
@@ -3888,6 +3906,8 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .signedRem a b => pure ("encode_signedRem_bytes", [← bytesExpr a, ← bytesExpr b])
     | .trySignedRem a b => pure ("encode_trySignedRem_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .div a b => pure ("encode_div_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .rem a b => pure ("encode_rem_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorRemoveFront _ _ vector => pure ("encode_vectorRemoveFront_bytes", [← bytesExpr vector])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
@@ -5631,7 +5651,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     " program = include_str " ++ reprStr reference ++ " := by\n" ++
     "  byte_string_prepare\n" ++
     "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
-    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes,\n" ++
     "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
     "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
     "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++
