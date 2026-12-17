@@ -1,0 +1,1262 @@
+{
+  "core": "./island.mjs",
+  "entry": "mount",
+  "exports": [
+    "mount",
+    "next",
+    "change_strategy",
+    "change_show",
+    "click_map",
+    "key_map"
+  ],
+  "bindings": {
+    "get_map": {
+      "args": [],
+      "result": "handle",
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "getElementById",
+            "args": [
+              {
+                "literal": "map"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "create_g": {
+      "args": [],
+      "result": "handle",
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "createElementNS",
+            "args": [
+              {
+                "literal": "http://www.w3.org/2000/svg"
+              },
+              {
+                "literal": "g"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "create_circle": {
+      "args": [],
+      "result": "handle",
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "createElementNS",
+            "args": [
+              {
+                "literal": "http://www.w3.org/2000/svg"
+              },
+              {
+                "literal": "circle"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "create_polyline": {
+      "args": [],
+      "result": "handle",
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "createElementNS",
+            "args": [
+              {
+                "literal": "http://www.w3.org/2000/svg"
+              },
+              {
+                "literal": "polyline"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "create_rect": {
+      "args": [],
+      "result": "handle",
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "createElementNS",
+            "args": [
+              {
+                "literal": "http://www.w3.org/2000/svg"
+              },
+              {
+                "literal": "rect"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "create_text": {
+      "args": [],
+      "result": "handle",
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "createElementNS",
+            "args": [
+              {
+                "literal": "http://www.w3.org/2000/svg"
+              },
+              {
+                "literal": "text"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_aria_hidden": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "aria-hidden"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_cx": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "cx"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_cy": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "cy"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_r": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "r"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_fill": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "fill"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_opacity": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "opacity"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_points": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "points"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_stroke": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "stroke"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_stroke_width": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "stroke-width"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_stroke_linejoin": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "stroke-linejoin"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_stroke_linecap": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "stroke-linecap"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_x": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "x"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_y": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "y"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_width": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "width"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_height": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "height"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_font_size": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "font-size"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_text_anchor": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "text-anchor"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_stroke_dasharray": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "setAttribute",
+            "args": [
+              {
+                "literal": "stroke-dasharray"
+              },
+              {
+                "arg": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "append": {
+      "args": [
+        "u32",
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "append",
+            "args": [
+              {
+                "handle": 1
+              }
+            ]
+          }
+        }
+      }
+    },
+    "set_text": {
+      "args": [
+        "u32",
+        "&str"
+      ],
+      "op": {
+        "set": {
+          "on": {
+            "handle": 0
+          },
+          "key": "textContent",
+          "value": {
+            "arg": 1
+          }
+        }
+      }
+    },
+    "release": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "release": 0
+      }
+    },
+    "clear_map": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "replaceChildren",
+            "args": []
+          }
+        }
+      }
+    },
+    "get_explored": {
+      "args": [],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "getElementById",
+            "args": [
+              {
+                "literal": "explored"
+              }
+            ]
+          }
+        }
+      },
+      "result": "handle"
+    },
+    "get_overlay": {
+      "args": [],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "getElementById",
+            "args": [
+              {
+                "literal": "overlay"
+              }
+            ]
+          }
+        }
+      },
+      "result": "handle"
+    },
+    "get_terrain": {
+      "args": [],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "getElementById",
+            "args": [
+              {
+                "literal": "terrain"
+              }
+            ]
+          }
+        }
+      },
+      "result": "handle"
+    },
+    "get_status": {
+      "args": [],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "global": "document"
+            },
+            "method": "getElementById",
+            "args": [
+              {
+                "literal": "status"
+              }
+            ]
+          }
+        }
+      },
+      "result": "handle"
+    },
+    "read_strategy": {
+      "args": [],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "call": {
+                    "on": {
+                      "global": "document"
+                    },
+                    "method": "getElementById",
+                    "args": [
+                      {
+                        "literal": "strategy"
+                      }
+                    ]
+                  }
+                },
+                "value"
+              ]
+            },
+            {
+              "literal": "1"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "read_show": {
+      "args": [],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "call": {
+                "on": {
+                  "global": "document"
+                },
+                "method": "getElementById",
+                "args": [
+                  {
+                    "literal": "show"
+                  }
+                ]
+              }
+            },
+            "checked"
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "read_marker": {
+      "args": [],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "call": {
+                    "on": {
+                      "global": "document"
+                    },
+                    "method": "getElementById",
+                    "args": [
+                      {
+                        "literal": "marker"
+                      }
+                    ]
+                  }
+                },
+                "value"
+              ]
+            },
+            {
+              "literal": "start"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "save": {
+      "args": [
+        "u32",
+        "u32"
+      ],
+      "op": {
+        "store_arg": {
+          "key": 0,
+          "value": {
+            "arg": 1
+          }
+        }
+      },
+      "result": "void"
+    },
+    "load": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "slot_arg": 0
+        }
+      },
+      "result": "word"
+    },
+    "listen_next": {
+      "args": [],
+      "op": {
+        "listen": {
+          "on": {
+            "call": {
+              "on": {
+                "global": "document"
+              },
+              "method": "getElementById",
+              "args": [
+                {
+                  "literal": "next"
+                }
+              ]
+            }
+          },
+          "event": "click",
+          "callback": "next",
+          "args": [],
+          "once": false,
+          "pass_event": false
+        }
+      },
+      "result": "handle"
+    },
+    "listen_change_strategy": {
+      "args": [],
+      "op": {
+        "listen": {
+          "on": {
+            "call": {
+              "on": {
+                "global": "document"
+              },
+              "method": "getElementById",
+              "args": [
+                {
+                  "literal": "strategy"
+                }
+              ]
+            }
+          },
+          "event": "change",
+          "callback": "change_strategy",
+          "args": [],
+          "once": false,
+          "pass_event": false
+        }
+      },
+      "result": "handle"
+    },
+    "listen_change_show": {
+      "args": [],
+      "op": {
+        "listen": {
+          "on": {
+            "call": {
+              "on": {
+                "global": "document"
+              },
+              "method": "getElementById",
+              "args": [
+                {
+                  "literal": "show"
+                }
+              ]
+            }
+          },
+          "event": "change",
+          "callback": "change_show",
+          "args": [],
+          "once": false,
+          "pass_event": false
+        }
+      },
+      "result": "handle"
+    },
+    "listen_click_map": {
+      "args": [],
+      "op": {
+        "listen": {
+          "on": {
+            "call": {
+              "on": {
+                "global": "document"
+              },
+              "method": "getElementById",
+              "args": [
+                {
+                  "literal": "map"
+                }
+              ]
+            }
+          },
+          "event": "click",
+          "callback": "click_map",
+          "args": [],
+          "once": false,
+          "pass_event": true
+        }
+      },
+      "result": "handle"
+    },
+    "listen_key_map": {
+      "args": [],
+      "op": {
+        "listen": {
+          "on": {
+            "call": {
+              "on": {
+                "global": "document"
+              },
+              "method": "getElementById",
+              "args": [
+                {
+                  "literal": "map"
+                }
+              ]
+            }
+          },
+          "event": "keydown",
+          "callback": "key_map",
+          "args": [],
+          "once": false,
+          "pass_event": true
+        }
+      },
+      "result": "handle"
+    },
+    "pointer_x": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "handle": 0
+            },
+            "clientX"
+          ]
+        }
+      },
+      "result": "number"
+    },
+    "rect_left": {
+      "args": [],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "call": {
+                "on": {
+                  "call": {
+                    "on": {
+                      "global": "document"
+                    },
+                    "method": "getElementById",
+                    "args": [
+                      {
+                        "literal": "map"
+                      }
+                    ]
+                  }
+                },
+                "method": "getBoundingClientRect",
+                "args": []
+              }
+            },
+            "left"
+          ]
+        }
+      },
+      "result": "number"
+    },
+    "rect_width": {
+      "args": [],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "call": {
+                "on": {
+                  "call": {
+                    "on": {
+                      "global": "document"
+                    },
+                    "method": "getElementById",
+                    "args": [
+                      {
+                        "literal": "map"
+                      }
+                    ]
+                  }
+                },
+                "method": "getBoundingClientRect",
+                "args": []
+              }
+            },
+            "width"
+          ]
+        }
+      },
+      "result": "number"
+    },
+    "pointer_y": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "handle": 0
+            },
+            "clientY"
+          ]
+        }
+      },
+      "result": "number"
+    },
+    "rect_top": {
+      "args": [],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "call": {
+                "on": {
+                  "call": {
+                    "on": {
+                      "global": "document"
+                    },
+                    "method": "getElementById",
+                    "args": [
+                      {
+                        "literal": "map"
+                      }
+                    ]
+                  }
+                },
+                "method": "getBoundingClientRect",
+                "args": []
+              }
+            },
+            "top"
+          ]
+        }
+      },
+      "result": "number"
+    },
+    "rect_height": {
+      "args": [],
+      "op": {
+        "read": {
+          "member": [
+            {
+              "call": {
+                "on": {
+                  "call": {
+                    "on": {
+                      "global": "document"
+                    },
+                    "method": "getElementById",
+                    "args": [
+                      {
+                        "literal": "map"
+                      }
+                    ]
+                  }
+                },
+                "method": "getBoundingClientRect",
+                "args": []
+              }
+            },
+            "height"
+          ]
+        }
+      },
+      "result": "number"
+    },
+    "key_arrowup": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "handle": 0
+                },
+                "key"
+              ]
+            },
+            {
+              "literal": "ArrowUp"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "key_arrowdown": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "handle": 0
+                },
+                "key"
+              ]
+            },
+            {
+              "literal": "ArrowDown"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "key_arrowleft": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "handle": 0
+                },
+                "key"
+              ]
+            },
+            {
+              "literal": "ArrowLeft"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "key_arrowright": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "handle": 0
+                },
+                "key"
+              ]
+            },
+            {
+              "literal": "ArrowRight"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "key_enter": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "handle": 0
+                },
+                "key"
+              ]
+            },
+            {
+              "literal": "Enter"
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "key_space": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "equal": [
+            {
+              "member": [
+                {
+                  "handle": 0
+                },
+                "key"
+              ]
+            },
+            {
+              "literal": " "
+            }
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    "prevent_default": {
+      "args": [
+        "u32"
+      ],
+      "op": {
+        "read": {
+          "call": {
+            "on": {
+              "handle": 0
+            },
+            "method": "preventDefault",
+            "args": []
+          }
+        }
+      },
+      "result": "void"
+    }
+  }
+}
