@@ -19,38 +19,6 @@ struct Envelope {
     private_aeneas_result: Document<Function>,
 }
 
-fn nominal<'a>(
-    source: &'a l::Source,
-    id: l::Id,
-    ns: &str,
-    name: &str,
-) -> Result<&'a l::TypeDeclaration> {
-    let t = source
-        .translated
-        .type_decls
-        .get(id)
-        .and_then(Option::as_ref)
-        .ok_or(SOURCE)?;
-    let own = local_name(source, &t.item_meta).ok_or(SOURCE)?;
-    if t.def_id != id
-        || !t.item_meta.is_local
-        || t.item_meta.is_extern
-        || t.item_meta.opacity != "Transparent"
-        || name != format!("{ns}.{own}")
-        || source
-            .translated
-            .type_decls
-            .iter()
-            .flatten()
-            .filter(|v| local_name(source, &v.item_meta) == Some(own))
-            .count()
-            != 1
-    {
-        return Err(SOURCE.into());
-    }
-    Ok(t)
-}
-
 fn field(
     source: &l::Source,
     id: l::Id,
@@ -58,7 +26,7 @@ fn field(
     ns: &str,
     public: bool,
 ) -> Result<c::RecordField> {
-    let t = nominal(source, id, ns, &layout.name)?;
+    let t = local_nominal(source, id, ns, &layout.name, SOURCE)?;
     let [word] = layout.fields.as_slice() else {
         return Err(SOURCE.into());
     };
@@ -248,34 +216,13 @@ pub(crate) fn lower(
         return Err(FLOW.into());
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
-    let (ns, name) = root.split_once('.').ok_or(SOURCE)?;
-    let artifacts = artifacts.ok_or(SOURCE)?;
-    let declarations = source.translated.fun_decls.iter().flatten();
-    if declarations.clone().any(|d| d.item_meta.is_extern)
-        || artifacts
-            .lean_module
-            .lines()
-            .filter_map(|s| s.strip_prefix("namespace "))
-            .ne([ns])
-    {
-        return Err(SOURCE.into());
-    }
-    let mut roots = declarations.filter(|d| local_name(&source, &d.item_meta) == Some(name));
-    let d = roots.next().ok_or(SOURCE)?;
-    if roots.next().is_some()
-        || !std::ptr::eq(nominals::function(&source, d.def_id)?, d)
-        || !nominals::closed_local(d)
-        || !d.item_meta.attr_info.public
-    {
-        return Err(SOURCE.into());
-    }
-
+    let (ns, d) = public_root(&source, root, artifacts, SOURCE)?;
     let ctx = crate::llbc_unit::source_records(&source, c::PointerWidth::Bits64, &[], false)?;
     let (mut writes, dispatch) = writes::check_with_dispatch(&source, d, &ctx)?;
     let p = &dispatch.prefix;
     let field0 = field(&source, p.record, receiver, ns, true)?;
     field(&source, p.event_nominal, event, ns, false)?;
-    let action = nominal(&source, p.action_nominal, ns, &choice.name)?;
+    let action = local_nominal(&source, p.action_nominal, ns, &choice.name, SOURCE)?;
     let variants = action.kind["Enum"].as_array().ok_or(SOURCE)?;
     if variants.len() != choice.discriminants.len()
         || variants

@@ -529,7 +529,9 @@ jobs:
             target/browser-fixtures/aeneas-payload-module/report.json
             target/browser-fixtures/aeneas-payload-module/comparison.json
             target/browser-fixtures/aeneas-scalar-dispatch/report.json
+            target/browser-fixtures/aeneas-boolean-map/report.json
             target/browser-fixtures/aeneas-scalar-dispatch/comparison.json
+            target/browser-fixtures/aeneas-boolean-map/comparison.json
             target/browser-fixtures/aeneas-payload-observers/comparison.json
             target/browser-fixtures/aeneas-signed-copy-records/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json

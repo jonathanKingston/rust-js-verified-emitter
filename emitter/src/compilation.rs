@@ -809,6 +809,30 @@ pub fn compile_scalar_dispatch(
     close_updates(updates, manifest, false)
 }
 
+/// An owned functional writeback needs the original live Rust borrow schedule.
+pub fn compile_boolean_map(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+        return Err("expected one Boolean traversal export".into());
+    };
+    let names = payloads::result_roots(&manifest.roots)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || export.function != 0
+        || export.name != names[0]
+    {
+        return Err("expected the original Boolean traversal export".into());
+    }
+    let updates = aeneas_core::record_updates::boolean_map::lower(
+        input,
+        root,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    close_updates(updates, manifest, false)
+}
+
 pub fn compile_pair_updates(
     input: &[u8],
     spec: &[u8],

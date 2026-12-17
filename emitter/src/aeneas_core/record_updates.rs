@@ -5,6 +5,7 @@ use super::*;
 use crate::{compilation::Program, llbc as l};
 use serde_json::json;
 
+pub(crate) mod boolean_map;
 pub(crate) mod dispatch;
 mod flat;
 pub(crate) use flat::Change;
@@ -131,6 +132,70 @@ fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Upda
             _ => return Err(BODY.into()),
         }
     }
+}
+
+fn local_nominal<'a>(
+    source: &'a l::Source,
+    id: l::Id,
+    ns: &str,
+    name: &str,
+    error: &str,
+) -> Result<&'a l::TypeDeclaration> {
+    let t = source
+        .translated
+        .type_decls
+        .get(id)
+        .and_then(Option::as_ref)
+        .ok_or(error)?;
+    let own = local_name(source, &t.item_meta).ok_or(error)?;
+    if t.def_id != id
+        || !t.item_meta.is_local
+        || t.item_meta.is_extern
+        || t.item_meta.opacity != "Transparent"
+        || name != format!("{ns}.{own}")
+        || source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .filter(|v| local_name(source, &v.item_meta) == Some(own))
+            .count()
+            != 1
+    {
+        return Err(error.into());
+    }
+    Ok(t)
+}
+
+fn public_root<'s, 'r>(
+    source: &'s l::Source,
+    root: &'r str,
+    artifacts: Option<&SourceArtifacts>,
+    error: &str,
+) -> Result<(&'r str, &'s l::Declaration)> {
+    use crate::scalar_core::dispatch_prefix::nominals;
+    let (ns, name) = root.split_once('.').ok_or(error)?;
+    let artifacts = artifacts.ok_or(error)?;
+    let declarations = source.translated.fun_decls.iter().flatten();
+    if declarations.clone().any(|d| d.item_meta.is_extern)
+        || artifacts
+            .lean_module
+            .lines()
+            .filter_map(|s| s.strip_prefix("namespace "))
+            .ne([ns])
+    {
+        return Err(error.into());
+    }
+    let mut roots = declarations.filter(|d| local_name(source, &d.item_meta) == Some(name));
+    let d = roots.next().ok_or(error)?;
+    if roots.next().is_some()
+        || !std::ptr::eq(nominals::function(source, d.def_id)?, d)
+        || !nominals::closed_local(d)
+        || !d.item_meta.attr_info.public
+    {
+        return Err(error.into());
+    }
+    Ok((ns, d))
 }
 
 fn local_name<'a>(source: &l::Source, meta: &'a l::ItemMeta) -> Option<&'a str> {

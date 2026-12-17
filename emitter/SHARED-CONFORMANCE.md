@@ -1792,6 +1792,34 @@ write. The generated JavaScript and declarations must match the direct
 LLBC path byte for byte. This comparison leaves the connection between
 the executable readers, abstract store and JavaScript semantics open.
 
+### Conditional writes to Boolean fields in a vector
+
+The optional `--live-boolean-map` reader accepts a public mutable record
+containing one vector of flat records with Boolean and `u32` fields.
+It returns whether any assignment was made. The [source certificate](../proof/AeneasBooleanMap.lean.in)
+checks the original entry, loop, and step, including the single-use
+indexed continuation, checked cursor and full-width guard. The
+[proof driver](../tools/aeneas_boolean_map_proof.mjs) substitutes
+identifiers, checks their owners and binds the exact role document.
+The ordinary scalar exporter still refuses this program.
+
+The [reader](src/aeneas_core/record_updates/boolean_map.rs) checks both
+source files, the root, the field order and the public layout. It uses
+the [original Rust traversal](src/scalar_core/vectors/bounded_map/set_all.rs)
+for permission and timing. The length guard and the indexed borrow
+capture the vector separately. A setter runs only on a mismatch. Its
+effect is visible before the next checked increment. The functional
+source equation describes pure inputs and cannot establish these live
+effects on its own. The Rust reader checks the role and its source
+binding. The [verification driver](../tools/aeneas_boolean_map.mjs)
+separately replays the Lean proof before emission.
+
+The [differential cases](../tools/aeneas_boolean_map_cases.mjs) include
+repeated rows, replacement and shrinking arrays, a length of 2³²,
+reentrant assignments and exceptions before and after a write. These
+cases compare the original emitter with both shared paths. Only the
+two shared paths must emit identical JavaScript and declarations.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one
