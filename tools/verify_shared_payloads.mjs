@@ -1,4 +1,4 @@
-// Usage and trust boundary in docs/SHARED-PAYLOADS.md. Each invocation owns a new directory.
+// Usage and trust boundary in SHARED-PAYLOADS.md. Each invocation owns a new directory.
 import assert from "node:assert/strict";
 import {requireLeanRejection} from "./lean_rejection.mjs";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -225,6 +225,12 @@ for (const [name, roots] of Object.entries(modules)) {
       assert.equal(run(liveDriver, [file, requested, view]), "");
       assert.equal(sha(join(out, label + "-live.d.mts")), bytes[1]);
       assert.doesNotMatch(read(view), /\bimport\b/);
+      // The flagless command selects this same live route for unhosted payload
+      // modules that the scalar admission refuses. Bind it to these bytes.
+      const plain = join(out, label + "-plain.mjs");
+      assert.equal(run(compiler, ["llbc", file, requested, plain]), "");
+      assert.deepEqual([sha(plain), sha(join(out, label + "-plain.d.mts"))],
+        [sha(view), sha(join(out, label + "-live.d.mts"))], label + " plain route");
     }
     return { js, types, result, bytes, view };
   };

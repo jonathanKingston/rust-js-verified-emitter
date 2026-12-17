@@ -15,8 +15,16 @@ group with its semantic checks. A successful import alone establishes no
 behavioral equivalence. The full gate saves hashes and diagnostics in
 `target/retirement-*/report.json`.
 
-The ordinary `llbc-emit-js --shared` selection yields 114 of 148 individual
-interfaces and 13 of 18 whole modules. Across separately authorized profiles
+The ordinary flagless `scalar-unit-emit llbc` selection yields 148 of 148
+individual interfaces and 18 of 18 whole modules. When the scalar admission
+refuses an unhosted module, the command tries two existing routes in order and
+emits the first that admits it: the [checked live payload route](../docs/llbc-live-payloads.md)
+for modules whose selected roots use local payload enums, tuples or `Result`
+(it keeps the existing emitter's repeated observations), then the standalone
+external-view route for exported mutable record roots such as TodoMVC's
+(identical bytes to `--host-bindings` with an empty table plus `--wire-views
+--external-views`). Everything the scalar admission accepts keeps its bytes,
+and a module every route refuses reports the scalar refusal. Across separately authorized profiles
 the same fixtures reach 148 of 148 and 18 of 18. The [reviewed three-argument
 package and fixed language cohorts](../tools/cli_equivalence/inventory/README.md)
 use separate invocations and authority. These counts measure emission and declaration compatibility.
@@ -70,11 +78,11 @@ of the ordinary root count.
 | Unchanged `src/scanner.rs`, LLBC/Core/Oxc | Compiles; separate 300-case and 4,247-history cohorts pass, including native/Core/legacy/JS comparisons, TS and one fresh browser document | The observed changing-own-length gap is fixed by conservative dominating-bound reuse; eight Node/browser controls and a separate fresh 4,247-history cohort pass. Complete combined gate/publication remain required, with broader boundary/edge coverage still distinct. |
 | Same scanner, Aeneas/Core/Oxc | The unchanged scanner exports and lowers through Core/Oxc on its explicit 64-bit source target. Its source and byte certificate checked in one cohort. A separate runtime cohort passed all 4,247 histories, 6,526 Core transitions, eight getter cases, strict TypeScript and Chromium. | Run the combined source, provenance, behavior and browser gates on the integration tree before merging. The Rust-to-extraction and Core-to-JavaScript proof bridges remain open. |
 | Unchanged `src/todo.rs`, LLBC/Core/Oxc | The plain shared CLI emits `new_model`. Seven other individual roots and the whole eight-export module still refuse. | Plain public reference admission and storage operations remain open. Track external-view tests separately. |
-| Original browser TodoMVC, LLBC/Core/Oxc | The three original Rust exports compile together from the revision in [the fixture pin](../tools/fixtures/original-todo-revision). The [pinned gate](../docs/CI.md) compares freshly emitted output with the existing emitter in Chromium and checks the declarations. | The revised production app remains on its separate existing path. |
+| Original browser TodoMVC, LLBC/Core/Oxc | The three original Rust exports compile together from the revision in [the fixture pin](../tools/fixtures/original-todo-revision). The [pinned gate](../docs/ci.md) compares freshly emitted output with the existing emitter in Chromium and checks the declarations. | The revised production app remains on its separate existing path. |
 | Revised browser TodoMVC, LLBC/Core/Oxc | The [two-export fixture](../tools/verify_revised_app.mjs) compiles unchanged mount and unmount with seven private callback targets. It checks repeat JS and declarations, strict TypeScript, the real browser replay, the renderer and seven [callback histories](../tools/revised-app/checks.mjs) against production. | The registered constructor observes a fresh read-only snapshot before publication. Callbacks retain the mutable App identity. The normalized Lean models assume validated source schedules and codecs. Full translation preservation and performance review are open. |
 | Revised browser TodoMVC, Aeneas/Core/Oxc | The [private integration check](../tools/verify_aeneas_revised_source.mjs) regenerates both roots, seven named handlers and the JSON loops. Kernel-checked application roles and teardown drive assembly alongside the original Charon closure. Repeat builds and the separate LLBC build must match byte for byte. The full gate checks strict TypeScript and both revised Chromium histories. | Charon remains necessary for live storage, helper bodies, failing effects and host authority. Standard-library and DOM imports remain assumptions. The private test driver does not expand ordinary Aeneas admission or prove general translation preservation. |
 | Unchanged `src/todo.rs`, Aeneas/Core/Oxc | The generated Lean elaborates. `new_model` and `dispatch` refuse with `Vec<Task>` as their first unsupported functional type. | Add the typed owned-vector and composite-record semantics those actual roots require. |
-| Original browser TodoMVC, Aeneas/Core/Oxc | The [retained application check](../tools/verify_aeneas_todo_retained.sh) assembles all three exports with no fallback, using checked source, host and closure witnesses for this revision. Chromium replay and all 13 ABI controls agree with the existing emitter. Strict TypeScript and repeat emission pass. | The [pinned CI gate](../docs/CI.md) regenerates the scoped witness set and runs the complete original app. General source and target preservation remain open. |
+| Original browser TodoMVC, Aeneas/Core/Oxc | The [retained application check](../tools/verify_aeneas_todo_retained.sh) assembles all three exports with no fallback, using checked source, host and closure witnesses for this revision. Chromium replay and all 13 ABI controls agree with the existing emitter. Strict TypeScript and repeat emission pass. | The [pinned CI gate](../docs/ci.md) regenerates the scoped witness set and runs the complete original app. General source and target preservation remain open. |
 
 The real observed scanner exotic-input counterexample uses a view `[35,32]`
 with an own length getter yielding `[2,2,0]` and repeating the last value.
@@ -152,7 +160,7 @@ reference, returned alias, host or callback authority.
 
 ### Aeneas fresh vector results
 
-The [explicit fresh-vector mode](../docs/AENEAS-TODO-VECTOR-APPEND.md) joins
+The [explicit fresh-vector mode](../docs/aeneas-todo-vector-append.md) joins
 closed push sequences to shared Core and Oxc. Tests include nominal record
 construction, repeated borrowed text, changing methods and a mutated second
 operand. Arbitrary vector inputs and mutable aliases remain out of scope.

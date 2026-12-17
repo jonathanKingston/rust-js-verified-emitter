@@ -101,6 +101,13 @@ enum Scalar {
     OptionalRecord { optional_record: usize },
     Enumeration { r#enum: usize },
     Option { option: OptionPayload },
+    Result { result: [OptionPayload; 2] },
+}
+fn result_layout([ok, err]: [OptionPayload; 2]) -> c::ResultType {
+    c::ResultType::new(
+        c::ResultPayload::Value(ok.core()),
+        c::ResultPayload::Value(err.core()),
+    )
 }
 impl Scalar {
     fn is_private_optional_word(self) -> bool {
@@ -117,6 +124,7 @@ impl Scalar {
             }
             Self::Enumeration { r#enum } => c::Type::Enum(c::EnumId(r#enum)),
             Self::Option { option } => c::Type::Option(option.core()),
+            Self::Result { result } => c::Type::Result(result_layout(result)),
         }
     }
 }
@@ -545,9 +553,142 @@ impl Lower<'_> {
                     c::Type::Option(payload),
                 ))
             }
+            (tag @ ("result_ok" | "result_err"), [other, value])
+                if matches!(self.features, Features::Scalar) =>
+            {
+                let other: OptionPayload = serde_json::from_value(other.clone())
+                    .map_err(|_| "unsupported result payload")?;
+                let (value, ty) = self.expression(value, frame, out)?;
+                let payload = match ty {
+                    c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
+                        c::OptionPayload::of(ty).ok_or("unsupported result payload")?
+                    }
+                    _ => return Err("unsupported result payload".into()),
+                };
+                let (arm, ok, err) = if tag == "result_ok" {
+                    (c::ResultArm::Ok, payload, other.core())
+                } else {
+                    (c::ResultArm::Err, other.core(), payload)
+                };
+                let layout =
+                    c::ResultType::new(c::ResultPayload::Value(ok), c::ResultPayload::Value(err));
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Result {
+                            layout,
+                            arm,
+                            payload: value,
+                        },
+                    ),
+                    c::Type::Result(layout),
+                ))
+            }
             ("not", [a]) => {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
+            }
+            (tag @ ("bit_and" | "bit_or" | "bit_xor"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("bitwise operands must be u32".into());
+                }
+                let op = match tag {
+                    "bit_and" => c::WordOp::And,
+                    "bit_or" => c::WordOp::Or,
+                    _ => c::WordOp::Xor,
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
+            (tag @ ("wrapping_add" | "wrapping_sub"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("wrapping operands must be u32".into());
+                }
+                let op = if tag == "wrapping_add" {
+                    c::Arithmetic::Add
+                } else {
+                    c::Arithmetic::Sub
+                };
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Binary {
+                            ty: c::UInt::U32,
+                            op,
+                            overflow: c::Overflow::Wrapping,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
+            }
+            (tag @ ("wrapping_shl" | "wrapping_shr"), [a, b]) => {
+                // The count is taken modulo 32, as the default emitter does.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (count, count_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || count_type != u32 {
+                    return Err("wrapping shift operands must be u32".into());
+                }
+                let mask = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: 31u32.into(),
+                    }),
+                );
+                let right = self.push(
+                    out,
+                    c::Operation::Word32 {
+                        op: c::WordOp::And,
+                        left: count,
+                        right: mask,
+                    },
+                );
+                let op = if tag == "wrapping_shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
+            ("bit_not", [a]) => {
+                // !x is x ^ u32::MAX.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 {
+                    return Err("bitwise not operand must be u32".into());
+                }
+                let right = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u32::MAX.into(),
+                    }),
+                );
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Word32 {
+                            op: c::WordOp::Xor,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
             }
             (
                 tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
@@ -901,6 +1042,22 @@ impl Lower<'_> {
                 );
                 self.finish_value(index, result, &frame, exit)
             }
+            (tag @ ("shl" | "shr"), [a, b]) => {
+                let exit = mode.value()?;
+                let (left, left_type) = self.expression(a, &frame, &mut out)?;
+                let (right, right_type) = self.expression(b, &frame, &mut out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("shift operands must be u32".into());
+                }
+                let op = if tag == "shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                let result = self.push(&mut out, c::Operation::Word32 { op, left, right });
+                self.finish_value(index, result, &frame, exit)
+            }
             (
                 tag @ ("str_is_empty" | "string_from_str" | "str_trim" | "string_as_str"),
                 [operand],
@@ -1001,6 +1158,46 @@ impl Lower<'_> {
                 };
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
+            ("match_result", [subject, ok, err]) if matches!(self.features, Features::Scalar) => {
+                let (result, ty) = self.expression(subject, &frame, &mut out)?;
+                let c::Type::Result(layout) = ty else {
+                    return Err("result match requires a result subject".into());
+                };
+                // Core passes the payload first; each arm sees it as its next
+                // local, so a parameter-only block reorders the frame.
+                let mut edges = Vec::with_capacity(2);
+                for (arm, side) in [(ok, c::ResultArm::Ok), (err, c::ResultArm::Err)] {
+                    let payload = layout.payload(side);
+                    let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+                    types.push(payload);
+                    let target = self.block(arm, &types, mode)?;
+                    self.budget = self
+                        .budget
+                        .checked_sub(1)
+                        .ok_or("functional block budget exceeded")?;
+                    let payload_value = self.fresh();
+                    let mut parameters = vec![(payload_value, payload)];
+                    parameters.extend(frame.iter().map(|v| (self.fresh(), v.1)));
+                    let mut forwarded: Vec<_> = parameters[1..].iter().map(|v| v.0).collect();
+                    forwarded.push(payload_value);
+                    let reorder = self.blocks.len();
+                    self.blocks.push(Some(c::Block {
+                        parameters,
+                        instructions: vec![],
+                        terminator: c::Terminator::Jump(c::Edge {
+                            target: c::BlockId(target),
+                            arguments: forwarded,
+                        }),
+                    }));
+                    edges.push(c::Edge {
+                        target: c::BlockId(reorder),
+                        arguments: frame.iter().map(|v| v.0).collect(),
+                    });
+                }
+                let err = edges.pop().expect("two result arms");
+                let ok = edges.pop().expect("two result arms");
+                c::Terminator::MatchResult { result, ok, err }
+            }
             ("branch", [condition, y, n]) => {
                 let (condition, _) = self.expression(condition, &frame, &mut out)?;
                 let types: Vec<_> = frame.iter().map(|v| v.1).collect();
@@ -1015,7 +1212,9 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch { condition, yes, no }
             }
-            ("match_enum", [layout, subject, arms]) if self.features.hosted() => {
+            ("match_enum", [layout, subject, arms])
+                if self.features.hosted() || backend_js::COMPACT_CONTROL =>
+            {
                 let id = usize::try_from(layout.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
                 let layout = self
@@ -1553,7 +1752,7 @@ fn lower_document(
                 dependencies(yes, remaining - 1, found, features)?;
                 dependencies(no, remaining - 1, found, features)?;
             }
-            ("match_enum", [_, _, arms]) if features.hosted() => {
+            ("match_enum", [_, _, arms]) if features.hosted() || backend_js::COMPACT_CONTROL => {
                 for (_, arm) in enum_match_arms(arms)? {
                     dependencies(arm, remaining - 1, found, features)?;
                 }
@@ -1571,7 +1770,9 @@ fn lower_document(
                 render_replay::check_operand(value, remaining)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
-            ("match_option", [_, none, some]) if matches!(features, Features::Scalar) => {
+            ("match_option" | "match_result", [_, none, some])
+                if matches!(features, Features::Scalar) =>
+            {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;
             }
@@ -1580,7 +1781,7 @@ fn lower_document(
                 [_],
             )
             | ("continue", [_])
-            | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("add" | "sub" | "shl" | "shr" | "byte_slice_get", [_, _])
             | ("vector_index", [_, _, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),

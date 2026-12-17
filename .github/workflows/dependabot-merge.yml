@@ -3,7 +3,7 @@ name: Merge green Dependabot updates
 # Merges a Dependabot minor/patch group PR (and the GitHub Actions group) once
 # "Verify compiler" has passed on its exact head commit, including the full
 # pinned gate. Major updates (their own PRs) and the Aeneas toolchain bump are
-# left for review. See docs/CI.md, "Dependency updates".
+# left for review. See docs/ci.md, "Dependency updates".
 #
 # main has no required checks, so GitHub's own auto-merge would merge at once;
 # this waits for the verify run instead. A merge made with GITHUB_TOKEN does not
@@ -42,11 +42,14 @@ jobs:
             echo "Not an auto-merge group branch: $HEAD_BRANCH"; exit 0
           fi
           # The full gate must have run and passed, not been skipped.
-          gate=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
-            --jq '[.jobs[] | select(.name == "Pinned Linux verification") | .conclusion] | first // ""')
-          if [[ $gate != success ]]; then
-            echo "Full gate conclusion was '$gate'; not merging."; exit 0
-          fi
+          # The full gate runs on two runners; both must have passed.
+          for job in "Pinned Linux verification" "Pinned Linux certificates"; do
+            gate=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+              --jq "[.jobs[] | select(.name == \"$job\") | .conclusion] | first // \"\"")
+            if [[ $gate != success ]]; then
+              echo "$job conclusion was '$gate'; not merging."; exit 0
+            fi
+          done
           number=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$HEAD_BRANCH" \
             --jq '[.[] | select(.user.login == "dependabot[bot]" and .base.ref == "main" and .head.sha == env.HEAD_SHA) | .number] | first // ""')
           if [[ -z $number ]]; then
