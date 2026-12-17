@@ -31,6 +31,7 @@ included), every push to `main` and manual dispatch.
 | `Quick checks` (~7 min) | The Lean proof-coverage ratchet (`tools/proof_coverage.py`, see below), `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
 | `Proof area (browser-proofs)` | Narrow PR-only path described below |
 | `Pinned Linux verification` | Everything below |
+| `Pinned Linux certificates` | Runs beside the full gate on a second runner: the build's prerequisites, then the certificate mutation tests and the fixture certificates (`certify_aeneas_units.py`), which `Pinned Linux verification` skips (`VETCH_BUILD_SHARD`) |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
   minutes and does not hold a runner for 85. If quick checks or classification
@@ -41,6 +42,14 @@ included), every push to `main` and manual dispatch.
   READMEs are compiled into rustdoc, so they run doctests). Pull requests are
   classified on their whole diff against the base, not the last push.
 - A newer push to the same branch or PR cancels the older run.
+- The full gate is split over two runners. `tools/build.sh` reads
+  `VETCH_BUILD_SHARD`: `main` skips the certificate mutation tests
+  (`test_counter_validation.py`, `test_aeneas_generic.py`,
+  `test_compact_scanner_certificate.py`, `test_scanner_overflow_claim.py`) and
+  `certify_aeneas_units.py`; `certs` runs those plus the prerequisites they
+  read and skips the other source-certificate checks and everything after the
+  build; `all` (the default, for local runs) runs both. The merge verdict
+  requires both jobs to pass.
 - The TodoMVC demo app's Aeneas proof and browser run (`verify.py --aeneas-todo`,
   ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
   It checks a demo, not the compiler, so a break surfaces one merge later.
