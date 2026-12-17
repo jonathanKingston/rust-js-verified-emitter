@@ -161,6 +161,14 @@ reference, returned alias, host or callback authority.
 
 ### Checked and bitwise word operations from Aeneas
 
+The ordinary Aeneas reader supports the [unsigned subset](../TRANSLATION-VALIDATION.md#bitwise-operators-on-u32),
+including wrapping addition and subtraction. Both readers use the same
+`shl` and `shr` document tags and lower two unsigned operands to the same
+Core operations. The ordinary exporter also checks small, nonnegative
+`i32` shift literals against the unsigned count it emits. The separate
+JavaScript certificates cover the selected unsigned exports. The signed
+extension below has functional certificates and runtime comparisons.
+
 The opt-in `--word-bits` profile checks AND, OR, XOR and complement on
 homogeneous `u32` or `i32` parameters. It also accepts direct checked left
 and right shifts. The count may independently be `u32` or `i32`. The left

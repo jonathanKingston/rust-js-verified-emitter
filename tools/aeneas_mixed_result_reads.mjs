@@ -35,6 +35,13 @@ assert.deepEqual(unit.source_target, header);
 assert.deepEqual(unit.functions.map(x => x.name), roots);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
 requireClosedCompletion(kernel('positive', cert), proof, 'mixed receiver claims', names.length);
+// Only the Result observer may split its first argument. The vector read
+// has a separate, unconditional statement and must use its own program.
+const claims = [...proof.matchAll(/^theorem source_eq(\d+) ([\s\S]*?)(?=^#print axioms)/gm)];
+assert.deepEqual(claims.map(m => m[1]), ['0', '1']);
+assert.match(claims[0][2], /^  cases p0 <;> scalar_finish \[program0,/m);
+assert.match(claims[1][2], /^  scalar_finish \[program1,/m);
+assert.doesNotMatch(claims[1][2], /cases p0|\(capacity :/);
 
 // Change one operand in each root. First prove that the modified bytes
 // agree with the modified program, then isolate the false source claim.

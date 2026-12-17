@@ -62,6 +62,9 @@ test('closed matcher proofs expand metadata before simplification without auxili
    'a scalar companion must not inherit a push capacity premise');
  assert(exporter.includes('let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do'),
    'only a removal receives the vector room premise');
+ assert(exporter.includes('private def isResult : Scalar → Bool | .result .. => true | _ => false'));
+ assert(!exporter.includes('resultInputs && !scalarOffset entry'),
+   'a vector companion must not be case-split as a Result');
  assert(exporter.includes('let payloadCases := if payloadPairs then "cases p0 <;> cases p1" else "cases p0"'));
  assert(exporter.includes('let calleeFinish := if payloadReads then\n        s!"{payloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)'));
  assert(exporter.includes(String.raw`unfold ++ facts ++
@@ -107,14 +110,14 @@ test('closed matcher proofs expand metadata before simplification without auxili
         else if payloadReads then
           "  " ++ payloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
-        else if (resultInputs && !scalarOffset entry) ||
+        else if (resultInputs && entry.parameters.any isResult) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||
             ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps)) ++`),
-   'expand matchers first and keep scalar offsets independent of removal and Result proof tactics');
+   'expand matchers first and keep scalar offsets and vector reads independent of Result proof tactics');
  assert(!exporter.includes('linter.auxLemma false'));
 });
 

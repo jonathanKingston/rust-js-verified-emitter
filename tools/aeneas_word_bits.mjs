@@ -208,7 +208,7 @@ if (checkedNeg) {
     checkForgery(name, i, dir, forged);
   }
 } else if (negate) {
-  changeOperation('NegShift', 'neg_shift', 'shift_right', 'shift_left',
+  changeOperation('NegShift', 'neg_shift', 'shr', 'shl',
     '.shift .shr', '.shift .shl', true);
 } else if (returns) {
   changeOperation('OptionResult', 'div', 'checked_div', 'checked_add',
@@ -276,7 +276,7 @@ theorem zeroDivisor :
 } else {
   changeOperation('Bits', 'and_u32', 'bit_and', 'bit_or', '.word .and', '.word .or', false);
   changeOperation('SignedBits', 'xor_i32', 'bit_xor', 'bit_or', '.word .xor', '.word .or', false);
-  changeOperation('Shift', 'shl_u32', 'shift_left', 'shift_right', '.shift .shl', '.shift .shr', true);
+  changeOperation('Shift', 'shl_u32', 'shl', 'shr', '.shift .shl', '.shift .shr', true);
 
   changeOperation('Divide', 'div_u32', 'div', 'rem', '.arithmetic .div', '.arithmetic .rem', true);
 
@@ -405,7 +405,7 @@ function mutations() {
   const badShifts = wrapping ? [
     ['signed-count', fn => { fn.parameters[1] = 'i32'; }, shiftIndex],
     ['wrap-total', fn => { fn.body = fn.body[1]; }, shiftIndex],
-    ['wrap-checked', fn => { fn.body[1][0] = 'shift_left'; }, shiftIndex],
+    ['wrap-checked', fn => { fn.body[1][0] = 'shl'; }, shiftIndex],
     ['wrap-neg', fn => { fn.body[1][0] = 'wrapping_neg'; }],
   ] : [
     ['divide-reversed', fn => { fn.body = ['div', ['param', 1], ['param', 0]]; }, names.indexOf('div_u32')],
@@ -416,7 +416,7 @@ function mutations() {
     ['compare-local', fn => { fn.body[3][1][1] = ['param', 0]; }, names.indexOf('even')],
     ['shift-width', fn => { fn.parameters[1] = 'u8'; }, shiftIndex],
     ['shift-result', fn => { fn.result = 'i32'; }, shiftIndex],
-    ['shift-order', fn => { fn.body = ['shift_left', ['param', 1], ['param', 0]]; }, shiftIndex],
+    ['shift-order', fn => { fn.body = ['shl', ['param', 1], ['param', 0]]; }, shiftIndex],
     ['shift-total', fn => { fn.body = ['ret', fn.body]; }, shiftIndex],
   ];
   return [

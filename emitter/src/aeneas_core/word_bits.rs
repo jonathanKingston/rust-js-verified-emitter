@@ -1,5 +1,7 @@
 //! Checked computations, bitwise and wrapping expressions use the existing 32-bit Core operations.
-//! No target width, external storage, hosts or auxiliary declarations.
+//! The ordinary path admits the u32 subset. Signed operands, signed shift
+//! counts and additional wrapping methods require the checked WordBits profile.
+//! That profile admits no target width, external storage, hosts or auxiliary declarations.
 use super::*;
 use crate::scalar_core::word_methods::Method;
 
@@ -10,7 +12,7 @@ const U32: c::Type = c::Type::UInt(c::UInt::U32);
 // only occupy the right-hand slot. No calls, nested operands or free locals.
 fn step(node: &Value, arity: usize, slot: usize) -> Result<bool> {
     let (a, b, shift) = match parts(node)? {
-        ("shift_left" | "shift_right", [a, b]) => (a, b, true),
+        ("shl" | "shr", [a, b]) => (a, b, true),
         ("mul" | "div" | "rem", [a, b]) => (a, b, false),
         ("ret", [expr]) => match parts(expr)? {
             ("bit_and" | "bit_or" | "bit_xor", [a, b]) => (a, b, false),
@@ -145,7 +147,7 @@ pub(super) fn direct(f: &Declaration) -> Result<()> {
             [x] if x.core() == c::Type::I32 && f.body == neg => return Ok(()),
             [x, n] if x.core() == c::Type::I32 && matches!(n.core(), U32 | c::Type::I32) => {
                 if let ("bind", [ty, first, tail]) = parts(&f.body)? {
-                    let ("shift_left" | "shift_right", [value, count]) = parts(tail)? else {
+                    let ("shl" | "shr", [value, count]) = parts(tail)? else {
                         return Err(SHAPE.into());
                     };
                     if ty == "i32"
@@ -161,7 +163,7 @@ pub(super) fn direct(f: &Declaration) -> Result<()> {
             _ => {}
         }
     }
-    if let ("shift_left" | "shift_right", [value, count]) = parts(&f.body)? {
+    if let ("shl" | "shr", [value, count]) = parts(&f.body)? {
         // Shift counts may have a different signedness from the value.
         // This is a checked result node, never a total bitwise expression.
         return if matches!(f.parameters.as_slice(), [x, n]
@@ -242,6 +244,7 @@ pub(crate) fn lower(input: &[u8], roots: &[String]) -> Result<crate::compilation
 }
 
 pub(super) fn shift(
+    features: Features<'_>,
     tag: &str,
     left: c::ValueId,
     ty: c::Type,
@@ -249,12 +252,13 @@ pub(super) fn shift(
     count: c::Type,
 ) -> Result<c::Operation> {
     let op = match tag {
-        "shift_left" => c::WordOp::Shl,
-        "shift_right" => c::WordOp::Shr,
+        "shl" => c::WordOp::Shl,
+        "shr" => c::WordOp::Shr,
         _ => return Err(SHAPE.into()),
     };
     match (ty, count) {
         (U32, U32) => Ok(c::Operation::Word32 { op, left, right }),
+        _ if !matches!(features, Features::WordBits) => Err("shift operands must be u32".into()),
         (U32 | c::Type::I32, U32 | c::Type::I32) => {
             Ok(c::Operation::Numeric(c::Numeric::SignedWord {
                 op,
@@ -278,6 +282,9 @@ impl Lower<'_> {
         let method = Method::wrapping_binary(tag).ok_or(SHAPE)?;
         let (left, ty) = self.expression(a, frame, out)?;
         let (right, other) = self.expression(b, frame, out)?;
+        if !matches!(self.features, Features::WordBits) && (ty != U32 || other != U32) {
+            return Err("wrapping operands must be u32".into());
+        }
         let rhs = if matches!(method, Method::Shift(_)) {
             U32
         } else {
@@ -307,11 +314,17 @@ impl Lower<'_> {
         let (left, ty) = self.expression(a, frame, out)?;
         let right = if let Some(b) = b {
             let (right, other) = self.expression(b, frame, out)?;
+            if !matches!(self.features, Features::WordBits) && (ty != U32 || other != U32) {
+                return Err("bitwise operands must be u32".into());
+            }
             if other != ty {
                 return Err(SHAPE.into());
             }
             right
         } else {
+            if !matches!(self.features, Features::WordBits) && ty != U32 {
+                return Err("bitwise not operand must be u32".into());
+            }
             // Complement is XOR with all ones at the original operand width.
             let mask = match ty {
                 c::Type::I32 => c::Value::I32(-1),
@@ -488,14 +501,14 @@ mod tests {
                 x.checked_neg().map(c::Value::I32).ok_or(trap.clone())
             );
         }
-        for tag in ["shift_left", "shift_right"] {
+        for tag in ["shl", "shr"] {
             let body = json!(["bind", "i32", neg, [tag, ["local", 0], ["param", 1]]]);
             for count in ["u32", "i32"] {
                 let f = validate(&function(json!(["i32", count]), body.clone()));
                 for x in [i32::MIN, -15, 0, 15, i32::MAX] {
                     for n in [0u32, 1, 31, 32, u32::MAX] {
                         let expected = x.checked_neg().and_then(|v| {
-                            if tag == "shift_right" {
+                            if tag == "shr" {
                                 v.checked_shr(n)
                             } else {
                                 v.checked_shl(n)
@@ -575,11 +588,11 @@ mod tests {
             assert_eq!(f.execute(&[word(bad.0), word(bad.1)]), trap(error));
         }
         for (first, second, expected) in [
-            ("div", "shift_left", c::Trap::DivisionByZero),
-            ("shift_left", "rem", c::Trap::Overflow),
+            ("div", "shl", c::Trap::DivisionByZero),
+            ("shl", "rem", c::Trap::Overflow),
         ] {
             let step = |op: &str, slot| {
-                if op == "shift_left" {
+                if op == "shl" {
                     json!([op, ["param", slot], ["signed_literal", -1]])
                 } else {
                     json!([op, ["param", slot], ["literal", 0]])
@@ -626,7 +639,15 @@ mod tests {
             let raw = json!({"version":1,"functions":[{"name":"Test.neg","parameters":[ty],"result":ty,
                 "body":["ret",["wrapping_sub",[literal,0],["param",0]]]}]});
             let bytes = serde_json::to_vec(&raw).unwrap();
-            assert!(super::super::lower(&bytes, &roots).is_err());
+            let ordinary = super::super::lower(&bytes, &roots);
+            if ty == "u32" {
+                assert_eq!(
+                    ordinary.unwrap()[0].execute(std::slice::from_ref(&input)),
+                    Ok(expected.clone())
+                );
+            } else {
+                assert!(ordinary.is_err());
+            }
             let f = lower(&bytes, &roots)
                 .unwrap()
                 .functions
@@ -698,7 +719,7 @@ mod tests {
                 ),
                 ("/body/1/0", json!("checked_add")),
                 ("/body/1/0", json!("wrapping_neg")),
-                ("/body/1/0", json!("shift_left")),
+                ("/body/1/0", json!("shl")),
                 ("/body/1/2", json!(["param", 0])),
             ] {
                 let mut bad = raw.clone();
@@ -720,11 +741,12 @@ mod tests {
         };
         for ty in ["u32", "i32"] {
             for count in ["u32", "i32"] {
-                for op in ["shift_left", "shift_right"] {
+                for op in ["shl", "shr"] {
                     let raw = json!({"version":1,"functions":[{"name":"Test.shift",
                         "parameters":[ty, count],"result":ty,"body":[op,["param",0],["param",1]]}]});
                     let bytes = serde_json::to_vec(&raw).unwrap();
-                    assert!(super::super::lower(&bytes, &roots).is_err());
+                    let ordinary = super::super::lower(&bytes, &roots);
+                    assert_eq!(ordinary.is_ok(), ty == "u32" && count == "u32");
                     let f = lower(&bytes, &roots)
                         .unwrap()
                         .functions
@@ -745,15 +767,17 @@ mod tests {
                             word(n)
                         };
                         let expected = match (ty, op) {
-                            ("i32", "shift_left") => (-3i32).checked_shl(n).map(c::Value::I32),
+                            ("i32", "shl") => (-3i32).checked_shl(n).map(c::Value::I32),
                             ("i32", _) => (-3i32).checked_shr(n).map(c::Value::I32),
-                            (_, "shift_left") => (u32::MAX - 2).checked_shl(n).map(word),
+                            (_, "shl") => (u32::MAX - 2).checked_shl(n).map(word),
                             _ => (u32::MAX - 2).checked_shr(n).map(word),
                         };
-                        assert_eq!(
-                            f.execute(&[a, b]),
-                            expected.ok_or(c::ExecutionError::Trap(c::Trap::Overflow))
-                        );
+                        let outcome = expected.ok_or(c::ExecutionError::Trap(c::Trap::Overflow));
+                        let args = [a, b];
+                        assert_eq!(f.execute(&args), outcome);
+                        if let Ok(ordinary) = &ordinary {
+                            assert_eq!(ordinary[0].execute(&args), outcome);
+                        }
                     }
                     for (path, change) in [
                         ("/parameters/1", json!("u8")),
@@ -774,6 +798,35 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_word_operations_do_not_admit_the_extended_profile() {
+        let roots = ["Test.wrap".to_string()];
+        for op in [
+            "wrapping_add",
+            "wrapping_sub",
+            "wrapping_mul",
+            "wrapping_shl",
+            "wrapping_shr",
+        ] {
+            let raw = json!({"version":1,"functions":[{"name":"Test.wrap",
+                "parameters":["u32","u32"],"result":"u32","body":["ret",[op,["param",0],["param",1]]]}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            assert!(lower(&bytes, &roots).is_ok(), "{op}");
+            assert_eq!(
+                super::super::lower(&bytes, &roots).is_ok(),
+                matches!(op, "wrapping_add" | "wrapping_sub"),
+                "{op}"
+            );
+        }
+        for op in ["shift_left", "shift_right"] {
+            let raw = json!({"version":1,"functions":[{"name":"Test.wrap",
+                "parameters":["u32","u32"],"result":"u32","body":[op,["param",0],["param",1]]}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            assert!(lower(&bytes, &roots).is_err());
+            assert!(super::super::lower(&bytes, &roots).is_err());
+        }
+    }
+
+    #[test]
     fn direct_bits_preserve_operand_order_width_and_root_scope() {
         let roots = ["Test.bits".to_string()];
         for ty in ["u32", "i32"] {
@@ -785,8 +838,8 @@ mod tests {
                 };
                 let raw = json!({"version":1,"functions":[{"name":"Test.bits","parameters":parameters,"result":ty,"body":["ret",expr]}]});
                 let bytes = serde_json::to_vec(&raw).unwrap();
-                // Ordinary and cast-only paths must refuse even a fully unsigned document.
-                assert!(super::super::lower_program(&bytes, &roots).is_err());
+                let ordinary = super::super::lower(&bytes, &roots);
+                assert_eq!(ordinary.is_ok(), ty == "u32");
                 assert!(super::super::lower_signed_casts(&bytes, &roots).is_err());
                 for target in [json!(null), json!(64)] {
                     let mut annotated = raw.clone();
@@ -795,13 +848,31 @@ mod tests {
                 }
                 let program = lower(&bytes, &roots).unwrap();
                 assert_eq!(program.functions.len(), 1);
-                program
+                let f = program
                     .functions
                     .into_iter()
                     .next()
                     .unwrap()
                     .validate(c::PointerWidth::Bits64)
                     .unwrap();
+                if let Ok(ordinary) = ordinary {
+                    let word = |v: u32| c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u64::from(v),
+                    };
+                    let (x, y) = (0x8000_ff01u32, 0x5fff_0800u32);
+                    let args = [word(x), word(y)];
+                    let input = &args[..if op == "bit_not" { 1 } else { 2 }];
+                    let expected = word(match op {
+                        "bit_and" => x & y,
+                        "bit_or" => x | y,
+                        "bit_xor" => x ^ y,
+                        "bit_not" => !x,
+                        _ => unreachable!(),
+                    });
+                    assert_eq!(ordinary[0].execute(input), Ok(expected.clone()));
+                    assert_eq!(f.execute(input), Ok(expected));
+                }
                 assert!(lower(&bytes, &["Test.other".into()]).is_err());
                 for (path, change) in [
                     ("/parameters/0", json!("u8")),

@@ -632,17 +632,16 @@ impl Lower<'_> {
             {
                 self.checked_word(op, left, right, frame, out)
             }
-            (op, [left, right])
-                if matches!(self.features, Features::WordBits)
-                    && crate::scalar_core::word_methods::Method::wrapping_binary(op).is_some() =>
+            (op @ ("wrapping_add" | "wrapping_sub"), [left, right]) => {
+                self.wrapping_word(op, left, right, frame, out)
+            }
+            (op @ ("wrapping_mul" | "wrapping_shl" | "wrapping_shr"), [left, right])
+                if matches!(self.features, Features::WordBits) =>
             {
                 self.wrapping_word(op, left, right, frame, out)
             }
-            (op @ ("bit_and" | "bit_or" | "bit_xor" | "bit_not"), args)
-                if matches!(self.features, Features::WordBits) =>
-            {
-                self.word_bits(op, args, frame, out)
-            }
+            (op @ ("bit_and" | "bit_or" | "bit_xor"), args @ [_, _])
+            | (op @ "bit_not", args @ [_]) => self.word_bits(op, args, frame, out),
             ("cast", [target, value]) => {
                 let target = match target.as_str() {
                     Some("u8") => c::UInt::U8,
@@ -1317,13 +1316,12 @@ impl Lower<'_> {
                 let result = self.push(&mut out, c::Operation::Numeric(op));
                 self.finish_value(index, result, &frame, exit)
             }
-            (tag @ ("shift_left" | "shift_right"), [a, b])
-                if matches!(self.features, Features::WordBits) =>
-            {
+            (tag @ ("shl" | "shr"), [a, b]) => {
                 let exit = mode.value()?;
                 let (left, ty) = self.expression(a, &frame, &mut out)?;
                 let (right, count) = self.expression(b, &frame, &mut out)?;
-                let result = self.push(&mut out, word_bits::shift(tag, left, ty, right, count)?);
+                let shift = word_bits::shift(self.features, tag, left, ty, right, count)?;
+                let result = self.push(&mut out, shift);
                 self.finish_value(index, result, &frame, exit)
             }
             (tag @ ("add" | "sub" | "mul" | "div" | "rem"), [a, b])
@@ -2228,7 +2226,7 @@ fn lower_document(
                     render_replay::check_operand(value, remaining)?;
                 }
             }
-            ("negate", [_]) | ("shift_left" | "shift_right" | "mul" | "div" | "rem", [_, _])
+            ("negate", [_]) | ("mul" | "div" | "rem", [_, _])
                 if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
@@ -2248,7 +2246,7 @@ fn lower_document(
                 [_],
             )
             | ("continue", [_])
-            | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("add" | "sub" | "shl" | "shr" | "byte_slice_get", [_, _])
             | ("vector_index", [_, _, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),

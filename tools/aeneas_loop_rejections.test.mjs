@@ -21,13 +21,13 @@ const actionText=readFileSync(new URL('./fixtures/action-result-loop-result-adap
 const actionVariant=JSON.parse(actionText);
 const combinedText=readFileSync(new URL('./fixtures/combined-option-loop-result-adapter-refusals.json',import.meta.url),'utf8');
 const current=JSON.parse(combinedText);
-const replayText=readFileSync(new URL('./fixtures/large-encoding-loop-replay.json',import.meta.url));
+const replayText=readFileSync(new URL('./fixtures/pre-word-ops-large-encoding-loop-replay.json',import.meta.url));
 const replay=JSON.parse(replayText);
-const signed=JSON.parse(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url)));
+const signed=JSON.parse(readFileSync(new URL('./fixtures/pre-word-ops-signed-fields-loop-replay.json',import.meta.url)));
 const resultInputs=JSON.parse(readFileSync(new URL('./fixtures/result-inputs-loop-replay.json',import.meta.url)));
 const resultValues=JSON.parse(readFileSync(new URL('./fixtures/option-results-loop-replay.json',import.meta.url)));
 const realReads=JSON.parse(readFileSync(new URL('./fixtures/f64-reads-loop-replay.json',import.meta.url)));
-const scalarResults=JSON.parse(readFileSync(new URL('./fixtures/result-values-loop-result-adapter-refusals.json',import.meta.url)));
+const scalarResults=JSON.parse(readFileSync(new URL('./fixtures/pre-word-ops-result-values-loop-result-adapter-refusals.json',import.meta.url)));
 const sharedResults=JSON.parse(readFileSync(new URL('./fixtures/combined-value-loop-replay.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
@@ -86,15 +86,15 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(replay.models).sort(),Object.keys(current.models).sort());
  // The borrowed choice lemmas affect the model hash. Every positive
  // ledger and normalized negative stream must reproduce exactly.
- const text=JSON.parse(readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url)));
+ const text=JSON.parse(readFileSync(new URL('./fixtures/pre-word-ops-text-values-loop-replay.json',import.meta.url)));
  assert.equal(text.previousSha256,'e6a80457d5f11c63c7c92e11f725aca0dcb3702c24e182df2eaebb3a601b6614');
- assert.equal(text.previousSha256,hash(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url))));
+ assert.equal(text.previousSha256,hash(readFileSync(new URL('./fixtures/pre-word-ops-signed-fields-loop-replay.json',import.meta.url))));
  assert.deepEqual(Object.keys(text.models).sort(),Object.keys(signed.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(text[k],signed[k],k);
  const fixed=JSON.parse(readFileSync(new URL('./fixtures/fixed-array-loop-replay.json',import.meta.url)));
  assert.equal(fixed.previousSha256,'b2cfd39aabe9f358c536e0d5fd5b34681e11bff6c88020efdb54adddb262e80c');
- assert.equal(fixed.previousSha256,hash(readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url))));
+ assert.equal(fixed.previousSha256,hash(readFileSync(new URL('./fixtures/pre-word-ops-text-values-loop-replay.json',import.meta.url))));
  assert.deepEqual(Object.keys(fixed.models).sort(),Object.keys(text.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(fixed[k],text[k],k);
@@ -108,7 +108,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  // and validate the full current model set against the fresh replay.
  const liveIndexBytes=readFileSync(new URL('./fixtures/live-index-encoding-loop-replay.json',import.meta.url));
  const liveIndex=JSON.parse(liveIndexBytes);
- const textBytes=readFileSync(new URL('./fixtures/text-values-loop-replay.json',import.meta.url));
+ const textBytes=readFileSync(new URL('./fixtures/pre-word-ops-text-values-loop-replay.json',import.meta.url));
  assert.equal(liveIndex.previousSha256,'b2cfd39aabe9f358c536e0d5fd5b34681e11bff6c88020efdb54adddb262e80c');
  assert.equal(liveIndex.previousSha256,hash(textBytes));
  assert.deepEqual(Object.keys(liveIndex.models).sort(),Object.keys(text.models).sort());
@@ -186,7 +186,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.equal(sharedResults.previousSha256,'cdcb04f333c65978545828e78edff72c5e709b8c5d67d15ef8e6889368f54ea1');
  assert.equal(sharedResults.previousSha256,hash(readFileSync(new URL('./fixtures/front-removal-loop-replay.json',import.meta.url))));
  assert.equal(sharedResults.resultValuesSha256,'cf155648465eed85663062dfff7527a4a702bc531e6eef2e0541dd2e0418534d');
- assert.equal(sharedResults.resultValuesSha256,hash(readFileSync(new URL('./fixtures/result-values-loop-result-adapter-refusals.json',import.meta.url))));
+ assert.equal(sharedResults.resultValuesSha256,hash(readFileSync(new URL('./fixtures/pre-word-ops-result-values-loop-result-adapter-refusals.json',import.meta.url))));
  assert.deepEqual(Object.keys(sharedResults.models).sort(),Object.keys(frontRemoval.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256'])assert.deepEqual(sharedResults[k],frontRemoval[k],k);
  assert.deepEqual(sharedResults.positives.AeneasLoopStateTests,frontRemoval.positives.AeneasLoopStateTests);
@@ -253,8 +253,48 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(negateWord.models).sort(),Object.keys(checkedWord.models).sort());
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(negateWord[k],checkedWord[k],k);
+ // The two parents have independent historical captures. The new model
+ // must reproduce all nine ledgers and all four normalized refusals.
+ const readCapture=name=>readFileSync(new URL('./fixtures/'+name+'.json',import.meta.url));
+ const words=JSON.parse(readCapture('word-ops-loop-replay'));
+ assert.equal(words.previousSha256,'fb94204e3c7853f029c974f60b1c8225f142be9efb84346f2ca0f4393a51b5f2');
+ assert.equal(words.previousSha256,hash(readCapture('combined-value-loop-replay')));
+ assert.equal(words.textSha256,hash(readCapture('text-values-loop-replay')));
+ assert.equal(words.resultValuesSha256,hash(readCapture('result-values-loop-result-adapter-refusals')));
+ assert.deepEqual(Object.keys(words.models).sort(),Object.keys(sharedResults.models).sort());
+ for(const key of ['kernelFlags','actualSourceSha256','positives','refusals'])
+  assert.deepEqual(words[key],sharedResults[key],key);
+ const parents=[
+  ['large-encoding-loop-replay',replay,'960917b8c3471cb32e71f7a38b9d12f935636b7e2c27f2f87a5a075259796e55'],
+  ['signed-fields-loop-replay',signed,'b9c9eb5ccc1b0a14cd5f8c106e4d6250444e090f977f7452a2fa22b2e483bbaf'],
+  ['text-values-loop-replay',text,'04238d3bb8d2ccab06dee488cde2d178507e1ed252f932f6a669f38cb0f78b67'],
+  ['result-values-loop-result-adapter-refusals',scalarResults,'a31733b4bb6a227166b4aad3c544be046614838370bb6c5012519a676361b313'],
+ ];
+ for(const [i,[name,prior,digest]] of parents.entries()){
+  const bytes=readCapture(name);
+  assert.equal(hash(bytes),digest);
+  const parent=JSON.parse(bytes), expected=structuredClone(prior);
+  if(i===1||i===2)expected.previousSha256=parents[i-1][2];
+  for(const model of ['AeneasScalar','AeneasEncoding'])
+   expected.models[model].sourceSha256=parent.models[model].sourceSha256;
+  assert.deepEqual(parent,expected,name);
+ }
+ const mergedWord=JSON.parse(readCapture('joined-word-loop-replay'));
+ assert.equal(mergedWord.previousSha256,'8f5ba9ef0b6ea0b072fc9d9303e67f50d03cf08c507a2eaf18e544e9144e9bf4');
+ assert.equal(mergedWord.previousSha256,hash(readCapture('negation-word-loop-replay')));
+ assert.equal(mergedWord.wordOpsSha256,'a157d5c65d238b5f2e514db6ce5e92daef52afdc31cc11064e0fca24730457b1');
+ assert.equal(mergedWord.wordOpsSha256,hash(readCapture('word-ops-loop-replay')));
+ for(const parent of [negateWord,words]){
+  assert.deepEqual(Object.keys(mergedWord.models).sort(),Object.keys(parent.models).sort());
+  for(const key of ['kernelFlags','actualSourceSha256','positives','refusals'])
+   assert.deepEqual(mergedWord[key],parent[key],key);
+ }
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),negateWord.models[model].sourceSha256,model);
+  if(model!=='AeneasScalar')
+   assert.equal(mergedWord.models[model].sourceSha256,negateWord.models[model].sourceSha256,model);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+   assert.equal(words.models[model].sourceSha256,sharedResults.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),mergedWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(negateWord.models[model].sourceSha256,checkedWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(checkedWord.models[model].sourceSha256,arithmeticWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(arithmeticWord.models[model].sourceSha256,wrappingWord.models[model].sourceSha256,model);

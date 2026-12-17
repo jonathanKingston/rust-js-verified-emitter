@@ -391,12 +391,12 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
     simp only [evalE] at h ⊢
     cases ha : evalE ctx JL a <;> cases hb : evalE ctx JL b <;> rw [ha, hb] at h <;>
       first | (simp [equalValues] at h; done) | (rw [iha _ ha, ihb _ hb]; exact h)
-  | plus a b iha ihb | rem a b iha ihb =>
+  | plus a b iha ihb | rem a b iha ihb | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
     intro w h
     simp only [evalE] at h ⊢
     cases ha : evalE ctx JL a <;> cases hb : evalE ctx JL b <;> rw [ha, hb] at h <;>
       first | (simp at h; done) | (rw [iha _ ha, ihb _ hb]; exact h)
-  | not a iha =>
+  | not a iha | toU32 a iha =>
     intro w h
     simp only [evalE] at h ⊢
     cases ha : evalE ctx JL a <;> rw [ha] at h <;>

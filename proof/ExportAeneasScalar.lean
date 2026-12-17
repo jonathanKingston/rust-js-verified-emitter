@@ -736,6 +736,32 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       return .some value
     | _ => throwError "unsupported functional Option constructor"
   if head e ``Bool.not 1 then return .not (← expression ctx (fuel-1) a[0]!)
+  if !(← read).wordBits then
+    if head e ``HAnd.hAnd 6 || head e ``HOr.hOr 6 || head e ``HXor.hXor 6 then
+      let u32 := mkConst ``Aeneas.Std.U32
+      unless (← isDefEq a[0]! u32) && (← isDefEq a[1]! u32) && (← isDefEq a[2]! u32) do
+        throwError "bitwise operators are currently limited to u32"
+      unless expected.all (· == .u32) do throwError "bitwise result type mismatch"
+      let op := if head e ``HAnd.hAnd 6 then WordOp.and else if head e ``HOr.hOr 6 then WordOp.or else WordOp.xor
+      -- The operator's meaning is not trusted here: source_eq proves it in the kernel.
+      let left ← expression ctx (fuel-1) a[4]! (some .u32)
+      let right ← expression ctx (fuel-1) a[5]! (some .u32)
+      unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
+        throwError "bitwise operand type mismatch"
+      return .word op left right
+    if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 || head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then
+      unless expected.all (· == .u32) do throwError "wrapping result type mismatch"
+      let left ← expression ctx (fuel-1) a[0]! (some .u32)
+      let right ← expression ctx (fuel-1) a[1]! (some .u32)
+      unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
+        throwError "wrapping operand type mismatch"
+      return .wrap (if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then .add else .sub) left right
+    if head e ``Complement.complement 3 then
+      unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) do throwError "bitwise not is currently limited to u32"
+      unless expected.all (· == .u32) do throwError "bitwise not result type mismatch"
+      let value ← expression ctx (fuel-1) a[2]! (some .u32)
+      unless (← operandType ctx value) == .u32 do throwError "bitwise not operand type mismatch"
+      return .complement value
   if head e ``BEq.beq 4 then
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
@@ -1502,6 +1528,21 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
       throwError "wrong checked u32 arithmetic operand type"
     return .arithmetic op left right
+  if !(← read).wordBits then
+    -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
+    if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
+      unless ← isDefEq a[0]! (mkConst ``Aeneas.Std.U32) do
+        throwError "shifts are currently limited to u32"
+      let left ← expression ctx fuel a[4]!
+      -- A count is a `u32`, or a non-negative `i32` literal (`x << 16` is `x <<< 16#i32`).
+      let right ← if ← isDefEq a[1]! (mkConst ``Aeneas.Std.U32) then expression ctx fuel a[5]!
+        else if (← isDefEq a[1]! (mkConst ``Aeneas.Std.I32)) && head a[5]! ``Aeneas.Std.I32.ofInt 2 then do
+          let n := a[5]!.getAppArgs[0]!
+          let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+          let .lit (.natVal n) := n | throwError "expected a non-negative i32 shift count literal"
+          if h : n < 32 then pure (.literal ⟨n, by omega⟩) else throwError "i32 shift count literal out of range"
+        else throwError "shifts are currently limited to a u32 count or an i32 literal"
+      return .shift (if head e ``HShiftLeft.hShiftLeft 6 then .shl else .shr) left right
   if (← read).wordBits && (head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6) then
     let ty ← scalar a[0]!
     let i32Count := mkApp (mkConst ``Aeneas.Std.IScalar) (mkConst ``Aeneas.Std.IScalarTy.I32)
@@ -4527,14 +4568,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
     let simps := negationSimps ++ [program] ++ callRules.flatten ++ inlinedRules ++
       (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue",
+      "AeneasScalar.WordOp.apply","evalWrapping","evalShift","AeneasScalar.ShiftOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       (if wordBits && signedMatch entry.tree then ["IScalar.eq_equiv_bv_eq", "AeneasScalar.i32_cases"] else []) ++
       (match entry.tree with
        | .negate .. => ["evalNegate"]
-       | .shift .. => ["evalShift"]
        | .arithmetic .. => ["evalArithmetic"]
-       | .bind .. => if wrappingStores then ["evalWrapping"] else if wordBits then ["evalShift", "evalArithmetic", "evalNegate"] else []
-       | .ret (.wrap ..) => ["evalWrapping"]
+       | .bind .. => if wordBits && !wrappingStores then ["evalArithmetic", "evalNegate"] else []
        | _ => []) ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -5077,7 +5117,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
-  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, evalWrapping, evalShift, AeneasScalar.ShiftOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
   -- Keep the source and exact include_str claims unchanged. Simplify the
   -- tree into string fragments before asking the kernel to compare bytes.
   -- Whole-document rfl duplicates the reduction of nested branch encoders.

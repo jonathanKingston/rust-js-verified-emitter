@@ -1,5 +1,5 @@
 {
-  "certified_percent": 37.3,
+  "certified_percent": 42.1,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -16,24 +16,16 @@
     ],
     "tools/bit_ops.rs": [
       "and_i32",
-      "and_u32",
       "div_u32",
       "even",
-      "low_byte",
       "mul_u32",
       "not_i32",
-      "not_u32",
       "or_i32",
-      "or_u32",
-      "pack",
       "rem_u32",
       "shl_i32",
-      "shl_u32",
       "shr_by_i32",
       "shr_i32",
-      "shr_u32",
-      "xor_i32",
-      "xor_u32"
+      "xor_i32"
     ],
     "tools/branching.rs": [
       "both",
@@ -209,7 +201,6 @@
       "checked_sub_i32",
       "checked_sub_u32",
       "wrapping_add_i32",
-      "wrapping_add_u32",
       "wrapping_mul_i32",
       "wrapping_mul_u32",
       "wrapping_neg_i32",
@@ -218,8 +209,7 @@
       "wrapping_shl_u32",
       "wrapping_shr_i32",
       "wrapping_shr_u32",
-      "wrapping_sub_i32",
-      "wrapping_sub_u32"
+      "wrapping_sub_i32"
     ]
   }
 }

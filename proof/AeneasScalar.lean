@@ -92,9 +92,13 @@ inductive ShiftOp where
   | shl | shr
   deriving Repr
 
+def ShiftOp.apply : ShiftOp → U32 → U32 → Result U32
+  | .shl, x, y => x <<< y
+  | .shr, x, y => x >>> y
+
 def ShiftOp.tag : ShiftOp → String
-  | .shl => "shift_left"
-  | .shr => "shift_right"
+  | .shl => "shl"
+  | .shr => "shr"
 
 inductive CheckedOp where
   | add | sub | mul | div | rem
@@ -630,10 +634,7 @@ def evalNegate (operand : Option Value) : Result Value :=
     can mask it. Interpret both count types using the pinned operations. -/
 def evalShift (op : ShiftOp) (left right : Option Value) : Result Value :=
   match left, right with
-  | some (.uint x), some (.uint n) =>
-    match op with
-    | .shl => do return .uint (← x <<< n)
-    | .shr => do return .uint (← x >>> n)
+  | some (.uint x), some (.uint n) => do return .uint (← op.apply x n)
   | some (.uint x), some (.signed n) =>
     match op with
     | .shl => do return .uint (← x <<< n)

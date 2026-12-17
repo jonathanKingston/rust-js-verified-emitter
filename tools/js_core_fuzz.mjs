@@ -148,6 +148,8 @@ const binary = (l, op, r, p) => E(`${at(l, p)} ${op} ${at(r, p + 1)}`, p);
 
 function expr(cx, type, depth) { return gen(cx, type, depth).s; }
 
+const BITWISE_CONSTANTS = ['0', '1', '31', '32', '255', '0xffff', '2147483647', '2147483648', '4294967295',
+  '4294967296', '9007199254740991'];
 const CONDITIONAL_CONSTANTS = ['0', '1', '31', '255', '65535', '2147483648', '4294967295'];
 
 function textHash(text) {
@@ -195,6 +197,15 @@ function gen(cx, type, depth) {
       const e = pick(options)();
       const h = textHash(e.s);
       if (h % 8 === 0) return E(`Number(${e.s})`, ATOM);
+      // Likewise combine some numbers with a constant by a bitwise operator.
+      if (h % 8 === 1) {
+        // Parenthesize by hand: at() would draw from the random stream.
+        const op = ['&', '|', '^', '>>>'][(h >>> 3) % 4];
+        const k = BITWISE_CONSTANTS[(h >>> 5) % BITWISE_CONSTANTS.length];
+        const operand = e.p > ADD ? e.s : `(${e.s})`;
+        // Keep the level of `e` so that enclosing at() calls draw as before.
+        return E((h >>> 9) % 2 ? `(${operand} ${op} ${k})` : `(${k} ${op} ${operand})`, e.p);
+      }
       // Likewise choose between some numbers and a constant with a conditional
       // (nested on the right in half of them). Parenthesize by hand, and keep
       // the level of `e`: at() would draw from the random stream.
@@ -535,6 +546,11 @@ const REJECTED = [
   ['labelled return', wrap('  $b: return 1;')],
   ['remainder assignment', wrap('  let x = 7;\n  x %= 2;\n  return x;')],
   ['multiplication', wrap('  return a.length * 2;')],
+  ['signed right shift', wrap('  return a.length >> 1;')],
+  ['left shift assignment', wrap('  let x = 7;\n  x <<= 2;\n  return x;')],
+  ['bitwise not', wrap('  return ~a.length;')],
+  ['bitwise and assignment', wrap('  let x = 7;\n  x &= 2;\n  return x;')],
+  ['unsigned shift assignment', wrap('  let x = 7;\n  x >>>= 2;\n  return x;')],
 ];
 
 // ---------------------------------------------------------------- running
@@ -599,6 +615,25 @@ let first = null;
   if (!report) console.log(`rejected programs: ${rejected}/${REJECTED.length}`);
 }
 
+// Every pair of these operands under & | ^ << and >>>, then turned back into a u32
+// as the emitter prints it: ToInt32 / ToUint32 wrap, sign bits, and shift
+// counts at and past 32.
+function bitwiseGrid() {
+  const values = ['0', '1', '5', '31', '32', '33', '255', '65535', '2147483647', '2147483648', '4294967295',
+    '4294967296', '4294967297', '9007199254740991', '9007199254740992', '(0 - 1)', '(0 - 2147483648)',
+    '(0 - 4294967297)', '(0 - 9007199254740992)'];
+  const bodies = [];
+  for (const x of values) {
+    const row = [];
+    for (const y of values) {
+      for (const op of ['&', '|', '^', '>>>', '<<']) row.push(`${x} ${op} ${y}`);
+      row.push(`(${x} & ${y}) >>> 0`, `(${x} | ${y}) >>> 0`, `(${x} ^ ${y}) >>> 0`, `(${x} << ${y}) >>> 0`);
+    }
+    bodies.push(`return [${row.join(', ')}];`);
+  }
+  return bodies;
+}
+
 // The dense subset has no allowance for stuck executions. Check identities
 // through writes, the order of element evaluation, and literal byte indexing.
 const dense = [
@@ -627,6 +662,10 @@ const dense = [
   'let r = 0; $b: { $c: { r = 1; break $b; } r = 2; } return r;',
   'return [a[0] % 4, a[1] % 6, 7 % 7, 0 % 3, 4294967295 % 256, 1 + 9 % 4, 9 % 4 + 1, 17 % 9 % 5];',
   'return [a.length % 2 === 0, a[0] % 256 === a[0]];',
+  'return [a[0] & 4, a[1] | 9, a[0] ^ a[1], 1 & 2 | 4 ^ 6, 7 ^ 2 & 3, (6 | 1) === 7, (5 & 1) === 1];',
+  'return [(1 | 2) === 3, 1 + 2 >>> 1, 8 >>> 1 + 1, 3 < 8 >>> 1, 6 >>> 1 >>> 1, (a[0] & 255) === a[0]];',
+  'return [1 << 2 + 1, 1 + 2 << 1, 3 < 1 << 2, 1 << 2 >>> 1, 8 >>> 1 << 2, 1 << 1 << 1, a[0] << a[1]];',
+  ...bitwiseGrid(),
 ].map(body => ({
   modules: [['main.mjs', 'function put(b) { b[0] = 3; return void 0; }\n' + wrap(body)]],
   entry: 'main.mjs', export: 'entry', args: [{ t: 'bytes', v: [5, 6] }], fuel: 1000,
