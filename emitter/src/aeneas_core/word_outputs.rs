@@ -277,8 +277,95 @@ pub(crate) struct ProductOutput {
     pub source: crate::llbc::Source,
     pub nominal: String,
     pub product: String,
-    pub helper: String,
+    pub declarations: Vec<String>,
     pub program: crate::compilation::Program,
+}
+
+const OBSERVE: &str = "expected an exhaustive observation of a fresh payload field";
+
+/// Both matches inspect the same nominal sum. The caller can only forward
+/// the original field to its observer or return a word from the new row.
+/// The observer can use only the u32 fields of the selected variant.
+fn observation(
+    caller: &Declaration,
+    make: &Declaration,
+    observe: &Declaration,
+    rows: &[Record<Value>],
+    fields: &[Field],
+) -> Result<()> {
+    let id = rows.len();
+    if !(3..=33).contains(&id)
+        || !caller
+            .parameters
+            .iter()
+            .all(|arg| matches!(arg, Scalar::Named(Primitive::U32 | Primitive::Bool)))
+        || !matches!(caller.result, Scalar::Named(Primitive::U32))
+        || !matches!(observe.result, Scalar::Named(Primitive::U32))
+        || !matches!(
+            observe.parameters.as_slice(),
+            [Scalar::Record { record: 0 }]
+        )
+    {
+        return Err(OBSERVE.into());
+    }
+    let ("bind", [ty, call, mut_body]) = parts(&caller.body)? else {
+        return Err(OBSERVE.into());
+    };
+    let ("call", [name, args]) = parts(call)? else {
+        return Err(OBSERVE.into());
+    };
+    if *ty != json!({"record":id})
+        || *name != make.name
+        || !args.as_array().is_some_and(|xs| {
+            xs.len() == make.parameters.len()
+                && xs.iter().all(|x| matches!(parts(x), Ok(("param", [_]))))
+        })
+    {
+        return Err(OBSERVE.into());
+    }
+    let index = fields
+        .iter()
+        .position(|f| matches!(f.ty, Scalar::Record { record: 0 }))
+        .ok_or(OBSERVE)?;
+    let nested = json!(["field", id, index, ["local", 0]]);
+    let mut body = mut_body;
+    let mut reader = &observe.body;
+    for (i, row) in rows[1..].iter().enumerate() {
+        let ("match_option", [test, rest, arm]) = parts(body)? else {
+            return Err(OBSERVE.into());
+        };
+        let ("match_option", [slot, no, yes]) = parts(reader)? else {
+            return Err(OBSERVE.into());
+        };
+        if *test != json!(["field", 0, i, nested]) || *slot != json!(["field", 0, i, ["param", 0]])
+        {
+            return Err(OBSERVE.into());
+        }
+        let fallback = fields.iter().enumerate().any(|(j, f)| {
+            matches!(f.ty, Scalar::Named(Primitive::U32))
+                && *arm == json!(["ret", ["field", id, j, ["local", 0]]])
+        });
+        if !fallback && *arm != json!(["call", observe.name, [nested]]) {
+            return Err(OBSERVE.into());
+        }
+        let word = |x: &Value| {
+            row.fields
+                .iter()
+                .enumerate()
+                .any(|(j, f)| f.ty == "u32" && *x == json!(["field", i + 1, j, ["local", 0]]))
+        };
+        match parts(yes)? {
+            ("ret", [x]) if word(x) || matches!(parts(x), Ok(("literal", [_]))) => {}
+            ("add", [x, y]) if word(x) && word(y) => {}
+            _ => return Err(OBSERVE.into()),
+        }
+        body = rest;
+        reader = no;
+    }
+    if *body != json!(["panic"]) || *reader != json!(["panic"]) {
+        return Err(OBSERVE.into());
+    }
+    Ok(())
 }
 
 /// Only a value produced by the checked scalar constructor can fill the
@@ -293,12 +380,14 @@ pub(crate) fn product(
         aeneas_payload_records: mut doc,
     } = serde_json::from_slice(input).map_err(|e| format!("Aeneas payload record: {e}"))?;
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
-    let [root, helper] = doc.functions.as_slice() else {
-        return Err(BAD.into());
+    let (root, helper, observer) = match doc.functions.as_slice() {
+        [make, construct] => (make, construct, None),
+        [caller, make, observe, construct] => (make, construct, Some((caller, observe))),
+        _ => return Err(BAD.into()),
     };
     let layout = doc.records.pop().ok_or(BAD)?;
     let id = doc.records.len();
-    if roots != std::slice::from_ref(&root.name)
+    if roots != std::slice::from_ref(&doc.functions[0].name)
         || root.name == helper.name
         || !matches!(root.result, Scalar::Record { record } if record == id)
         || !matches!(helper.result, Scalar::Record { record: 0 })
@@ -357,7 +446,10 @@ pub(crate) fn product(
         return Err(BAD.into());
     }
     constructor(&helper.body, id.checked_sub(1).ok_or(BAD)?, 33)?;
-    let helper = helper.name.clone();
+    if let Some((caller, observe)) = observer {
+        observation(caller, root, observe, &doc.records, &data)?;
+    }
+    let declarations = doc.functions.iter().map(|f| f.name.clone()).collect();
     let product = layout.name;
     let (nominal, program) = lower_with_product(
         doc,
@@ -371,7 +463,7 @@ pub(crate) fn product(
         source,
         nominal,
         product,
-        helper,
+        declarations,
         program,
     })
 }

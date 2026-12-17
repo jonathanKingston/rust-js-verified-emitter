@@ -443,7 +443,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(products.previousSha256,hash(new URL('./fixtures/borrowed-writes-enum-replay.json',import.meta.url)));
  assert.equal(products.generatedSourceSha256,writes.generatedSourceSha256);
  assert.deepEqual(products.cases,writes.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),products.exporterSha256);
+ const observers=JSON.parse(fs.readFileSync(new URL('./fixtures/payload-observer-enum-replay.json',import.meta.url)));
+ assert.equal(observers.previousSha256,'2f974f1bde8e9c0b571ed56702625740e6ddbdd529726dac3fd116ec31848f89');
+ assert.equal(observers.previousSha256,hash(new URL('./fixtures/payload-records-enum-replay.json',import.meta.url)));
+ assert.equal(observers.generatedSourceSha256,products.generatedSourceSha256);
+ assert.deepEqual(observers.cases,products.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),observers.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

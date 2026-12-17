@@ -146,36 +146,71 @@ pub fn compile_record(input: &[u8], spec: &[u8]) -> Result<Unit> {
         manifest.source_artifacts.as_ref(),
     )?;
     let mut program = parts.program;
-    let [caller, callee] = program.functions.as_slice() else {
-        return Err(INVALID.into());
-    };
     let ns = root.split_once('.').ok_or(INVALID)?.0.to_owned();
-    let names = [root.clone(), parts.helper];
-    let mut plain = result_roots(&names)?;
-    plain.pop();
-    manifest.roots = plain;
+    let names = parts.declarations;
+    let plain = result_roots(&names)?;
+    manifest.roots = vec![plain.first().ok_or(INVALID)?.clone()];
     let source = &parts.source;
     let mut ctx = prepare(source, &manifest, false)?;
     let [Work::Source(id)] = ctx.queue.as_slice() else {
         return Err(INVALID.into());
     };
-    let mut helpers = source.translated.fun_decls.iter().flatten().filter(|d| {
-        d.item_meta.is_local
-            && d.item_meta.name.len() == 2
-            && aeneas_core::qualified_rust_declaration(&ns, source, d.def_id).as_ref()
-                == Some(&names[1])
-    });
-    let function = helpers.next().ok_or(INVALID)?;
-    if helpers.next().is_some()
-        || aeneas_core::qualified_rust_declaration(&ns, source, *id).as_ref() != Some(&names[0])
+    let functions = names
+        .iter()
+        .map(|name| {
+            let mut decls = source.translated.fun_decls.iter().flatten().filter(|d| {
+                d.item_meta.is_local
+                    && d.item_meta.name.len() == 2
+                    && aeneas_core::qualified_rust_declaration(&ns, source, d.def_id).as_ref()
+                        == Some(name)
+            });
+            let decl = decls.next().ok_or(INVALID)?;
+            if decls.next().is_some() {
+                return Err(INVALID.into());
+            }
+            Ok(decl)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if functions.first().is_none_or(|f| f.def_id != *id)
+        || functions.len() != program.functions.len()
     {
         return Err(INVALID.into());
     }
-    let (params, output) = ctx.signature(ctx.function(*id)?)?;
-    let (args, result) = ctx.signature(function)?;
+    let (caller, callee, make, construct, access) =
+        match (program.functions.as_slice(), functions.as_slice()) {
+            ([caller, callee], [make, construct]) => (caller, callee, *make, *construct, None),
+            ([root, caller, observer, callee], [get, make, read, construct]) => (
+                caller,
+                callee,
+                *make,
+                *construct,
+                Some((root, observer, *get, *read)),
+            ),
+            _ => return Err(INVALID.into()),
+        };
+    // Register the product and its sum first. The borrow must refer to
+    // that exact nominal sum, independent of the document's local IDs.
+    let (params, output) = ctx.signature(make)?;
+    let (args, result) = ctx.signature(construct)?;
     let (Ty::Owned(Type::Record(last)), Ty::Owned(Type::Record(sum))) = (output, result) else {
         return Err(INVALID.into());
     };
+    if let Some((root, observer, get, read)) = access {
+        let (inputs, output) = ctx.signature(get)?;
+        let (borrow, result) = ctx.signature(read)?;
+        if borrow.as_slice() != [Ty::Shared(Type::Record(sum))]
+            || output != Ty::Owned(WORD)
+            || result != Ty::Owned(WORD)
+            || root.result != WORD
+            || observer.parameters.as_slice() != [Type::Record(c::RecordId(0))]
+            || observer.result != WORD
+            || inputs
+                .into_iter()
+                .ne(root.parameters.iter().copied().map(Ty::Owned))
+        {
+            return Err(INVALID.into());
+        }
+    }
     if !program.enums.is_empty()
         || last.0 + 1 != program.records.len()
         || sum.0 + 1 != last.0

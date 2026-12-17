@@ -1336,18 +1336,25 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
           (fun body => reify (none :: ctx) locals (fuel-1) body returning calls expected)
         return dispatch subject someBranch noneBranch
     let policy ← read
-    let payloadMatch ← if policy.payloadPairs then do
+    let payloadMatch ← if policy.payloadPairs || policy.payloadRecords then do
         pure ((← scalar discrType) == .record 0)
       else pure policy.payloadReads
     if payloadMatch then
       let .lam _ _ target .default := matcher.motive | throwError "expected an explicit payload motive"
       let records ← getRecords
-      unless !target.hasLooseBVar 0 && (locals == 0 || (policy.payloadPairs && locals == 1)) &&
-          records.size == matcher.alts.size + 1 &&
+      let extra := if policy.payloadRecords then 1 else 0
+      unless !target.hasLooseBVar 0 && (locals == 0 || ((policy.payloadPairs || policy.payloadRecords) && locals == 1)) &&
+          records.size == matcher.alts.size + 1 + extra &&
           (← scalar discrType) == .record 0 do throwError "expected a direct exhaustive payload read"
-      let .param index ← expression ctx fuel matcher.discrs[0]! (some (.record 0))
-        | throwError "expected a payload parameter"
-      unless index == locals do throwError "expected payload arguments in order"
+      let subject ← expression ctx fuel matcher.discrs[0]! (some (.record 0))
+      match subject with
+      | .param index =>
+        unless index == locals do throwError "expected payload arguments in order"
+      | .field id _ (.local 0) =>
+        unless policy.payloadRecords && locals == 1 && id + 1 == records.size &&
+            (← operandType ctx (.local 0)) == .record id && (← operandType ctx subject) == .record 0 do
+          throwError "expected the payload of the fresh record"
+      | _ => throwError "expected a payload parameter"
       -- The matcher type records which constructor the alternative actually
       -- binds. A source-level arm number alone is not a variant identity.
       let mut rest := rest
@@ -1391,7 +1398,7 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       for i in [:arms.size] do
         let j := arms.size-1-i
         let some arm := arms[j]! | throwError "missing payload constructor"
-        tree := .matchOption (.field 0 j (.param index)) tree arm
+        tree := .matchOption (.field 0 j subject) tree arm
       return tree
     if (← read).privateEnumMatch then
       if let .enumeration id ← scalar discrType then
@@ -3250,6 +3257,29 @@ private def payloadRecord (records : Array RecordInfo) (entries : List ClosedDec
     | _, _ => return false
   return nested
 
+-- The matched record must be freshly returned by the checked builder.
+-- No getters, borrowed records or intermediate values enter the public ABI.
+private def payloadObservation (records : Array RecordInfo) (entries : List ClosedDeclaration) : Bool := Id.run do
+  let [caller,make,observe,construct] := entries | return false
+  unless payloadRecord records [make,construct] && caller.loopInfo.isNone &&
+      caller.result == .u32 && caller.parameters.all (fun t => t == .u32 || t == .bool) &&
+      payloadRead (records.extract 0 (records.size-1)) [observe] false do return false
+  let .bind (.record id) (.call callee args) body := caller.tree | return false
+  unless id + 1 == records.size && callee == make.callee && args.length == make.parameters.length &&
+      args.all (fun e => e matches .param _) do return false
+  let mut tree := body
+  for j in [:records[0]!.fields.size] do
+    let .matchOption (.field 0 n (.field recId field (.local 0))) rest arm := tree | return false
+    unless n == j && recId == id && (records[id]!.fields[field]?).any (·.ty == .record 0) do return false
+    match arm with
+    | .call target [.field k f (.local 0)] =>
+      unless target == observe.callee && k == id && f == field do return false
+    | .ret (.field k f (.local 0)) =>
+      unless k == id && (records[id]!.fields[f]?).any (·.ty == .u32) do return false
+    | _ => return false
+    tree := rest
+  return tree matches .panic
+
 private def codecDefinitions (records : Array RecordInfo) (readyIds : List Nat := []) : IO String := do
   let mut emitted := readyIds
   let mut code := ""
@@ -4124,7 +4154,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       throw (IO.userError "expected a direct payload observation")
   else if payloadRecords then
     unless wordPayloads && sourceTarget.isSome && state.payloadType.isSome && enums.isEmpty &&
-        hosted.isEmpty && roots.length == 1 && payloadRecord records entries do
+        hosted.isEmpty && roots.length == 1 &&
+        (payloadRecord records entries || payloadObservation records entries) do
       throw (IO.userError "expected a fresh record with one scalar payload constructor")
   else if wordPayloads then
     unless sourceTarget.isSome && state.payloadType.isSome && enums.isEmpty && hosted.isEmpty &&
@@ -4557,7 +4588,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throw (IO.userError "enum observation is outside selected source module")
   let plans ← entries.zipIdx.mapM fun (entry, position) => entry.parameters.zipIdx |>.mapM fun (ty,index) => do
-    if payloadReads then
+    if payloadReads || (payloadRecords && ty == .record 0) then
       let raw := if payloadPairs then s!"raw{index}" else "raw"
       return ({pattern := raw, source := s!"p{index}", patternIsBinding := true,
                checks := [⟨s!"p{index}",raw,"decodePayload"⟩]} : ParameterPlan)
@@ -4585,7 +4616,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← if payloadRecords then do
       let count := records.size - 1
       let product ← codecDefinitions records (List.range count)
-      pure (payloadCodec (records.extract 0 count) ++ product)
+      let sum := records.extract 0 count
+      pure (payloadCodec sum ++ product ++ if entries.length == 4 then payloadDecoder sum else "")
     else if wordPayloads then pure (payloadCodec records ++ if payloadReads then payloadDecoder records else "")
     else codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
@@ -4626,7 +4658,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let index := hosted.length + i
     decoders := decoders ++ callDecoder callDefinition index entry.callee parameters entry.result
     let payloadCases := if payloadPairs then "cases p0 <;> cases p1" else "cases p0"
-    let calleeFinish := if payloadReads then
+    let projection ← if payloadRecords && entries.length == 4 && i == 0 then do
+        let some sum := records.back?.bind (fun r => r.fields.find? (·.ty == .record 0))
+          | throw (IO.userError "missing record sum field")
+        pure sum.projection.toString
+      else pure ""
+    let payloadParam := payloadReads || (payloadRecords && entry.parameters == [.record 0])
+    let calleeFinish := if payloadParam then
         s!"{payloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)\n"
       else if parameters.all (·.checks.isEmpty) then
         s!"exact (calls_lookup{index} _).trans (by rfl)\n"
@@ -4762,7 +4800,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
               ["Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
                "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"]
             else []) ++ "]\n"
-        else if payloadReads then
+        else if payloadRecords && entries.length == 4 && i == 0 then
+          let prepare := [program] ++ callRules.flatten ++
+            ["evalCalls","evalArguments","evalExpr","pure_tc_eq","bind_tc_eq"] ++ codecNames ++
+            ["decodePayload","Aeneas.Std.bind_assoc","Aeneas.Std.bind_ok"]
+          let lemmas := String.intercalate "," (simps ++ ["decodePayload","Aeneas.Std.bind_assoc","Aeneas.Std.bind_ok"])
+          "  simp [" ++ String.intercalate "," prepare ++ "]\n" ++
+          "  refine congrArg (Aeneas.Std.bind _) (funext fun row => ?_)\n" ++
+          "  cases h : _root_." ++ projection ++ " row <;> scalar_finish [h," ++ lemmas ++ "]\n"
+        else if payloadParam then
           "  " ++ payloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && entry.parameters.any isResult) ||

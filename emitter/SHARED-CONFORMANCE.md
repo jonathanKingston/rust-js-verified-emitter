@@ -1703,3 +1703,21 @@ document bytes. It also checks nominal, binding and signature refusals.
 The existing scalar and bare enum profiles still refuse the enclosing
 record. This profile does not admit nested enum inputs or observation
 of an enum field through a borrowed record.
+
+### Reading a fresh payload record
+
+The same opt-in profile also checks an exhaustive match on the enum
+in a newly constructed record. Each arm can return a sibling u32
+field or pass that exact enum to a shared read helper. The reader
+checks the borrow against the constructor's nominal Rust result.
+There are four separate source and callee obligations for the
+[unchanged tagged_size example](../tools/payload_enum.rs). They
+cover the caller, the record builder, the reader and the enum builder.
+
+For example, `tagged_size(5, 1, 7)` returns 12. Selecting the empty
+variant with `tagged_size(5, 2, 7)` returns 5. A sum above u32::MAX
+raises the existing Rust panic. The [observer fixture](../tools/aeneas_payload_records.mjs)
+runs with `--observe` and checks the caller, helper, exact document
+and typed JavaScript outputs. These checks rely on paired Charon
+source evidence and the fresh local value. They do not cover reading
+an arbitrary caller-supplied record.
