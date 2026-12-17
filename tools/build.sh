@@ -21,6 +21,10 @@ if [[ $# != 1 ]]; then
     exit 2
 fi
 aeneas=$(cd -- "$1" && pwd)
+case ${VETCH_BUILD_SHARD:-all} in
+    all | main | certs) ;;
+    *) echo "VETCH_BUILD_SHARD must be all, main or certs" >&2; exit 2 ;;
+esac
 if [[ ${JS_BACKEND:-default} != default && ${JS_BACKEND:-default} != shared ]]; then
     echo "JS_BACKEND must be default or shared" >&2
     exit 2
@@ -197,8 +201,6 @@ time (
     lean -DwarningAsError=true --root=proof -o "$staged/TodoSnapshot.olean" proof/TodoSnapshot.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserJson.olean" proof/BrowserJson.lean
     lean -DwarningAsError=true --root=proof -o "$staged/BrowserBoundary.olean" proof/BrowserBoundary.lean
-    lean -DwarningAsError=true --root=proof -o "$staged/BrowserGuardsSound.olean" proof/BrowserGuardsSound.lean
-    lean -DwarningAsError=true --root=proof proof/BrowserStorage.lean
     lean -DwarningAsError=true --root=proof -o "$staged/CoreHostResult.olean" proof/CoreHostResult.lean
     lean -DwarningAsError=true --root=proof proof/CoreRenderer.lean
     lean -DwarningAsError=true --root=proof proof/CoreOrderedRemoval.lean
@@ -220,19 +222,8 @@ time (
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean bindings > "$staged/dom-bindings.json"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean js > "$staged/dom-checked.mjs"
     lean -DwarningAsError=true --run proof/BrowserBoundary.lean entry > "$staged/todo-entry.mjs"
-    # The guards in dom-checked.mjs are printed from the model BrowserGuardsSound.lean proves
-    # against decode; check the printed JavaScript against that model in Node.
-    lean -DwarningAsError=true --run proof/BrowserBoundary.lean guards > "$staged/browser-guards.mjs"
-    node tools/browser_guards_diff.mjs "$staged/browser-guards.mjs"
-    python3 tools/test_browser_guards_mutants.py "$staged/browser-guards.mjs"
-    # BrowserStorage.lean proves stored snapshots read back; check its JSON model against V8.
-    node tools/browser_storage_diff.mjs
-    # The scope runtime in dom-checked.mjs (start, stop, dispatch, handles, listeners, timers)
-    # against the Lean model in BrowserRuntime.lean, with the generated dom-idl.mjs beside it.
-    lean -DwarningAsError=true --root=proof -o "$staged/BrowserRuntime.olean" proof/BrowserRuntime.lean
-    lean -DwarningAsError=true --root=proof proof/BrowserRuntimeSound.lean
-    node tools/browser_runtime_diff.mjs "$staged"
-    python3 tools/test_browser_runtime_mutants.py "$staged"
+    # Browser runtime, guard and storage proofs (a proof area: tools/ci_areas.py).
+    bash tools/proof_areas/browser-proofs.sh check "$staged"
 )
 TIMEFORMAT="[validation] build extraction and JavaScript: %3R s"
 time (
@@ -1077,6 +1068,11 @@ time (
             unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
         fi
         check() { python3 "$validation_app/tools/validation_timing.py" -- "$@"; }
+        # VETCH_BUILD_SHARD splits this block across two CI runners (CI.md):
+        # "main" skips the certificate mutation tests and fixture certificates,
+        # "certs" runs only those plus their prerequisites, "all" runs both.
+        on_main() { [[ ${VETCH_BUILD_SHARD:-all} != certs ]]; }
+        on_certs() { [[ ${VETCH_BUILD_SHARD:-all} != main ]]; }
         export LEAN_PATH="$1${LEAN_PATH:+:$LEAN_PATH}"
         check lean -DwarningAsError=true --root="$1" -o "$1/Counter.olean" "$1/Counter.lean"
         check lean -DwarningAsError=true --root="$1" -o "$1/Scanner.olean" "$1/Scanner.lean"
@@ -1089,11 +1085,13 @@ time (
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerJs.olean" "$2/proof/ScannerJs.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerSpec.olean" "$2/proof/ScannerSpec.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ScannerValidation.olean" "$2/proof/ScannerValidation.lean"
-        check node "$2/tools/test_shared_scanner.mjs" "$1/scanner-native" \
-            "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
-        if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
-            cp "$1/scanner-unit-llbc.mjs" "$1/scanner-unit-llbc.d.mts" "$LLBC_RETIREMENT_INPUTS/"
-            check bash "$2/tools/cli_equivalence/historical_scanner.sh" "$1" "$LLBC_RETIREMENT_INPUTS/historical-scanner"
+        if on_main; then
+            check node "$2/tools/test_shared_scanner.mjs" "$1/scanner-native" \
+                "$1/scanner-unit-llbc.mjs" "$1/dist/scanner.mjs" "$1/checked-scanner"
+            if [[ -n ${LLBC_RETIREMENT_INPUTS:-} ]]; then
+                cp "$1/scanner-unit-llbc.mjs" "$1/scanner-unit-llbc.d.mts" "$LLBC_RETIREMENT_INPUTS/"
+                check bash "$2/tools/cli_equivalence/historical_scanner.sh" "$1" "$LLBC_RETIREMENT_INPUTS/historical-scanner"
+            fi
         fi
         # One JavaScript specification for every validator, checked against Node
         # on random programs and on the shipped counter and scanner modules.
@@ -1130,11 +1128,16 @@ time (
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasByteSlices.olean" "$2/proof/AeneasByteSlices.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasEncoding.olean" "$2/proof/AeneasEncoding.lean"
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasUnsigned.olean" "$2/proof/AeneasUnsigned.lean"
+        # Both shards: this also compiles AeneasScalarMatcher, which ExportAeneasScalar imports.
         check node "$2/tools/aeneas_matcher_checks.mjs" "$1" "$2"
-        check node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
+        if on_main; then
+            check node "$2/tools/aeneas_encoding.mjs" "$1" "$2"
+        fi
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopState.olean" "$2/proof/AeneasLoopState.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasLoopResult.olean" "$2/proof/AeneasLoopResult.lean"
-        check node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
+        if on_main; then
+            check node "$2/tools/aeneas_loop_state.mjs" "$1" "$2" "$3"
+        fi
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasCalls.olean" "$2/proof/AeneasCalls.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasJsCoreCalls.olean" "$2/proof/AeneasJsCoreCalls.lean"
         # Proved once: the checker that relates JsCore trees to Aeneas trees with
@@ -1145,19 +1148,21 @@ time (
         check lean -j1 -M4096 -DElab.async=false -DwarningAsError=true --root="$2/proof" -o "$1/AeneasFunctionalLoops.olean" "$2/proof/AeneasFunctionalLoops.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/AeneasScalarTactics.olean" "$2/proof/AeneasScalarTactics.lean"
         check lean -DwarningAsError=true --root="$2/proof" -o "$1/ExportAeneasScalar.olean" "$2/proof/ExportAeneasScalar.lean"
-        if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
-            check node "$2/tools/verify_aeneas_todo_clean.mjs" "$1" "$1/original-todo" "$3" \
-                "$(command -v lean)" "$2/target/emitter" "$AENEAS_TODO_PROOF_OUTPUT"
+        if on_main; then
+            if [[ -n ${AENEAS_TODO_SHARED_BROWSER_OUTPUT:-} ]]; then
+                check node "$2/tools/verify_aeneas_todo_clean.mjs" "$1" "$1/original-todo" "$3" \
+                    "$(command -v lean)" "$2/target/emitter" "$AENEAS_TODO_PROOF_OUTPUT"
+            fi
+            check node "$2/tools/verify_aeneas_ordered.mjs" "$1" "$3" \
+                "$(command -v lean)" "$2/target/emitter"
+            check node "$2/tools/verify_aeneas_named.mjs" "$1" "$3" \
+                "$(command -v lean)" "$2/target/emitter"
+            check node "$2/tools/verify_aeneas_revised_source.mjs" "$1" "$3" \
+                "$(command -v lean)" "$2/target/emitter"
+            check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
+            check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
+            check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
         fi
-        check node "$2/tools/verify_aeneas_ordered.mjs" "$1" "$3" \
-            "$(command -v lean)" "$2/target/emitter"
-        check node "$2/tools/verify_aeneas_named.mjs" "$1" "$3" \
-            "$(command -v lean)" "$2/target/emitter"
-        check node "$2/tools/verify_aeneas_revised_source.mjs" "$1" "$3" \
-            "$(command -v lean)" "$2/target/emitter"
-        check node "$2/tools/aeneas_return_checks.mjs" "$1" "$2"
-        check node "$2/tools/aeneas_single_checks.mjs" "$1" "$2"
-        check node "$2/tools/aeneas_loop_export.mjs" "$1" "$2"
         check lean -DwarningAsError=true --run "$2/proof/RunAeneasScalar.lean" Counter CounterModel.update_count \
             "$1/dist/counter-aeneas.json" "$1/proof/generated/AeneasScalarArtifact.lean" ../../dist/counter-aeneas.json
         check node "$2/tools/aeneas_completion.mjs" --single "$1/proof/generated/AeneasScalarArtifact.lean"
@@ -1194,9 +1199,11 @@ time (
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CounterArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/CoreCounterArtifact.lean"
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/AeneasCounterArtifact.lean"
-        check python3 "$2/tools/test_counter_validation.py" llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
-        check python3 "$2/tools/test_counter_validation.py" core "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
-        check python3 "$2/tools/test_counter_validation.py" aeneas "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        if on_certs; then
+            check python3 "$2/tools/test_counter_validation.py" llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+            check python3 "$2/tools/test_counter_validation.py" core "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+            check python3 "$2/tools/test_counter_validation.py" aeneas "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        fi
         # The generic driver certifies every export of an Aeneas unit that the proved
         # reading covers, with no proof specific to the program.
         check lean -DwarningAsError=true --run "$2/proof/ValidateAeneasJsMain.lean" GenericAeneasCounter \
@@ -1205,9 +1212,11 @@ time (
             "$2/aeneas-counter-unit.json" counter-aeneas.mjs \
             counter-aeneas.mjs "$1/dist/counter-aeneas.mjs" ../../dist/counter-aeneas.mjs
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/GenericAeneasCounter.lean"
-        check python3 "$2/tools/test_aeneas_generic.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
-            "$1/proof/generated/AeneasScalarArtifact.lean" "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json"
-        check python3 "$2/tools/test_counter_validation.py" shared-llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        if on_certs; then
+            check python3 "$2/tools/test_aeneas_generic.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
+                "$1/proof/generated/AeneasScalarArtifact.lean" "$1/dist/counter-aeneas.json" "$2/aeneas-counter-unit.json"
+            check python3 "$2/tools/test_counter_validation.py" shared-llbc "$1/dist" "$2/proof/ValidateCounterJsMain.lean"
+        fi
         # The scanner build is checked the same way: ScannerCheck proves the loop
         # tree implements the Aeneas scanner model, and the certificate kernel-checks
         # that the symbolic executor computes that tree from the exact bytes.
@@ -1217,7 +1226,9 @@ time (
             scanner.mjs "$1/dist/scanner.mjs" ../../dist/scanner.mjs \
             ./scalar-add.mjs "$1/dist/scalar-add.mjs" ../../dist/scalar-add.mjs
         check lean -DwarningAsError=true --root="$1/proof/generated" "$1/proof/generated/ScannerArtifact.lean"
-        check python3 "$2/tools/test_counter_validation.py" scanner "$1/dist" "$2/proof/ValidateScannerJsMain.lean"
+        if on_certs; then
+            check python3 "$2/tools/test_counter_validation.py" scanner "$1/dist" "$2/proof/ValidateScannerJsMain.lean"
+        fi
         # The same generic driver certifies the shipped scanner against the tree
         # Aeneas exports for the Rust scanner (a loop called from scan, byte reads,
         # records), with no proof specific to the scanner.
@@ -1241,9 +1252,11 @@ time (
         fi
         check lean -DwarningAsError=true --root="$1/scanner-generic" "$1/scanner-generic/GenericAeneasScanner.lean"
         # The certificate claims heading-count overflow throws: an unchecked add must be refused.
-        check python3 "$2/tools/test_scanner_overflow_claim.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
-            ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
-            "$2/scanner-scalar-unit.json"
+        if on_certs; then
+            check python3 "$2/tools/test_scanner_overflow_claim.py" "$1/dist" "$2/proof/ValidateAeneasJsMain.lean" \
+                ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" "$1/scanner-generic/unit.json" \
+                "$2/scanner-scalar-unit.json"
+        fi
         # The compact-control Aeneas-route scanner (a while (true) loop with an index
         # guard, a checked add helper and records as arrays) gets the same certificate
         # from the same unit, with no proof specific to that emitter or the scanner.
@@ -1261,40 +1274,50 @@ time (
             exit 1
         fi
         check lean -DwarningAsError=true --root="$1/scanner-generic" "$1/scanner-generic/GenericCompactScanner.lean"
-        check python3 "$2/tools/test_compact_scanner_certificate.py" "$1/scanner-generic/scanner-compact.mjs" \
-            "$2/proof/ValidateAeneasJsMain.lean" ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" \
-            "$1/scanner-generic/unit.json" "$1/scanner-generic/compact-manifest.json"
+        if on_certs; then
+            check python3 "$2/tools/test_compact_scanner_certificate.py" "$1/scanner-generic/scanner-compact.mjs" \
+                "$2/proof/ValidateAeneasJsMain.lean" ScannerAeneasArtifact "$1/scanner-generic/ScannerAeneasArtifact.lean" \
+                "$1/scanner-generic/unit.json" "$1/scanner-generic/compact-manifest.json"
+        fi
         # Aeneas fixture units through the compact-control emitter, and fixture crates
         # through the default emitter (as compile_crate.sh compiles them): each listed
         # export must get a kernel-checked certificate, and edited modules must be refused.
-        check python3 "$2/tools/certify_aeneas_units.py" "$2" "$3" "$1/aeneas-units" \
-            "$2/target/compact-scanner/debug/scalar-unit-emit" \
-            "$2/target/emitter/debug/llbc-emit-js" "$1/dist/scalar.mjs"
-        check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
-        check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
-        check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
-        check node "$2/tools/aeneas_todo_constructor.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
-        check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
-        check node "$2/tools/export_names.mjs" "$1" "$2"
-        check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
-        check node "$2/tools/aeneas_vector_append.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug" --fresh-vectors
-        check node "$2/tools/aeneas_text_values.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug"
-        check node "$2/tools/aeneas_options.mjs" "$1" "$2" "$3"
-        check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
-        check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
-        scanner_report="$2/target/browser-fixtures/aeneas-scanner/report.json"
-        if [[ -f "$scanner_report" ]]; then
-            cp "$scanner_report" "$1/prior-aeneas-scanner-report.json"
+        if on_certs; then
+            check python3 "$2/tools/certify_aeneas_units.py" "$2" "$3" "$1/aeneas-units" \
+                "$2/target/compact-scanner/debug/scalar-unit-emit" \
+                "$2/target/emitter/debug/llbc-emit-js" "$1/dist/scalar.mjs"
         fi
-        check node "$2/tools/aeneas_scanner.mjs" "$1" "$2" "$1/scanner.llbc" \
-            "$1/Scanner.lean" MarkdownModel "$1/dist/scanner.mjs"
-        if [[ ! -s "$scanner_report" ]] || cmp -s "$scanner_report" "$1/prior-aeneas-scanner-report.json"; then
-            echo "Aeneas scanner verification did not publish a fresh receipt." >&2
-            exit 1
+        if on_main; then
+            check python3 "$2/tools/verify_compilation_unit.py" "$1" "$2" "$3"
+            check node "$2/tools/aeneas_unsigned.mjs" "$1" "$2" "$3"
+            check node "$2/tools/aeneas_vector_empty.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
+            check node "$2/tools/aeneas_todo_constructor.mjs" "$1" "$2" "$3" "$2/target/emitter/debug/scalar-unit-emit" "$2/target/emitter/debug/scalar-unit-check"
+            check node "$2/tools/aeneas_byte_matches.mjs" "$1" "$2" "$3"
+            check node "$2/tools/export_names.mjs" "$1" "$2"
+            check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
+            check node "$2/tools/aeneas_vector_append.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug" --fresh-vectors
+            check node "$2/tools/aeneas_text_values.mjs" "$1" "$3" "$(command -v lean)" "$2/target/emitter/debug"
+            check node "$2/tools/aeneas_options.mjs" "$1" "$2" "$3"
+            check node "$2/tools/empty_records.mjs" "$1" "$2" "$3"
+            check node "$2/tools/llbc_loops.mjs" "$1" "$2" "$3"
+            scanner_report="$2/target/browser-fixtures/aeneas-scanner/report.json"
+            if [[ -f "$scanner_report" ]]; then
+                cp "$scanner_report" "$1/prior-aeneas-scanner-report.json"
+            fi
+            check node "$2/tools/aeneas_scanner.mjs" "$1" "$2" "$1/scanner.llbc" \
+                "$1/Scanner.lean" MarkdownModel "$1/dist/scanner.mjs"
+            if [[ ! -s "$scanner_report" ]] || cmp -s "$scanner_report" "$1/prior-aeneas-scanner-report.json"; then
+                echo "Aeneas scanner verification did not publish a fresh receipt." >&2
+                exit 1
+            fi
         fi
 
     ' _ "$staged" "$app" "$aeneas"
 )
+if [[ ${VETCH_BUILD_SHARD:-all} == certs ]]; then
+    echo "Certificate shard finished; the main shard builds fixtures and installs outputs."
+    exit 0
+fi
 todo_shared_browser_output=${LLBC_TODO_SHARED_BROWSER_OUTPUT:-}
 if [[ -z $todo_shared_browser_output ]]; then
     mkdir -p "$app/target/browser-fixtures/todo-shared-llbc"

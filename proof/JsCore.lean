@@ -13,7 +13,7 @@ and `const`, assignment (`=`, `+=`, `-=`) to locals and object fields, `if`,
 labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
 `return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
 `Uint8Array` length and indexing,
-`+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
+`+`, `-`, `%`, `&`, `|`, `^`, `>>>`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
 `Number.isInteger`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
 
 ## Fidelity rules
@@ -59,6 +59,12 @@ inductive BinOp where
   | add | sub | lt | gt | le | ge | strictEq | strictNe
   /-- `%`, modelled for a non-negative dividend and a positive divisor only. -/
   | rem
+  /-- `&`, `|`, `^` and `>>>` on integers, through ToInt32 / ToUint32. -/
+  | band | bor | bxor | ushr
+  /-- `<<`: the left operand through ToInt32, shifted by the masked count. -/
+  | shl
+  /-- `*` of safe integers, rounded to a double. -/
+  | mul
   deriving DecidableEq, Repr
 
 /-- A dense literal has own data properties "0", "1", ... . We only model
@@ -91,6 +97,9 @@ inductive Expr where
   | toNumber (arg : Expr)
   /-- `test ? yes : no`: only a Boolean test is modeled. -/
   | cond (test yes no : Expr)
+  /-- `Math.floor(left / right)`, the only use of `/` modeled: for a
+  non-negative integer `left` and positive integer `right` it is integer division. -/
+  | floorDiv (left right : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -194,6 +203,19 @@ def exactLimit : Int := 9007199254740992
 def exact (n : Int) : Except Fault Value :=
   if -exactLimit ≤ n ∧ n ≤ exactLimit then .ok (.num n) else .error .stuck
 
+/-- The double nearest the integer `n` (ties to even), for `|n| < 2^1024`: past
+2^53 only 53 significant bits are kept. -/
+def roundDouble (n : Int) : Int :=
+  let a := n.natAbs
+  if a ≤ 2 ^ 53 then n else
+    let e := Nat.log2 a - 52
+    let q := a / 2 ^ e
+    let r := a % 2 ^ e
+    let half := 2 ^ (e - 1)
+    let q' := if r > half ∨ (r = half ∧ q % 2 = 1) then q + 1 else q
+    let m : Int := ((q' * 2 ^ e : Nat) : Int)
+    if n < 0 then -m else m
+
 def Lit.value : Lit → Value
   | .num n => .num n
   | .str s => .str s
@@ -276,6 +298,18 @@ def isBytesValue (h : Heap) : Value → Bool
     | _ => false
   | _ => false
 
+/-- ToUint32 of an integer: its residue modulo `2^32`. -/
+def toUint32 (n : Int) : Nat := (n % 4294967296).toNat
+
+/-- The signed 32-bit integer with this bit pattern (`n < 2^32`). -/
+def ofInt32Bits (n : Nat) : Int := if n < 2147483648 then n else (n : Int) - 4294967296
+
+/-- `x op y` for `&`, `|` and `^`: both operands go through ToInt32, and
+the result is the signed 32-bit integer of the combined bit patterns.
+Working on the unsigned patterns gives the same bits. -/
+def bitwise (f : Nat → Nat → Nat) (x y : Int) : Value :=
+  .num (ofInt32Bits (f (toUint32 x) (toUint32 y) % 4294967296))
+
 def binary : BinOp → Value → Value → Except Fault Value
   | .add, .num x, .num y => exact (x + y)
   | .sub, .num x, .num y => exact (x - y)
@@ -287,6 +321,19 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .strictNe, x, y => .ok (.bool (decide (x ≠ y)))
   -- A negative dividend may give `-0`, a zero divisor `NaN`: both are unmodelled.
   | .rem, .num x, .num y => if 0 ≤ x ∧ 0 < y then .ok (.num (x % y)) else .error .stuck
+  | .band, .num x, .num y => .ok (bitwise Nat.land x y)
+  | .bor, .num x, .num y => .ok (bitwise Nat.lor x y)
+  | .bxor, .num x, .num y => .ok (bitwise Nat.xor x y)
+  -- The shift count is ToUint32 of the right operand, masked to five bits.
+  | .ushr, .num x, .num y => .ok (.num ((toUint32 x) >>> (toUint32 y % 32)))
+  -- Shifting the unsigned pattern and keeping 32 bits gives the same bits as ToInt32.
+  | .shl, .num x, .num y => .ok (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
+  -- A product of safe integers, rounded to a double as JavaScript does; `-0`
+  -- (zero times a negative) is unmodelled.
+  | .mul, .num x, .num y =>
+    if x.natAbs ≤ 2 ^ 53 ∧ y.natAbs ≤ 2 ^ 53 ∧ ¬ (x * y = 0 ∧ (x < 0 ∨ y < 0)) then
+      .ok (.num (roundDouble (x * y)))
+    else .error .stuck
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value
@@ -401,6 +448,14 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         | .bool true => evalExpr f p path ls h y
         | .bool false => evalExpr f p path ls h n
         | _ => .error .stuck
+    | .floorDiv a b => do
+        let (x, h) ← evalExpr f p path ls h a
+        let (y, h) ← evalExpr f p path ls h b
+        match x, y with
+        -- Below 2^53 the rounded quotient never crosses an integer, so the
+        -- floor of JavaScript's `/` is the exact integer quotient.
+        | .num x, .num y => if 0 ≤ x ∧ x ≤ exactLimit ∧ 0 < y then return (.num (x / y), h) else .error .stuck
+        | _, _ => .error .stuck
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
   | 0, _, _, _, _, _ => .error .fuel
