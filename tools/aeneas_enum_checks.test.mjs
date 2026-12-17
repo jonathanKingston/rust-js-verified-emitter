@@ -166,7 +166,7 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   assert.equal(residual.generatedSourceSha256,parent.generatedSourceSha256);
   assert.deepEqual(residual.cases,parent.cases);
  }
- const closureMainCapture=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ const closureMainCapture=new URL('./fixtures/pre-multiply-text-values-enum-replay.json',import.meta.url);
  assert.equal(hash(closureMainCapture),'4d0fe5c4eb024ee5f62817c3a2f1a59d8ed530a2cdfd702130c9e56184b036c1');
  assert.deepEqual(JSON.parse(fs.readFileSync(closureMainCapture)),{...fieldless,exporterSha256:'17d7b7d83770d58ec3db85581afdfa099d4bf220ca468612db6c36006ab6a663'});
  const closure=JSON.parse(fs.readFileSync(new URL('./fixtures/closure-enum-replay.json',import.meta.url)));
@@ -175,6 +175,17 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(closure,{
   ...residual,previousSha256:closureParent,mainSha256:hash(closureMainCapture),
   sourceBase:'4985eb23da7145830085f36c7fdb1a01bd59f743',otherParent:'ac84f0c6b338c248d9238416ecee176f923c77f1',
+  exporterSha256:'0473462685b26196b37fd4ccb32a7b941494d70f3dd7be0053663d897b8f698f',
+ });
+ const main=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ assert.equal(hash(main),'6fd26bb7edb75037f4ae7c7459bc17156cd1d485e84e3da15f0a119893885926');
+ assert.deepEqual(JSON.parse(fs.readFileSync(main)),{...fieldless,exporterSha256:'ec15671f183f1d2c93db3bef1afc2c5e1cbeef636e82a6dfb3b2573af6ed4bc2'});
+ const multiply=JSON.parse(fs.readFileSync(new URL('./fixtures/multiply-enum-replay.json',import.meta.url)));
+ const previous=hash(new URL('./fixtures/closure-enum-replay.json',import.meta.url));
+ assert.equal(previous,'d8747cdd73029ec9d662fd6296c21a1ee7180dfd514ca74200d1d185fb43e8f1');
+ assert.deepEqual(multiply,{
+  ...closure,previousSha256:previous,mainSha256:hash(main),
+  sourceBase:'9239ecb373a812b6333620977f58fcb2718a5dec',otherParent:'aed1371deb1b9799813df190363d8522496191b3',
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);

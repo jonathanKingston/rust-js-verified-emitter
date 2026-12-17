@@ -218,7 +218,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(shifts.models).sort(),Object.keys(words.models).sort());
  for(const key of ['kernelFlags','actualSourceSha256','positives','refusals'])
   assert.deepEqual(shifts[key],words[key],key);
- const mainResult=readCapture('result-values-loop-result-adapter-refusals');
+ const mainResult=readCapture('pre-multiply-result-values-loop-result-adapter-refusals');
  assert.equal(hash(mainResult),'877bc2e7d6fb4221f1595bff90dd9c4039dd0fcade58c530e875e9beb2b0e211');
  const expectedResult=JSON.parse(shiftResultCapture);
  expectedResult.models.AeneasScalar.sourceSha256='fd08dbdc94bedee064e1a2b3b38c2c771ae6c55bd831949ffe6529b7cfc2facd';
@@ -232,8 +232,25 @@ test('combined Option captures bind current model and positive source bytes',()=
   ...shifts,previousSha256:closureParent,resultValuesSha256:hash(mainResult),models:closure.models,
   sourceBase:'4985eb23da7145830085f36c7fdb1a01bd59f743',otherParent:'ac84f0c6b338c248d9238416ecee176f923c77f1',
  });
+ const multiplyResult=readCapture('result-values-loop-result-adapter-refusals');
+ assert.equal(hash(multiplyResult),'ba5ef670406a993dfb3450899d67d43a8646b8832494d9bd3a71e8a7d79e4bcd');
+ const nextResult=JSON.parse(mainResult);
+ nextResult.models.AeneasScalar.sourceSha256='22322520fa94400bbf3a2823db1c69c872e0f96e8242516e2d735b91def3211c';
+ nextResult.models.AeneasEncoding.sourceSha256='a86d3d1d02d2b800d379cb52546bb6399664444025db662962e1c7ee71f235a7';
+ assert.deepEqual(JSON.parse(multiplyResult),nextResult);
+ const multiply=JSON.parse(readCapture('multiply-loop-replay'));
+ const multiplyParent=hash(readCapture('closure-loop-replay'));
+ assert.equal(multiplyParent,'2cb513769862219a5b5acc0bd15c3ef44472c8ad900d00e74c5a251878ee214c');
+ assert.deepEqual(Object.keys(multiply.models).sort(),Object.keys(closure.models).sort());
+ assert.deepEqual(multiply,{
+  ...closure,previousSha256:multiplyParent,resultValuesSha256:hash(multiplyResult),models:multiply.models,
+  sourceBase:'9239ecb373a812b6333620977f58fcb2718a5dec',otherParent:'aed1371deb1b9799813df190363d8522496191b3',
+ });
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),closure.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),multiply.models[model].sourceSha256,model);
+  assert.match(multiply.models[model].compiledSha256,/^[0-9a-f]{64}$/);
+  if(!['AeneasScalar','AeneasEncoding'].includes(model))
+   assert.equal(multiply.models[model].sourceSha256,closure.models[model].sourceSha256,model);
   assert.match(closure.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(closure.models[model].sourceSha256,shifts.models[model].sourceSha256,model);

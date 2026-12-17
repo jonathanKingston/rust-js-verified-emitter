@@ -482,6 +482,7 @@ def opTree : Op → AeneasScalar.ScalarExpr → AeneasScalar.ScalarExpr → Aene
   | .sub, a, b => .sub a b
   | .div, a, b => .div a b
   | .rem, a, b => .rem a b
+  | .mul, a, b => .mul a b
 
 /-- How an Aeneas result and a JsCore outcome correspond. -/
 def Rel (ctx : Ctx) (r : Result AValue) (o : Outcome) : Prop :=
@@ -587,6 +588,22 @@ theorem arith_rel (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) (op : Op)
       simp [hz, Functor.map] at hv; subst hv
       rw [AeneasJsCoreSound.checked_ok _ _ _ hb c]
       exact ⟨_, rfl, by simp [Enc, Op.apply, room, hzv]⟩
+  | mul =>
+    simp only [opTree, AeneasScalar.evalWith, hva, hvb]
+    by_cases room : x.val * y.val ≤ U32.max
+    · obtain ⟨z, hz, hzv⟩ := AeneasJsCoreSound.mul_ok x y room
+      have c : 0 ≤ Op.mul.apply x.val y.val ∧ Op.mul.apply x.val y.val ≤ u32Max := by
+        simp only [Op.apply]; unfold u32Max; rw [AeneasJsCoreSound.u32_max] at room
+        exact ⟨Int.mul_nonneg (by omega) (by omega), by exact_mod_cast room⟩
+      refine ⟨fun v hv => ?_, fun e he _ _ => by simp [hz, Functor.map] at he⟩
+      simp [hz, Functor.map] at hv; subst hv
+      rw [AeneasJsCoreSound.checked_ok _ _ _ hb c]
+      exact ⟨_, rfl, by simp [Enc, Op.apply, hzv]⟩
+    · have c : ¬ (0 ≤ Op.mul.apply x.val y.val ∧ Op.mul.apply x.val y.val ≤ u32Max) := by
+        simp only [Op.apply]; unfold u32Max; rw [AeneasJsCoreSound.u32_max] at room
+        intro ⟨_, h⟩; exact room (by exact_mod_cast h)
+      refine ⟨fun v hv => by simp [AeneasJsCoreSound.mul_fail x y (by omega), Functor.map] at hv,
+        fun e _ _ _ => AeneasJsCoreSound.checked_panic _ _ _ hb c⟩
 
 end
 
