@@ -3543,8 +3543,155 @@ theorem canonAt_eval (ps : Ctx) : ∀ (t : Tree) (lv : List Value),
     | none => rfl
   | loop _ _ _ | next _ | exit _ | record _ | obj _ => intro lv; rfl
 
+theorem unbind_eval (ps : Ctx) (L R : List Value) (x : Value) (n i : Nat) (hn : L.length = n)
+    (hx : L[i]? = some x) : ∀ s : SExpr, evalE ps (L ++ x :: R) s = evalE ps (L ++ R) (s.unbind n i) := by
+  have hi : i < L.length := (List.getElem?_eq_some_iff.mp hx).1
+  intro s
+  induction s with
+  | «local» k =>
+    simp only [SExpr.unbind]
+    by_cases hk : k = n
+    · subst hk; subst hn
+      simp only [↓reduceIte, evalE, List.getElem?_append_left hi, hx]
+      simp
+    · by_cases hlt : n < k
+      · simp only [hk, hlt, ↓reduceIte, evalE]
+        rw [List.getElem?_append_right (by omega), List.getElem?_append_right (by omega)]
+        obtain ⟨m, hm⟩ : ∃ m, k - L.length = m + 1 := ⟨k - L.length - 1, by omega⟩
+        rw [hm, List.getElem?_cons_succ]
+        congr 1; omega
+      · simp only [hk, hlt, ↓reduceIte, evalE]
+        rw [List.getElem?_append_left (by omega), List.getElem?_append_left (by omega)]
+  | less a b iha ihb | greater a b iha ihb | lessEq a b iha ihb | greaterEq a b iha ihb
+  | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb
+  | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
+    simp only [SExpr.unbind, evalE, iha, ihb]
+  | «not» a iha => simp only [SExpr.unbind, evalE, iha]
+  | toU32 a iha => simp only [SExpr.unbind, evalE, iha]
+  | byteAt p a iha => simp only [SExpr.unbind, evalE, iha]
+  | param _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
+
+theorem unbind_evalT (ps : Ctx) (L : List Value) (x : Value) (n i : Nat) (hn : L.length = n)
+    (hx : L[i]? = some x) : ∀ (t t' : Tree) (R : List Value), t.unbind n i = some t' →
+      evalT ps (L ++ x :: R) t = evalT ps (L ++ R) t' := by
+  intro t
+  induction t with
+  | ret e => intro t' R h; simp only [Tree.unbind, Option.some.injEq] at h; subst h; simp only [evalT, unbind_eval ps L R x n i hn hx]
+  | arith op a b => intro t' R h; simp only [Tree.unbind, Option.some.injEq] at h; subst h; simp only [evalT, unbind_eval ps L R x n i hn hx]
+  | branch c y f ihy ihf =>
+    intro t' R h
+    simp only [Tree.unbind] at h
+    split at h
+    · rename_i y' f' hy hf
+      simp only [Option.some.injEq] at h; subst h
+      simp only [evalT, Cond.expr, unbind_eval ps L R x n i hn hx, ihy y' R hy, ihf f' R hf]
+    · cases h
+  | bind op a b body ih =>
+    intro t' R h
+    simp only [Tree.unbind, Option.map_eq_some_iff] at h
+    obtain ⟨body', hb, rfl⟩ := h
+    simp only [evalT, unbind_eval ps L R x n i hn hx]
+    generalize checked op _ _ = o
+    rcases o with v | _ | _ | _ | _ | _ | _
+    · have := ih body' (R ++ [v]) hb; simpa using this
+    all_goals rfl
+  | let_ e body ih =>
+    intro t' R h
+    simp only [Tree.unbind, Option.map_eq_some_iff] at h
+    obtain ⟨body', hb, rfl⟩ := h
+    simp only [evalT, unbind_eval ps L R x n i hn hx]
+    cases evalE ps (L ++ R) (e.unbind n i) with
+    | some v => have := ih body' (R ++ [v]) hb; simpa using this
+    | none => rfl
+  | panic => intro t' R h; simp only [Tree.unbind, Option.some.injEq] at h; subst h; rfl
+  | loop _ _ _ | next _ | exit _ | record _ | obj _ => intro t' R h; simp [Tree.unbind] at h
+
+/-- The operations in `av` ran to these locals. -/
+def AvOk (ps : Ctx) (lv : List Value) (av : List (Op × SExpr × SExpr × Nat)) : Prop :=
+  ∀ op a b i, (op, a, b, i) ∈ av → ∃ v, lv[i]? = some v ∧ checked op (evalE ps lv a) (evalE ps lv b) = .ok v
+
+theorem checked_append {ps : Ctx} {lv : List Value} {op : Op} {a b : SExpr} {v : Value} (m : List Value)
+    (h : checked op (evalE ps lv a) (evalE ps lv b) = .ok v) :
+    checked op (evalE ps (lv ++ m) a) (evalE ps (lv ++ m) b) = .ok v := by
+  cases ha : evalE ps lv a with
+  | none => rw [ha] at h; simp [checked] at h
+  | some x =>
+    cases hb : evalE ps lv b with
+    | none => rw [hb] at h; cases x <;> simp [checked] at h
+    | some y =>
+      rw [evalE_append ps lv m a x ha, evalE_append ps lv m b y hb]
+      rw [ha, hb] at h; exact h
+
+theorem avOk_append {ps : Ctx} {lv : List Value} {av : List (Op × SExpr × SExpr × Nat)} (m : List Value)
+    (h : AvOk ps lv av) : AvOk ps (lv ++ m) av := by
+  intro op a b i hm
+  obtain ⟨v, hv, hc⟩ := h op a b i hm
+  exact ⟨v, by rw [List.getElem?_append_left (List.getElem?_eq_some_iff.mp hv).1]; exact hv, checked_append m hc⟩
+
+theorem cseFind_mem {op : Op} {a b : SExpr} : ∀ {av : List (Op × SExpr × SExpr × Nat)} {i : Nat},
+    Tree.cseFind op a b av = some i → (op, a, b, i) ∈ av
+  | [], _, h => by simp [Tree.cseFind] at h
+  | (o, x, y, j) :: rest, i, h => by
+    simp only [Tree.cseFind] at h
+    split at h
+    · rename_i hc; obtain ⟨rfl, rfl, rfl⟩ := hc; simp only [Option.some.injEq] at h; subst h; simp
+    · exact List.mem_cons_of_mem _ (cseFind_mem h)
+
+theorem cseAt_eval (ps : Ctx) : ∀ (f : Nat) (t : Tree) (lv : List Value) (av : List (Op × SExpr × SExpr × Nat)),
+    AvOk ps lv av → evalT ps lv (t.cseAt f lv.length av) = evalT ps lv t := by
+  intro f
+  induction f with
+  | zero => intro t lv av _; rfl
+  | succ f ih =>
+    intro t lv av hav
+    have fresh : ∀ op a b body, evalT ps lv (.bind op a b (body.cseAt f (lv.length + 1) ((op, a, b, lv.length) :: av))) =
+        evalT ps lv (.bind op a b body) := by
+      intro op a b body
+      simp only [evalT]
+      cases hc : checked op (evalE ps lv a) (evalE ps lv b) with
+      | ok v =>
+        have hav' : AvOk ps (lv ++ [v]) ((op, a, b, lv.length) :: av) := by
+          intro op' a' b' i hm
+          rcases List.mem_cons.mp hm with he | hm
+          · simp only [Prod.mk.injEq] at he; obtain ⟨rfl, rfl, rfl, rfl⟩ := he
+            exact ⟨v, by simp, checked_append [v] hc⟩
+          · exact avOk_append [v] hav op' a' b' i hm
+        have := ih body (lv ++ [v]) _ hav'
+        simp only [List.length_append, List.length_cons, List.length_nil] at this
+        exact this
+      | _ => rfl
+    cases t with
+    | bind op a b body =>
+      simp only [Tree.cseAt]
+      split
+      · rename_i i hi
+        split
+        · rename_i body' hb
+          obtain ⟨v, hv, hc⟩ := hav op a b i (cseFind_mem hi)
+          rw [ih body' lv av hav]
+          have e := unbind_evalT ps lv v lv.length i rfl hv body body' [] hb
+          simp only [List.append_nil] at e
+          simp only [evalT, hc, ← e]
+        · exact fresh op a b body
+      · exact fresh op a b body
+    | branch c y no =>
+      simp only [Tree.cseAt, evalT, ih y lv av hav, ih no lv av hav]
+    | let_ e body =>
+      simp only [Tree.cseAt, evalT]
+      cases hv : evalE ps lv e with
+      | some v =>
+        have := ih body (lv ++ [v]) av (avOk_append [v] hav)
+        simp only [List.length_append, List.length_cons, List.length_nil] at this
+        exact this
+      | none => rfl
+    | ret _ | arith _ _ _ | panic | loop _ _ _ | next _ | exit _ | record _ | obj _ => rfl
+
 theorem canon_evalT (ps : Ctx) (t : Tree) : evalT ps [] t.canon = evalT ps [] t :=
   canonAt_eval ps t []
+
+theorem reuse_evalT (ps : Ctx) (t : Tree) : evalT ps [] t.reuse = evalT ps [] t := by
+  have := cseAt_eval ps 100000 t [] [] (fun _ _ _ _ h => by cases h)
+  simpa only [Tree.reuse, List.length_nil] using this
 
 
 
