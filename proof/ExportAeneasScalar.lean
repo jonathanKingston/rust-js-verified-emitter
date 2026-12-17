@@ -9,6 +9,11 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32. -/
+private def ordNames : List Name :=
+  [``Aeneas.Std.core.cmp.impls.OrdU32.min, ``Aeneas.Std.core.cmp.impls.OrdU32.max,
+   ``Aeneas.Std.core.cmp.impls.OrdU32.clamp, ``Aeneas.Std.UScalar.clamp]
+
 /-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
 literal. The exporter reads it as that literal and the source proof unfolds it. -/
 private def literalConst? (declName : Name) : MetaM (Option Expr) := do
@@ -1024,6 +1029,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  -- `Ord::min`/`max` on u32 return the left operand when it is not past the right one: the
+  -- default emitter prints `(a <= b ? a : b)` and `(a >= b ? a : b)`.
+  if returning && (head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 || head e ``Aeneas.Std.core.cmp.impls.OrdU32.max 2) then
+    let x ← expression ctx (fuel-1) a[0]! (some .u32)
+    let y ← expression ctx (fuel-1) a[1]! (some .u32)
+    let test := if head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 then ScalarExpr.lessEqual x y else .greaterEqual x y
+    return .branch (.atom test) (.ret x) (.ret y)
   -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
   if let some (okT, errT, r) := resultUnwrapSubject? e then
     let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
@@ -1037,6 +1049,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
     return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
+  -- `Ord::clamp` on u32 asserts `low <= high`, then picks `low`, `high` or the value.
+  if head e ``Aeneas.Std.core.cmp.impls.OrdU32.clamp 3 then
+    let v ← expression ctx (fuel-1) a[0]! (some .u32)
+    let low ← expression ctx (fuel-1) a[1]! (some .u32)
+    let high ← expression ctx (fuel-1) a[2]! (some .u32)
+    return .branch (.greater low high) .assertFail
+      (.branch (.less v low) (.ret low) (.branch (.greater v high) (.ret high) (.ret v)))
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
@@ -1640,6 +1659,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
     if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+    if ordNames.contains used then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -2269,8 +2289,10 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   return definitions ++ stepProof ++ proof
 
 -- Proof construction only; unclosed goals restore state before the original fallback.
-private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) (ordered := false) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  -- `Ord::min`/`max`/`clamp` test the same order as the tree with other operands.
+  if ordered then "  scalar_order_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on options are split under the shared source bind.
   if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on results are split the same way.
@@ -2380,6 +2402,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+        if ordNames.contains used then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2546,6 +2569,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
+    let ordered := textCalls.any ordNames.contains
+    let textCalls := if textCalls.contains ``Aeneas.Std.core.cmp.impls.OrdU32.clamp
+      then textCalls ++ [``Aeneas.Std.UScalar.clamp] else textCalls
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
@@ -2604,7 +2630,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ sourceProofTactic entry.tree program simps ++
+        unfold ++ sourceProofTactic entry.tree program simps ordered ++
         "#print axioms source_eq" ++ toString i ++ "\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.

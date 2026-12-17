@@ -94,7 +94,7 @@ partial def treeOk : Json → Bool
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
-  | .arr #[.str "panic"] => true
+  | .arr #[.str "panic"] | .arr #[.str "assert_fail"] => true
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "match_option", .arr #[.str "local", _], n, s] => treeOk n && treeOk s
