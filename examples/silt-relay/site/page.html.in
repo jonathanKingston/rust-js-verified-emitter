@@ -1,0 +1,61 @@
+<!doctype html>
+<!-- Source template only: not staged or deployed without a Vetch browser host. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Explore a silent tidal station and tune its three relays. A short first-person game.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+<title>Silt Relay</title>
+<link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="/site-header.css">
+</head>
+<body>
+<nav class="vetch-site-header" aria-label="Site"><a class="vetch-site-logo" href="/" aria-label="Vetch home"><img src="/vetch-wordmark.svg" width="108" height="26" alt="Vetch"></a><div class="vetch-site-links"><a href="/#register">Demos</a><a href="/architecture/">Architecture</a><a href="https://github.com/jonathanKingston/vetch">GitHub</a></div></nav>
+<main>
+<header class="page-heading"><h1>Silt Relay</h1><p>Restore three relays and reach the lift before the station floods.</p></header>
+<section class="station" aria-label="Play Silt Relay">
+<header class="station-bar"><span>SILT RELAY</span><span class="serial">TIDAL RESEARCH STATION 04</span><div class="station-actions"><button id="sound" type="button" aria-pressed="false">Sound off</button><button id="help-open" type="button" aria-haspopup="dialog" aria-controls="help">Help</button><button id="expand" type="button" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/></svg><span>Fullscreen</span></button></div></header>
+<div class="frame">
+<canvas id="view" width="960" height="540" tabindex="0" aria-label="First-person view of the tidal station"></canvas>
+<div id="hud" hidden>
+  <div class="hud-top"><div><span class="minor">STATION SIGNAL</span><div id="relay-lights" aria-label="No relays restored"><i></i><i></i><i></i></div></div><div class="pressure"><span class="minor" id="air-readout">Air 100%</span><progress id="air-meter" max="100" value="100" aria-label="Remaining air"></progress></div><span id="clock">00:00</span><button id="map-toggle" type="button" aria-pressed="false">Map</button></div>
+  <canvas id="map" hidden width="170" height="150" aria-label="Map showing your position, relays, the lift and raised platforms"></canvas>
+  <div id="reticle" aria-hidden="true"></div>
+  <div id="tune" hidden><span class="minor">SIGNAL ALIGNMENT</span><div class="track"><div class="band"></div><div id="needle"></div></div></div>
+</div>
+<section id="start" class="overlay" aria-labelledby="title">
+  <div><p class="minor">04 / BELOW THE TIDE LINE</p><h2 id="title">Silt<br>Relay</h2><p>The station went quiet. Restore its three relays and take the lift to the surface. The lower passages will flood.</p>
+  <button id="enter" class="primary" type="button" disabled>Enter the station</button><p id="load" role="status">Loading the station…</p></div>
+</section>
+<section id="finish" class="overlay" hidden aria-labelledby="finish-title">
+  <div><p id="finish-code" class="minor">STATION 04 / SIGNAL RESTORED</p><h2 id="finish-title">Above water.</h2><p id="result"></p><button id="again" type="button" class="primary">Run again</button></div>
+</section>
+</div>
+<div class="dock" id="dock" hidden><p id="hint" role="status"></p></div>
+<dialog id="help" aria-labelledby="help-title">
+  <p class="minor">STATION 04 / FIELD GUIDE</p>
+  <h2 id="help-title">Station controls</h2>
+  <dl>
+    <dt>Move</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or drag the thumbstick.</dd>
+    <dt>Look</dt><dd><kbd>←</kbd> <kbd>→</kbd> or drag anywhere in the game view. You can move and look at the same time.</dd>
+    <dt>Use</dt><dd><kbd>E</kbd> or tap <strong>Use</strong>. Use the wrench to repair a relay, then use it again to tune. Confirm in the amber band.</dd>
+    <dt>Wrench</dt><dd><kbd>F</kbd> or tap <strong>Wrench</strong> to swing. Face the creature and get close enough to stagger it.</dd>
+    <dt>Map</dt><dd><kbd>M</kbd> or tap <strong>Map</strong>. Gold squares mark dry platforms: air recovers there and the creature can’t hurt you. The lift is in the upper right.</dd>
+  </dl>
+  <p>Restore all three relays to open the lift. At full flood, something stirs in the lower passages. This guide pauses the run.</p>
+  <form method="dialog"><button type="submit" class="primary" autofocus>Close help</button></form>
+</dialog>
+<div id="touch" hidden aria-label="Touch controls">
+  <div class="stick-area"><div id="stick" aria-hidden="true"><i></i></div><span>Move</span></div>
+  <div class="touch-actions">
+    <button type="button" id="use"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 12 3 3 6-7M4 4h16v16H4z"/></svg>Use</button>
+    <button type="button" id="wrench"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 7 3 3 4-4a6 6 0 0 1-7.5 8l-6 6a2 2 0 0 1-3-3l6-6A6 6 0 0 1 18 3z"/></svg>Wrench</button>
+  </div>
+</div>
+</section>
+<footer>Original game. Station logic runs in Rust compiled to WebAssembly.</footer>
+</main>
+<!-- Browser entry goes here after Vetch emits the renderer and controls. -->
+</body>
+</html>
