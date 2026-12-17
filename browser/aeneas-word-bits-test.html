@@ -19,6 +19,7 @@ import * as textReadsMixed from '../tools/aeneas_mixed_text_reads_cases.mjs';
 import * as writesMixed from '../tools/aeneas_mixed_borrowed_writes_cases.mjs';
 import * as payloadRecords from '../tools/aeneas_payload_records_cases.mjs';
 import * as payloadObservers from '../tools/aeneas_payload_observers_cases.mjs';
+import * as signedCopyRecords from '../tools/aeneas_signed_copy_records_cases.mjs';
 import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
 import {companions} from '../tools/aeneas_companion_cases.mjs';
 import * as optionResults from '../tools/aeneas_checked_returns_cases.mjs';
@@ -70,6 +71,7 @@ await replay('aeneas-mixed-text-reads', textReadsMixed, textReadsMixed.expected)
 await replay('aeneas-mixed-borrowed-writes', writesMixed, writesMixed.expected);
 await replay('aeneas-payload-records', payloadRecords, payloadRecords.expected);
 await replay('aeneas-payload-observers', payloadObservers, payloadObservers.expected);
+await replay('aeneas-signed-copy-records', signedCopyRecords, signedCopyRecords.expected);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS AND BORROWED WRITES PASS AND PAYLOAD RECORDS PASS AND PAYLOAD OBSERVERS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS AND BORROWED WRITES PASS AND PAYLOAD RECORDS PASS AND PAYLOAD OBSERVERS PASS AND SIGNED COPY RECORDS PASS';
 </script>

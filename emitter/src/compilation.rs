@@ -285,6 +285,19 @@ pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<Compilation
     )
 }
 
+/// Explicit opt-in for a fresh record built from two signed parameters.
+pub fn compile_signed_copy_record(
+    input: &[u8],
+    manifest: &[u8],
+) -> Result<CompilationUnit, String> {
+    direct_scalars(
+        input,
+        manifest,
+        "signed Copy records",
+        aeneas_core::lower_signed_copy_record,
+    )
+}
+
 fn ordered_direct(manifest: &Manifest) -> bool {
     manifest.source_artifacts.is_none()
         && manifest.exports.len() == manifest.roots.len()

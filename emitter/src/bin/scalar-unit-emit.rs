@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--mixed-text-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--mixed-borrowed-writes|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-records|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--mixed-text-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--mixed-borrowed-writes|--signed-casts|--signed-copy-records|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-records|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -107,6 +107,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 | "--word-bits"
                 | "--checked-words"
                 | "--signed-casts"
+                | "--signed-copy-records"
                 | "--enum-results"
                 | "--option-values"
                 | "--option-inputs"
@@ -132,6 +133,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             compilation::compile_checked_words(&input, &manifest)?
         } else if flag == "--word-bits" {
             compilation::compile_word_bits(&input, &manifest)?
+        } else if flag == "--signed-copy-records" {
+            compilation::compile_signed_copy_record(&input, &manifest)?
         } else if flag == "--signed-casts" {
             compilation::compile_signed_casts(&input, &manifest)?
         } else if flag == "--text-values" {

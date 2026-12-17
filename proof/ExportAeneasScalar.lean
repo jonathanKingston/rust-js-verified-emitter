@@ -1928,25 +1928,22 @@ private partial def equationBody (callee : Name) (type : Expr) (depth := 0) (lev
         throwError "unfolding equation does not preserve source signature positions"
       return eq.getAppArgs[2]!
 
--- A closed scalar projection through one local Copy helper. A fresh
--- homogeneous two-field value is reconstructed from the wrapper arguments.
--- Neither the record nor its dictionary crosses the public boundary.
-private def copyProjection (owner : Name) (wrapper : Expr) : MetaM (Expr × Name) := do
-  let refuse := "expected a closed projection through a local scalar Copy product"
-  let .lam x ty tail .default := wrapper.consumeMData | throwError refuse
-  let .lam y ty' expr .default := tail.consumeMData | throwError refuse
-  unless ty == ty' do throwError refuse
-  let expected ← if ty == mkConst ``Aeneas.Std.U32 then pure ``Aeneas.Std.core.marker.CopyU32
-    else if ty == mkConst ``Bool then pure ``Aeneas.Std.core.marker.CopyBool
-    else throwError refuse
+-- Resolve only a local helper's checked unfolding equation. The dictionary,
+-- the constructor and both projections have to belong to this instantiation.
+private structure CopyPermutation where
+  equation : Name
+  instantiated : Expr
+  projection : Expr → MetaM Nat
+  left : Nat
+  right : Nat
+
+private def copyPermutation (owner expected : Name) (ty product call : Expr)
+    (reverseInput : Bool) (refuse : String) : MetaM CopyPermutation := do
   let env ← getEnv
   let here := fun n : Name => validName n.toString && ((env.getModuleIdxFor? n).bind fun i =>
     env.header.moduleNames[i.toNat]?) == some owner
-  let e := expr.consumeMData
-  unless head e ``Aeneas.Std.bind 4 do throwError refuse
-  let #[product, result, call, cont] := e.getAppArgs | throwError refuse
   let .const record [.zero] := product.getAppFn | throwError refuse
-  unless here record && product.getAppArgs.toList == [ty] && result == ty &&
+  unless here record && product.getAppArgs.toList == [ty] &&
       (getStructureInfo? env record).isSome do throwError refuse
   let .const helper [.zero] := call.getAppFn | throwError refuse
   let #[arg, dict, input] := call.getAppArgs | throwError refuse
@@ -1954,17 +1951,14 @@ private def copyProjection (owner : Name) (wrapper : Expr) : MetaM (Expr × Name
   let .const ctor [.zero] := input.getAppFn | throwError refuse
   let .ctorInfo ci ← getConstInfo ctor | throwError refuse
   unless ci.induct == record && ci.numParams == 1 && ci.numFields == 2 &&
-      input.getAppArgs.toList == [ty, mkBVar 1, mkBVar 0] do throwError refuse
+      (input.getAppArgs.toList == [ty, mkBVar 1, mkBVar 0] ||
+        (reverseInput && input.getAppArgs.toList == [ty, mkBVar 0, mkBVar 1])) do throwError refuse
   let getField : Expr → MetaM Nat := fun p => do
     let .const fieldName [.zero] := p.getAppFn | throwError refuse
     let some projection := env.getProjectionFnInfo? fieldName | throwError refuse
     unless here fieldName && projection.ctorName == ctor && projection.numParams == 1 &&
         projection.i < 2 && p.getAppArgs.toList == [ty, mkBVar 0] do throwError refuse
     pure projection.i
-  let .lam _ binderTy body .default := cont.consumeMData | throwError refuse
-  unless binderTy == product && head body ``Aeneas.Std.Result.ok 2 &&
-      body.getAppArgs[0]! == ty do throwError refuse
-  let index ← getField body.getAppArgs[1]!
   let .defnInfo info ← getConstInfo helper | throwError refuse
   let some eqn ← getUnfoldEqnFor? helper (nonRec := true) | throwError refuse
   let law ← getConstInfo eqn
@@ -1986,15 +1980,70 @@ private def copyProjection (owner : Name) (wrapper : Expr) : MetaM (Expr × Name
   let l ← getField first
   let r ← getField second
   unless l != r do throwError refuse
-  let selected := if index == 0 then l else r
+  return ⟨eqn, built.instantiate1 input, getField, l, r⟩
+
+-- A closed scalar projection through one local Copy helper. A fresh
+-- homogeneous two-field value is reconstructed from the wrapper arguments.
+-- Neither the record nor its dictionary crosses the public boundary.
+private def copyProjection (owner : Name) (wrapper : Expr) : MetaM (Expr × Name) := do
+  let refuse := "expected a closed projection through a local scalar Copy product"
+  let .lam x ty tail .default := wrapper.consumeMData | throwError refuse
+  let .lam y ty' expr .default := tail.consumeMData | throwError refuse
+  unless ty == ty' do throwError refuse
+  let expected ← if ty == mkConst ``Aeneas.Std.U32 then pure ``Aeneas.Std.core.marker.CopyU32
+    else if ty == mkConst ``Bool then pure ``Aeneas.Std.core.marker.CopyBool
+    else throwError refuse
+  let e := expr.consumeMData
+  unless head e ``Aeneas.Std.bind 4 do throwError refuse
+  let #[product, result, call, cont] := e.getAppArgs | throwError refuse
+  unless result == ty do throwError refuse
+  let plan ← copyPermutation owner expected ty product call false refuse
+  let .lam _ binderTy body .default := cont.consumeMData | throwError refuse
+  unless binderTy == product && head body ``Aeneas.Std.Result.ok 2 &&
+      body.getAppArgs[0]! == ty do throwError refuse
+  let index ← plan.projection body.getAppArgs[1]!
+  let selected := if index == 0 then plan.left else plan.right
   let out := mkApp2 body.getAppFn ty (mkBVar (1 - selected))
   let reduced := Expr.lam x ty (.lam y ty out .default) .default
   -- Reduce with the helper's checked unfolding equation. The imported
   -- definition itself may be opaque at the current transparency setting.
-  let instantiated := built.instantiate1 input
+  let instantiated := plan.instantiated
   let observed := Expr.lam x ty (.lam y ty (mkApp cont instantiated).headBeta .default) .default
   unless ← isDefEq observed reduced do throwError refuse
-  return (reduced, eqn)
+  return (reduced, plan.equation)
+
+-- A direct return differs from a scalar projection. Retain both field
+-- labels and compose the input and output permutations before emission.
+private def signedCopyRecord (owner : Name) (wrapper : Expr) : MetaM (RecordInfo × Tree × Name) := do
+  let refuse := "expected a fresh two-field i32 record from a local Copy helper"
+  let .lam _ ty tail .default := wrapper.consumeMData | throwError refuse
+  let .lam _ ty' expr .default := tail.consumeMData | throwError refuse
+  unless ty == mkConst ``Aeneas.Std.I32 && ty' == ty do throwError refuse
+  let call := expr.consumeMData
+  let #[_, _, input] := call.getAppArgs | throwError refuse
+  let .const ctor [.zero] := input.getAppFn | throwError refuse
+  let .ctorInfo info ← getConstInfo ctor | throwError refuse
+  let recordName := info.induct
+  let product := mkApp (mkConst recordName [.zero]) ty
+  let plan ← copyPermutation owner ``Aeneas.Std.core.marker.CopyI32 ty product call true refuse
+  let env ← getEnv
+  let some layout := getStructureInfo? env recordName | throwError refuse
+  unless layout.fieldNames.size == 2 && layout.parentInfo.isEmpty do throwError refuse
+  let mut fields := #[]
+  for i in [:2] do
+    let some proj := layout.getProjFn? i | throwError refuse
+    unless (← plan.projection (mkApp2 (mkConst proj [.zero]) ty (mkBVar 0))) == i do throwError refuse
+    let label := layout.fieldNames[i]!.getString!
+    unless label != "__proto__" && !label.isEmpty && !label.toList.head!.isDigit &&
+        label.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) do throwError refuse
+    fields := fields.push (⟨label, proj, .i32⟩ : RecordField)
+  let arg := fun i => input.getAppArgs[i+1]!
+  let result := mkApp3 input.getAppFn ty (arg plan.left) (arg plan.right)
+  let close := fun e => Expr.lam `x ty (.lam `y ty e .default) .default
+  unless ← isDefEq (close plan.instantiated) (close result) do throwError refuse
+  let index := fun i => if arg i == mkBVar 1 then 0 else 1
+  return (⟨recordName, ctor, fields, true, false, false⟩,
+    .ret (.record 0 [.param (index plan.left), .param (index plan.right)]), plan.equation)
 
 -- A direct wrapper forwards exactly its three binders to a scalar
 -- instantiation. Specialize the *kernel equation*, then use the usual
@@ -3280,7 +3329,8 @@ private def payloadObservation (records : Array RecordInfo) (entries : List Clos
     tree := rest
   return tree matches .panic
 
-private def codecDefinitions (records : Array RecordInfo) (readyIds : List Nat := []) : IO String := do
+private def codecDefinitions (records : Array RecordInfo) (readyIds : List Nat := [])
+    (signedCopy : Bool := false) : IO String := do
   let mut emitted := readyIds
   let mut code := ""
   while emitted.length < records.size do
@@ -3291,7 +3341,9 @@ private def codecDefinitions (records : Array RecordInfo) (readyIds : List Nat :
       if !emitted.contains id && ready then
         let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
         let binder := if record.fields.isEmpty then "_value" else "value"
-        code := code ++ s!"def encodeRecord{id} ({binder} : {typeName records (.record id)}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
+        let nominal := typeName records (.record id)
+        let recordType := if signedCopy then "(" ++ nominal ++ " I32)" else nominal
+        code := code ++ s!"def encodeRecord{id} ({binder} : {recordType}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
         emitted := emitted ++ [id]
     if emitted.length == before then throw (IO.userError "cyclic record codecs")
   return code
@@ -4003,7 +4055,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) (enumResults := false) (scalarResults := false)
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false)
-    (payloadPairs := false) (payloadRecords := false) (copyProjections := false) (enumHelpers := false) : IO UInt32 := do
+    (payloadPairs := false) (payloadRecords := false) (copyProjections := false) (signedCopyRecords := false)
+    (enumHelpers := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -4093,6 +4146,14 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       else do
         pure (← equationBody callee theoremInfo.type, info.type)
       unless ← isDefEq (← inferType body) signatureType do throwError "source unfolding signature mismatch"
+      if signedCopyRecords then
+        unless roots.length == 1 && requestedHosts.isEmpty && (← getRecords).isEmpty do
+          throwError "expected one direct signed Copy record"
+        let (row, tree, helper) ← signedCopyRecord moduleText.toName body
+        modifyRecords (·.push row)
+        entries := entries ++ [⟨callee.toString, [.i32, .i32], .record 0, tree, eqn, [], [], none, some helper, []⟩]
+        index := index + 1
+        continue
       let choice ← if copyProjections then some <$> copyProjection moduleText.toName body
         else if wordBits then specializeCopyChoice moduleText.toName body else pure none
       let body := (choice.map Prod.fst).getD body
@@ -4619,7 +4680,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let sum := records.extract 0 count
       pure (payloadCodec sum ++ product ++ if entries.length == 4 then payloadDecoder sum else "")
     else if wordPayloads then pure (payloadCodec records ++ if payloadReads then payloadDecoder records else "")
-    else codecDefinitions records) ++
+    else codecDefinitions records (signedCopy := signedCopyRecords)) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
     (← optionalRecordDecoderDefinitions records decodedOptions) ++
     (← if resultInputs then resultPayloadDecoders records else pure "") ++
@@ -4981,6 +5042,9 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (privateProductResults := true) (privateEnumResult := true)
       (privateEnumMatch := true) (enumResults := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-copy-records"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
+      (signedCopyRecords := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--copy-projections"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
       (copyProjections := true)

@@ -1,4 +1,4 @@
-//! Opt-in signed signatures for live vectors, direct casts and record stores.
+//! Opt-in signed signatures for live vectors, direct casts, stores and fresh records.
 //! Each reader checks its own full type and operation contract before lowering.
 //! Ordinary scalar, record, render and private vector codecs stay closed.
 use super::*;
@@ -74,6 +74,60 @@ pub(super) fn direct(input: &[u8], roots: &[String], shape: &'static str) -> Res
         return Err(shape.into());
     }
     Ok(doc)
+}
+
+/// An explicitly selected fresh record can only permute its two signed
+/// arguments. Keep ordinary record deserialization unchanged. The Lean
+/// certificate separately binds the field names, order and source helper.
+pub(crate) fn copy_record(input: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
+    const BAD: &str = "expected one fresh signed two-field permutation";
+    let raw: Document<Declaration<Scalar, SignedWord>, Record<SignedWord>> =
+        serde_json::from_slice(input).map_err(|_| BAD)?;
+    let [function] = <[_; 1]>::try_from(raw.functions).map_err(|_| BAD)?;
+    let [record] = <[_; 1]>::try_from(raw.records).map_err(|_| BAD)?;
+    let source: Value = serde_json::from_slice(input).map_err(|_| BAD)?;
+    if raw.version != 1
+        || source.get("source_target").is_some()
+        || !raw.enums.is_empty()
+        || !raw.hosts.is_empty()
+        || roots != std::slice::from_ref(&function.name)
+        || !matches!(function.result, Scalar::Record { record: 0 })
+        || function.parameters.len() != 2
+        || record.fields.len() != 2
+        || record.fields[0].name == record.fields[1].name
+    {
+        return Err(BAD.into());
+    }
+    let permutation =
+        |a, b| serde_json::json!(["ret", ["record", 0, [["param", a], ["param", b]]]]);
+    if function.body != permutation(0, 1) && function.body != permutation(1, 0) {
+        return Err(BAD.into());
+    }
+    let signed = Scalar::Named(Primitive::I32);
+    let doc = Document {
+        version: raw.version,
+        functions: vec![Declaration {
+            name: function.name,
+            parameters: vec![signed, signed],
+            result: function.result,
+            body: function.body,
+        }],
+        records: vec![Record {
+            name: record.name,
+            fields: record
+                .fields
+                .into_iter()
+                .map(|f| Field {
+                    name: f.name,
+                    ty: signed,
+                })
+                .collect(),
+        }],
+        hosts: vec![],
+        enums: vec![],
+        source_target: None,
+    };
+    lower_scalar_document(doc, roots, Features::Scalar)
 }
 
 #[cfg(test)]

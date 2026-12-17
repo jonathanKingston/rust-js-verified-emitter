@@ -1721,3 +1721,23 @@ runs with `--observe` and checks the caller, helper, exact document
 and typed JavaScript outputs. These checks rely on paired Charon
 source evidence and the fresh local value. They do not cover reading
 an arbitrary caller-supplied record.
+
+### Fresh signed generic pairs
+
+The explicit `--signed-copy-records` mode accepts one closed two-field
+return when both parameters and both fields are i32. It checks the
+concrete Copy dictionary, the local constructor, the helper's unfolding
+theorem and the two permutations. For the original
+[make_pair](../tools/generics.rs), swapping the reversed arguments
+returns a fresh record in the original order. The ordinary interchange
+and the older scalar projection still reject this result.
+
+The [fixture](../tools/aeneas_signed_copy_records.mjs) checks both
+source equations through a single public declaration, its callee
+equation and the exact functional document. It checks each field
+independently with a matching forged document and with stale bytes.
+The second source uses different labels and the opposite ordering.
+The signed boundary rejects negative zero. JavaScript and declarations
+are checked by repeated generation, native and reference comparisons,
+strict TypeScript and Chromium. The earlier projection JavaScript proofs
+remain separate. No general signed record JavaScript theorem is claimed.
