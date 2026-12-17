@@ -63,6 +63,8 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | some (.resOk value) => evalCalls calls params (locals ++ [value]) ok
       | some (.resErr value) => evalCalls calls params (locals ++ [value]) err
       | _ => .fail .undef
+  | .shift op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← op.apply x y) | _, _ => .fail .undef
 noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Value) :
     LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with

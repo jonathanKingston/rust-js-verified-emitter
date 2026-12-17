@@ -62,6 +62,12 @@ FIXTURES = [
      ["dispatch"], ["--scalar-enum-match"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
+     ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
+    ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
+     ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32", "pack"]),
+    ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
+     ["wrapping_add_u32", "wrapping_sub_u32"]),
     # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
@@ -109,6 +115,17 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
+    "bitwise or made xor": (r"\| (\$\w+)\) >>> 0", r"^ \1) >>> 0"),
+    "bitwise xor made and": (r"\^ (\$\w+)\) >>> 0", r"& \1) >>> 0"),
+    "unsigned read dropped": (r"\((\$\w+ [&|^] \$\w+)\) >>> 0;", r"\1;"),
+    "wrapping add made sub": (r"(\$\w+) \+ (\$\w+) >>> 0", r"\1 - \2 >>> 0"),
+    "wrapping operands swapped": (r"(\$\w+) - (\$\w+) >>> 0", r"\2 - \1 >>> 0"),
+    "wrapping read dropped": (r"(\$\w+ [-+] \$\w+) >>> 0;", r"\1;"),
+    "shift guard widened": (r">= 32\)", ">= 33)"),
+    "left shift made right": (r"(\$\w+) << (\$\w+) >>> 0", r"\1 >>> \2 >>> 0"),
+    "right shift made left": (r"= (\$\w+) >>> (\$\w+);", r"= \1 << \2 >>> 0;"),
+    "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
@@ -278,7 +295,7 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
         certificate = driver(root, env, out, fn, edited, imports)
         checked = kernel(env, edited.parent, certificate)
         require_kernel_refusal(checked, certificate, f"{fn} mutation {label}")
-    print(f"  {label}: refused", flush=True)
+    print(f"  {fn}: {label}: refused", flush=True)
 
 
 def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, rust_env, fixture):
