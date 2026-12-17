@@ -143,7 +143,10 @@ enum Op {
     Frame {
         callback: String,
         args: Vec<Expr>,
+        #[serde(default)]
+        forward_timestamp: bool,
     },
+    CancelFrame(u8),
     Promise {
         value: Expr,
         ok: String,
@@ -366,12 +369,29 @@ fn generate(m: &Manifest) -> Result<String, String> {
                     "const remove = object({handle}); held.delete({handle}); if (remove) remove();"
                 )
             }
-            Op::Frame { callback, args: a } if matches!(b.result, ResultType::Void) => {
+            Op::Frame {
+                callback,
+                args: a,
+                forward_timestamp,
+            } if matches!(b.result, ResultType::Void | ResultType::Word) => {
                 let args = args(a, n, m)?;
-                format!(
-                    "const values = [{args}]; globalThis.requestAnimationFrame(() => core.{}(...values));",
-                    name(callback)?
-                )
+                let callback = name(callback)?;
+                let run = if *forward_timestamp {
+                    format!("timestamp => core.{callback}(...values, timestamp)")
+                } else {
+                    format!("() => core.{callback}(...values)")
+                };
+                let request = format!("globalThis.requestAnimationFrame({run})");
+                let schedule = if matches!(b.result, ResultType::Word) {
+                    format!("return ({request}) >>> 0;")
+                } else {
+                    format!("{request};")
+                };
+                format!("const values = [{args}]; {schedule}")
+            }
+            Op::CancelFrame(i) if !b.guarded && matches!(b.result, ResultType::Void) => {
+                let handle = arg(*i, n)?;
+                format!("globalThis.cancelAnimationFrame({handle});")
             }
             Op::Promise {
                 value,
@@ -471,9 +491,18 @@ fn emit_rust_declarations(input: &Path, output: &Path) -> Result<(), String> {
 fn callback_calls(m: &Manifest) -> impl Iterator<Item = (&str, usize)> {
     std::iter::once((m.entry.as_str(), 0)).chain(m.bindings.values().flat_map(|binding| {
         match &binding.op {
-            Op::Listen { callback, args, .. } | Op::Frame { callback, args } => {
-                [Some((callback.as_str(), args.len())), None]
-            }
+            Op::Listen { callback, args, .. } => [Some((callback.as_str(), args.len())), None],
+            Op::Frame {
+                callback,
+                args,
+                forward_timestamp,
+            } => [
+                Some((
+                    callback.as_str(),
+                    args.len() + usize::from(*forward_timestamp),
+                )),
+                None,
+            ],
             Op::Promise {
                 ok,
                 err,
@@ -656,6 +685,37 @@ mod tests {
         let profile = serde_json::from_str(profile).unwrap();
         assert_eq!(rust_declarations(&profile).unwrap(), module);
         generate(&profile).unwrap();
+    }
+
+    #[test]
+    fn frame_bindings_use_native_id_timestamp_and_cancellation() {
+        let m: Manifest = serde_json::from_str(include_str!(
+            "../../../tools/fixtures/browser-frame/bindings.json"
+        ))
+        .unwrap();
+        let output = generate(&m).unwrap();
+        assert!(output.contains(
+            "return (globalThis.requestAnimationFrame(timestamp => core.frame(...values, timestamp))) >>> 0;"
+        ));
+        assert!(output.contains("globalThis.cancelAnimationFrame(a0);"));
+        assert_eq!(
+            callback_calls(&m).collect::<Vec<_>>(),
+            [("mount", 0), ("frame", 2)]
+        );
+        let wrong = BTreeMap::from([("mount".into(), 0), ("frame".into(), 1)]);
+        assert!(check_callback_arities(&m, &wrong).is_err());
+        assert!(
+            rust_declarations(&m)
+                .unwrap()
+                .contains("pub safe fn request_frame(a0: u32) -> u32;")
+        );
+        let mut invalid = m;
+        invalid.bindings.get_mut("cancel_frame").unwrap().args = Arguments::Arity(0);
+        assert!(
+            generate(&invalid)
+                .unwrap_err()
+                .contains("argument 0 outside binding arity 0")
+        );
     }
 
     #[test]
