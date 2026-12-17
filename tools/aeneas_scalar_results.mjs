@@ -21,10 +21,10 @@ const roots = names.map(name => 'Difference.' + name);
 const invalid = 'expected a direct or arithmetic scalar Rust Result';
 const ordinary = f.invoke('ordinary', 'lean', f.exportArgs('Difference', roots, 'ordinary', []));
 // The ordinary mode already handles the scalar prefix. It stops at
-// the unit payload or at the ControlFlow introduced by the original ?.
+// the unit payload or at the nested Result after the scalar ? chain.
 f.refused(ordinary, direct ? 'unsupported functional type: Aeneas.Std.core.result.Result Unit Aeneas.Std.U32' :
-  'unsupported functional type: Aeneas.Std.core.ops.control_flow.ControlFlow\n' +
-  '  (Aeneas.Std.core.result.Result Aeneas.Std.Never Aeneas.Std.U32) Aeneas.Std.U32',
+  'unsupported functional type: Aeneas.Std.core.result.Result (Aeneas.Std.core.result.Result Aeneas.Std.U32 Bool)\n' +
+  '  Aeneas.Std.U32',
   'uncaught exception: ', file('ordinary'), ['.json', '.lean']);
 f.run('export', 'lean', f.exportArgs('Difference', roots, 'unit', [flag]));
 const doc = file('unit.json'), cert = file('unit.lean'), proof = read(cert);

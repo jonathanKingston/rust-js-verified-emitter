@@ -1559,7 +1559,9 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
     -- | Break residual => from_residual T (FromSame E) residual` is a match on
     -- `r` whose Err arm returns `Err(e)` unchanged.
-    if head value ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
+    -- The scalar Result profile checks the immediate binder, both residual
+    -- arguments and the selected From instance in wordTryContinuation below.
+    if !(← read).scalarResults && head value ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
       let va := value.getAppArgs
       let .result okTy errTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) va[0]! va[1]!)
         | throwError "unsupported ? operand type"
