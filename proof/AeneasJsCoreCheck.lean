@@ -103,11 +103,24 @@ def readE (penv : List SExpr) (env : List Ent) : AExpr → Option SExpr
 def readEs (penv : List SExpr) (env : List Ent) (es : List AExpr) : Option (List SExpr) :=
   es.mapM (readE penv env)
 
+/-- Scalar fields as nested-record leaves. -/
+def leafNs : List SExpr → NRecs
+  | [] => .nil
+  | s :: ss => .cons (.val s) (leafNs ss)
+
+/-- A local holding a record (from a call or an earlier literal). -/
+def readLocalN (env : List Ent) : AExpr → Option NRec
+  | .local i => match env[i]? with
+    | some (.record id ss) => some (.node id (leafNs ss))
+    | some (.nested r) => some r
+    | _ => none
+  | _ => none
+
 mutual
-/-- Read a record literal whose fields may be record literals. -/
+/-- Read a record literal whose fields may be record literals or record locals. -/
 def readN (penv : List SExpr) (env : List Ent) : AExpr → Option NRec
   | .record id es => return .node id (← readNs penv env es)
-  | e => (readE penv env e).map .val
+  | e => (readLocalN env e).or ((readE penv env e).map .val)
 def readNs (penv : List SExpr) (env : List Ent) : List AExpr → Option NRecs
   | [] => some .nil
   | e :: es => return .cons (← readN penv env e) (← readNs penv env es)
@@ -369,6 +382,28 @@ theorem mapM_eval (es : List AExpr) : es.mapM (AeneasScalar.evalExpr P L) = Aene
   | nil => rfl
   | cons e es ih => simp [List.mapM_cons, AeneasScalar.evalArguments, ih]
 
+theorem leafNs_rel (ss : List SExpr) (vs : List AValue) (h : List.Forall₂ (Den ctx JL) ss vs) :
+    NsRel ctx JL (leafNs ss) vs := by
+  induction h with
+  | nil => rfl
+  | cons hd _ ih => exact ⟨_, _, rfl, hd, ih⟩
+
+theorem readLocalN_sound (hL : LocalsRel ctx JL env L)
+    (e : AExpr) (r : NRec) (hr : readLocalN env e = some r) (v : AValue)
+    (hv : AeneasScalar.evalExpr P L e = some v) : NRel ctx JL r v := by
+  cases e <;> simp only [readLocalN, reduceCtorEq] at hr
+  rename_i i
+  simp only [AeneasScalar.evalExpr] at hv
+  cases he : env[i]? with
+  | none => simp [he] at hr
+  | some ent =>
+    have hrel := hL.2 i v ent hv he
+    cases ent <;> simp [he] at hr
+    · obtain ⟨vs, rfl, hf⟩ := hrel
+      subst hr
+      exact ⟨vs, rfl, leafNs_rel ctx JL _ vs hf⟩
+    · subst hr; exact hrel
+
 mutual
 theorem readN_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     (e : AExpr) (r : NRec) (hr : readN penv env e = some r) (v : AValue)
@@ -384,6 +419,12 @@ theorem readN_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     subst hv
     exact ⟨_, rfl, readNs_sound hP hL es _ hs _ hvs⟩
   · rw [readN.eq_2 _ _ _ (fun id es h => hrec ⟨id, es, h⟩)] at hr
+    cases hl : readLocalN env e with
+    | some r' =>
+      simp only [hl, Option.some_or, Option.some.injEq] at hr; subst hr
+      exact readLocalN_sound ctx P JL env L hL e _ hl v hv
+    | none =>
+    simp only [hl, Option.none_or] at hr
     cases hs : readE penv env e <;> simp [hs] at hr
     subst hr
     exact readE_sound ctx P JL penv env L hP hL e _ hs v hv
@@ -774,7 +815,7 @@ def afterCall (env : List Ent) (K : List Ent → Nat → Tree → Bool) : List E
     | some r => K (env ++ [r]) n' j'
     | none => false
 
-def chkLeafB (tab : Tab) (sub : SubChk) (penv : List SExpr) (fs : List SExpr) (env : List Ent) (n : Nat) :
+def chkLeafB (tab : Tab) (cal : Callee) (sub : SubChk) (penv : List SExpr) (fs : List SExpr) (env : List Ent) (n : Nat) :
     AeneasScalar.Tree → Tree → (List Ent → Nat → Tree → Bool) → Bool
   | .ret e, j, K => match readR penv env e with
     | some r => K (env ++ [r]) n j
@@ -795,27 +836,34 @@ def chkLeafB (tab : Tab) (sub : SubChk) (penv : List SExpr) (fs : List SExpr) (e
       K (env ++ [.scalar (.local n)]) (n + 1) (.ret (.local n))
   -- A callee that branches: the emitter inlines it, so the caller's rest runs in each arm.
   | .branch c y no, .branch c' y' n', K =>
-    chkC penv env c c' && chkLeafB tab sub penv fs env n y y' K && chkLeafB tab sub penv fs env n no n' K
+    chkC penv env c c' && chkLeafB tab cal sub penv fs env n y y' K && chkLeafB tab cal sub penv fs env n no n' K
   -- A call inside an inlined callee is inlined too (`sub`), and the callee's
   -- rest checks against what follows it.
+  -- A call of a loop callee (`cal`) runs the callee's rest from the loop's result.
   | .bind _ (.call f args) body, j, K => match readEs penv env args with
-    | some penv' => sub penv' fs n f j (afterCall env fun env' n' j' => chkLeafB tab sub penv fs env' n' body j' K)
+    | some penv' =>
+      (match j with
+        | .loop init' body' after => match cal penv' n f init' body' with
+          | some (r, k) => chkLeafB tab cal sub penv fs (env ++ [r]) (n + k) body after K
+          | none => false
+        | _ => false) ||
+      sub penv' fs n f j (afterCall env fun env' n' j' => chkLeafB tab cal sub penv fs env' n' body j' K)
     | none => false
   -- Any other bound value checks as a step whose last local feeds the rest.
   | .bind _ v body, j, K =>
-    chkLeafB tab sub penv fs env n v j (afterCall env fun env' n' j' => chkLeafB tab sub penv fs env' n' body j' K)
+    chkLeafB tab cal sub penv fs env n v j (afterCall env fun env' n' j' => chkLeafB tab cal sub penv fs env' n' body j' K)
   -- A match on a result whose arm is known on this path, as in `chkT`.
   | .matchResult (.local i) ok err, j, K => match env[i]? with
-    | some (.ok_ s) => chkLeafB tab sub penv fs (env ++ [.scalar s]) n ok j K
-    | some (.err_ s) => chkLeafB tab sub penv fs (env ++ [.scalar s]) n err j K
+    | some (.ok_ s) => chkLeafB tab cal sub penv fs (env ++ [.scalar s]) n ok j K
+    | some (.err_ s) => chkLeafB tab cal sub penv fs (env ++ [.scalar s]) n err j K
     | _ => false
   | _, _, _ => false
 
 /-- Inlined leaf callees, at most `d` calls deep. -/
-def leafAt (tab : Tab) : Nat → SubChk
+def leafAt (tab : Tab) (cal : Callee) : Nat → SubChk
   | 0 => fun _ _ _ _ _ _ => false
   | d + 1 => fun penv' fs n f j K => match tab.fns f with
-    | some t => chkLeafB tab (leafAt tab d) penv' fs [] n t j K
+    | some t => chkLeafB tab cal (leafAt tab cal d) penv' fs [] n t j K
     | none => false
 
 mutual
@@ -946,7 +994,7 @@ def chkB (tab : Tab) (cal : Callee) (penv : List SExpr) (fs : List SExpr) (env :
         | none => false
       | _ => false) ||
     (match tab.fns f, readEs penv env args with
-      | some t, some penv' => chkLeafB tab (leafAt tab 8) penv' fs [] n t j (afterCall env K)
+      | some t, some penv' => chkLeafB tab cal (leafAt tab cal 8) penv' fs [] n t j (afterCall env K)
       | _, _ => false)
   | _, _, _ => false
 end
@@ -1837,10 +1885,10 @@ theorem evalCalls_call_ret (P L : List AValue) (f : String) (args : List AExpr) 
     funext y; simp [AeneasScalar.evalCalls, AeneasScalar.evalExpr]
   rw [this]; exact (_root_.bind_pure _).symm
 
-theorem chkLeafB_chkB {sub : SubChk} {penv fs : List SExpr} {env : List Ent} {n : Nat} {t : AeneasScalar.Tree} {j : Tree}
+theorem chkLeafB_chkB {cal' : Callee} {sub : SubChk} {penv fs : List SExpr} {env : List Ent} {n : Nat} {t : AeneasScalar.Tree} {j : Tree}
     {K : List Ent → Nat → Tree → Bool} (hnb : ∀ c y no, t ≠ .branch c y no)
     (hnd : ∀ ty v b, t ≠ .bind ty v b) (hnm : ∀ s o e, t ≠ .matchResult s o e)
-    (h : chkLeafB tab sub penv fs env n t j K = true) :
+    (h : chkLeafB tab cal' sub penv fs env n t j K = true) :
     chkB tab cal penv fs env n t j K = true := by
   unfold chkLeafB at h
   split at h
@@ -1862,11 +1910,11 @@ theorem evalCalls_bind (calls : AeneasScalar.CallResolver) (P L : List AValue) (
       (do let y ← AeneasScalar.evalCalls calls P L v; AeneasScalar.evalCalls calls P (L ++ [y]) b) := by
   rw [AeneasScalar.evalCalls]
 
-theorem chkLeafB_bind_other {tab : Tab} {sub : SubChk} {penv fs : List SExpr} {env : List Ent} {n : Nat} {ty}
+theorem chkLeafB_bind_other {tab : Tab} {cal : Callee} {sub : SubChk} {penv fs : List SExpr} {env : List Ent} {n : Nat} {ty}
     {v body : AeneasScalar.Tree} {j : Tree} {K : List Ent → Nat → Tree → Bool}
     (hv : ∀ f a, v ≠ .call f a) :
-    chkLeafB tab sub penv fs env n (.bind ty v body) j K =
-      chkLeafB tab sub penv fs env n v j (afterCall env fun env' n' j' => chkLeafB tab sub penv fs env' n' body j' K) := by
+    chkLeafB tab cal sub penv fs env n (.bind ty v body) j K =
+      chkLeafB tab cal sub penv fs env n v j (afterCall env fun env' n' j' => chkLeafB tab cal sub penv fs env' n' body j' K) := by
   cases v <;> first | exact absurd rfl (hv _ _) | rfl
 
 theorem afterCall_sound {α : Type} {Q : α → Outcome → Prop} {JL : List Value} {env : List Ent} {L : List AValue}
@@ -1885,14 +1933,14 @@ theorem afterCall_sound {α : Type} {Q : α → Outcome → Prop} {JL : List Val
   have hr : EntRel ctx (JL ++ X) r y := hl.2 L'.length y r (by simp) hidx
   exact hK (env ++ [r]) X j' y h (localsRel_push (localsRel_append X hL) hr)
 
-theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (sub : SubChk) (hsub : SubSound tab calls ctx sub)
+theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSound ctx tab.lax calls cal) (sub : SubChk) (hsub : SubSound tab calls ctx sub)
     (penv : List SExpr) (vs : List AValue) (K : List Ent → Nat → Tree → Bool)
     (g : AValue → Result α) (fs : List SExpr) :
     ∀ (t : AeneasScalar.Tree) (JL : List Value) (env : List Ent) (L : List AValue) (j : Tree),
     ParamsRel ctx JL penv vs → Facts ctx JL fs → LocalsRel ctx JL env L →
     (∀ env' X j' L' y, K env' (JL ++ X).length j' = true → LocalsRel ctx (JL ++ X) env' (L' ++ [y]) →
       Sim tab.lax Q (g y) fun f => evalT { ctx with fuel := f } (JL ++ X) j') →
-    chkLeafB tab sub penv fs env JL.length t j K = true →
+    chkLeafB tab cal sub penv fs env JL.length t j K = true →
     Sim tab.lax Q (do let y ← AeneasScalar.evalCalls calls vs L t; g y) fun f => evalT { ctx with fuel := f } JL j
   | .branch c y no, JL, env, L, j, hP, hF, hL, hK, h => by
     cases j <;> try (simp [chkLeafB] at h; done)
@@ -1906,11 +1954,11 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (sub : SubChk) 
     have ev := branch_cond hP hL hc hb
     cases b
     · simp only [Bool.false_eq_true, ite_false]
-      refine sim_congr_ev (chkLeafB_sound sub hsub penv vs K g fs no JL env L n' hP hF hL hK hn) ⟨0, fun f _ => ?_⟩
+      refine sim_congr_ev (chkLeafB_sound hcal sub hsub penv vs K g fs no JL env L n' hP hF hL hK hn) ⟨0, fun f _ => ?_⟩
       show evalT _ _ _ = _
       rw [evalT_branch_at f c' y' n' ev]; rfl
     · simp only [ite_true]
-      refine sim_congr_ev (chkLeafB_sound sub hsub penv vs K g fs y JL env L y' hP hF hL hK hy) ⟨0, fun f _ => ?_⟩
+      refine sim_congr_ev (chkLeafB_sound hcal sub hsub penv vs K g fs y JL env L y' hP hF hL hK hy) ⟨0, fun f _ => ?_⟩
       show evalT _ _ _ = _
       rw [evalT_branch_at f c' y' n' ev]; rfl
   | .ret e, JL, env, L, j, hP, hF, hL, hK, h => by
@@ -1933,6 +1981,26 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (sub : SubChk) 
       | none => simp only [bind_tc_fail]; exact sim_undef _ _ _
       | some ws =>
       have F := readEs_sound ctx vs JL penv env L hP hL args penv' hr ws hv
+      rw [Bool.or_eq_true] at h
+      rcases h with h | h
+      · cases j <;> try (simp at h; done)
+        rename_i init' body' after
+        simp only at h
+        cases hc : cal penv' JL.length f init' body' <;> simp only [hc, Bool.false_eq_true] at h
+        rename_i rk
+        obtain ⟨r, k⟩ := rk
+        simp only at h
+        have out := hcal penv' JL.length f init' body' r k hc JL ws rfl (paramsRel_of_forall2 F)
+        simp only [bind_assoc_eq]
+        exact sim_after (g := fun v => do let y ← AeneasScalar.evalCalls calls vs (L ++ [v]) body; g y) out
+          fun y ws' hl hr' =>
+          chkLeafB_sound hcal sub hsub penv vs K g fs body (JL ++ ws') (env ++ [r]) (L ++ [y]) after
+            (paramsRel_append ws' hP) (facts_append ws' hF) (localsRel_push (localsRel_append ws' hL) hr')
+            (fun env' X j' L' y' hk hl' => by
+              have := hK env' (ws' ++ X) j' L' y' (by simpa [List.append_assoc] using hk)
+                (by simpa [List.append_assoc] using hl')
+              simpa [List.append_assoc] using this)
+            (by rw [List.length_append, hl]; exact h)
       simp only [bind_assoc_eq]
       refine hsub penv' JL ws fs f j _ (fun v => do let y ← AeneasScalar.evalCalls calls vs (L ++ [v]) body; g y)
         h (paramsRel_of_forall2 F) hF ?_
@@ -1944,7 +2012,7 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (sub : SubChk) 
       have hidx : env'[L'.length]? = some r := by
         rw [List.getLast?_eq_getElem?] at hlast; rw [hlen] at hlast; simpa using hlast
       have hr' : EntRel ctx (JL ++ X) r v := hl.2 L'.length v r (by simp) hidx
-      exact chkLeafB_sound sub hsub penv vs K g fs body (JL ++ X) (env ++ [r]) (L ++ [v]) j'
+      exact chkLeafB_sound hcal sub hsub penv vs K g fs body (JL ++ X) (env ++ [r]) (L ++ [v]) j'
         (paramsRel_append X hP) (facts_append X hF) (localsRel_push (localsRel_append X hL) hr')
         (fun env'' X' j'' L'' y hk' hl' => by
           have := hK env'' (X ++ X') j'' L'' y (by simpa using hk') (by simpa using hl')
@@ -1953,9 +2021,9 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (sub : SubChk) 
     all_goals
       rw [chkLeafB_bind_other (by simp)] at h
       rw [evalCalls_bind, bind_assoc_eq]
-      refine chkLeafB_sound sub hsub penv vs _ _ fs _ JL env L j hP hF hL (afterCall_sound tab ctx hL ?_) h
+      refine chkLeafB_sound hcal sub hsub penv vs _ _ fs _ JL env L j hP hF hL (afterCall_sound tab ctx hL ?_) h
       intro env' X j' v hk hl
-      exact chkLeafB_sound sub hsub penv vs K g fs body (JL ++ X) env' (L ++ [v]) j'
+      exact chkLeafB_sound hcal sub hsub penv vs K g fs body (JL ++ X) env' (L ++ [v]) j'
         (paramsRel_append X hP) (facts_append X hF) hl
         (fun env'' X' j'' L'' y hk' hl' => by
           have := hK env'' (X ++ X') j'' L'' y (by simpa using hk') (by simpa using hl')
@@ -1976,11 +2044,11 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (sub : SubChk) 
     cases r <;> simp only [he] at h <;> try (simp at h; done)
     · rename_i s
       obtain ⟨x, rfl, hx⟩ := hr
-      exact chkLeafB_sound sub hsub penv vs K g fs ok JL (env ++ [.scalar s]) (L ++ [x]) j hP hF
+      exact chkLeafB_sound hcal sub hsub penv vs K g fs ok JL (env ++ [.scalar s]) (L ++ [x]) j hP hF
         (localsRel_push hL (show EntRel ctx JL (.scalar s) x from hx)) hK h
     · rename_i s
       obtain ⟨x, rfl, hx⟩ := hr
-      exact chkLeafB_sound sub hsub penv vs K g fs err JL (env ++ [.scalar s]) (L ++ [x]) j hP hF
+      exact chkLeafB_sound hcal sub hsub penv vs K g fs err JL (env ++ [.scalar s]) (L ++ [x]) j hP hF
         (localsRel_push hL (show EntRel ctx JL (.scalar s) x from hx)) hK h
   | .matchEnum .., _, _, _, _, _, _, _, _, h | .matchEnumResult .., _, _, _, _, _, _, _, _, h
   | .matchOptionalU32 .., _, _, _, _, _, _, _, _, h
@@ -1996,8 +2064,9 @@ end
 def FnsOk (tab : Tab) (calls : AeneasScalar.CallResolver) : Prop :=
   ∀ f t, tab.fns f = some t → ∀ vs, calls f vs = .fail .undef ∨ calls f vs = AeneasScalar.evalCalls calls vs [] t
 
-theorem leafAt_sound (tab : Tab) (calls : AeneasScalar.CallResolver) (ctx : Ctx) (hfn : FnsOk tab calls) :
-    ∀ d, SubSound tab calls ctx (leafAt tab d)
+theorem leafAt_sound (tab : Tab) (calls : AeneasScalar.CallResolver) (ctx : Ctx) (cal : Callee)
+    (hcal : CalSound ctx tab.lax calls cal) (hfn : FnsOk tab calls) :
+    ∀ d, SubSound tab calls ctx (leafAt tab cal d)
   | 0 => by
     intro _ _ _ _ _ _ _ _ h _ _ _
     simp [leafAt] at h
@@ -2007,7 +2076,7 @@ theorem leafAt_sound (tab : Tab) (calls : AeneasScalar.CallResolver) (ctx : Ctx)
     cases ht : tab.fns f <;> simp only [ht, Bool.false_eq_true] at h
     rename_i t
     have hL : LocalsRel ctx JL [] [] := ⟨rfl, fun i v e hv _ => by simp at hv⟩
-    have out := chkLeafB_sound tab calls ctx (leafAt tab d) (leafAt_sound tab calls ctx hfn d) penv' vs K g fs
+    have out := chkLeafB_sound tab calls ctx cal hcal (leafAt tab cal d) (leafAt_sound tab calls ctx cal hcal hfn d) penv' vs K g fs
       t JL [] [] j hP hF hL hK h
     rcases hfn f t ht vs with hu | heq
     · simp only [hu, bind_tc_fail]; exact sim_undef _ _ _
@@ -2393,7 +2462,7 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
       | some vs =>
         have F := readEs_sound ctx P JL penv env L hP hL args penv' hr vs hv
         have hL0 : LocalsRel ctx JL [] [] := ⟨rfl, fun i v e hv _ => by simp at hv⟩
-        have out := chkLeafB_sound tab calls ctx (leafAt tab 8) (leafAt_sound tab calls ctx hfn 8) penv' vs _ g fs
+        have out := chkLeafB_sound tab calls ctx cal hcal (leafAt tab cal 8) (leafAt_sound tab calls ctx cal hcal hfn 8) penv' vs _ g fs
           t JL [] [] j (paramsRel_of_forall2 F) hF hL0 (afterCall_sound tab ctx hL hK) h
         rcases hfn fn t ht vs with hu | heq
         · simp only [hu, bind_tc_fail]; exact sim_undef _ _ _

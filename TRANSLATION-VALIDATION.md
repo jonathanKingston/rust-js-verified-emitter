@@ -496,6 +496,14 @@ table's names. `Returns` now says a record result is an object whose record
 fields are objects in turn (`RecAt`). The edits for these modules rename an
 outer field and convert the wrong inner record.
 
+`snapshot` in the loop fixture puts the record returned by a looping helper
+inside a record literal. `readN` also reads a local that holds a record
+(`readLocalN`), and an inlined callee may now call a loop callee before it
+returns (`chkLeafB` on `bind (call f) rest`, matched against the JavaScript
+loop through the same `Callee` as the caller's own loop calls). The inlined
+call's value is the callee's last local (`afterCall`). Loops whose state holds
+records (`complex`, `multi`) are not read yet.
+
 `dispatch` in the same enum fixture matches on a field-less enum. The exporter
 writes `match_enum` into a plain scalar unit only when asked
 (`--scalar-enum-match`; the private TodoMVC route still needs its product
