@@ -3,6 +3,9 @@
 #[cfg(feature = "tab-audio-host")]
 include!("web_media_profile.rs");
 
+#[cfg(feature = "audio-buffer-host")]
+include!("audio_buffer_profile.rs");
+
 /// A node handle valid within the current browser callback.
 pub struct Element {
     raw: u32,

@@ -7,3 +7,4 @@ publish = false
 
 [features]
 tab-audio-host = []
+audio-buffer-host = []

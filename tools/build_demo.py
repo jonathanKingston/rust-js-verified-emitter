@@ -49,7 +49,8 @@ def publish(outputs, check):
 
 
 WEB_CRATE = ROOT / "browser-rust" / "js-dom"
-WEB_PROFILES = {"tab-audio": "tab_audio"}
+WEB_PROFILES = {"tab-audio": "tab_audio", "audio-buffer": "audio_buffer"}
+WEB_MODULES = {"tab_audio": "web_media_profile", "audio_buffer": "audio_buffer_profile"}
 
 
 def extract_web_profile(charon, temp, source, crate, profile, declarations, llbc, env):
@@ -59,7 +60,7 @@ def extract_web_profile(charon, temp, source, crate, profile, declarations, llbc
     (web / "src").mkdir(parents=True)
     shutil.copyfile(WEB_CRATE / "Cargo.toml", web / "Cargo.toml")
     shutil.copyfile(declarations, web / "src" / f"{profile}_imports.rs")
-    shutil.copyfile(WEB_CRATE / "src" / "web_media_profile.rs", web / "src" / "lib.rs")
+    shutil.copyfile(WEB_CRATE / "src" / f"{WEB_MODULES[profile]}.rs", web / "src" / "lib.rs")
     app = temp / "app"
     (app / "src").mkdir(parents=True)
     shutil.copyfile(source, app / "src" / "lib.rs")
