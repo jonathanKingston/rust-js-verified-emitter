@@ -70,7 +70,7 @@ FIXTURES = [
     ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
      ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32", "pack"]),
     ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
-     ["wrapping_add_u32", "wrapping_sub_u32"]),
+     ["wrapping_add_u32", "wrapping_sub_u32", "wrapping_shl_u32", "wrapping_shr_u32"]),
     # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
@@ -132,6 +132,7 @@ MUTATIONS = {
     "left shift made right": (r"(\$\w+) << (\$\w+) >>> 0", r"\1 >>> \2 >>> 0"),
     "right shift made left": (r"= (\$\w+) >>> (\$\w+);", r"= \1 << \2 >>> 0;"),
     "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
+    "shift mask widened": (r"(const \$\w+ = )31;", r"\g<1>63;"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
@@ -150,6 +151,10 @@ EQUIVALENT = {
     ("Results", "either", "result payload slot"),
     # The first payload read is the unused Err payload before the panic.
     ("Unwrap", "parse_expect", "result payload slot"),
+    # A wrapping shift masks its count to five bits, so its `>= 32` guard never
+    # fires; testing `>= 33` instead changes nothing.
+    ("Wrapping", "wrapping_shl_u32", "shift guard widened"),
+    ("Wrapping", "wrapping_shr_u32", "shift guard widened"),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
