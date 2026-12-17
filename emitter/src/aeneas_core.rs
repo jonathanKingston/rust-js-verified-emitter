@@ -709,6 +709,39 @@ impl Lower<'_> {
                     u32,
                 ))
             }
+            (tag @ ("wrapping_shl" | "wrapping_shr"), [a, b]) => {
+                // The count is taken modulo 32, as the default emitter does.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (count, count_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || count_type != u32 {
+                    return Err("wrapping shift operands must be u32".into());
+                }
+                let mask = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: 31u32.into(),
+                    }),
+                );
+                let right = self.push(
+                    out,
+                    c::Operation::Word32 {
+                        op: c::WordOp::And,
+                        left: count,
+                        right: mask,
+                    },
+                );
+                let op = if tag == "wrapping_shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
             ("bit_not", [a]) => {
                 // !x is x ^ u32::MAX.
                 let (left, left_type) = self.expression(a, frame, out)?;

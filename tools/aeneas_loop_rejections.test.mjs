@@ -186,7 +186,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.equal(words.previousSha256,'fb94204e3c7853f029c974f60b1c8225f142be9efb84346f2ca0f4393a51b5f2');
  assert.equal(words.previousSha256,hash(readCapture('combined-value-loop-replay')));
  assert.equal(words.textSha256,hash(readCapture('text-values-loop-replay')));
- assert.equal(words.resultValuesSha256,hash(readCapture('result-values-loop-result-adapter-refusals')));
+ assert.equal(words.resultValuesSha256,hash(readCapture('pre-wrapping-shift-result-values-loop-result-adapter-refusals')));
  assert.deepEqual(Object.keys(words.models).sort(),Object.keys(sharedResults.models).sort());
  for(const key of ['kernelFlags','actualSourceSha256','positives','refusals'])
   assert.deepEqual(words[key],sharedResults[key],key);
@@ -194,7 +194,7 @@ test('combined Option captures bind current model and positive source bytes',()=
   ['large-encoding-loop-replay',replay,'960917b8c3471cb32e71f7a38b9d12f935636b7e2c27f2f87a5a075259796e55'],
   ['signed-fields-loop-replay',signed,'b9c9eb5ccc1b0a14cd5f8c106e4d6250444e090f977f7452a2fa22b2e483bbaf'],
   ['text-values-loop-replay',text,'04238d3bb8d2ccab06dee488cde2d178507e1ed252f932f6a669f38cb0f78b67'],
-  ['result-values-loop-result-adapter-refusals',scalarResults,'a31733b4bb6a227166b4aad3c544be046614838370bb6c5012519a676361b313'],
+  ['pre-wrapping-shift-result-values-loop-result-adapter-refusals',scalarResults,'a31733b4bb6a227166b4aad3c544be046614838370bb6c5012519a676361b313'],
  ];
  for(const [i,[name,prior,digest]] of parents.entries()){
   const bytes=readCapture(name);
@@ -205,8 +205,22 @@ test('combined Option captures bind current model and positive source bytes',()=
    expected.models[model].sourceSha256=parent.models[model].sourceSha256;
   assert.deepEqual(parent,expected,name);
  }
+ const shifts=JSON.parse(readCapture('wrapping-shift-loop-replay'));
+ assert.equal(shifts.previousSha256,'a157d5c65d238b5f2e514db6ce5e92daef52afdc31cc11064e0fca24730457b1');
+ assert.equal(shifts.previousSha256,hash(readCapture('word-ops-loop-replay')));
+ assert.equal(shifts.textSha256,words.textSha256);
+ const shiftResultCapture=readCapture('result-values-loop-result-adapter-refusals');
+ assert.equal(hash(shiftResultCapture),'2d2cccbc15dfa6d047375e3d56b4c3b85b499703c9a5bd717de45c24cff16977');
+ assert.equal(shifts.resultValuesSha256,hash(shiftResultCapture));
+ const prior=JSON.parse(readCapture('pre-wrapping-shift-result-values-loop-result-adapter-refusals'));
+ prior.models.AeneasScalar.sourceSha256='b6c97a59a8372dad8a706991c146b58497aea6e6a696f5260cdcef9b95c9675d';
+ assert.deepEqual(JSON.parse(shiftResultCapture),prior);
+ assert.deepEqual(Object.keys(shifts.models).sort(),Object.keys(words.models).sort());
+ for(const key of ['kernelFlags','actualSourceSha256','positives','refusals'])
+  assert.deepEqual(shifts[key],words[key],key);
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),words.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),shifts.models[model].sourceSha256,model);
+  if(model!=='AeneasScalar')assert.equal(shifts.models[model].sourceSha256,words.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(words.models[model].sourceSha256,sharedResults.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model)){
