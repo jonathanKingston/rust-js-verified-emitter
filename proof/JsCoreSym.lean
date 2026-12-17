@@ -57,7 +57,16 @@ def helper? (fn : Function) : Option Op :=
         isEmptyElse no = true then
       if bop = .add ∧ cop = .gt ∧ bound = 4294967295 then some .add
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else if bop = .mul ∧ cop = .gt ∧ bound = 4294967295 then some .mul
       else none
+    else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
     else none
   | _, _ => none
 
@@ -196,6 +205,9 @@ def litBool : SExpr → Option Bool
   | .boolean b => some b
   -- `!r[0]` on a result whose arm is known on this path.
   | .not (.boolean b) => some (!b)
+  -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
+  -- whose count was masked to five bits just before.
+  | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
@@ -203,6 +215,11 @@ def nullTest : SVal → Option Bool
   | .null => some true
   | .ref _ => some false
   | _ => none
+
+/-- A type whose values are 32-bit integers, signed or not. -/
+def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
+
+instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => lookupS env x
@@ -235,7 +252,19 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .rem => match sb with
         | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
         | _ => none
-      | _ => none
+      -- Bitwise operators on 32-bit operands give a signed 32-bit result.
+      | .band => if ta.word ∧ tb.word then some (.scalar (.bit .and sa sb) .i32) else none
+      | .bor => if ta.word ∧ tb.word then some (.scalar (.bit .or sa sb) .i32) else none
+      | .bxor => if ta.word ∧ tb.word then some (.scalar (.bit .xor sa sb) .i32) else none
+      -- `x >>> 0` reads an integer below `2^34` back as a u32; other counts shift a word.
+      | .ushr => match sb with
+        | .lit 0 => if (ta.word ∨ ta = .wide) ∧ tb = .u32 then some (.scalar (.toU32 sa) .u32) else none
+        | _ => if ta.word ∧ tb = .u32 then some (.scalar (.shr sa sb) .u32) else none
+      | .shl => if ta.word ∧ tb = .u32 then some (.scalar (.shl sa sb) .i32) else none
+      -- Exact sums and differences of 32-bit integers (wrapping arithmetic).
+      | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide) else none
+      | .sub => if ta.word ∧ tb.word then some (.scalar (.sum .sub sa sb) .wide) else none
+      | .mul => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
       | .strictEq, some b => some (.scalar (.boolean b) .bool)
@@ -399,9 +428,9 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y =>
+  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y =>
     SExpr.below b x && SExpr.below b y
-  | .not x => SExpr.below b x
+  | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
   | .null | .undef => true
@@ -696,6 +725,8 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | 0, _ => none
   | _ + 1, [] => some .nil
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  -- `None` in a returned record (Core's packed `Result` slots) is `null`.
+  | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none
@@ -742,6 +773,11 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
   | .rem a b => .rem a.canon b.canon
+  | .bit op a b => .bit op a.canon b.canon
+  | .toU32 a => .toU32 a.canon
+  | .sum op a b => .sum op a.canon b.canon
+  | .shl a b => .shl a.canon b.canon
+  | .shr a b => .shr a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 
