@@ -3431,12 +3431,9 @@ def Returns (tab : Tab) (v : AValue) (w : Value) (h : Heap) : Prop :=
 theorem enc_bool {ctx : Ctx} {v : AValue} {w : Value} {b : Bool} (he : Enc ctx v w) (hb : v = .boolean b) :
     w = .bool b := by subst hb; simpa [Enc] using he
 
-/-- **Generic export theorem.** If the executor computes a tree that the checker
-accepts against an Aeneas tree, then on every argument list of `u32`, Boolean and
-byte-slice arguments, calling the export returns what the Aeneas tree returns,
-and throws where it fails with a claimed error. -/
-theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
-    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+/-- The export theorem for a tree that evaluates as the executor's tree. -/
+theorem export_sound_of {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hcomp : ∃ t, symExport k prog path exported tys = some t ∧ ∀ ps, evalT ps [] t = evalT ps [] target)
     (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat)
     {src : AeneasScalar.Tree} (hck : chkT tab (calleeAt tab d) (params tys.length) [] [] 0 src target = true)
     (args : List AValue) (good : ∀ v ∈ args, Good v) (htys : args.map tyOf = tys) :
@@ -3445,7 +3442,7 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
     (∀ e, AeneasScalar.evalCalls calls args [] src = .fail e → Claim tab.lax e →
       ∃ fuel, callExport fuel prog path exported (args.map input) = .error .thrown) := by
   subst htys
-  obtain ⟨t, hts, he⟩ := AeneasJsCoreScalar.computes hc
+  obtain ⟨t, hts, he⟩ := hcomp
   obtain ⟨ws, h', hal, hlen, hr⟩ := alloc_rel args [] good
   let ctx : Ctx := ⟨ws, [] ++ h', 0⟩
   have hP : ParamsRel ctx [] (params (args.map tyOf).length) args := by
@@ -3539,6 +3536,30 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
     have hx := hres f0
     rw [show evalT ⟨ws, [] ++ h', f0⟩ [] target = .panic from hf0 f0 (Nat.le_refl _)] at hx
     exact hx
+
+/-- The checker on an executor tree, or failing that on the tree with repeated
+checked operations reusing their first result (`Tree.reuse`: the emitter may
+call a pure helper twice where Aeneas binds its result once). -/
+def chkTop (tab : Tab) (cal : Callee) (penv : List SExpr) (src : AeneasScalar.Tree) (target : Tree) : Bool :=
+  chkT tab cal penv [] [] 0 src target || chkT tab cal penv [] [] 0 src target.reuse
+
+/-- **Generic export theorem.** If the executor computes a tree that the checker
+accepts against an Aeneas tree, then on every argument list of `u32`, Boolean and
+byte-slice arguments, calling the export returns what the Aeneas tree returns,
+and throws where it fails with a claimed error. -/
+theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat)
+    {src : AeneasScalar.Tree} (hck : chkTop tab (calleeAt tab d) (params tys.length) src target = true)
+    (args : List AValue) (good : ∀ v ∈ args, Good v) (htys : args.map tyOf = tys) :
+    (∀ v, AeneasScalar.evalCalls calls args [] src = .ok v →
+      ∃ fuel w h, callExport fuel prog path exported (args.map input) = .ok (w, h) ∧ Returns tab v w h) ∧
+    (∀ e, AeneasScalar.evalCalls calls args [] src = .fail e → Claim tab.lax e →
+      ∃ fuel, callExport fuel prog path exported (args.map input) = .error .thrown) := by
+  obtain ⟨t, hts, he⟩ := AeneasJsCoreScalar.computes hc
+  rcases Bool.or_eq_true_iff.mp hck with h | h
+  · exact export_sound_of ⟨t, hts, he⟩ tab calls hf d h args good htys
+  · exact export_sound_of ⟨t, hts, fun ps => by rw [he, reuse_evalT]⟩ tab calls hf d h args good htys
 
 /-! ## Single-function units -/
 
@@ -3651,7 +3672,7 @@ function), the export agrees with the Rust function. -/
 theorem export_agrees {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
     (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat)
-    {src : AeneasScalar.Tree} (hck : chkT tab (calleeAt tab d) (params tys.length) [] [] 0 src target = true)
+    {src : AeneasScalar.Tree} (hck : chkTop tab (calleeAt tab d) (params tys.length) src target = true)
     (args : List AValue) (good : ∀ v ∈ args, Good v) (htys : args.map tyOf = tys)
     {β : Type} (enc : β → AValue) {model : Result β}
     (source : AeneasScalar.evalCalls calls args [] src = (do return enc (← model))) :
@@ -3667,7 +3688,7 @@ theorem export_agrees {k : Nat} {prog : Program} {path : String} {exported : Nam
 theorem export_agrees_single {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
     (tab : Tab) (hnone : ∀ f, tab.fns f = none) (d : Nat)
-    {src : AeneasScalar.Tree} (hck : chkT tab (calleeAt tab d) (params tys.length) [] [] 0 src target = true)
+    {src : AeneasScalar.Tree} (hck : chkTop tab (calleeAt tab d) (params tys.length) src target = true)
     (args : List AValue) (good : ∀ v ∈ args, Good v) (htys : args.map tyOf = tys)
     {β : Type} (enc : β → AValue) {model : Result β}
     (source : AeneasScalar.eval src args = (do return enc (← model))) :

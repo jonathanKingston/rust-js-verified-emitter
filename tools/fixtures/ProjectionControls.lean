@@ -21,6 +21,10 @@ def wrongOrder (x y : U32) : Result U32 := do
   let p ← reverse core.marker.CopyU32 {a := y, b := x}
   .ok p.a
 
+-- A whole product still cannot cross the ordinary scalar boundary.
+def exposed (x y : U32) : Result (Choices.Pair U32) :=
+  Choices.swap core.marker.CopyU32 {left := x, right := y}
+
 def foreign (x y : U32) : Result U32 := do
   let p ← Choices.swap core.marker.CopyU32 {left := x, right := y}
   .ok p.left

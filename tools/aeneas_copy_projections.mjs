@@ -22,7 +22,7 @@ const shape = 'expected a closed projection through a local scalar Copy product'
 copyFileSync(join(root, 'tools/fixtures/ProjectionControls.lean'), file('ProjectionControls.lean'));
 f.run('controls', 'lean', [...f.kernel, '-o', file('ProjectionControls.olean'), file('ProjectionControls.lean')]);
 for (const [label, module, selected, flags, diagnostic] of [
-  ['ordinary', 'Generics', [roots[0]], [], 'unsupported functional type: Choices.Pair Aeneas.Std.U32'],
+  ['exposed', 'ProjectionControls', ['ProjectionControls.exposed'], [], 'unsupported functional type: Choices.Pair Aeneas.Std.U32'],
   ['open', 'Generics', ['Choices.swap'], mode, 'polymorphic source declaration'],
   ...['wrongDictionary', 'foreign', 'wrongPermutation', 'wrongOrder', 'stale', 'unchanged'].map(name =>
     [name, 'ProjectionControls', ['ProjectionControls.' + name], mode, shape]),
@@ -37,6 +37,12 @@ requireClosedCompletion(kernel('other', file('other.lean')), read(file('other.le
 f.run('export', 'lean', f.exportArgs('Generics', roots, 'unit', mode));
 const doc = file('unit.json'), cert = file('unit.lean'), proof = read(cert);
 const unit = load(doc);
+// Ordinary inlining now eliminates the local product as well. Check both
+// extraction paths independently before sharing the same target certificate.
+f.run('ordinary', 'lean', f.exportArgs('Generics', roots, 'ordinary', []));
+requireClosedCompletion(kernel('ordinaryProof', file('ordinary.lean')), read(file('ordinary.lean')),
+  'ordinary inlined projections', roots.length);
+assert.equal(read(file('ordinary.json')), read(doc));
 assert.deepEqual(unit.functions.map(fn => fn.name), roots);
 for (const [i, fn] of unit.functions.entries()) {
   assert.deepEqual(fn.parameters, [fn.result, fn.result]);
@@ -105,7 +111,7 @@ function certifyJavaScript(dir, index) {
   assert.deepEqual(diagnostic.split('\n').filter(s => s.includes('error:')), [
     certificate + ':' + (theorem + 3) + ':2: error: Tactic `decide` proved that the proposition',
   ]);
-  assert.match(diagnostic, /AeneasJsCoreCheck\.chkT tab /);
+  assert.match(diagnostic, /AeneasJsCoreCheck\.chkTop tab /);
   assert(diagnostic.includes('AeneasCallsArtifact.program' + index + ' ' + id + '_tree ='));
   assert.match(diagnostic, /^is false$/m);
   assert.deepEqual(diagnostic.split('\n').filter(line => line.includes('sorryAx')).map(line => line.split("'")[1]),
@@ -153,7 +159,7 @@ f.run('rustc', 'rustc', ['--edition=2024', '-Dwarnings', '-C', 'overflow-checks=
 const results = f.run('rows', native, []);
 f.receipt.result = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), f.receipt.result);
-f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'PairProof.lean', 'GPair.lean', 'Generics.llbc', 'Generics.lean',
+f.receipt.hashes = Object.fromEntries(['ordinary.json', 'ordinary.lean', 'unit.json', 'unit.lean', 'PairProof.lean', 'GPair.lean', 'Generics.llbc', 'Generics.lean',
   'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'scalar.mjs', 'rows.stdout']
   .map(name => [name, hash(file(name))]));
 f.receipt.complete = true;

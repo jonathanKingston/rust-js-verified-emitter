@@ -123,7 +123,7 @@ export function checkEdits(f,out,name,js) {
     requireLeanSuccess(driver,file,'Aeneas exports certified: 1 ('+name+'); not certified: 0.');
     const result = f.invoke('edit-kernel-'+i,'lean',[...f.kernel,cert]);
     const failure = requireLeanRejection(result,'altered '+file);
-    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)/s);
+    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkTop\b)|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkTop\b)/s);
   }
 }
 
@@ -157,7 +157,7 @@ export function checkMixedExits(f,out) {
     assert.equal(lines[first+2],'  decide +kernel');
     assert.equal(failure.split('error:').length,2);
     assert(failure.includes(cert+':'+(first+3)+':2: error:'),failure.slice(0,512));
-    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+AeneasJsCoreCheck\.chkT|\(kernel\) application type mismatch.*?decide\s*\(AeneasJsCoreCheck\.chkT/s);
+    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+AeneasJsCoreCheck\.chkTop\b|\(kernel\) application type mismatch.*?decide\s*\(AeneasJsCoreCheck\.chkTop\b/s);
   }
 }
 

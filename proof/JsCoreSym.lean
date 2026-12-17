@@ -796,6 +796,63 @@ def _root_.JsCore.Scalar.Tree.canonAt : Nat → Tree → Tree
   | n, .let_ e body => .let_ e.canon (canonAt (n + 1) body)
   | _, t => t
 
+/-- `e` with local `n` read as local `i` (an earlier local holding the same value)
+and the locals above `n` moved down one: local `n` is no longer bound. -/
+def _root_.JsCore.Scalar.SExpr.unbind (n i : Nat) : SExpr → SExpr
+  | .local k => if k = n then .local i else if n < k then .local (k - 1) else .local k
+  | .less a b => .less (a.unbind n i) (b.unbind n i)
+  | .greater a b => .greater (a.unbind n i) (b.unbind n i)
+  | .lessEq a b => .lessEq (a.unbind n i) (b.unbind n i)
+  | .greaterEq a b => .greaterEq (a.unbind n i) (b.unbind n i)
+  | .equal a b => .equal (a.unbind n i) (b.unbind n i)
+  | .different a b => .different (a.unbind n i) (b.unbind n i)
+  | .not a => .not (a.unbind n i)
+  | .plus a b => .plus (a.unbind n i) (b.unbind n i)
+  | .byteAt p a => .byteAt p (a.unbind n i)
+  | .rem a b => .rem (a.unbind n i) (b.unbind n i)
+  | .bit op a b => .bit op (a.unbind n i) (b.unbind n i)
+  | .toU32 a => .toU32 (a.unbind n i)
+  | .sum op a b => .sum op (a.unbind n i) (b.unbind n i)
+  | .shl a b => .shl (a.unbind n i) (b.unbind n i)
+  | .shr a b => .shr (a.unbind n i) (b.unbind n i)
+  | e => e
+
+/-- A tree with local `n` unbound (`SExpr.unbind`); none for loops and records. -/
+def _root_.JsCore.Scalar.Tree.unbind (n i : Nat) : Tree → Option Tree
+  | .ret e => some (.ret (e.unbind n i))
+  | .arith op a b => some (.arith op (a.unbind n i) (b.unbind n i))
+  | .branch c y f => match unbind n i y, unbind n i f with
+    | some y', some f' => some (.branch (.atom (c.expr.unbind n i)) y' f')
+    | _, _ => none
+  | .bind op a b body => (unbind n i body).map (.bind op (a.unbind n i) (b.unbind n i))
+  | .let_ e body => (unbind n i body).map (.let_ (e.unbind n i))
+  | .panic => some .panic
+  | _ => none
+
+/-- The local bound earlier by the same checked operation, if any. -/
+def _root_.JsCore.Scalar.Tree.cseFind (op : Op) (a b : SExpr) : List (Op × SExpr × SExpr × Nat) → Option Nat
+  | [] => none
+  | (o, x, y, i) :: rest => if o = op ∧ x = a ∧ y = b then some i else cseFind op a b rest
+
+/-- A checked operation repeated on the same operands (the emitter calls a pure
+helper twice where Aeneas binds its result once) reuses the earlier local: the
+first run succeeded, so the second has the same value. `av` lists the
+operations bound above, `n` the number of locals, `f` bounds the passes. -/
+def _root_.JsCore.Scalar.Tree.cseAt : Nat → Nat → List (Op × SExpr × SExpr × Nat) → Tree → Tree
+  | 0, _, _, t => t
+  | f + 1, n, av, .bind op a b body =>
+    match JsCore.Scalar.Tree.cseFind op a b av with
+    | some i => match body.unbind n i with
+      | some body' => cseAt f n av body'
+      | none => .bind op a b (cseAt f (n + 1) ((op, a, b, n) :: av) body)
+    | none => .bind op a b (cseAt f (n + 1) ((op, a, b, n) :: av) body)
+  | f + 1, n, av, .branch c y no => .branch c (cseAt f n av y) (cseAt f n av no)
+  | f + 1, n, av, .let_ e body => .let_ e (cseAt f (n + 1) av body)
+  | _ + 1, _, _, t => t
+
 def _root_.JsCore.Scalar.Tree.canon (t : Tree) : Tree := t.canonAt 0
+
+/-- Repeated checked operations reuse their first local (`cseAt`). -/
+def _root_.JsCore.Scalar.Tree.reuse (t : Tree) : Tree := t.cseAt 100000 0 []
 
 end JsCore.Sym

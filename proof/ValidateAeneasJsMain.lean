@@ -520,8 +520,8 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   s!"theorem {id}_computes :\n    (symExport 1000 program {e} {x} [{tys}]).map Tree.canon = some {id}_tree.canon := by\n" ++
   s!"  {decision}\n\n" ++
   s!"/-- The checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
-  s!"theorem {id}_checks : AeneasJsCoreCheck.chkT tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
-  s!"    (AeneasJsCoreCheck.params {params.length}) [] [] 0 {program} {id}_tree = true := by\n" ++
+  s!"theorem {id}_checks : AeneasJsCoreCheck.chkTop tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
+  s!"    (AeneasJsCoreCheck.params {params.length}) {program} {id}_tree = true := by\n" ++
   s!"  {decision}\n\n" ++
   s!"/-- Calling `{exported}` returns what `{callee}` returns, and throws where it panics. -/\n" ++
   s!"theorem {id}_agrees {binders} :\n" ++
