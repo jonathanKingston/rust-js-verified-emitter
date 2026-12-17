@@ -3,6 +3,8 @@
 //! graphs. Only the Aeneas computation is specialized for publication.
 //! The Rust graph additionally witnesses the order and number of reads.
 use super::*;
+
+mod mapping;
 use crate::aeneas_core;
 use c::{Block, Edge, Function, Instruction, Terminator as End};
 
@@ -15,6 +17,7 @@ enum Arm {
     Literal(u32),
     Field(usize),
     Add(usize, usize),
+    Map(mapping::Mapping),
 }
 
 // Every declaration here has one argument. For a helper, the public body
@@ -105,7 +108,14 @@ fn arm(b: &Block, row: Id, source: bool) -> Result<Arm> {
     }
 }
 
-fn roles(f: &Function, count: usize, source: bool) -> Result<Vec<Arm>> {
+fn roles(f: &Function, count: usize, source: bool, mapping: bool) -> Result<Vec<Arm>> {
+    let check = |b: &Block, row| {
+        if mapping {
+            mapping::arm(f, b, row, count, source)
+        } else {
+            arm(b, row, source)
+        }
+    };
     let mut dispatch = f.blocks.first().ok_or(BAD)?;
     let block = |e: &Edge| f.blocks.get(e.target.0).ok_or(BAD);
     let mut arms = vec![];
@@ -138,7 +148,7 @@ fn roles(f: &Function, count: usize, source: bool) -> Result<Vec<Arm>> {
             return Err(BAD.into());
         };
         if source {
-            arms.push(arm(selected, *row, true)?);
+            arms.push(check(selected, *row)?);
         } else {
             // The functional lowering moves the Some payload behind the
             // original parameter. Validate the entire permutation.
@@ -152,7 +162,7 @@ fn roles(f: &Function, count: usize, source: bool) -> Result<Vec<Arm>> {
             let [_, (value, _)] = target.parameters.as_slice() else {
                 return Err(BAD.into());
             };
-            arms.push(arm(target, *value, false)?);
+            arms.push(check(target, *value)?);
         }
         dispatch = block(none)?;
     }
@@ -166,7 +176,7 @@ fn roles(f: &Function, count: usize, source: bool) -> Result<Vec<Arm>> {
 
 // Match on a single captured tag. Only the selected arm observes its
 // fields, with one read per bound variable and checked arithmetic last.
-fn kernel(plan: &mut Plan, arms: &[Arm]) -> Function {
+fn kernel(plan: &mut Plan, arms: &[Arm], result: Type) -> Function {
     let mut blocks = vec![];
     let mut next = 0;
     let mut fresh = || {
@@ -244,6 +254,14 @@ fn kernel(plan: &mut Plan, arms: &[Arm]) -> Function {
                 result
             }
             Arm::Field(field) => get(field),
+            Arm::Map(ref m) => {
+                let values = m.capture(get);
+                m.construct(arms.len(), values, |operation| {
+                    let result = fresh();
+                    instructions.push(Instruction { result, operation });
+                    result
+                })
+            }
             Arm::Add(i, j) => {
                 let left = get(i);
                 let right = if i == j { left } else { get(j) };
@@ -274,12 +292,20 @@ fn kernel(plan: &mut Plan, arms: &[Arm]) -> Function {
     });
     Function {
         parameters: vec![INPUT],
-        result: WORD,
+        result,
         blocks,
     }
 }
 
 pub fn compile_tagged_reads(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
+    compile_match(input, spec, false)
+}
+
+pub fn compile_tagged_maps(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
+    compile_match(input, spec, true)
+}
+
+fn compile_match(input: &[u8], spec: &[u8], mapping: bool) -> Result<LiveUnit> {
     let mut spec = checked_manifest(spec)?;
     let ([root], [export]) = (spec.roots.as_slice(), spec.exports.as_slice()) else {
         return Err(BAD.into());
@@ -287,8 +313,12 @@ pub fn compile_tagged_reads(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
     if !matches!(spec.boundary, crate::compilation::BoundarySpec::Scalars) || export.function != 0 {
         return Err(BAD.into());
     }
-    let (source, nominal, names, mut program) =
-        aeneas_core::word_outputs::read(input, &spec.roots, spec.source_artifacts.as_ref())?;
+    let (source, nominal, names, mut program) = aeneas_core::word_outputs::read(
+        input,
+        mapping,
+        &spec.roots,
+        spec.source_artifacts.as_ref(),
+    )?;
     let ns = root.split_once('.').ok_or(BAD)?.0.to_owned();
     spec.roots = result_roots(&spec.roots)?;
     let mut ctx = prepare(&source, &spec, false)?;
@@ -302,7 +332,15 @@ pub fn compile_tagged_reads(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
         }
         let d = ctx.function(id)?;
         let (params, output) = ctx.signature(d)?;
-        if output != Ty::Owned(WORD)
+        let result = if mapping {
+            let [Ty::Owned(Type::Record(id))] = params.as_slice() else {
+                return Err(BAD.into());
+            };
+            Ty::Owned(Type::Record(*id))
+        } else {
+            Ty::Owned(WORD)
+        };
+        if output != result
             || !matches!(
                 params.as_slice(),
                 [Ty::Owned(Type::Record(_)) | Ty::Shared(Type::Record(_))]
@@ -342,9 +380,18 @@ pub fn compile_tagged_reads(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
         forward(original.functions()[0].ir())?;
         forward(pure.functions()[0].ir())?;
     }
+    if mapping
+        && pure
+            .records()
+            .iter()
+            .skip(1)
+            .any(|r| r.fields.iter().any(|field| field.ty != WORD))
+    {
+        return Err(BAD.into());
+    }
     let observer = names.len() - 1;
-    let arms = roles(pure.functions()[observer].ir(), count, false)?;
-    if roles(original.functions()[observer].ir(), count, true)? != arms {
+    let arms = roles(pure.functions()[observer].ir(), count, false, mapping)?;
+    if roles(original.functions()[observer].ir(), count, true, mapping)? != arms {
         return Err("functional arms disagree with source payload observations".into());
     }
     let mut functions = pure
@@ -354,7 +401,7 @@ pub fn compile_tagged_reads(input: &[u8], spec: &[u8]) -> Result<LiveUnit> {
         .collect::<Vec<_>>();
     let mut plan = Plan::default();
     plan.roots.insert(0, c::FunctionId(functions.len()));
-    functions.push(kernel(&mut plan, &arms));
+    functions.push(kernel(&mut plan, &arms, functions[0].result));
     let sums = BTreeMap::from([(OUTER, Sum::Tagged)]);
     let capabilities = plan
         .effects

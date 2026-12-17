@@ -2940,8 +2940,8 @@ private def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : Str
   let plan ← parameterPlan records ty stem false false
   return (plan.pattern, plan.source)
 
--- This codec is only used for closed output constructors. No synthetic
--- positional field is ever projected from an input value.
+-- Positional fields describe the private representation. Public names and
+-- the read order of each selected variant are supplied by the Rust witness.
 private def payloadCodec (records : Array RecordInfo) : String := Id.run do
   let mut code := "def encodeRecord0 (value : _root_." ++ records[0]!.declName.toString ++
     ") : Value := match value with\n"
@@ -2967,8 +2967,36 @@ private def payloadDecoder (records : Array RecordInfo) : String := Id.run do
       row.ctor.toString ++ " " ++ String.intercalate " " args ++ ")\n"
   return code ++ "  | _ => none\n"
 
-private def payloadRead (records : Array RecordInfo) (entries : List ClosedDeclaration) : Bool := Id.run do
-  unless entries.all (fun e => e.parameters == [.record 0] && e.result == .u32 && e.loopInfo.isNone) do
+-- A fresh variant may reuse a bound word more than once, or contain
+-- exactly the result of one checked addition. No raw payload escapes.
+private def mappedPayload (records : Array RecordInfo) (field : ScalarExpr → Bool) (arm : Tree) :
+    Bool := Id.run do
+  let (slots, summed) ← match arm with
+    | .ret (.record 0 slots) => pure (slots, false)
+    | .bind .u32 (.add x y) (.ret (.record 0 slots)) =>
+      unless field x && field y do return false
+      pure (slots, true)
+    | _ => return false
+  unless slots.length + 1 == records.size do return false
+  let mut seen := false
+  for (slot,i) in slots.zipIdx do
+    match slot with
+    | .none (.record j) => unless j == i+1 do return false
+    | .some (.record j args) =>
+      unless !seen && j == i+1 && args.length == records[j]!.fields.size &&
+          records[j]!.fields.all (·.ty == .u32) do return false
+      if summed then
+        let [.local 1] := args | return false
+      else unless args.all field do return false
+      seen := true
+    | _ => return false
+  return seen
+
+private def payloadRead (records : Array RecordInfo) (entries : List ClosedDeclaration)
+    (mapping : Bool) : Bool := Id.run do
+  let result := if mapping then Scalar.record 0 else Scalar.u32
+  unless (!mapping || entries.length == 1) &&
+      entries.all (fun e => e.parameters == [.record 0] && e.result == result && e.loopInfo.isNone) do
     return false
   let mut tree ← match entries with
     | [entry] => pure entry.tree
@@ -2983,11 +3011,14 @@ private def payloadRead (records : Array RecordInfo) (entries : List ClosedDecla
     let field : ScalarExpr → Bool := fun e => match e with
       | .field id j (.local 0) => id == i && (records[i]!.fields[j]?).any (·.ty == .u32)
       | _ => false
-    match arm with
-    | .ret (.literal _) => pure ()
-    | .ret x => unless field x do return false
-    | .add x y => unless field x && field y do return false
-    | _ => return false
+    if mapping then
+      unless mappedPayload records field arm do return false
+    else
+      match arm with
+      | .ret (.literal _) => pure ()
+      | .ret x => unless field x do return false
+      | .add x y => unless field x && field y do return false
+      | _ => return false
     tree := rest
   return match tree with | .panic => true | _ => false
 
@@ -3732,7 +3763,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) (enumResults := false) (scalarResults := false)
-    (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) : IO UInt32 := do
+    (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -3873,7 +3904,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   if payloadReads then
     unless wordPayloads && sourceTarget.isSome && state.payloadType.isSome && hosted.isEmpty &&
         roots.length == 1 && !records.isEmpty && records.size == records[0]!.fields.size + 1 &&
-        enums.isEmpty && payloadRead records entries do
+        enums.isEmpty && payloadRead records entries payloadMaps do
       throw (IO.userError "expected a direct payload observation")
   else if wordPayloads then
     unless sourceTarget.isSome && state.payloadType.isSome && enums.isEmpty && hosted.isEmpty &&
@@ -4500,7 +4531,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := wordPayloads || scalarResults || optionInputs || recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if payloadReads then "{\"aeneas_payload_reads\":"
+  let resultEnvelope := if payloadMaps then "{\"aeneas_payload_maps\":"
+    else if payloadReads then "{\"aeneas_payload_reads\":"
     else if wordPayloads then "{\"aeneas_payload_outputs\":"
     else if scalarResults then "{\"aeneas_scalar_results\":"
     else if enumResults then "{\"aeneas_enum_results\":"
@@ -4558,6 +4590,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--payload-maps"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (wordPayloads := true) (payloadReads := true) (payloadMaps := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--payload-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

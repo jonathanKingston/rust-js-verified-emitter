@@ -16,6 +16,8 @@ function call(fn, input, token) {
 
 function fixture(name, tags, left, right) {
   const pick = name === 'classify';
+  const mapping = name === 'reshape';
+  const show = value => mapping && typeof value === 'object' ? JSON.stringify(value) : value;
   const fields = [['_0'], [left, right], []];
   const make = (kind,a,b) => ({$tag:tags[kind],...kind === 0 ? {_0:a} : kind === 1 ? {[left]:a,[right]:b} : {}});
   function history(fn, first, second, cut) {
@@ -49,17 +51,34 @@ function fixture(name, tags, left, right) {
         return t[k];
       },
     });
-    expect(call(fn,value,token), cut ? 'stopped' : [pick ? 8 : 16,21,0][second]);
+    const wanted = mapping ? show([make(1,8,8),make(0,21),make(2)][second]) : [pick ? 8 : 16,21,0][second];
+    expect(show(call(fn,value,token)),cut ? 'stopped' : wanted);
     expect(log.join(),trace.slice(0,cut || trace.length).join());
     return trace.length;
   }
   function check(api, native) {
     expect(Object.keys(api).join(),name);
     const fn = api[name];
-    const results = inputs.map(row => call(fn,make(...row)));
+    const results = inputs.map(row => {
+      const arg = make(...row), result = call(fn,arg);
+      if (mapping && result !== 'panic') {
+        const repeat = fn(arg);
+        expect(result === arg || repeat === arg || result === repeat,false);
+        expect(show(arg), show(make(...row)));
+        expect(show(repeat), show(result));
+      }
+      return show(result);
+    });
     expect(results.join('\n'),native.trimEnd());
-    expect(fn(make(0,-0,0)),-0);
-    expect(fn(make(1,-0,-0)),-0);
+    const circle = fn(make(0,-0,0)), rect = fn(make(1,-0,-0));
+    if (mapping) {
+      expect(circle.w,-0);
+      expect(circle.h,-0);
+      expect(rect._0,-0);
+    } else {
+      expect(circle,-0);
+      expect(rect,-0);
+    }
     const bad = [null,{},[],Object.create(make(0,2,3)),{$tag:'other'},{$tag:tags[0]},
       {...make(2,0,0),extra:0},{$tag:tags[1],[left]:1}];
     for (const x of [-1,2**32,1.5,NaN,Infinity,'0',false,0n,null,undefined,{},[]])
@@ -75,7 +94,7 @@ function fixture(name, tags, left, right) {
       }
     }
     return {valid: results.length, panics: results.filter(v => v === 'panic').length,
-      signedZero: 2, invalid: bad.length, histories, cuts};
+      signedZero: mapping ? 3 : 2, invalid: bad.length, histories, cuts};
   }
   // These changes violate the input contract after validation. Preserve the
   // stricter shared refusal and record the old unchecked behavior separately.
@@ -88,13 +107,17 @@ function fixture(name, tags, left, right) {
           return count === 2 && wrong !== null ? wrong : t[k];
         }
       });
-      expect(call(api[name],input),legacy ? expected : 'invalid');
+      const unchecked = mapping ? show(kind ? make(0,-2) :
+        wrong === null ? make(1,3,3) : make(1,wrong,wrong)) : expected;
+      expect(show(call(api[name],input)),legacy ? unchecked : 'invalid');
       expect(count,2);
     }
   }
   return {names:[name],inputs,check,lateInvalid,
-    expected:{valid:57,panics:pick ? 12 : 14,signedZero:2,invalid:44,histories:9,cuts:99}};
+    expected:{valid:57,panics:pick || mapping ? 12 : 14,signedZero:mapping ? 3 : 2,
+      invalid:44,histories:9,cuts:99}};
 }
 
 export const borrowed = fixture('perimeter',['Circle','Rect','Empty'],'w','h');
 export const direct = fixture('classify',['One','Two','Neither'],'left','right');
+export const mapped = fixture('reshape',['Circle','Rect','Empty'],'w','h');

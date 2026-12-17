@@ -99,8 +99,15 @@ struct Reads {
     aeneas_payload_reads: Document<Declaration, Record<Value>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Maps {
+    aeneas_payload_maps: Document<Declaration, Record<Value>>,
+}
+
 pub(crate) fn read(
     input: &[u8],
+    mapping: bool,
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
 ) -> Result<(
@@ -109,17 +116,30 @@ pub(crate) fn read(
     Vec<String>,
     crate::compilation::Program,
 )> {
-    let Reads {
-        aeneas_payload_reads: doc,
-    } = serde_json::from_slice(input).map_err(|e| format!("Aeneas payload reads: {e}"))?;
+    let doc = if mapping {
+        serde_json::from_slice::<Maps>(input)
+            .map_err(|e| format!("Aeneas payload maps: {e}"))?
+            .aeneas_payload_maps
+    } else {
+        serde_json::from_slice::<Reads>(input)
+            .map_err(|e| format!("Aeneas payload reads: {e}"))?
+            .aeneas_payload_reads
+    };
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
     let names: Vec<_> = doc.functions.iter().map(|f| f.name.clone()).collect();
+    if mapping && names.len() != 1 {
+        return Err("expected one unary payload map".into());
+    }
     if !(1..=2).contains(&names.len())
         || roots.len() != 1
         || roots.first() != names.first()
         || doc.functions.iter().any(|f| {
             !matches!(f.parameters.as_slice(), [Scalar::Record { record: 0 }])
-                || !matches!(f.result, Scalar::Named(Primitive::U32))
+                || if mapping {
+                    !matches!(f.result, Scalar::Record { record: 0 })
+                } else {
+                    !matches!(f.result, Scalar::Named(Primitive::U32))
+                }
         })
     {
         return Err("expected one unary payload reader and at most one helper".into());

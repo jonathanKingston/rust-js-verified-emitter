@@ -9,8 +9,9 @@ import {requireClosedCompletion} from './aeneas_completion.mjs';
 import * as cases from './aeneas_tagged_reads_cases.mjs';
 
 const pick = process.argv[7] === '--pick';
-assert.equal(process.argv.length, pick ? 8 : 7);
-const {names, inputs, check, lateInvalid, expected} = pick ? cases.direct : cases.borrowed;
+const mapping = process.argv[7] === '--map';
+assert.equal(process.argv.length, pick || mapping ? 8 : 7);
+const {names, inputs, check, lateInvalid, expected} = mapping ? cases.mapped : pick ? cases.direct : cases.borrowed;
 const [name] = names;
 const [stage, bundle, bin, out, runtime] = process.argv.slice(2, 7).map(v => resolve(v));
 const file = s => join(out, s);
@@ -25,13 +26,22 @@ function isolated() {
 const source = pick ? isolated() : join(root, 'tools/payload_enum.rs');
 f.receipt.extraction = f.extract('Payload', 'PayloadSource', source);
 const {artifacts, header, llbc, flags} = target64(f, file, 'Payload');
-const roots = ['PayloadSource.' + name], flag = '--payload-reads';
+const roots = ['PayloadSource.' + name], flag = mapping ? '--payload-maps' : '--payload-reads';
+const envelope = mapping ? 'aeneas_payload_maps' : 'aeneas_payload_reads';
 const plain = f.invoke('plain', 'lean', f.exportArgs('Payload', roots, 'plain', flags));
 f.refused(plain, 'functional enum requires a closed U32 discriminant observer',
   'uncaught exception: ', 'plain', ['.json', '.lean']);
+if (mapping) {
+  for (const [other, reason] of [['--payload-reads','expected a direct payload observation'],
+    ['--payload-outputs','expected u8/u32 matcher']]) {
+    const tag = other.slice(2);
+    f.refused(f.invoke(tag,'lean',f.exportArgs('Payload',roots,tag,[...flags,other])),
+      reason, 'uncaught exception: ', tag, ['.json','.lean']);
+  }
+}
 f.run('export', 'lean', f.exportArgs('Payload', roots, 'unit', [...flags, flag]));
 const doc = file('unit.json'), cert = file('unit.lean');
-const unit = load(doc).aeneas_payload_reads;
+const unit = load(doc)[envelope];
 assert.deepEqual(unit.source_target, header);
 const type = 'PayloadSource.' + (pick ? 'Pick' : 'Shape');
 const variants = pick ? ['One','Two','Neither'] : ['Circle','Rect','Empty'];
@@ -42,8 +52,8 @@ assert.deepEqual(unit.records, [{name: type, fields: variants.map((name, i) =>
 }))]);
 const proof = read(cert);
 const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
-const count = pick ? 1 : 2;
-assert.deepEqual(unit.functions.map(f => f.name), pick ? roots : [...roots,'PayloadSource.size']);
+const count = pick || mapping ? 1 : 2;
+assert.deepEqual(unit.functions.map(f => f.name), count === 1 ? roots : [...roots,'PayloadSource.size']);
 requireClosedCompletion(kernel('positive', cert), proof, name, count);
 {
   // Reuse the first field in the second slot while repairing every byte
@@ -74,7 +84,7 @@ for (const dest of [js, file('repeat.mjs')]) {
 matchPair(js, file('repeat.mjs'));
 assert.doesNotMatch(read(js), /\bimport\b/);
 const reader = u => u.functions.at(-1).body;
-const pairArm = u => reader(u)[2][3];
+const pairArm = u => mapping ? reader(u)[2][3][2] : reader(u)[2][3];
 const guard = 'expected one guarded match on the original payload argument';
 const disagree = 'functional arms disagree with source payload observations';
 const layout = 'invalid functional payload layout';
@@ -84,7 +94,7 @@ const nominal = 'Aeneas payload output disagrees with Rust signature or nominal 
 const forwarding = 'invalid payload forwarding call';
 const edits = [
   ['ordinary', () => {}, 'Aeneas scalar JSON: unknown field ' +
-    '`aeneas_payload_reads`, expected one of `version`, `functions`, `records`, `enums`, `hosts`, `source_target` at line 1 column 23'],
+    '`' + envelope + '`, expected one of `version`, `functions`, `records`, `enums`, `hosts`, `source_target` at line 1 column ' + (envelope.length + 3)],
   ['no-evidence', (_, s) => { delete s.source_artifacts; }, 'pointer-aware Aeneas requires source_artifacts'],
   ['wrong-lean', (_, s) => { s.source_artifacts.lean_module += ' '; }, stale],
   ['wrong-llbc', (_, s) => { s.source_artifacts.llbc += ' '; }, stale],
@@ -98,19 +108,26 @@ const edits = [
   ['wrong-input', u => { u.functions[0].parameters[0].record = 2; }, signature],
   ['swapped-reads', u => { const arm = pairArm(u); [arm[1],arm[2]] = [arm[2],arm[1]]; }, disagree],
   ['repeated-read', u => { pairArm(u)[2] = pairArm(u)[1]; }, disagree],
-  ['changed-empty', u => { reader(u)[2][2][3][1][1] = 1; }, disagree],
-  ['wrong-default', u => { reader(u)[2][2][2] = ['ret',['literal',0]]; }, guard],
+  ...mapping ? [
+    ['empty-sum', u => { reader(u)[2][2][3][1][2][2] = ['none',{record:3}]; }, guard],
+    ['wrong-default', u => { reader(u)[2][2][2] = reader(u)[2][2][3]; }, guard],
+    ['changed-variant', u => { reader(u)[3] = reader(u)[2][2][3]; }, disagree],
+    ['stale-addition', u => { reader(u)[2][3][3] = reader(u)[2][2][3]; }, guard],
+  ] : [
+    ['changed-empty', u => { reader(u)[2][2][3][1][1] = 1; }, disagree],
+    ['wrong-default', u => { reader(u)[2][2][2] = ['ret',['literal',0]]; }, guard],
+  ],
   ['missing-arm', u => { reader(u)[2] = reader(u)[2][2]; }, guard],
   ['wrong-local', u => { pairArm(u)[1][3][1] = 1; }, 'out-of-scope scalar value'],
-  ['extra-function', u => { u.functions.push({...u.functions.at(-1),name:'Other.f'}); }, pick ? forwarding : signature],
-  ...pick ? [] : [
+  ['extra-function', u => { u.functions.push({...u.functions.at(-1),name:'Other.f'}); }, mapping ? 'expected one unary payload map' : pick ? forwarding : signature],
+  ...pick || mapping ? [] : [
     ['wrong-helper', u => { u.functions[0].body[1] = u.functions[1].name = 'PayloadSource.light'; }, guard],
     ['bypass-helper', u => { u.functions[0].body = u.functions[1].body; }, forwarding],
   ],
 ];
 for (const [label, edit, error] of edits) {
   const u = load(doc), s = load(manifest), bad = file(label + '.mjs');
-  edit(u.aeneas_payload_reads, s);
+  edit(u[envelope], s);
   absent(pair(bad));
   const result = f.invoke(label, emit, ['aeneas', save(file(label + '.json'), JSON.stringify(u)),
     save(file(label + '-spec.json'), s), bad, ...label === 'ordinary' ? [] : [flag]]);
@@ -126,7 +143,7 @@ const native = file('native');
 const harness = pick ? file('native.rs') : join(root,'tools/payload_enum_native.rs');
 if (pick) copyFileSync(join(root,'tools/aeneas_classify_native.rs'), harness);
 f.run('rustc', 'rustc', ['--edition=2024', '-C', 'overflow-checks=on', harness, '-o', native]);
-const lines = inputs.map(args => (pick ? '' : 'perimeter ') + args.join(' ')).join('\n') + '\n';
+const lines = inputs.map(args => (pick ? '' : name + ' ') + args.join(' ')).join('\n') + '\n';
 const rows = f.run('rows', native, [], lines);
 f.receipt.result = check(await moduleAt(js), rows);
 assert.deepEqual(f.receipt.result, expected);

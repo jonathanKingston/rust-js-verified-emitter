@@ -291,6 +291,29 @@ misuse. These certificates cover the extracted functional equations
 and serialized document. Native, emitted JavaScript and browser behavior
 are checked separately.
 
+### A match that returns a fresh payload enum
+
+`--closed-calls --source-target64 HEADER LLBC LEAN --payload-maps`
+accepts a single by-value match from a tagged enum to the same enum.
+The [fixture](../tools/aeneas_tagged_reads.mjs) selects the unchanged
+`reshape` in [payload_enum.rs](../tools/payload_enum.rs). Select
+`--payload-maps` with the same source artifacts at emission.
+
+Each arm constructs one variant from bound u32 fields or the checked
+sum of two fields. The [reader](src/compilation/payloads/live/tagged/mapping.rs)
+compares the active slot, field order, addition and result with the
+original Charon graph. It refuses a second source read of a repeated
+binding. The emitted kernel reads the live tag after validation, observes
+only the selected fields, and constructs a fresh output. A changed
+getter that supplies an invalid tag or integer after validation is
+rejected more strictly than in the existing emitter.
+
+Lean checks the functional match, its callee and the serialized input.
+The live property schedule, Rust layout and Oxc output are checked by
+the compiler and differential tests. No JavaScript equivalence theorem
+is claimed. Nested payloads, binary matches and helper calls in a map
+remain outside this profile.
+
 ### Wrapping and checked operations in one module
 
 The [combined fixture](../tools/aeneas_word_methods.mjs) selects all 23

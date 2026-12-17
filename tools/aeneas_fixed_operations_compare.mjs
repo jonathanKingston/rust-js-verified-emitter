@@ -90,6 +90,7 @@ await replay('aeneas-word-outputs', 'Payload', wordOutputs);
 await replay('aeneas-pick-outputs', 'Payload', wordOutputs.either);
 await replay('aeneas-tagged-reads', 'Payload', tagged.borrowed);
 await replay('aeneas-direct-reads', 'Payload', tagged.direct);
+await replay('aeneas-mapped-reads', 'Payload', tagged.mapped);
 await replay('aeneas-option-field-sums', 'SampleModule', optionSums);
 await replay('aeneas-word-methods', 'WordBits', wordMethods);
 await replay('aeneas-sections', 'Sections', sections);

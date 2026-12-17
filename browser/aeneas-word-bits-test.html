@@ -49,10 +49,11 @@ await replay('aeneas-word-outputs', wordOutputs, wordOutputs.expected);
 await replay('aeneas-pick-outputs', wordOutputs.either, wordOutputs.either.expected);
 await replay('aeneas-tagged-reads', tagged.borrowed, tagged.borrowed.expected);
 await replay('aeneas-direct-reads', tagged.direct, tagged.direct.expected);
+await replay('aeneas-mapped-reads', tagged.mapped, tagged.mapped.expected);
 await replay('aeneas-option-field-sums', optionSums, optionSums.expected);
 await replay('aeneas-word-methods', words.wordMethods, {valid: 2589, panics: 0, invalid: 473, signedZero: 198, negativeResults: 18});
 await replay('aeneas-sections', sections, {valid: 64, invalid: 30, histories: 6, cuts: 99});
 await replay('aeneas-mixed-reads', mixed, {valid: 42, invalid: 36, histories: 32});
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS';
 </script>
