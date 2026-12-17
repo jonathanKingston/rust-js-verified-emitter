@@ -531,9 +531,15 @@ jobs:
             target/browser-fixtures/aeneas-scalar-dispatch/report.json
             target/browser-fixtures/aeneas-boolean-map/report.json
             target/browser-fixtures/aeneas-indexed-edits/report.json
+            target/browser-fixtures/aeneas-live-copy/report.json
+            target/browser-fixtures/aeneas-live-selection/report.json
+            target/browser-fixtures/aeneas-live-selection-second/report.json
             target/browser-fixtures/aeneas-scalar-dispatch/comparison.json
             target/browser-fixtures/aeneas-boolean-map/comparison.json
             target/browser-fixtures/aeneas-indexed-edits/comparison.json
+            target/browser-fixtures/aeneas-live-copy/comparison.json
+            target/browser-fixtures/aeneas-live-selection/comparison.json
+            target/browser-fixtures/aeneas-live-selection-second/comparison.json
             target/browser-fixtures/aeneas-payload-observers/comparison.json
             target/browser-fixtures/aeneas-signed-copy-records/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json

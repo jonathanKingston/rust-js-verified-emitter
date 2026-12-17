@@ -9,6 +9,7 @@ pub(crate) mod boolean_map;
 pub(crate) mod dispatch;
 mod flat;
 pub(crate) mod indexed;
+pub(crate) mod live_copy;
 mod traversal;
 pub(crate) use flat::Change;
 mod pair;

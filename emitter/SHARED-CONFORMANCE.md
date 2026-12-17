@@ -1850,6 +1850,55 @@ each standalone export and the combined module. They test adjacent
 removals, duplicate IDs, aliases, replacement rows, a length of 2³²,
 shrinking arrays and exceptions on both sides of each mutation.
 
+### Copying a live vector into an owned result
+
+The opt-in `--live-copy` profile checks a readonly traversal that
+copies an integer, a Boolean and an owned string from each row,
+calls a private version helper and reads a final integer from the
+owner. The [snapshot fixture](../tools/llbc_bounded_vec_traversal_fixture.rs)
+exercises the whole module and the selected operation.
+
+The [functional equations](../proof/AeneasLiveSnapshot.lean.in)
+check the body, loop, root, version, full-width cursor and exit before
+indexing. The [copy proof](../proof/AeneasLiveCopy.lean) shows that a
+successful borrowed UTF-8 view copies back to the same string.
+The [driver](../tools/aeneas_live_copy_proof.mjs) links the two pinned
+string declarations, checks the source and exact document in Lean,
+and preserves the original Charon input. The ordinary scalar route
+still refuses this loop.
+
+The [reader](src/aeneas_core/record_updates/live_copy.rs) joins these
+roles with Charon's checked read, borrow and cleanup order. This remains
+a two-input profile. The pure model cannot establish the behavior of
+changing getters. The [browser cases](../tools/aeneas_live_copy_cases.mjs)
+check repeated length reads, replacement vectors, aliases, reentrancy,
+a length of 2³² and exception identity at each observation.
+They also retain three differences for fields that turn invalid after
+the entry check. The original returns those values. Both shared paths
+reject malformed integers, strings and Booleans during result construction.
+The document theorem covers the input to Core. Emitted JavaScript and
+declarations have repeat, differential and strict TypeScript checks.
+
+### Filtering live rows into an owned view
+
+The same flag accepts a traversal with a three-way selector, an active
+count and a total count. Both the [conditional traversal](../tools/llbc_conditional_vector_traversal_fixture.rs)
+and [live view](../tools/llbc_live_view_fixture.rs) fixtures use tags
+17, 7 and 9000. The reader checks the declared order and each tag's
+branch against the retained Charon decisions. The selector can change
+between rows and again when constructing the result. The active count
+uses the first observation of each row, including rows later filtered out.
+
+The [Lean equations](../proof/AeneasLiveSelection.lean.in) check the
+actual row copier, loop body, recursive driver, result fields and the
+full-width exit condition on stable inputs. The Charon read schedule
+remains necessary for effects. The [observable cases](../tools/aeneas_live_selection_cases.mjs)
+exercise the whole module and single export, including changing selectors,
+repeated completion reads, row aliases and replacements, a nested call
+and errors at every read. The three late-invalid field differences above
+also apply here. A fourth case returns an invalid selector after validation.
+The original forwards that tag and both shared paths throw a TypeError.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one
