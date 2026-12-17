@@ -150,6 +150,15 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- A closure that captures nothing: Aeneas gives it a reducible alias of `Unit`.
+  if let .const aliasName [] := e then
+    -- Only a closure's state (`f.closure`, `f.closure_1`): an empty record erased to a
+    -- `Unit` alias stays refused.
+    let closureState := match aliasName with
+      | .str _ last => last == "closure" || last.startsWith "closure_"
+      | _ => false
+    if closureState && (← isReducible aliasName) &&
+        (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -556,13 +565,17 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
       throwError "bitwise operand type mismatch"
     return .word op left right
-  if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 || head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then
+  if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 || head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 ||
+      head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 || head e ``Aeneas.Std.core.num.U32.wrapping_shr 2 then
     unless expected.all (· == .u32) do throwError "wrapping result type mismatch"
     let left ← expression ctx (fuel-1) a[0]! (some .u32)
     let right ← expression ctx (fuel-1) a[1]! (some .u32)
     unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
       throwError "wrapping operand type mismatch"
-    return .wrap (if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then .add else .sub) left right
+    let op := if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then WrapOp.add
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then .sub
+      else if head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 then .shl else .shr
+    return .wrap op left right
   if head e ``Complement.complement 3 then
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) do throwError "bitwise not is currently limited to u32"
     unless expected.all (· == .u32) do throwError "bitwise not result type mismatch"
@@ -810,6 +823,14 @@ private def reassociateBind (outer inner : Expr) : Option Expr :=
   some (mkAppN inner.getAppFn ((innerArgs.set! innerResultIndex outerResult).set! innerContIndex
     (.lam `y innerAlpha body .default)))
 
+/-- `Result::unwrap`/`expect` (a match whose Err arm panics) and `unwrap_or` (a
+match whose Err arm returns the default), with the Ok payload as local `locals`. -/
+private def resultUnwrapSubject? (e : Expr) : Option (Expr × Expr × Expr) :=
+  let a := e.getAppArgs
+  if head e ``Aeneas.Std.core.result.Result.unwrap 4 then some (a[0]!, a[1]!, a[3]!)
+  else if head e ``Aeneas.Std.core.result.Result.expect 5 then some (a[0]!, a[1]!, a[3]!)
+  else none
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -1015,6 +1036,18 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let y ← expression ctx (fuel-1) a[1]! (some .u32)
     let test := if head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 then ScalarExpr.lessEqual x y else .greaterEqual x y
     return .branch (.atom test) (.ret x) (.ret y)
+  -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
+  if let some (okT, errT, r) := resultUnwrapSubject? e then
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+    let subject ← expression ctx fuel r (some resTy)
+    return .matchResult subject (.ret (.local locals)) .panic
+  if head e ``Aeneas.Std.Result.ok 2 && head a[1]! ``Aeneas.Std.core.result.Result.unwrap_or 4 then
+    let ua := a[1]!.getAppArgs
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) ua[0]! ua[1]!)
+    let .result okTy _ := resTy | throwError "unsupported unwrap_or operand type"
+    let subject ← expression ctx fuel ua[2]! (some resTy)
+    let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
+    return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
   -- `Ord::clamp` on u32 asserts `low <= high`, then picks `low`, `high` or the value.
   if head e ``Aeneas.Std.core.cmp.impls.OrdU32.clamp 3 then
@@ -1043,6 +1076,63 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
           modify fun state => {state with reassociated := true}
           return ← reify ctx locals (fuel-1) flat returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
+    -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
+    -- | Break residual => from_residual T (FromSame E) residual` is a match on
+    -- `r` whose Err arm returns `Err(e)` unchanged.
+    if head value ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
+      let va := value.getAppArgs
+      let .result okTy errTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) va[0]! va[1]!)
+        | throwError "unsupported ? operand type"
+      let subject ← expression ctx fuel va[2]! (some (.result okTy errTy))
+      unless (← operandType ctx subject) == .result okTy errTy do throwError "? operand type mismatch"
+      -- The function's own result type: the Err arm returns Err(e) at that type.
+      let some (.result outOk outErr) := expected | throwError "? requires a Result-returning body"
+      unless outErr == errTy do throwError "? requires the same error type (From conversions are unsupported)"
+      let some matcher ← matchMatcherApp? body | throwError "expected ? ControlFlow match"
+      unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 &&
+          matcher.alts.size == 2 && matcher.discrs[0]!.consumeMData == .bvar 0 do
+        throwError "unsupported ? ControlFlow match shape"
+      let info ← getConstInfo matcher.matcherName
+      let .forallE _ _ (.forallE _ discrType rest _) _ := info.type | throwError "expected ? matcher alternatives"
+      unless head discrType ``Aeneas.Std.core.ops.control_flow.ControlFlow 2 do
+        throwError "expected ? ControlFlow subject"
+      let cfArgs := discrType.getAppArgs
+      let mut rest := rest
+      let mut okArm : Option Tree := none
+      let mut errArm : Option Tree := none
+      for i in [:2] do
+        let .forallE _ altType next _ := rest | throwError "missing ? alternative type"
+        let .forallE _ _ patternType _ := altType | throwError "unsupported ? alternative"
+        let .lam _ _ armBody .default := matcher.alts[i]! | throwError "expected explicit ? alternative"
+        unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+          throwError "unsupported dependent ? pattern"
+        let pattern := patternType.getAppArgs[0]!
+        let patternFor := fun (ctor : Name) => mkApp3 (mkConst ctor [.zero,.zero]) cfArgs[0]! cfArgs[1]! (.bvar 0)
+        if pattern == patternFor ``Aeneas.Std.core.ops.control_flow.ControlFlow.Continue && okArm.isNone then
+          -- The Continue payload is the Ok value; the ControlFlow binder itself is not a local.
+          okArm := some (← reify (some (.local locals, okTy) :: none :: ctx) (locals+1) (fuel-1)
+            armBody returning calls expected)
+        else if pattern == patternFor ``Aeneas.Std.core.ops.control_flow.ControlFlow.Break && errArm.isNone then
+          let armBody := armBody.consumeMData
+          unless head armBody ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual 5 do
+            throwError "? Break arm must return from_residual"
+          let ra := armBody.getAppArgs
+          let sameFrom := mkApp (mkConst ``Aeneas.Std.core.convert.FromSame [.zero]) va[1]!
+          unless ra[3]!.consumeMData == sameFrom && ra[4]!.consumeMData == .bvar 0 do
+            throwError "? requires the reflexive From conversion"
+          errArm := some (.ret (.resultErr outOk (.local locals)))
+        else throwError "? match requires one Continue and one Break alternative"
+        rest := next
+      let (some okBranch, some errBranch) := (okArm, errArm) | throwError "? match requires both alternatives"
+      return .matchResult subject okBranch errBranch
+    -- `let x ← r.unwrap()` (or `expect`): the Ok arm runs the rest with the
+    -- payload as `x`; the Err arm panics.
+    if let some (okT, errT, r) := resultUnwrapSubject? value then
+      let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+      let .result okTy _ := resTy | throwError "unsupported unwrap operand type"
+      let subject ← expression ctx fuel r (some resTy)
+      return .matchResult subject
+        (← reify (some (.local locals, okTy) :: ctx) (locals+1) (fuel-1) body returning calls expected) .panic
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
@@ -1057,6 +1147,18 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  -- Checked `u32` division and remainder (a zero divisor fails).
+  if head e ``HDiv.hDiv 6 || head e ``HMod.hMod 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked division is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HDiv.hDiv 6 then .div left right else .rem left right
+  -- Checked `u32` multiplication (overflow fails).
+  if head e ``HMul.hMul 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked multiplication is currently limited to u32"
+    return .mul (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
   if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
     unless ← isDefEq a[0]! (mkConst ``Aeneas.Std.U32) do
@@ -1199,7 +1301,7 @@ private def termExpr : ScalarExpr → String
   | .resultOk err value => s!"(.resultOk {typeTerm err} {termExpr value})"
   | .resultErr ok value => s!"(.resultErr {typeTerm ok} {termExpr value})"
   | .word op a b => s!"(.word .{wordOpName op} {termExpr a} {termExpr b})"
-  | .wrap op a b => s!"(.wrap .{match op with | .add => "add" | .sub => "sub"} {termExpr a} {termExpr b})"
+  | .wrap op a b => s!"(.wrap .{match op with | .add => "add" | .sub => "sub" | .shl => "shl" | .shr => "shr"} {termExpr a} {termExpr b})"
   | .complement a => s!"(.complement {termExpr a})"
 
 private def textOpTerm : TextOp → String
@@ -1218,6 +1320,9 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .div a b => s!"(.div {termExpr a} {termExpr b})"
+  | .rem a b => s!"(.rem {termExpr a} {termExpr b})"
+  | .mul a b => s!"(.mul {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorAppend element vector value =>
@@ -2020,6 +2125,9 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .div a b => pure ("encode_div_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .rem a b => pure ("encode_rem_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .mul a b => pure ("encode_mul_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
@@ -2502,7 +2610,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
       (if entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else []) ++
       (if entries.any (fun e => isResult e.result || hasResultMatch e.tree) then
-        ["AeneasScalar.encodeResult"] else [])
+        ["AeneasScalar.encodeResult", "Aeneas.Std.core.result.Result.unwrap",
+         "Aeneas.Std.core.result.Result.expect", "Aeneas.Std.core.result.Result.unwrap_or",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual",
+         "Aeneas.Std.core.convert.FromSame", "Aeneas.Std.core.convert.FromSame.from"] else [])
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
@@ -2735,7 +2847,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     " program = include_str " ++ reprStr reference ++ " := by\n" ++
     "  byte_string_prepare\n" ++
     "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
-    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes, encode_mul_bytes,\n" ++
     "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
     "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
     "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++

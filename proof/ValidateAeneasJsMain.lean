@@ -44,7 +44,7 @@ partial def exprOk : Json → Bool
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
   | .arr #[.str "field", _, _, .arr #[.str "local", _]] => true
   | .arr #[.str t, a, b] =>
-    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub"].contains t &&
+    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub", "wrapping_shl", "wrapping_shr"].contains t &&
       exprOk a && exprOk b
   | _ => false
 
@@ -74,7 +74,9 @@ partial def stepOk : Json → Bool
 /-- Tags of the bound values `chkB` reads. -/
 partial def boundOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
+    exprOk a && exprOk b
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
@@ -86,7 +88,9 @@ end
 /-- Tags of the trees `chkT` reads. -/
 partial def treeOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
+    exprOk a && exprOk b
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
@@ -113,18 +117,29 @@ def param? : Json → Option Param
   | .str "byte_slice" => some ⟨".bytes", "Slice U8", "AeneasScalar.Value.bytes", true⟩
   | _ => none
 
+/-- The codec of a scalar `Result` payload. -/
+def scalarEnc? : String → Option String
+  | "u32" => some "AeneasScalar.Value.uint"
+  | "bool" => some "AeneasScalar.Value.boolean"
+  | "u8" => some "AeneasScalar.Value.byte"
+  | _ => none
+
 /-- How the artifact encodes a result, when the checker relates it. -/
 def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "u32" => some "AeneasScalar.Value.uint"
   | .str "bool" => some "AeneasScalar.Value.boolean"
   | .str "u8" => some "AeneasScalar.Value.byte"
   | .str "unit" => some "AeneasScalar.Value.unit"
-  | j => match j.getObjValAs? Nat "record", j.getObjValAs? Nat "enum", j.getObjValAs? String "option" with
-    | .ok i, _, _ => if multi then some s!"{art}.encodeRecord{i}" else none
-    | _, .ok i, _ => if multi then some s!"{art}.encodeEnum{i}" else none
-    | _, _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
-    | _, _, .ok "bool" => some "(AeneasScalar.encodeOption AeneasScalar.Value.boolean)"
-    | _, _, _ => none
+  | j => match j.getObjValAs? (Array String) "result" with
+    | .ok #[ok, err] => match scalarEnc? ok, scalarEnc? err with
+      | some a, some b => some s!"(AeneasScalar.encodeResult {a} {b})"
+      | _, _ => none
+    | _ => match j.getObjValAs? Nat "record", j.getObjValAs? Nat "enum", j.getObjValAs? String "option" with
+      | .ok i, _, _ => if multi then some s!"{art}.encodeRecord{i}" else none
+      | _, .ok i, _ => if multi then some s!"{art}.encodeEnum{i}" else none
+      | _, _, .ok "u32" => some "(AeneasScalar.encodeOption AeneasScalar.Value.uint)"
+      | _, _, .ok "bool" => some "(AeneasScalar.encodeOption AeneasScalar.Value.boolean)"
+      | _, _, _ => none
 
 def ident (index : Nat) (exported : String) : String :=
   s!"e{index}_{exported}".map fun c => if c.isAlphanum then c else '_'
@@ -264,7 +279,7 @@ def main (args : List String) : IO UInt32 := do
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
     else
-      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record, a field-less enum or an option of u32 or bool"]
+      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record, a field-less enum, an option of u32 or bool or a result of u32, u8 or bool"]
   let mut sources := ""
   let mut keyed : List String := []
   let mut k := 0

@@ -54,6 +54,10 @@ structure Ctx where
 
 inductive Op where
   | add | sub
+  /-- `u32` division and remainder: a zero divisor is a Rust panic. -/
+  | div | rem
+  /-- `u32` multiplication: a product past `u32::MAX` is a Rust panic. -/
+  | mul
   deriving DecidableEq, Repr
 
 inductive SExpr where
@@ -202,7 +206,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.num x) => some (.num (toUint32 x))
     | _ => none
   | .sum op a b => match evalE params locals a, evalE params locals b with
-    | some (.num x), some (.num y) => some (.num (match op with | .add => x + y | .sub => x - y))
+    | some (.num x), some (.num y) => some (.num (match op with | .add => x + y | .sub => x - y | .div => if y = 0 then -1 else x / y | .rem => if y = 0 then -1 else x % y | .mul => x * y))
     | _, _ => none
   | .shl a b => match evalE params locals a, evalE params locals b with
     | some (.num x), some (.num y) => some (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
@@ -258,9 +262,14 @@ def iterate (step : List Value → Outcome) (after : List Value → Outcome) : N
     | .panic => .panic
     | _ => .stuck
 
+/-- The result of an operation, out of `u32` range exactly where Rust panics:
+a zero divisor gives `-1`. -/
 def Op.apply : Op → Int → Int → Int
   | .add, x, y => x + y
   | .sub, x, y => x - y
+  | .div, x, y => if y = 0 then -1 else x / y
+  | .rem, x, y => if y = 0 then -1 else x % y
+  | .mul, x, y => x * y
 
 /-- Checked `u32` arithmetic: an out-of-range result is a Rust panic. -/
 def checked (op : Op) : Option Value → Option Value → Outcome

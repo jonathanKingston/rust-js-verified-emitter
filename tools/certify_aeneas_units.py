@@ -16,6 +16,7 @@ export: Charon starts from that function, so the module holds it and what it
 calls, and imports SCALAR_MJS (the Lean-generated scalar runtime). Every listed
 export must be certified against its Aeneas tree in the same way, and the edits
 in DEFAULT_MUTATIONS must be refuted.
+Fixtures in PER_EXPORT_AENEAS are also translated by Aeneas one export at a time.
 
 --only certifies just the named fixtures, so one construct can be checked alone.
 Run with the build's oleans and the Aeneas library on LEAN_PATH.
@@ -40,7 +41,7 @@ FIXTURES = [
     ("DefaultLoops", "tools/default_emitter_fixture.rs", "default_emitter_fixture", "DefaultSource",
      ["pick", "clamp", "rotate", "captured", "flip", "classify", "calls", "nested"]),
     ("Branching", "tools/branching.rs", "branching", "BranchingSource",
-     ["equal_u32", "different_u32", "equal_bool", "different_bool"]),
+     ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["comparison_order", "false_only"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
@@ -57,14 +58,23 @@ FIXTURES = [
     # Field-less enum matches are exported only on request (--scalar-enum-match).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
      ["dispatch"], ["--scalar-enum-match"]),
+    ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
+     ["direct", "captured", "chained", "picked"]),
+    ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
+     ["sum_or", "sum_code", "is_zero"]),
+    ("Unwrap", "tools/unwrap.rs", "unwrap", "UnwrapSource",
+     ["parse_unwrap", "parse_expect", "parse_or"]),
+    ("ResultTry", "tools/result_try.rs", "result_try", "ResultTrySource",
+     ["recover", "checked_sub", "chain"]),
     ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
      ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
     ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
      ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32", "pack"]),
     ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
-     ["wrapping_add_u32", "wrapping_sub_u32"]),
+     ["wrapping_add_u32", "wrapping_sub_u32", "wrapping_shl_u32", "wrapping_shr_u32"]),
     # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
@@ -74,10 +84,13 @@ FIXTURES = [
      ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
+    ("BitOpsArith", "tools/bit_ops.rs", "bit_ops", "BitOpsArithSource", ["mul_u32", "div_u32", "rem_u32", "even"]),
+    ("ClosureCalls", "tools/closures.rs", "closures", "ClosureCallsSource", ["direct", "captured"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
-DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems"}
+DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
+                   "BitOpsArith", "ClosureCalls"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -85,7 +98,7 @@ NO_MUTATIONS = {"nested"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
-PER_EXPORT_AENEAS = {"ConstItems"}
+PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -113,6 +126,9 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    "packed key renamed": (r'\["ok"\]:', '["okay"]:'),
+    "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
+    "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
     "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
     "bitwise or made xor": (r"\| (\$\w+)\) >>> 0", r"^ \1) >>> 0"),
     "bitwise xor made and": (r"\^ (\$\w+)\) >>> 0", r"& \1) >>> 0"),
@@ -124,6 +140,7 @@ MUTATIONS = {
     "left shift made right": (r"(\$\w+) << (\$\w+) >>> 0", r"\1 >>> \2 >>> 0"),
     "right shift made left": (r"= (\$\w+) >>> (\$\w+);", r"= \1 << \2 >>> 0;"),
     "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
+    "shift mask widened": (r"(const \$\w+ = )31;", r"\g<1>63;"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
@@ -140,9 +157,16 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # The first payload read is the unused Err payload before the panic.
+    ("Unwrap", "parse_expect", "result payload slot"),
+    # A wrapping shift masks its count to five bits, so its `>= 32` guard never
+    # fires; testing `>= 33` instead changes nothing.
+    ("Wrapping", "wrapping_shl_u32", "shift guard widened"),
+    ("Wrapping", "wrapping_shr_u32", "shift guard widened"),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
+# Helper edits skip the module's own `function $u32_*` definitions and change call sites.
 DEFAULT_MUTATIONS = {
     "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
     "step changed": (r"\$sub\((\w+), 1\)", r"$sub(\1, 2)"),
@@ -154,6 +178,12 @@ DEFAULT_MUTATIONS = {
     "chosen arms swapped": (r"\? (v\d+) : (v\d+)\)", r"? \2 : \1)"),
     "clamp bound swapped": (r"value < low \? low", "value < low ? high"),
     "clamp check dropped": (r"\n  if \(low > high\) throw new Error\(\"Rust panic\"\);", ""),
+    "subtract made add": (r"\$sub\(", "$add("),
+    "comparison flipped": (r"\$lt\(", "$gt("),
+    "division made remainder": (r"(?<!function )\$u32_div\(", "$u32_rem("),
+    "multiplication made addition": (r"(?<!function )\$u32_mul\(", "$add("),
+    "remainder made division": (r"(?<!function )\$u32_rem\(", "$u32_div("),
+    "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
 }
 
 

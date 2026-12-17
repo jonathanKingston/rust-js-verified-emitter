@@ -10,8 +10,9 @@ differ from the parse:
 * Every statement ends in an explicit `;`. A line break directly after
   `return`, `throw`, `break` or `continue` is rejected, so automatic semicolon
   insertion never applies.
-* Numerals are canonical decimal or `0x` hexadecimal integers of at most
-  `2^53`. Fractions, exponents, separators, legacy octal and BigInt are rejected.
+* Numerals are canonical decimal (optionally with an unsigned exponent, `1e3`)
+  or `0x` hexadecimal integers of at most `2^53`. Fractions, signed exponents,
+  separators, legacy octal and BigInt are rejected.
 * Strings are double-quoted without escapes or line breaks.
 * Only ASCII identifiers. Reserved words, contextual keywords and the modeled
   globals cannot be bound. Computed keys must be a literal string naming a
@@ -57,7 +58,7 @@ def maxLiteral : Nat := 9007199254740992
 
 def puncts3 : List String := ["===", "!==", ">>>"]
 def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<"]
-def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^', '?']
+def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^', '?', '*']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
   | [] => ([], [])
@@ -84,7 +85,15 @@ def lexNumber (cs : List Char) : Option (Nat × List Char) := do
           if ds.length > 1 then none else pure (decimalValue ds, rest)
     | _ =>
         let (ds, rest) := takeWhile' isDigit cs
-        if ds.length > 1 && ds.head? == some '0' then none else pure (decimalValue ds, rest)
+        if ds.length > 1 && ds.head? == some '0' then none else
+        -- An unsigned decimal exponent (`1e3`, as printers shorten 1000): an
+        -- integer; longer exponents are refused before the power is formed.
+        match rest with
+        | 'e' :: rest' =>
+          let (es, rest') := takeWhile' isDigit rest'
+          if es.isEmpty || es.length > 2 then none
+          else pure (decimalValue ds * 10 ^ decimalValue es, rest')
+        | _ => pure (decimalValue ds, rest)
   match rest with
   | c :: _ => if identRest c || c == '.' then none else pure ()
   | [] => pure ()
@@ -99,7 +108,7 @@ def lex : Nat → List Char → Bool → Array Token → Option (Array Token)
     else if c == '/' then
       match rest with
       | '/' :: rest => lex fuel (skipLine rest) nl out
-      | _ => none
+      | _ => lex fuel rest false (out.push ⟨.punct "/", nl⟩)
     else if identStart c then
       let (word, rest') := takeWhile' identRest (c :: rest)
       lex fuel rest' false (out.push ⟨.ident (String.ofList word), nl⟩)
@@ -134,7 +143,7 @@ def reserved : List String :=
     "with", "yield", "let", "static", "implements", "interface", "package",
     "private", "protected", "public", "await", "async", "of", "as", "from", "get",
     "set", "eval", "arguments", "undefined", "NaN", "Infinity", "Number",
-    "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis",
+    "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis", "Math",
     "__proto__", "constructor", "prototype"]
 
 abbrev Tokens := List Token
@@ -341,7 +350,7 @@ def addTail : Nat → Expr → Tokens → Option (Expr × Tokens)
       | _, some ts => do let (r, ts) ← mulExpr f ts; addTail f (.bin .sub l r) ts
       | none, none => some (l, ts)
 
-/-- `%` binds tighter than `+` and `-`. -/
+/-- `%` and `*` bind tighter than `+` and `-`. -/
 def mulExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
@@ -351,9 +360,10 @@ def mulExpr : Nat → Tokens → Option (Expr × Tokens)
 def mulTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
   | f + 1, l, ts =>
-      match punct "%" ts with
-      | some ts => do let (r, ts) ← unary f ts; mulTail f (.bin .rem l r) ts
-      | none => some (l, ts)
+      match punct "%" ts, punct "*" ts with
+      | some ts, _ => do let (r, ts) ← unary f ts; mulTail f (.bin .rem l r) ts
+      | _, some ts => do let (r, ts) ← unary f ts; mulTail f (.bin .mul l r) ts
+      | none, none => some (l, ts)
 
 def unary : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
@@ -399,6 +409,13 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.ident "false", _⟩ :: rest => some (.bool false, rest)
     | ⟨.ident "null", _⟩ :: rest => some (.null, rest)
     | ⟨.ident "undefined", _⟩ :: rest => some (.undef, rest)
+    -- `Math.floor(a / b)` only: `/` is parsed nowhere else.
+    | ⟨.ident "Math", _⟩ :: ⟨.punct ".", _⟩ :: ⟨.ident "floor", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
+        let (a, rest) ← unary f rest
+        let rest ← punct "/" rest
+        let (b, rest) ← unary f rest
+        let rest ← punct ")" rest
+        return (.floorDiv a b, rest)
     | ⟨.ident "Number", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest

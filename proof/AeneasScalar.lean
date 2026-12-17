@@ -81,18 +81,23 @@ def WordOp.apply : WordOp → U32 → U32 → U32
   | .or, x, y => x ||| y
   | .xor, x, y => x ^^^ y
 
-/-- `wrapping_add` and `wrapping_sub` on `u32`. -/
+/-- `wrapping_add`, `wrapping_sub`, `wrapping_shl` and `wrapping_shr` on `u32`
+(the shifts take the count modulo 32). -/
 inductive WrapOp where
-  | add | sub
+  | add | sub | shl | shr
   deriving DecidableEq, Repr
 
 def WrapOp.apply : WrapOp → U32 → U32 → U32
   | .add, x, y => core.num.U32.wrapping_add x y
   | .sub, x, y => core.num.U32.wrapping_sub x y
+  | .shl, x, y => core.num.U32.wrapping_shl x y
+  | .shr, x, y => core.num.U32.wrapping_shr x y
 
 def WrapOp.tag : WrapOp → String
   | .add => "wrapping_add"
   | .sub => "wrapping_sub"
+  | .shl => "wrapping_shl"
+  | .shr => "wrapping_shr"
 
 /-- `<<` and `>>` on `u32`: they fail when the count is 32 or more. -/
 inductive ShiftOp where
@@ -192,9 +197,14 @@ inductive Tree where
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
   -- The some arm binds the payload as the next local.
   | matchOption (subject : ScalarExpr) (none some : Tree)
+  /-- Checked `u32` division and remainder: a zero divisor fails. -/
+  | div (left right : ScalarExpr)
+  | rem (left right : ScalarExpr)
   -- Each arm binds its payload as the next local.
   | matchResult (subject : ScalarExpr) (ok err : Tree)
   | shift (op : ShiftOp) (left right : ScalarExpr)
+  /-- Checked `u32` multiplication: overflow fails. -/
+  | mul (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -494,12 +504,18 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some .optNone => evalWith params locals no
       | some (.optSome value) => evalWith params (locals ++ [value]) yes
       | _ => .fail .undef
+  | .div a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x / y) | _, _ => .fail .undef
+  | .rem a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x % y) | _, _ => .fail .undef
   | .matchResult subject ok err => match evalExpr params locals subject with
       | some (.resOk value) => evalWith params (locals ++ [value]) ok
       | some (.resErr value) => evalWith params (locals ++ [value]) err
       | _ => .fail .undef
   | .shift op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← op.apply x y) | _, _ => .fail .undef
+  | .mul a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.uint x), some (.uint y) => do return .uint (← x * y) | _, _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -706,8 +722,11 @@ def encode : Tree → String
       String.intercalate "," (states.map encodeScalar) ++ "],[" ++
       String.intercalate "," (initial.map encodeExpr) ++ "]," ++ encodeStep body ++ "]"
   | .matchOption subject no yes => "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]"
+  | .div a b => "[\"div\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .rem a b => "[\"rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .matchResult subject ok err => "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]"
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .mul a b => "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"

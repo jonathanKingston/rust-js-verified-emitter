@@ -57,7 +57,16 @@ def helper? (fn : Function) : Option Op :=
         isEmptyElse no = true then
       if bop = .add ∧ cop = .gt ∧ bound = 4294967295 then some .add
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else if bop = .mul ∧ cop = .gt ∧ bound = 4294967295 then some .mul
       else none
+    else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
     else none
   | _, _ => none
 
@@ -196,6 +205,9 @@ def litBool : SExpr → Option Bool
   | .boolean b => some b
   -- `!r[0]` on a result whose arm is known on this path.
   | .not (.boolean b) => some (!b)
+  -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
+  -- whose count was masked to five bits just before.
+  | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
@@ -252,6 +264,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       -- Exact sums and differences of 32-bit integers (wrapping arithmetic).
       | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide) else none
       | .sub => if ta.word ∧ tb.word then some (.scalar (.sum .sub sa sb) .wide) else none
+      | .mul => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
       | .strictEq, some b => some (.scalar (.boolean b) .bool)
@@ -712,6 +725,8 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | 0, _ => none
   | _ + 1, [] => some .nil
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  -- `None` in a returned record (Core's packed `Result` slots) is `null`.
+  | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none

@@ -81,6 +81,40 @@ theorem sub_fail (x y : U32) (h : x.val < y.val) :
   show UScalar.sub x y = _
   simp [UScalar.sub, h]
 
+theorem div_ok (x y : U32) (h : y.val ≠ 0) :
+    ∃ z : U32, (x / y : Result U32) = .ok z ∧ z.val = x.val / y.val :=
+  UScalar.div_spec x h
+
+theorem div_fail (x y : U32) (h : y.val = 0) : (x / y : Result U32) = .fail .divisionByZero := by
+  have hz : y.bv = 0#32 := by
+    apply BitVec.eq_of_toNat_eq; simpa using h
+  simp only [HDiv.hDiv, UScalar.div, hz]; rfl
+
+theorem rem_ok (x y : U32) (h : y.val ≠ 0) :
+    ∃ z : U32, (x % y : Result U32) = .ok z ∧ z.val = x.val % y.val := by
+  refine ⟨⟨BitVec.umod x.bv y.bv⟩, ?_, ?_⟩
+  · simp [HMod.hMod, UScalar.rem, h]
+  · simp only [UScalar.val]; simp
+
+theorem rem_fail (x y : U32) (h : y.val = 0) : (x % y : Result U32) = .fail .divisionByZero := by
+  simp [HMod.hMod, UScalar.rem, h]
+
+theorem mul_ok (x y : U32) (h : x.val * y.val ≤ U32.max) :
+    ∃ z : U32, (x * y : Result U32) = .ok z ∧ z.val = x.val * y.val := by
+  show ∃ z : U32, UScalar.mul x y = .ok z ∧ _
+  have e := UScalar.mul_equiv x y
+  revert e
+  cases hr : UScalar.mul x y with
+  | ret r => intro e; simp_all
+  | vis i k => intro e; simp [UScalar.inBounds] at e; scalar_tac
+  | div => intro e; simp at e
+
+theorem mul_fail (x y : U32) (h : U32.max < x.val * y.val) :
+    (x * y : Result U32) = .fail .integerOverflow := by
+  show UScalar.mul x y = _
+  have : ¬ (x.val * y.val < 4294967296) := by scalar_tac
+  simp [UScalar.mul, UScalar.tryMk, UScalar.tryMkOpt, this]
+
 /-! ## Expressions -/
 
 section
