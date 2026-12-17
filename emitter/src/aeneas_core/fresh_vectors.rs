@@ -38,6 +38,75 @@ pub(crate) fn lower(bytes: &[u8], roots: &[String]) -> Result<crate::compilation
     .map(|(program, _)| program)
 }
 
+// Accept a source-bound private decoder only inside an assembled vector
+// module. The ordinary fresh mode still requires its plain interchange.
+pub(crate) fn bound_words(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<crate::compilation::Program> {
+    const BAD: &str = "expected a fresh word vector with the original parameter order";
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Bound {
+        private_aeneas_result: Document,
+    }
+    let bound: Bound = serde_json::from_slice(input).map_err(|_| BAD)?;
+    let doc = bound.private_aeneas_result;
+    if doc.version != 1
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
+        || roots.is_empty()
+        || doc.functions.iter().map(|d| &d.name).ne(roots)
+    {
+        return Err(BAD.into());
+    }
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let context = crate::llbc_unit::source_records(&source, c::PointerWidth::Bits64, &[], false)?;
+    for f in &doc.functions {
+        let (_, name) = f.name.split_once('.').ok_or(BAD)?;
+        let d = crate::compilation::word_vectors::public_root(&source, name)?;
+        if f.result.core() != c::Type::Vector(c::VectorElement::UInt(c::UInt::U32))
+            || !f
+                .parameters
+                .iter()
+                .all(|p| matches!(p, Scalar::Named(Primitive::U32)))
+        {
+            return Err(BAD.into());
+        }
+        let original = context.returned_word_parameters(d, f.parameters.len())?;
+        let mut body = &f.body;
+        for (i, slot) in original.iter().enumerate() {
+            let push = if i + 1 == original.len() {
+                body
+            } else {
+                let ("bind", [_, push, next]) = parts(body)? else {
+                    return Err(BAD.into());
+                };
+                body = next;
+                push
+            };
+            let ("vector_append", [_, _, item]) = parts(push)? else {
+                return Err(BAD.into());
+            };
+            if *item != serde_json::json!(["param", slot]) {
+                return Err(BAD.into());
+            }
+        }
+    }
+    // The existing grammar verifies every intermediate type and that each
+    // vector receiver is exactly the result of the previous append.
+    lower_document(
+        &doc,
+        roots,
+        &mut host_calls::Linked::default(),
+        Features::FreshVectors,
+        None,
+    )
+    .map(|(program, _)| program)
+}
+
 fn parameter(value: &Value) -> bool {
     matches!(parts(value), Ok(("param", [index])) if index.as_u64().is_some())
 }

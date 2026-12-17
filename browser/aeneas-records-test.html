@@ -145,6 +145,7 @@ try {
   for (const [directory, test, valid, invalid, histories, cuts] of [
     ['aeneas-field-paths', await import('../tools/aeneas_field_paths_cases.mjs'), 105, 21, 6, 194],
     ['aeneas-owned-projection', await import('../tools/aeneas_owned_projection_cases.mjs'), 12, 17, 3, 82],
+    ['aeneas-vector-module', await import('../tools/aeneas_vector_module_cases.mjs'), 40, 17, 8, 52],
     ['aeneas-consumed', await import('../tools/aeneas_consumed_cases.mjs'), 12, 10, 1, 6],
   ]) {
     const base = new URL('../target/browser-fixtures/' + directory + '/', import.meta.url);
@@ -157,6 +158,10 @@ try {
         const {sibling} = counts;
         if (sibling.valid !== 12 || sibling.invalid !== 10 || sibling.histories !== 1 || sibling.cuts !== 6)
           throw Error('incomplete sibling release replay ' + name);
+      }
+      if (directory === 'aeneas-vector-module') {
+        test.lateInvalid(api, name === 'reference');
+        if (counts.panics !== 8) throw Error('incomplete vector panic replay ' + name);
       }
       if (counts.valid !== valid || counts.invalid !== invalid ||
           counts.histories !== histories || counts.cuts !== cuts)

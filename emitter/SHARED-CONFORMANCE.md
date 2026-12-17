@@ -858,6 +858,36 @@ check method receivers, duplicate row identity, reentry, changing lengths
 and exception prefixes. Those are runtime observations. The stable
 equations make no claim about arbitrary JavaScript effects.
 
+### Combining independent Aeneas vector exports
+
+Use `scalar-unit-emit aeneas SECTIONS MANIFEST OUTPUT.mjs --vector-module`
+for two or more independently checked sections. Each section has a
+`document` string containing the exact functional JSON and a list of
+`slots` indexing the named manifest roots in document order. Every root
+must occur exactly once. The manifest uses `checked_rust_scalars` and
+binds all sections to the same Charon input, linked Lean module and
+64-bit target. Cross-section calls and unrelated private products are
+outside this profile.
+
+The [reader](src/compilation/word_vectors/group.rs) checks the existing
+live read, update and direct removal roles before assembling a single
+Oxc module. For a fresh word vector the private product document must
+describe a linear sequence of appends to an empty vector. Charon must
+confirm the original word arguments in order, their primitive copies,
+the owner, reservations, transfers and cleanup. The
+[fixture](../tools/aeneas_vector_module.mjs) regenerates the ten-export
+`all_words` input, including the pinned removal link above. Each section
+has source, callee and exact functional JSON checks. The mutable Boolean
+push proof assumes the resulting length fits in a JavaScript array.
+
+[Runtime tests](../tools/aeneas_vector_module_cases.mjs) check identity,
+changing lengths and rows, reentry, bounds, exceptions and prior writes.
+Both shared routes reject a late malformed scalar even when the original
+emitter returns it. Repeated JavaScript and declaration generation,
+native comparisons, strict TypeScript and Chromium exercise assembly.
+The section proofs do not establish a theorem about the assembled
+JavaScript or arbitrary getters.
+
 ### Fixed array lookups through Aeneas
 
 A whole scalar unit exported with `--closed-calls --source-target64

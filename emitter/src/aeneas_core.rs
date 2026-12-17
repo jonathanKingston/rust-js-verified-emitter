@@ -37,7 +37,9 @@ pub(crate) use signed_casts::lower as lower_signed_casts;
 pub(crate) use word_bits::lower as lower_word_bits;
 pub(crate) mod live_updates;
 pub(crate) mod record_updates;
-pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
+pub(crate) use fresh_vectors::{
+    bound_words as bound_word_vectors, lower as lower_fresh_vectors, text_copies,
+};
 mod host_calls;
 pub(crate) use host_calls::static_text::lower as lower_static_text;
 pub(crate) use host_calls::values::{Profile as HostProfile, lower as lower_hosted_values};

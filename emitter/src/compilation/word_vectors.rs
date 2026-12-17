@@ -8,7 +8,9 @@ use crate::{
 use core_ir::word_vectors::{Absent, Action, Element, Entry};
 use std::collections::BTreeSet;
 
+mod group;
 mod mixed;
+pub use group::emit as emit_group;
 
 const ROOT: &str = "expected an unhosted word vector root";
 pub struct Unit(pub(super) Vec<Entry>);
@@ -69,7 +71,7 @@ enum Shape {
     Optional(Absent),
 }
 
-pub(super) fn public_root<'a>(
+pub(crate) fn public_root<'a>(
     source: &'a l::Source,
     name: &str,
 ) -> Result<&'a l::Declaration, String> {
@@ -477,8 +479,17 @@ fn checked_removal(
     input: &[u8],
     spec: &[u8],
 ) -> Result<(Unit, Option<super::offsets::Offsets>), String> {
-    const ABI: &str = "Aeneas removal disagrees with the Rust vector or call order";
     let mut manifest = checked_manifest(spec)?;
+    let artifacts = manifest.source_artifacts.take();
+    removal_section(input, manifest, artifacts.as_ref())
+}
+
+fn removal_section(
+    input: &[u8],
+    mut manifest: super::Manifest,
+    artifacts: Option<&crate::aeneas_core::SourceArtifacts>,
+) -> Result<(Unit, Option<super::offsets::Offsets>), String> {
+    const ABI: &str = "Aeneas removal disagrees with the Rust vector or call order";
     if !matches!(manifest.boundary, BoundarySpec::Scalars)
         || manifest.exports.len() != manifest.roots.len()
         || manifest
@@ -493,11 +504,7 @@ fn checked_removal(
         source,
         removal: plan,
         offsets,
-    } = crate::aeneas_core::front_removal::lower(
-        input,
-        &manifest.roots,
-        manifest.source_artifacts.as_ref(),
-    )?;
+    } = crate::aeneas_core::front_removal::lower(input, &manifest.roots, artifacts)?;
     let offsets = super::offsets::Offsets::split(&source, &mut manifest, offsets)?;
     let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
         return Err(ROOT.into());
