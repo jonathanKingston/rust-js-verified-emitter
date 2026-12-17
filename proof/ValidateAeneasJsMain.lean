@@ -39,12 +39,12 @@ partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
   | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] | .arr #[.str "unit"] => true
   | .arr #[.str "enum_literal", _, _] => true
-  | .arr #[.str "not", a] => exprOk a
+  | .arr #[.str "not", a] | .arr #[.str "bit_not", a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
   | .arr #[.str "field", _, _, .arr #[.str "local", _]] => true
   | .arr #[.str t, a, b] =>
-    ["less", "greater", "less_equal", "greater_equal", "equal", "different"].contains t &&
+    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub", "wrapping_shl", "wrapping_shr"].contains t &&
       exprOk a && exprOk b
   | _ => false
 
@@ -76,6 +76,7 @@ partial def boundOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
   | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
+  | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "branch", c, y, n] => exprOk c && boundOk y && boundOk n
@@ -86,6 +87,7 @@ end
 partial def treeOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
   | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
+  | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
   | .arr #[.str "panic"] => true
