@@ -13,8 +13,9 @@ import {replaceUnique} from './record_rejection_checks.mjs';
 import {Contracts,absent,hash,load,matchPair,moduleAt,pair,read,refusal,root,save} from './cli_parity/checks.mjs';
 
 const checked=process.argv[7]==='--checked-method';
-assert.equal(process.argv.length,checked?8:7);
-const symbol=checked?'checked_rem_i32':'mod_signed';
+const selected=process.argv[7]==='--selected-i32';
+assert.equal(process.argv.length,checked||selected?8:7);
+const symbol=checked?'checked_rem_i32':selected?'rem_i32':'mod_signed';
 const [stage,bundle,bin,compact,out]=process.argv.slice(2,7).map(v=>resolve(v));
 mkdirSync(out);
 const file=n=>join(out,n);
@@ -24,8 +25,17 @@ const roots=[namespace+'.'+symbol];
 const inventory=read(join(root,'tools/cli_equivalence/inventory/isolated.jsonl')).trim().split('\n').map(JSON.parse);
 const rows=inventory.filter(r=>r.name==='numbers_10');
 assert.equal(rows.length,1);
-const source=save(file('fixture.rs'),checked?read(join(root,'tools/wrapping_checked.rs')):rows[0].rust);
-f.receipt.extraction=f.extract(module,namespace,source,false,checked?'wrapping_checked':rows[0].name);
+const path=join(root,'tools/signed_float.rs');
+const source=save(file('fixture.rs'),selected?read(path):checked?read(join(root,'tools/wrapping_checked.rs')):rows[0].rust);
+if(selected){
+  // Charon sees the real source file. The native harness imports an exact
+  // copy of the same file as its fixture module, including the float siblings.
+  assert.equal(hash(source),'4a2d4b596c09ec1ac8690f3b3eb6240ed88b59dddff2b1d96ee82c7094821788');
+  assert.equal(hash(source),hash(path));
+  f.receipt.extraction=f.extract(module,namespace,path,false,'signed_float',[symbol]);
+}else{
+  f.receipt.extraction=f.extract(module,namespace,source,false,checked?'wrapping_checked':rows[0].name);
+}
 const {artifacts,header,llbc,flags}=target64(f,file,module);
 const args=(stem,options)=>f.exportArgs(module,roots,stem,options);
 const shape='expected an ordered direct signed remainder';

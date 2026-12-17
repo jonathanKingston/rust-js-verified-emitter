@@ -261,6 +261,7 @@ def castValue : Scalar → Value → Option Value
   | .u8, .byte x => some (.byte (UScalar.cast .U8 x))
   | .u8, .uint x => some (.byte (UScalar.cast .U8 x))
   | .u32, .signed x => some (.uint (IScalar.hcast .U32 x))
+  | .i32, .uint x => some (.signed (UScalar.hcast .I32 x))
   | .u32, .byte x => some (.uint (UScalar.cast .U32 x))
   | .u32, .uint x => some (.uint (UScalar.cast .U32 x))
   | _, _ => none
@@ -271,6 +272,15 @@ theorem signedWordCast (x : I32) :
     castValue .u32 (.signed x) = some (.uint (IScalar.hcast .U32 x)) ∧
     (IScalar.hcast .U32 x).val = (x.val % 4294967296).toNat :=
   ⟨rfl, IScalar.hcast_val_eq .U32 x⟩
+
+-- Width is unchanged. Interpret the same bits as a signed integer.
+theorem unsignedWordCast (x : U32) :
+    castValue .i32 (.uint x) = some (.signed (UScalar.hcast .I32 x)) ∧
+    (UScalar.hcast .I32 x).val = Int.bmod x.val 4294967296 :=
+  ⟨rfl, UScalar.hcast_val_eq .I32 x⟩
+
+#print axioms signedWordCast
+#print axioms unsignedWordCast
 
 def evalVectorLength (element : VectorElement) : Value → Option Value
   | .vector actual items =>

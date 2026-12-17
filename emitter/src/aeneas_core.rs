@@ -642,6 +642,12 @@ impl Lower<'_> {
             }
             (op @ ("bit_and" | "bit_or" | "bit_xor"), args @ [_, _])
             | (op @ "bit_not", args @ [_]) => self.word_bits(op, args, frame, out),
+            ("cast", [target, value]) if matches!(self.features, Features::SignedCasts) => {
+                let (value, source) = self.expression(value, frame, out)?;
+                let target = signed_casts::target(source, target)?;
+                let op = c::Numeric::Cast { value, target };
+                Ok((self.push(out, c::Operation::Numeric(op)), target))
+            }
             ("cast", [target, value]) => {
                 let target = match target.as_str() {
                     Some("u8") => c::UInt::U8,
@@ -650,14 +656,6 @@ impl Lower<'_> {
                     _ => return Err("unsupported fixed unsigned cast target".into()),
                 };
                 let (value, source) = self.expression(value, frame, out)?;
-                if matches!(self.features, Features::SignedCasts)
-                    && source == c::Type::I32
-                    && target == c::UInt::U32
-                {
-                    let target = c::Type::UInt(target);
-                    let op = c::Numeric::Cast { value, target };
-                    return Ok((self.push(out, c::Operation::Numeric(op)), target));
-                }
                 if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
                     return Err("Aeneas usize cast admission requires a u32 source".into());
                 }

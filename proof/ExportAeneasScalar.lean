@@ -671,6 +671,14 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     unless (← operandType ctx right) == ty do throwError "wrong bitwise right operand type"
     let op : WordOp := if head e ``HAnd.hAnd 6 then .and else if head e ``HOr.hOr 6 then .or else .xor
     return .word op left right
+  if (← read).signedCasts && head e ``Aeneas.Std.UScalar.hcast 3 then
+    let args := e.getAppArgs
+    unless args[0]! == mkConst ``Aeneas.Std.UScalarTy.U32 &&
+        args[1]! == mkConst ``Aeneas.Std.IScalarTy.I32 do
+      throwError "expected an unsigned u32 to i32 cast"
+    let value ← expression ctx (fuel-1) args[2]! (some .u32)
+    unless (← operandType ctx value) == .u32 do throwError "expected a u32 operand"
+    return .cast .i32 value
   if (← read).signedCasts && head e ``Aeneas.Std.IScalar.hcast 3 then
     let args := e.getAppArgs
     unless args[0]! == mkConst ``Aeneas.Std.IScalarTy.I32 &&
@@ -4585,13 +4593,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         unless entry.parameters == [ty] do throw refuse
       | _ => throw refuse
   if signedCasts then
-    let refuse := IO.userError "expected a direct signed i32 to u32 cast"
+    let refuse := IO.userError "expected a direct cast between i32 and u32"
     unless entries.length == roots.length && hosted.isEmpty &&
         records.isEmpty && enums.isEmpty do throw refuse
     for entry in entries do
-      unless entry.parameters == [.i32] && entry.result == .u32 && entry.loopInfo.isNone do
-        throw refuse
-      let .ret (.cast .u32 (.param 0)) := entry.tree | throw refuse
+      unless entry.loopInfo.isNone do throw refuse
+      match entry.parameters, entry.result, entry.tree with
+      | [.i32], .u32, .ret (.cast .u32 (.param 0))
+      | [.u32], .i32, .ret (.cast .i32 (.param 0)) => pure ()
+      | _, _, _ => throw refuse
   if wrappingStores then
     unless sourceTarget.isSome && !privateProductResults && entries.length == roots.length &&
         hosted.isEmpty && enums.isEmpty && entries.any (wrappingStore records) &&

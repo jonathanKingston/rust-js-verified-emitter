@@ -11,7 +11,7 @@ import * as words from './aeneas_word_bits_cases.mjs';
 const profile = process.argv[5];
 const suite = new Map([[undefined, words], ['--wrapping', words.wrapping],
   ['--checked', words.checked], ['--chain', words.chain], ['--returns', optionResults], ['--negate', words.negation], ['--copy-choices', copyChoices],
-  ['--signed-operations', signedOperations], ['--signed-matches', signedMatches], ['--signed-classification', signedMatches.unsigned], ['--wrapping-neg', words.wrappingNeg],
+  ['--signed-casts', signedOperations.casts], ['--signed-operations', signedOperations], ['--signed-matches', signedMatches], ['--signed-classification', signedMatches.unsigned], ['--wrapping-neg', words.wrappingNeg],
   ['--checked-neg', words.checkedNeg]]).get(profile);
 assert(suite && process.argv.length === (profile ? 6 : 5));
 const {check, names} = suite;

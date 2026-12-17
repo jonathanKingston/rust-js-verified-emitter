@@ -916,11 +916,13 @@ the same functional body.
 
 Use `--closed-calls --signed-casts` on the exporter and
 `--signed-casts` on `scalar-unit-emit aeneas`. Each public root must
-take one i32 and return its direct conversion to u32. The checked scalar
-boundary rejects negative zero and non-integer values before the cast.
+convert a single argument directly from i32 to u32 or from u32 to i32.
+The signed input guard rejects negative zero. The unsigned guard accepts
+it, and the cast produces positive zero. Both guards reject fractions.
 The [functional model](../proof/AeneasScalar.lean) uses the pinned
-`IScalar.hcast` and proves reduction modulo 2³², so an input of −1
-produces 4,294,967,295. The [reader](src/aeneas_core/signed_casts.rs)
+`IScalar.hcast` and `UScalar.hcast`. It proves reduction modulo 2³²
+for the unsigned result and the signed representative of the same
+bits for the reverse direction. The [reader](src/aeneas_core/signed_casts.rs)
 checks the argument, width, result, complete function list and operation.
 Lowering reuses Core’s signed numeric cast and Oxc.
 
@@ -929,6 +931,15 @@ cast as a signed field projection. The explicit cast mode has separate
 source, callee, exact document, forged argument and invalid selection
 checks. The proof concerns the functional model. JavaScript and its
 public guard have separate differential checks.
+
+The [mixed numeric source](../tools/signed_float.rs) has thirteen
+selected integer roots in four checks. The two casts, nine arithmetic
+and comparison roots, and signed match use explicit functional profiles.
+The [remainder](../tools/aeneas_guarded_rem.mjs) also needs the original
+Charon guard. At `i32::MIN % -1` the pure Aeneas value is zero while Rust
+panics. The check keeps both equations and rejects a swapped guard.
+These checks use selected Charon roots. Whole-file extraction including
+the floating-point functions remains open.
 
 ### Scalar Option returns through Aeneas
 

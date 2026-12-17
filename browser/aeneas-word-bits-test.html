@@ -24,6 +24,7 @@ import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
 import {companions} from '../tools/aeneas_companion_cases.mjs';
 import * as optionResults from '../tools/aeneas_checked_returns_cases.mjs';
 import * as copyChoices from '../tools/aeneas_copy_choices_cases.mjs';
+import {checkRemainder} from '../tools/aeneas_guarded_rem_checks.mjs';
 import * as signedOperations from '../tools/aeneas_signed_operations_cases.mjs';
 import * as signedMatches from '../tools/aeneas_signed_matches_cases.mjs';
 import * as words from '../tools/aeneas_word_bits_cases.mjs';
@@ -49,6 +50,12 @@ await replay('aeneas-copy-choices', copyChoices, {valid: 108, malformed: 137, si
 await replay('aeneas-signed-matches', signedMatches, {valid: 9, invalid: 13, signedZero: 1});
 await replay('aeneas-signed-classification', signedMatches.unsigned, {valid: 9, invalid: 13, signedZero: 1});
 await replay('aeneas-signed-operations', signedOperations, {valid: 2304, panics: 337, invalid: 192, signedZero: 16});
+await replay('aeneas-signed-casts', signedOperations.casts, {valid: 19, invalid: 25, unsignedZero: 1});
+for (const name of ['legacy', 'owned', 'llbc', 'ordinary', 'compact']) {
+  const mod = await import('../target/browser-fixtures/aeneas-selected-remainder/' + name + '.mjs');
+  const {cases, panics, invalid} = checkRemainder(mod.rem_i32);
+  if (cases !== 196 || panics !== 15 || invalid !== 26) throw Error('incomplete signed remainder ' + name);
+}
 await replay('aeneas-wrapping-neg', words.wrappingNeg, {valid: 22, panics: 0, invalid: 22, signedZero: 1, negativeResults: 0});
 await replay('aeneas-checked-neg', words.checkedNeg, {valid: 11, panics: 0, invalid: 11, signedZero: 1, negativeResults: 0});
 await replay('aeneas-option-inputs', optionInputs, {valid: 15, malformed: 28, histories: 16});
@@ -76,5 +83,5 @@ await replay('aeneas-payload-records', payloadRecords, payloadRecords.expected);
 await replay('aeneas-payload-observers', payloadObservers, payloadObservers.expected);
 await replay('aeneas-signed-copy-records', signedCopyRecords, signedCopyRecords.expected);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS AND BORROWED WRITES PASS AND PAYLOAD RECORDS PASS AND PAYLOAD OBSERVERS PASS AND SIGNED COPY RECORDS PASS AND SIGNED CLASSIFICATION PASS AND SIGNED OPERATIONS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS AND OPTION SUMS PASS AND WORD METHODS PASS AND PAYLOAD MAPS PASS AND PAYLOAD PAIRS PASS AND COPY PROJECTIONS PASS AND ENUM HELPERS PASS AND MIXED RESULT READS PASS AND MIXED TEXT READS PASS AND BORROWED WRITES PASS AND PAYLOAD RECORDS PASS AND PAYLOAD OBSERVERS PASS AND SIGNED COPY RECORDS PASS AND SIGNED CLASSIFICATION PASS AND SIGNED OPERATIONS PASS AND WORD CASTS AND GUARDED REMAINDER PASS';
 </script>
