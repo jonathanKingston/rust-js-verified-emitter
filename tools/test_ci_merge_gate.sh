@@ -16,7 +16,7 @@ for classification in success failure cancelled skipped ""; do
                     fi
                     route=
                     if [[ $code == true ]]; then route=full; fi
-                    if bash "$here/ci_merge_gate.sh" "$classification" "$code" "$full" "$quick" "$pinned" "$route" skipped >/dev/null 2>&1; then
+                    if bash "$here/ci_merge_gate.sh" "$classification" "$code" "$full" "$quick" "$pinned" "$route" skipped "$pinned" >/dev/null 2>&1; then
                         actual=pass
                     else
                         actual=fail
@@ -39,14 +39,22 @@ check() {
     [[ $actual == "$expected" ]] || { printf 'Unexpected verdict: %s (%s)\n' "$actual" "$*" >&2; exit 1; }
     ((n+=1))
 }
-check pass success true true success skipped browser-proofs success
+check pass success true true success skipped browser-proofs success skipped
 for area in failure cancelled skipped ''; do
-    check fail success true true success skipped browser-proofs "$area"
+    check fail success true true success skipped browser-proofs "$area" skipped
 done
-check fail success true true success skipped full success
-check fail success true true success skipped '' success
-check fail success true true success success browser-proofs success
-check fail success true true failure skipped browser-proofs success
-check fail success true true success success full success
-check fail success false false skipped skipped browser-proofs success
+check fail success true true success skipped full success skipped
+check fail success true true success skipped '' success skipped
+check fail success true true success success browser-proofs success success
+check fail success true true failure skipped browser-proofs success skipped
+check fail success true true success success full success success
+check fail success false false skipped skipped browser-proofs success skipped
+# The certificate shard must match the full gate.
+check pass success true true success success full skipped success
+for certs in failure cancelled skipped ''; do
+    check fail success true true success success full skipped "$certs"
+done
+check fail success true true success skipped full skipped
+check fail success false false skipped skipped '' skipped success
+check fail success true true success skipped browser-proofs success success
 printf 'Checked %s verdict combinations\n' "$n"

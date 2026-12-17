@@ -112,6 +112,9 @@ calls, object literals, fixed dense literals, `void 0`,
 `Uint8Array` length and indexing, `+`, `-`, `%` (only a non-negative
 dividend and a positive divisor; anything else is stuck, since it may be
 `-0` or `NaN`),
+`&`, `|`, `^` and `>>>` on integers (through ToInt32 / ToUint32, with the
+shift count masked to five bits; `>>`, `<<`, `~` and compound assignments
+are rejected),
 comparisons, strict equality, `!`, `&&`, `||`, `typeof`, `Number.isInteger`,
 `instanceof Uint8Array` and `new Error(...)`. Unlike the existing validators,
 the guards (`$u32`, `$bool`, `$bytes`) and `scalar.mjs` are ordinary code here,
@@ -496,6 +499,14 @@ table's names. `Returns` now says a record result is an object whose record
 fields are objects in turn (`RecAt`). The edits for these modules rename an
 outer field and convert the wrong inner record.
 
+`snapshot` in the loop fixture puts the record returned by a looping helper
+inside a record literal. `readN` also reads a local that holds a record
+(`readLocalN`), and an inlined callee may now call a loop callee before it
+returns (`chkLeafB` on `bind (call f) rest`, matched against the JavaScript
+loop through the same `Callee` as the caller's own loop calls). The inlined
+call's value is the callee's last local (`afterCall`). Loops whose state holds
+records (`complex`, `multi`) are not read yet.
+
 `dispatch` in the same enum fixture matches on a field-less enum. The exporter
 writes `match_enum` into a plain scalar unit only when asked
 (`--scalar-enum-match`; the private TodoMVC route still needs its product
@@ -651,3 +662,57 @@ overflow bound in `scalar-add.mjs`.
 The byte theorems assume, as JavaScript guarantees for a `Uint8Array`, that
 every element is at most 255; the chunk's length and contents are stable
 during the call.
+
+### Bitwise operators on `u32`
+
+Rust `x & y`, `x | y` and `x ^ y` on `u32` are pure in Aeneas
+(`ok (x &&& y)`) and export as `ScalarExpr.word`. The compact-control emitter
+prints them as `(x & y) >>> 0`: JavaScript's operators give a signed 32-bit
+result, and `>>> 0` reads it back as a `u32`. The symbolic executor types
+`x & y` on 32-bit operands as `Ty.i32` (`SExpr.bit`) and `v >>> 0` as `u32`
+(`SExpr.toU32`); `pureE_sound` proves both against JsCore. The checker reads
+`word op a b` as `toU32 (bit op a b)`, and `word_js` proves that this equals
+Aeneas's `UScalar` operator for every pair of `u32` values. The fuzzer
+compares every pair of 19 boundary operands (signs, 2^31, 2^32, 2^53) under
+each operator with Node, and wraps random numeric expressions in a bitwise
+operator chosen by a hash of their text. `tools/aeneas_bit_ops_fixture.rs`
+certifies six exports; the edits for this fixture swap one operator for
+another, drop the `>>> 0`, and change a hexadecimal constant.
+
+
+### Wrapping arithmetic and `!` on `u32`
+
+`x.wrapping_add(y)` and `x.wrapping_sub(y)` export as `ScalarExpr.wrap`, and
+the compact-control emitter prints them as `x + y >>> 0` and `x - y >>> 0`.
+The symbolic executor reads `+` and `-` on 32-bit operands as the exact
+`SExpr.sum`, typed `Ty.wide` (magnitude below `2^34`, well inside the exact
+range), and `>>> 0` of a wide value as `u32`. The checker reads `wrap op a b`
+as `toU32 (sum op a b)`; `wrap_add_js` and `wrap_sub_js` prove that equal to
+Aeneas's `wrapping_add` and `wrapping_sub`. `!x` exports as
+`ScalarExpr.complement`, is emitted as `(x ^ 0xffffffff) >>> 0`, and the
+checker reads it that way (`complement_js`). Certified from the existing
+fixtures: `not_u32` and `low_byte` in `tools/bit_ops.rs`, and
+`wrapping_add_u32` and `wrapping_sub_u32` in `tools/wrapping_checked.rs`. The
+edits swap `+` for `-`, swap the operands of `-`, and drop the `>>> 0`.
+
+### Shifts on `u32`
+
+`x << y` and `x >> y` on `u32` by a `u32` count fail in Aeneas when the count
+is 32 or more (`x <<< y` is `Result`-valued), so they export as a tree,
+`Tree.shift`, not an expression. The compact-control emitter tests the count
+first, because JavaScript masks it to five bits:
+`if (y >= 32) { throw ... }`, then `x << y >>> 0` or `x >>> y`. JsCore gains
+`<<` (`BinOp.shl`: ToInt32 of the left operand, shifted by the masked count),
+and the symbolic executor types `x << y` on a 32-bit word by a `u32` as
+`Ty.i32` (`SExpr.shl`) and `x >>> y` for a non-zero count as `u32`
+(`SExpr.shr`). The checker reads `shift op a b` against the JavaScript guard
+`32 <= y` with a panic arm, and binds the shifted value as an expression for
+the rest of the tree (`chkB_shift_sound`): a count of 32 or more is an
+`integerOverflow` failure in Aeneas and a panic in JavaScript, and below 32
+`shift_js` proves the JavaScript value equal to Aeneas's. The fuzzer adds `<<`
+to the boundary grid and its precedence cases; `<<=` and `>>` stay rejected.
+Certified: `shl_u32`, `shr_u32` and `pack` in `tools/bit_ops.rs`. The edits
+move the guard to 33, turn `<<` into `>>>` and back, and drop the `>>> 0`. A
+literal count is typed `i32` by Aeneas (`x << 16` is `x <<< 16#i32`); the
+exporter reads a literal below 32 as a `u32` literal, and the certificate's
+`source_eq` proves the two shifts equal. Other `i32` counts are still refused.
