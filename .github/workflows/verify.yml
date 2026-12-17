@@ -215,6 +215,8 @@ jobs:
 
   verify:
     name: Pinned Linux verification
+    outputs:
+      stores: ${{ steps.stores.outputs.digest }}
     needs: [changes, quick]
     # Docs-only changes skip this expensive job. The separate merge verdict
     # checks the classification and both job conclusions explicitly.
@@ -332,12 +334,14 @@ jobs:
           python3 -m unittest discover -s tools -p 'test_validation_tooling.py' -v
 
       - name: Run the complete verification suite
+        id: stores
         shell: bash
         env:
           VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
           # The certificate mutation tests and fixture certificates run in
           # "Pinned Linux certificates" on a second runner.
           VETCH_BUILD_SHARD: main
+          VETCH_STORE_RECEIPT: ${{ runner.temp }}/main-stores.sha256
           # The TodoMVC demo app's Aeneas proof (~18 min) runs on pushes to main
           # and manual runs, not on pull requests (see CI.md, "CI tiers").
           AENEAS_TODO: ${{ github.event_name != 'pull_request' && '--aeneas-todo' || '' }}
@@ -349,6 +353,10 @@ jobs:
             --chrome "$CHROME" --chrome-no-sandbox ${AENEAS_TODO:+"$AENEAS_TODO"} \
             --timings-json "$RUNNER_TEMP/validation-timings.json" \
             2>&1 | tee "$RUNNER_TEMP/compiler-verification.log"
+          test -s "$VETCH_STORE_RECEIPT"
+          digest=$(cat "$VETCH_STORE_RECEIPT")
+          [[ $digest =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Check generated proof artifacts are reproducible
         run: |
@@ -602,6 +610,8 @@ jobs:
 
   certs:
     name: Pinned Linux certificates
+    outputs:
+      stores: ${{ steps.stores.outputs.digest }}
     needs: [changes, quick]
     # The certificate half of the full gate (VETCH_BUILD_SHARD=certs in
     # tools/build.sh): runs beside "Pinned Linux verification" whenever it runs.
@@ -701,16 +711,22 @@ jobs:
           python3 tools/prepare_proof.py "$AENEAS_DIR"
 
       - name: Build and check the certificate shard
+        id: stores
         shell: bash
         env:
           VETCH_AENEAS_FIXTURE_WORKERS: ${{ (github.event_name != 'workflow_dispatch' || inputs.parallel_aeneas_fixtures) && '2' || '1' }}
           VETCH_BUILD_SHARD: certs
+          VETCH_STORE_RECEIPT: ${{ runner.temp }}/certs-stores.sha256
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
           export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
           bash tools/build.sh "$AENEAS_DIR" 2>&1 | tee "$RUNNER_TEMP/certificate-shard.log"
           test -s "$VETCH_AENEAS_FIXTURE_MANIFEST"
+          test -s "$VETCH_STORE_RECEIPT"
+          digest=$(cat "$VETCH_STORE_RECEIPT")
+          [[ $digest =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Preserve certificate shard log
         if: always()
@@ -743,6 +759,8 @@ jobs:
           QUICK: ${{ needs.quick.result }}
           PINNED: ${{ needs.verify.result }}
           CERTS: ${{ needs.certs.result }}
+          STORE_READS: ${{ needs.verify.outputs.stores }}
+          STORE_CERTS: ${{ needs.certs.outputs.stores }}
           ROUTE: ${{ needs.quick.outputs.route }}
           AREA_RESULT: ${{ needs.areas.result }}
-        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$ROUTE" "$AREA_RESULT" "$CERTS"
+        run: bash tools/ci_merge_gate.sh "$CLASSIFIED" "$CODE" "$FULL" "$QUICK" "$PINNED" "$ROUTE" "$AREA_RESULT" "$CERTS" "$STORE_READS" "$STORE_CERTS"

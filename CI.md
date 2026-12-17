@@ -54,6 +54,13 @@ included), every push to `main` and manual dispatch.
   ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
   It checks a demo, not the compiler, so a break surfaces one merge later.
 
+The full Linux jobs independently generate the `fresh`, `ignore` and `identity`
+Stores modules and declarations. Each hashes the same ordered list of export
+names, byte lengths and SHA-256 values. The merge gate requires both receipts
+from that workflow to match. An unsharded run compares the files directly.
+For a local split run, give each job a fresh `VETCH_STORE_RECEIPT` path and
+compare the receipts before accepting the combined run.
+
 ## Proof areas
 
 A pull request whose every non-documentation change belongs to the browser

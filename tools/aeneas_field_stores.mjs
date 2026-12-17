@@ -6,6 +6,7 @@ import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {checkOffsetClaim} from './aeneas_offset_claim.mjs';
 import {absent, hash, load, matchPair, moduleAt, pair, read, refusal, root, save} from './cli_parity/checks.mjs';
 import {createHash} from 'node:crypto';
+import {checkStoreReads} from './aeneas_store_pairs.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
 import {requireLeanSuccess} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
@@ -136,7 +137,6 @@ for (const [name, body, spec] of [['fresh', 'owned', ownedSpec], ['ignore', 'ign
   const js = file(name + '-aeneas.mjs');
   absent(pair(js));
   f.run(name + '-read', emit, ['aeneas', file(body + '.json'), spec, js, '--live-products']);
-  matchPair(js, join(stage, 'aeneas-units/Stores', name + '.mjs'));
   const bindings = save(file(name + '-bindings.json'), {owned_collections: true, export_only: [name]});
   f.run(name + '-reference', join(bin, 'llbc-emit-js'), [llbc, file(name + '-legacy.mjs'), bindings]);
 }
@@ -256,6 +256,7 @@ f.receipt.hashes = Object.fromEntries(['unit.json', 'unit.lean', 'Combined.lean'
   ...['fresh', 'ignore', 'identity'].flatMap(name => [name + '-bindings.json',
     ...['legacy', 'aeneas'].flatMap(kind => [name + '-' + kind + '.mjs', name + '-' + kind + '.d.mts'])])]
   .map(name => [name, hash(file(name))]));
+checkStoreReads(out, stage, process.env);
 f.receipt.complete = true;
 f.save();
 console.log('Aeneas live field stores', f.receipt.result);
