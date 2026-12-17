@@ -662,6 +662,14 @@ change.
 two digits, still bounded by `2^53`; signed and fractional exponents stay
 rejected (`tools/js_core_fuzz.mjs`). An extra edit bumps the exponent.
 
+`checked_sub` and `chain` return a `Result` across the export boundary. The
+emitter exports such a function through Core's canonical packer, as the LLBC
+payload path does: the caller sees `{ ok: { value: x }, err: null }` or
+`{ ok: null, err: { value: e } }`. The executor reads a `null` field of a
+returned record (`objFields`), the checker accepts that shape for `Ok(s)` and
+`Err(s)` (`okPacked`, `errPacked`), and `Returns` states it for `resOk` and
+`resErr`. An extra edit renames the `ok` key.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 For a flat record with two `u32` fields, `--only Fields` checks the

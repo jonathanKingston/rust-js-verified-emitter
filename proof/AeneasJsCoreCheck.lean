@@ -951,6 +951,18 @@ def nsOk (tab : Tab) : NRecs → RFields → Bool
   | _, _ => false
 end
 
+/-- `{ ok: { value: s }, err: null }`. -/
+def okPacked (s : SExpr) : RFields → Bool
+  | .cons k1 (.obj (.cons k2 (.val s') .nil)) (.cons k3 (.val n) .nil) =>
+    k1 == "ok" && k2 == "value" && k3 == "err" && s.canon == s'.canon && n.canon == .null
+  | _ => false
+
+/-- `{ ok: null, err: { value: s } }`. -/
+def errPacked (s : SExpr) : RFields → Bool
+  | .cons k1 (.val n) (.cons k3 (.obj (.cons k2 (.val s') .nil)) .nil) =>
+    k1 == "ok" && k2 == "value" && k3 == "err" && s.canon == s'.canon && n.canon == .null
+  | _ => false
+
 /-- A returned value: a scalar, or a record as a fresh object with the table's field names. -/
 def retOk (tab : Tab) : Ent → Tree → Bool
   | .scalar s, .ret s' => s.canon == s'.canon
@@ -959,6 +971,9 @@ def retOk (tab : Tab) : Ent → Tree → Bool
   | .none_, .ret s' => s'.canon == .null
   | .some_ s, .record [(k, s')] => k == "value" && s.canon == s'.canon
   | .nested r, .obj fs => nOk tab r (.obj fs)
+  -- An exported `Result` is Core's packed `{ ok, err }` of option slots.
+  | .ok_ s, .obj fs => okPacked s fs
+  | .err_ s, .obj fs => errPacked s fs
   | _, _ => false
 
 def chkRet (tab : Tab) (penv : List SExpr) (env : List Ent) (e : AExpr) (j : Tree) : Bool :=
@@ -1297,6 +1312,13 @@ def RVsRel (tab : Tab) (ctx : Ctx) : List AValue → RVals → Prop
   | _, _ => False
 end
 
+/-- An exported `Result`: `{ ok: { value: x }, err: null }` or `{ ok: null, err: { value: e } }`. -/
+def Packed (ctx : Ctx) (v : AValue) (rv : RVals) : Prop :=
+  (∃ x w, v = .resOk x ∧ rv = .cons "ok" (.obj (.cons "value" (.val w) .nil)) (.cons "err" (.val .null) .nil) ∧
+    Enc ctx x w) ∨
+  (∃ x w, v = .resErr x ∧ rv = .cons "ok" (.val .null) (.cons "err" (.obj (.cons "value" (.val w) .nil)) .nil) ∧
+    Enc ctx x w)
+
 /-- A returned value: a JavaScript value, or an object with the record's field names and values. -/
 def VRel (tab : Tab) (ctx : Ctx) (v : AValue) : Outcome → Prop
   | .ok w => Enc ctx v w
@@ -1304,7 +1326,7 @@ def VRel (tab : Tab) (ctx : Ctx) (v : AValue) : Outcome → Prop
       List.Forall₂ (fun p x => Enc ctx x p.2) fs vs) ∨
     -- `Some(x)` is a fresh `{ value: x }`.
     (∃ x w, v = .optSome x ∧ fs = [("value", w)] ∧ Enc ctx x w)
-  | .obj rv => RVRel tab ctx v (.obj rv)
+  | .obj rv => RVRel tab ctx v (.obj rv) ∨ Packed ctx v rv
   | _ => False
 
 /-- A loop step: `continue` is `next` with the new state, `done` is `exit` with a
@@ -1812,8 +1834,36 @@ theorem retOk_sound (tab : Tab) {JL : List Value} {r : Ent} {j : Tree} (hr : ret
     | val w => simp [evalRE] at hrv
     | obj rvs =>
       simp only [evalRE, Option.map_eq_some_iff, RVal.obj.injEq, exists_eq_right] at hrv
-      refine ⟨.obj rvs, hrel, fun f => ?_⟩
+      refine ⟨.obj rvs, .inl hrel, fun f => ?_⟩
       rw [evalT.eq_11, evalRF_fuel, hrv]
+  · rename_i s fs
+    obtain ⟨x, rfl, hx⟩ := h
+    unfold okPacked at hr
+    split at hr
+    · rename_i k1 k2 s' k3 n
+      simp only [Bool.and_eq_true, beq_iff_eq] at hr
+      obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hc⟩, hn⟩ := hr
+      obtain ⟨w, hw, e⟩ := den_same (a := s) (b := s') (fun ps lv => by rw [← canon_eval ps lv s, hc, canon_eval]) hx
+      have hnull : evalE ctx JL n = some .null := by rw [← canon_eval, hn]; rfl
+      refine ⟨.obj (.cons "ok" (.obj (.cons "value" (.val w) .nil)) (.cons "err" (.val .null) .nil)),
+        .inr (.inl ⟨x, w, rfl, rfl, e⟩), fun f => ?_⟩
+      rw [evalT.eq_11, evalRF_fuel]
+      simp [evalRF, evalRE, hw, hnull, Bind.bind, Option.bind, Pure.pure]
+    · simp at hr
+  · rename_i s fs
+    obtain ⟨x, rfl, hx⟩ := h
+    unfold errPacked at hr
+    split at hr
+    · rename_i k1 n k3 k2 s'
+      simp only [Bool.and_eq_true, beq_iff_eq] at hr
+      obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hc⟩, hn⟩ := hr
+      obtain ⟨w, hw, e⟩ := den_same (a := s) (b := s') (fun ps lv => by rw [← canon_eval ps lv s, hc, canon_eval]) hx
+      have hnull : evalE ctx JL n = some .null := by rw [← canon_eval, hn]; rfl
+      refine ⟨.obj (.cons "ok" (.val .null) (.cons "err" (.obj (.cons "value" (.val w) .nil)) .nil)),
+        .inr (.inr ⟨x, w, rfl, rfl, e⟩), fun f => ?_⟩
+      rw [evalT.eq_11, evalRF_fuel]
+      simp [evalRF, evalRE, hw, hnull, Bind.bind, Option.bind, Pure.pure]
+    · simp at hr
 
 end
 
@@ -3132,13 +3182,18 @@ end
 /-- What a JavaScript call returns for an Aeneas value: the same number or
 Boolean, a fresh object with the record's field names and values (objects for
 record fields), `null` for `None`, `undefined` for `()`, or a fresh
-`{ value: x }` for `Some(x)`. -/
+`{ value: x }` for `Some(x)`, and a packed `{ ok, err }` of option slots for
+`Ok(x)`/`Err(e)`. -/
 def Returns (tab : Tab) (v : AValue) (w : Value) (h : Heap) : Prop :=
   (∀ x, numOf v = some x → w = .num x) ∧ (∀ b, v = .boolean b → w = .bool b) ∧
   (∀ id vs, v = .record id vs → RecAt tab h v w) ∧
   (v = .optNone → w = .null) ∧ (∀ u, v = .unit u → w = .undef) ∧
   (∀ id x, v = .enumeration id x → w = .num x.val) ∧
-  (∀ x, v = .optSome x → ∃ a p, w = .ref a ∧ h[a]? = some (.record [("value", p)]) ∧ SameScalar x p)
+  (∀ x, v = .optSome x → ∃ a p, w = .ref a ∧ h[a]? = some (.record [("value", p)]) ∧ SameScalar x p) ∧
+  (∀ x, v = .resOk x → ∃ a b p, w = .ref a ∧ h[a]? = some (.record [("ok", .ref b), ("err", .null)]) ∧
+    h[b]? = some (.record [("value", p)]) ∧ SameScalar x p) ∧
+  (∀ x, v = .resErr x → ∃ a b p, w = .ref a ∧ h[a]? = some (.record [("ok", .null), ("err", .ref b)]) ∧
+    h[b]? = some (.record [("value", p)]) ∧ SameScalar x p)
 
 theorem enc_bool {ctx : Ctx} {v : AValue} {w : Value} {b : Bool} (he : Enc ctx v w) (hb : v = .boolean b) :
     w = .bool b := by subst hb; simpa [Enc] using he
@@ -3198,34 +3253,55 @@ theorem export_sound {k : Nat} {prog : Program} {path : String} {exported : Name
     · rename_i w
       obtain ⟨fu, hh, hcall⟩ := hx
       refine ⟨fu, w, hh, hcall, ⟨fun x hx => enc_num q hx, fun b hb => enc_bool q hb, fun id vs hv' => ?_,
-        fun hv' => ?_, fun u hv' => ?_, fun id x hv' => ?_, fun x hv' => ?_⟩⟩
+        fun hv' => ?_, fun u hv' => ?_, fun id x hv' => ?_, fun x hv' => ?_, fun x hv' => ?_, fun x hv' => ?_⟩⟩
       · subst hv'; simp [Enc] at q
       · subst hv'; simp only [Enc] at q; exact q
       · subst hv'; exact q
       · subst hv'; exact q
+      · subst hv'; simp [Enc] at q
+      · subst hv'; simp [Enc] at q
       · subst hv'; simp [Enc] at q
     · rename_i fs
       obtain ⟨fu, hh, a, hcall, ha⟩ := hx
       rcases q with ⟨id, vs, rfl, hn, hrel⟩ | ⟨x, p, rfl, rfl, e⟩
       · refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
           fun id' vs' hv' => ?_, fun hv' => by simp at hv', fun u hv' => by simp at hv',
-          fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv'⟩⟩
+          fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv', fun x hv' => by simp at hv',
+          fun x hv' => by simp at hv'⟩⟩
         simp only [AeneasScalar.Value.record.injEq] at hv'
         obtain ⟨rfl, rfl⟩ := hv'
         simp only [RecAt]
         exact ⟨a, fs, rfl, ha, hn, recsAt_flat hrel⟩
       · refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
           fun id' vs' hv' => by simp at hv', fun hv' => by simp at hv', fun u hv' => by simp at hv',
-          fun _ _ hv' => by simp at hv', fun x' hv' => ?_⟩⟩
+          fun _ _ hv' => by simp at hv', fun x' hv' => ?_, fun x hv' => by simp at hv',
+          fun x hv' => by simp at hv'⟩⟩
         simp only [AeneasScalar.Value.optSome.injEq] at hv'; subst hv'
         exact ⟨a, p, rfl, ha, fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩
     · rename_i rv
       obtain ⟨fu, hh, w, hcall, hw⟩ := hx
-      have hy := recAt_of_rv q hw
-      obtain ⟨id, vs, rfl, hn, hr⟩ := q
-      refine ⟨fu, w, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
-        fun id' vs' hv' => hy, fun hv' => by simp at hv', fun u hv' => by simp at hv',
-        fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv'⟩⟩
+      rcases q with q | q
+      · have hy := recAt_of_rv q hw
+        obtain ⟨id, vs, rfl, hn, hr⟩ := q
+        refine ⟨fu, w, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
+          fun id' vs' hv' => hy, fun hv' => by simp at hv', fun u hv' => by simp at hv',
+          fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv', fun x hv' => by simp at hv',
+          fun x hv' => by simp at hv'⟩⟩
+      · rcases q with ⟨x, w0, rfl, rfl, e⟩ | ⟨x, w0, rfl, rfl, e⟩
+        · obtain ⟨a, ws, rfl, ha, w1, ws1, rfl, ⟨b, ws2, rfl, hb, w2, ws3, rfl, rfl, rfl⟩, w3, ws4, rfl, rfl, rfl⟩ := hw
+          refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
+            fun id' vs' hv' => by simp at hv', fun hv' => by simp at hv', fun u hv' => by simp at hv',
+            fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv', fun x' hv' => ?_,
+            fun x hv' => by simp at hv'⟩⟩
+          simp only [AeneasScalar.Value.resOk.injEq] at hv'; subst hv'
+          exact ⟨a, b, _, rfl, ha, hb, fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩
+        · obtain ⟨a, ws, rfl, ha, w1, ws1, rfl, rfl, w3, ws4, rfl, ⟨b, ws2, rfl, hb, w2, ws3, rfl, rfl, rfl⟩, rfl⟩ := hw
+          refine ⟨fu, .ref a, hh, hcall, ⟨fun x hx => by simp [numOf] at hx, fun b hb => by simp at hb,
+            fun id' vs' hv' => by simp at hv', fun hv' => by simp at hv', fun u hv' => by simp at hv',
+            fun _ _ hv' => by simp at hv', fun x hv' => by simp at hv', fun x hv' => by simp at hv',
+            fun x' hv' => ?_⟩⟩
+          simp only [AeneasScalar.Value.resErr.injEq] at hv'; subst hv'
+          exact ⟨a, b, _, rfl, ha, hb, fun n hn => enc_num e hn, fun b hb => enc_bool e hb⟩
   · obtain ⟨f0, hf0⟩ := S.2 e hfail c
     have hx := hres f0
     rw [show evalT ⟨ws, [] ++ h', f0⟩ [] target = .panic from hf0 f0 (Nat.le_refl _)] at hx
