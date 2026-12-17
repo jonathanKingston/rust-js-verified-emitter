@@ -479,6 +479,20 @@ jobs:
             target/browser-fixtures/aeneas-direct-results/comparison.json
             target/browser-fixtures/aeneas-scalar-results/report.json
             target/browser-fixtures/aeneas-scalar-results/comparison.json
+            target/browser-fixtures/aeneas-word-outputs/report.json
+            target/browser-fixtures/aeneas-word-outputs/comparison.json
+            target/browser-fixtures/aeneas-pick-outputs/report.json
+            target/browser-fixtures/aeneas-pick-outputs/comparison.json
+            target/browser-fixtures/aeneas-tagged-reads/report.json
+            target/browser-fixtures/aeneas-tagged-reads/comparison.json
+            target/browser-fixtures/aeneas-direct-reads/report.json
+            target/browser-fixtures/aeneas-direct-reads/comparison.json
+            target/browser-fixtures/aeneas-mapped-reads/report.json
+            target/browser-fixtures/aeneas-mapped-reads/comparison.json
+            target/browser-fixtures/aeneas-option-field-sums/report.json
+            target/browser-fixtures/aeneas-option-field-sums/comparison.json
+            target/browser-fixtures/aeneas-word-methods/report.json
+            target/browser-fixtures/aeneas-word-methods/comparison.json
             target/browser-fixtures/aeneas-companion-fun/report.json
             target/browser-fixtures/aeneas-companion-fun/comparison.json
             target/browser-fixtures/aeneas-sections/report.json
