@@ -132,6 +132,13 @@ pub fn emit_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String
     };
     let mut records = Vec::new();
     let mut exports = Vec::new();
+    let mut sums = Vec::new();
+    let mut sum_spec = unit::Manifest {
+        roots: vec![],
+        exports: vec![],
+        boundary: unit::BoundarySpec::Scalars,
+        source_artifacts: None,
+    };
     let mut offsets = Vec::new();
     let mut scalar_exports = Vec::new();
     let order = manifest
@@ -139,7 +146,7 @@ pub fn emit_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String
         .iter()
         .map(|e| e.name.clone())
         .collect::<Vec<_>>();
-    // Check original declaration identity before numbering either section.
+    // Check original declaration identity before numbering each section.
     for (((root, name), function), export) in manifest
         .roots
         .iter()
@@ -171,6 +178,22 @@ pub fn emit_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String
                 function: c::FunctionId(offsets.len()),
             });
             offsets.push(function);
+            continue;
+        }
+        if function.parameters == [c::Type::Record(c::RecordId(0)); 2] && function.result == word {
+            let inputs = caller.signature["inputs"].as_array().ok_or(BAD)?;
+            if inputs.len() != 2 {
+                return Err(BAD.into());
+            }
+            for ty in inputs {
+                unit::word_vectors::check_row_name(&bound.source, ty, root, &bound.nominal, BAD)?;
+            }
+            sum_spec.roots.push(root.clone());
+            sum_spec.exports.push(unit::ExportSpec {
+                name: export.name,
+                function: sums.len(),
+            });
+            sums.push(function);
             continue;
         }
         let input = &caller.signature["inputs"][0];
@@ -230,6 +253,22 @@ pub fn emit_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String
             .map_err(|e| e.to_string())?;
         types.push_str(&crate::declarations::emit(&scalars)?);
         module = module.with_unit(&scalars).map_err(|e| e.to_string())?;
+    }
+    if !sums.is_empty() {
+        // Keep caller-owned inputs live. A field-sum root must never go
+        // through the fresh option decoder or the scalar companion path.
+        let reads = unit::payloads::LiveUnit::field_sums(
+            unit::Program {
+                functions: sums,
+                records: functional.records().to_vec(),
+                enums: vec![],
+            },
+            bound.source,
+            bound.nominal,
+            sum_spec,
+        )?;
+        types.push_str(&reads.section_declarations()?);
+        module = reads.append(module)?;
     }
     types.push_str(&crate::declarations::record_options(&checked)?);
     let output = module

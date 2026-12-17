@@ -242,6 +242,33 @@ pub(super) fn compile(input: &[u8], spec: crate::compilation::Manifest) -> Resul
     bound(program, source, names, spec)
 }
 
+impl LiveUnit {
+    // Only the companion admitted by the optional-record exporter. The
+    // caller authenticated the unsplit document. Recheck the two formal
+    // positions and bind the reads to that same source and nominal row.
+    pub(in crate::compilation) fn field_sums(
+        program: crate::compilation::Program,
+        source: l::Source,
+        nominal: String,
+        spec: crate::compilation::Manifest,
+    ) -> Result<Self> {
+        if !(1..=128).contains(&spec.roots.len())
+            || !crate::compilation::ordered_direct(&spec)
+            || !matches!(spec.boundary, crate::compilation::BoundarySpec::Scalars)
+            || program.records.len() != 1
+            || !program.enums.is_empty()
+        {
+            return Err(BAD.into());
+        }
+        for f in &program.functions {
+            if f.parameters != [ROW, ROW] || role(f)?.op != c::Arithmetic::Add {
+                return Err(BAD.into());
+            }
+        }
+        bound(program, source, vec![nominal], spec)
+    }
+}
+
 pub(super) fn bound(
     program: crate::compilation::Program,
     source: l::Source,

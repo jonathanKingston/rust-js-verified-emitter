@@ -2733,6 +2733,15 @@ private def liveRecordOption (records : Array RecordInfo) (entry : ClosedDeclara
         match v with | .param j => i == j | _ => false)
   | _, _, _ => return false
 
+-- The public optional-record layout can also support a checked sum. Both
+-- reads must refer to that row, one per formal in source evaluation order.
+private def fieldSumCompanion (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let [layout] := records.toList | return false
+  let .add (.field 0 i (.param 0)) (.field 0 j (.param 1)) := entry.tree | return false
+  let word := fun k : Nat => (layout.fields[k]?).any (·.ty == .u32)
+  return entry.loopInfo.isNone && liveRowLayout layout && entry.parameters == [.record 0, .record 0] &&
+    entry.result == .u32 && word i && word j
+
 -- A new nominal row has one evaluated scalar argument. The remaining
 -- fields are pure literals. The Rust witness supplies the mutable loan.
 private def liveRowAppend (records : Array RecordInfo) (entry : ClosedDeclaration) : Option Nat := do
@@ -3905,7 +3914,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   if recordOptions then
     unless sourceTarget.isSome && !privateProductResults && hosted.isEmpty && enums.isEmpty &&
         !roots.isEmpty && entries.length == roots.length && entries.any (liveRecordOption records) &&
-        entries.all (fun e => liveRecordOption records e || scalarOffset e) do
+        entries.all (fun e => liveRecordOption records e || scalarOffset e || fieldSumCompanion records e) do
       throw (IO.userError "expected a direct optional field read or fresh conditional record")
   if mixedReads then
     -- Preserve certificate slots while requiring a uniform vector family.

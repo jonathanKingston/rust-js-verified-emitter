@@ -1330,6 +1330,16 @@ in field order and absence. The existing ABI uses `null` or a wrapper
 with a `value` field. The same module can export an independent checked
 offset after the original operand, operator and literal are authenticated.
 
+A [two-input sum](../tools/aeneas_option_field_sums.mjs) may share this
+layout. Each by-value formal contributes one u32 field in argument order.
+The compiler checks the exact reads against the original caller and uses
+the live record arithmetic backend. Both exports share one Oxc module.
+The [mixed cases](../tools/aeneas_option_field_sums_cases.mjs) reenter
+the constructor during a sum, use both aliased and distinct receivers,
+and check the observable prefix and surviving changes on exceptions.
+The emitted JavaScript is checked by repeated generation and differential
+tests. The Lean source theorem does not cover the live JS behavior.
+
 The [live checks](../tools/aeneas_record_option_checks.mjs) retain the
 validation and projection order even when each getter returns a different
 record. They check fresh result identity and throws at each observation.
