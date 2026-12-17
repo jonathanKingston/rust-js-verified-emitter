@@ -789,7 +789,20 @@ constants, so this fixture is translated one export at a time
 (`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
 `*` and bit operators, which the checker does not read yet.
 
-Its edits are a loop bound or step changed, a checked add dropped, a negation
+The Aeneas exporter reads `Ord::min`, `max` and `clamp` on `u32`.
+For `min` and `max`, the functional document compares the operands with
+`<=` or `>=` and chooses the first operand on equality. Aeneas defines
+`max` with a strict comparison and chooses the other operand on a tie.
+The `scalar_order_finish` tactic proves the operands equal in that case.
+The source proof for `clamp` retains the `low <= high` assertion and
+the two comparisons in the order of Aeneas's `UScalar.clamp`.
+
+The default command still refuses these three foreign calls at this
+revision. The mutation rules for swapped choices, a changed lower bound
+and a missing guard are for JavaScript with those shapes. They do not
+establish JavaScript coverage for a refused export.
+
+The other default-emitter edits are a loop bound or step changed, a checked add dropped, a negation
 dropped, a literal changed, a condition negated, a constant returned in
 place of the result, a checked subtraction changed to addition, a comparison
 reversed, a division changed to remainder, or a divisor changed.

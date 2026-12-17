@@ -142,7 +142,7 @@ test('closed matcher proofs expand metadata before simplification without auxili
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
-        else sourceProofTactic entry.tree program (room ++ simps)) ++`),
+        else sourceProofTactic entry.tree program (room ++ simps) ordered) ++`),
    'expand matchers first and keep scalar offsets and vector reads independent of Result proof tactics');
  assert(!exporter.includes('linter.auxLemma false'));
 });
