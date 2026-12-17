@@ -283,6 +283,9 @@ impl Lower<'_> {
         let (left, ty) = self.expression(a, frame, out)?;
         let (right, other) = self.expression(b, frame, out)?;
         if !matches!(self.features, Features::WordBits) && (ty != U32 || other != U32) {
+            if matches!(method, Method::Shift(_)) {
+                return Err("wrapping shift operands must be u32".into());
+            }
             return Err("wrapping operands must be u32".into());
         }
         let rhs = if matches!(method, Method::Shift(_)) {
@@ -798,6 +801,45 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_wrapping_shifts_match_in_both_profiles() {
+        let roots = ["Test.wrap".to_string()];
+        let word = |x: u32| c::Value::UInt {
+            ty: c::UInt::U32,
+            value: u64::from(x),
+        };
+        for op in ["wrapping_shl", "wrapping_shr"] {
+            let mut raw = json!({"version":1,"functions":[{"name":"Test.wrap",
+                "parameters":["u32","u32"],"result":"u32",
+                "body":["ret",[op,["param",0],["param",1]]]}]});
+            let bytes = serde_json::to_vec(&raw).unwrap();
+            let ordinary = super::super::lower(&bytes, &roots).unwrap();
+            let extended = lower(&bytes, &roots)
+                .unwrap()
+                .functions
+                .into_iter()
+                .next()
+                .unwrap()
+                .validate(c::PointerWidth::Bits64)
+                .unwrap();
+            for f in [&ordinary[0], &extended] {
+                for n in [0, 1, 31, 32, 33, 64, u32::MAX] {
+                    let x = 0x8000_0003u32;
+                    let expected = if op == "wrapping_shl" {
+                        x.wrapping_shl(n)
+                    } else {
+                        x.wrapping_shr(n)
+                    };
+                    assert_eq!(f.execute(&[word(x), word(n)]), Ok(word(expected)));
+                }
+            }
+            raw["functions"][0]["parameters"][1] = json!("i32");
+            let bad = serde_json::to_vec(&raw).unwrap();
+            assert!(super::super::lower(&bad, &roots).is_err());
+            assert!(lower(&bad, &roots).is_err());
+        }
+    }
+
+    #[test]
     fn ordinary_word_operations_do_not_admit_the_extended_profile() {
         let roots = ["Test.wrap".to_string()];
         for op in [
@@ -813,7 +855,10 @@ mod tests {
             assert!(lower(&bytes, &roots).is_ok(), "{op}");
             assert_eq!(
                 super::super::lower(&bytes, &roots).is_ok(),
-                matches!(op, "wrapping_add" | "wrapping_sub"),
+                matches!(
+                    op,
+                    "wrapping_add" | "wrapping_sub" | "wrapping_shl" | "wrapping_shr"
+                ),
                 "{op}"
             );
         }

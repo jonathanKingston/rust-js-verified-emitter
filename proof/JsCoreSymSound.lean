@@ -1061,14 +1061,40 @@ theorem den_u8 {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base l
   cases w <;> simp [hasTy] at h2
   exact ⟨_, rfl, h1⟩
 
-/-- A literal condition evaluates to its literal, in any context. -/
-theorem litBool_eval {s : SExpr} {b : Bool} (h : litBool s = some b) {ps} {lv : List Value} :
-    evalE ps lv s = some (.bool b) := by
+/-- A count masked to fewer bits than a guard tests is below that guard. -/
+theorem masked_eval {ps} {lv : List Value} {x : SExpr} {k m : Nat} (hk : k < m) {v : Value}
+    (hv : evalE ps lv (.greaterEq (.toU32 (.bit .and x (.lit k))) (.lit m)) = some v) : v = .bool false := by
+  simp only [evalE] at hv
+  generalize evalE ps lv x = ex at hv
+  by_cases hkm : (k : Int) ≤ u32Max <;> by_cases hm : (m : Int) ≤ u32Max <;>
+    simp only [hkm, hm, ↓reduceIte] at hv <;>
+    rcases ex with _ | ⟨x' | _ | _ | _ | _ | _⟩ <;> simp [compareNum] at hv
+  simp only [bitwise] at hv
+  simp only [Option.some.injEq] at hv
+  subst hv
+  have hu : u32Max = 4294967295 := rfl
+  have h1 : toUint32 (k : Int) = k := by unfold toUint32; omega
+  have h2 : (toUint32 x').land k ≤ k := Nat.and_le_right
+  have h3 : ∀ n : Nat, n < 4294967296 → toUint32 (ofInt32Bits n) = n := by
+    intro n hn; unfold ofInt32Bits toUint32; split <;> omega
+  simp only [BitOp.bits, h1]
+  generalize (toUint32 x').land k = a at h2 ⊢
+  rw [h3 _ (Nat.mod_lt _ (by decide))]
+  have h4 := Nat.mod_le a 4294967296
+  simp; omega
+
+/-- A condition the executor decides evaluates to that decision, wherever it evaluates. -/
+theorem litBool_eval {s : SExpr} {b : Bool} (h : litBool s = some b) {ps} {lv : List Value} {v : Value}
+    (hv : evalE ps lv s = some v) : v = .bool b := by
   unfold litBool at h
   split at h
-  · cases h; rfl
-  · cases h; rfl
+  · cases h; simp only [evalE, Option.some.injEq] at hv; exact hv.symm
+  · cases h; simp only [evalE, Option.some.injEq] at hv; exact hv.symm
+  · split at h
+    · cases h; exact masked_eval (by assumption) hv
+    · cases h
   · cases h
+
 theorem den_i32 {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .i32) w) :
     ∃ x, w = .num x ∧ evalE ps lv s = some (.num x) := by
   obtain ⟨h1, h2⟩ := h
@@ -2647,8 +2673,8 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       | some lb =>
         obtain ⟨w, hw, fc, hfc⟩ := pureE_sound he hh p path c _ hcs
         obtain ⟨b, rfl, hb⟩ := den_bool hw
-        rw [litBool_eval hl] at hb
-        simp only [Option.some.injEq, Value.bool.injEq] at hb; subst hb
+        have hb2 := litBool_eval hl hb
+        simp only [Value.bool.injEq] at hb2; replace hb2 := hb2.symm; subst hb2
         have step := branch_step (yes := yes) (no := no) hfc
         simp only [hl] at hs
         cases lb with

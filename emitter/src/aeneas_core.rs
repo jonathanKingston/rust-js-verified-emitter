@@ -633,12 +633,11 @@ impl Lower<'_> {
             {
                 self.checked_word(op, left, right, frame, out)
             }
-            (op @ ("wrapping_add" | "wrapping_sub"), [left, right]) => {
-                self.wrapping_word(op, left, right, frame, out)
-            }
-            (op @ ("wrapping_mul" | "wrapping_shl" | "wrapping_shr"), [left, right])
-                if matches!(self.features, Features::WordBits) =>
-            {
+            (
+                op @ ("wrapping_add" | "wrapping_sub" | "wrapping_shl" | "wrapping_shr"),
+                [left, right],
+            ) => self.wrapping_word(op, left, right, frame, out),
+            (op @ "wrapping_mul", [left, right]) if matches!(self.features, Features::WordBits) => {
                 self.wrapping_word(op, left, right, frame, out)
             }
             (op @ ("bit_and" | "bit_or" | "bit_xor"), args @ [_, _])

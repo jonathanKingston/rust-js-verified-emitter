@@ -761,13 +761,17 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
         throwError "bitwise operand type mismatch"
       return .word op left right
-    if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 || head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then
+    if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 || head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 ||
+        head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 || head e ``Aeneas.Std.core.num.U32.wrapping_shr 2 then
       unless expected.all (· == .u32) do throwError "wrapping result type mismatch"
       let left ← expression ctx (fuel-1) a[0]! (some .u32)
       let right ← expression ctx (fuel-1) a[1]! (some .u32)
       unless (← operandType ctx left) == .u32 && (← operandType ctx right) == .u32 do
         throwError "wrapping operand type mismatch"
-      return .wrap (if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then .add else .sub) left right
+      let op := if head e ``Aeneas.Std.core.num.U32.wrapping_add 2 then WrapOp.add
+        else if head e ``Aeneas.Std.core.num.U32.wrapping_sub 2 then .sub
+        else if head e ``Aeneas.Std.core.num.U32.wrapping_shl 2 then .shl else .shr
+      return .wrap op left right
     if head e ``Complement.complement 3 then
       unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) do throwError "bitwise not is currently limited to u32"
       unless expected.all (· == .u32) do throwError "bitwise not result type mismatch"
