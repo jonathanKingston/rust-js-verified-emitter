@@ -1,5 +1,5 @@
 {
-  "certified_percent": 42.8,
+  "certified_percent": 44.7,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -138,7 +138,6 @@
       "describe",
       "guarded",
       "nested",
-      "recover",
       "span",
       "widen"
     ],
@@ -183,10 +182,7 @@
       "checked",
       "half_expect",
       "half_or",
-      "half_unwrap",
-      "parse_expect",
-      "parse_or",
-      "parse_unwrap"
+      "half_unwrap"
     ],
     "tools/wrapping_checked.rs": [
       "checked_add_i32",

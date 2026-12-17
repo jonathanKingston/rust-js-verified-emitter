@@ -10,8 +10,9 @@ differ from the parse:
 * Every statement ends in an explicit `;`. A line break directly after
   `return`, `throw`, `break` or `continue` is rejected, so automatic semicolon
   insertion never applies.
-* Numerals are canonical decimal or `0x` hexadecimal integers of at most
-  `2^53`. Fractions, exponents, separators, legacy octal and BigInt are rejected.
+* Numerals are canonical decimal (optionally with an unsigned exponent, `1e3`)
+  or `0x` hexadecimal integers of at most `2^53`. Fractions, signed exponents,
+  separators, legacy octal and BigInt are rejected.
 * Strings are double-quoted without escapes or line breaks.
 * Only ASCII identifiers. Reserved words, contextual keywords and the modeled
   globals cannot be bound. Computed keys must be a literal string naming a
@@ -84,7 +85,15 @@ def lexNumber (cs : List Char) : Option (Nat × List Char) := do
           if ds.length > 1 then none else pure (decimalValue ds, rest)
     | _ =>
         let (ds, rest) := takeWhile' isDigit cs
-        if ds.length > 1 && ds.head? == some '0' then none else pure (decimalValue ds, rest)
+        if ds.length > 1 && ds.head? == some '0' then none else
+        -- An unsigned decimal exponent (`1e3`, as printers shorten 1000): an
+        -- integer; longer exponents are refused before the power is formed.
+        match rest with
+        | 'e' :: rest' =>
+          let (es, rest') := takeWhile' isDigit rest'
+          if es.isEmpty || es.length > 2 then none
+          else pure (decimalValue ds * 10 ^ decimalValue es, rest')
+        | _ => pure (decimalValue ds, rest)
   match rest with
   | c :: _ => if identRest c || c == '.' then none else pure ()
   | [] => pure ()

@@ -1141,6 +1141,14 @@ private def reassociateBind (outer inner : Expr) : Option Expr :=
   some (mkAppN inner.getAppFn ((innerArgs.set! innerResultIndex outerResult).set! innerContIndex
     (.lam `y innerAlpha body .default)))
 
+/-- `Result::unwrap`/`expect` (a match whose Err arm panics) and `unwrap_or` (a
+match whose Err arm returns the default), with the Ok payload as local `locals`. -/
+private def resultUnwrapSubject? (e : Expr) : Option (Expr × Expr × Expr) :=
+  let a := e.getAppArgs
+  if head e ``Aeneas.Std.core.result.Result.unwrap 4 then some (a[0]!, a[1]!, a[3]!)
+  else if head e ``Aeneas.Std.core.result.Result.expect 5 then some (a[0]!, a[1]!, a[3]!)
+  else none
+
 private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals fuel : Nat) (e : Expr) (returning := false) (calls := false) (expected : Option Scalar := none) : ExportM Tree := do
   if fuel == 0 then throwError "functional tree depth exceeded"
   let e := e.consumeMData
@@ -1472,6 +1480,18 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
   if (← read).signedRem && returning && head e ``Aeneas.Std.I32.checked_rem 2 then
     unless expected == some (.option .i32) do throwError "expected a signed remainder option"
     return .trySignedRem (← expression ctx fuel a[0]! (some .i32)) (← expression ctx fuel a[1]! (some .i32))
+  -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
+  if let some (okT, errT, r) := resultUnwrapSubject? e then
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+    let subject ← expression ctx fuel r (some resTy)
+    return .matchResult subject (.ret (.local locals)) .panic
+  if head e ``Aeneas.Std.Result.ok 2 && head a[1]! ``Aeneas.Std.core.result.Result.unwrap_or 4 then
+    let ua := a[1]!.getAppArgs
+    let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) ua[0]! ua[1]!)
+    let .result okTy _ := resTy | throwError "unsupported unwrap_or operand type"
+    let subject ← expression ctx fuel ua[2]! (some resTy)
+    let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
+    return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
@@ -1493,6 +1513,63 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
           modify fun state => {state with reassociated := true}
           return ← reify ctx locals (fuel-1) flat returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
+    -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
+    -- | Break residual => from_residual T (FromSame E) residual` is a match on
+    -- `r` whose Err arm returns `Err(e)` unchanged.
+    if head value ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch 3 then
+      let va := value.getAppArgs
+      let .result okTy errTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) va[0]! va[1]!)
+        | throwError "unsupported ? operand type"
+      let subject ← expression ctx fuel va[2]! (some (.result okTy errTy))
+      unless (← operandType ctx subject) == .result okTy errTy do throwError "? operand type mismatch"
+      -- The function's own result type: the Err arm returns Err(e) at that type.
+      let some (.result outOk outErr) := expected | throwError "? requires a Result-returning body"
+      unless outErr == errTy do throwError "? requires the same error type (From conversions are unsupported)"
+      let some matcher ← matchMatcherApp? body | throwError "expected ? ControlFlow match"
+      unless matcher.numParams == 0 && matcher.numDiscrs == 1 && matcher.remaining.size == 0 &&
+          matcher.alts.size == 2 && matcher.discrs[0]!.consumeMData == .bvar 0 do
+        throwError "unsupported ? ControlFlow match shape"
+      let info ← getConstInfo matcher.matcherName
+      let .forallE _ _ (.forallE _ discrType rest _) _ := info.type | throwError "expected ? matcher alternatives"
+      unless head discrType ``Aeneas.Std.core.ops.control_flow.ControlFlow 2 do
+        throwError "expected ? ControlFlow subject"
+      let cfArgs := discrType.getAppArgs
+      let mut rest := rest
+      let mut okArm : Option Tree := none
+      let mut errArm : Option Tree := none
+      for i in [:2] do
+        let .forallE _ altType next _ := rest | throwError "missing ? alternative type"
+        let .forallE _ _ patternType _ := altType | throwError "unsupported ? alternative"
+        let .lam _ _ armBody .default := matcher.alts[i]! | throwError "expected explicit ? alternative"
+        unless patternType.getAppFn == .bvar (i+2) && patternType.getAppNumArgs == 1 do
+          throwError "unsupported dependent ? pattern"
+        let pattern := patternType.getAppArgs[0]!
+        let patternFor := fun (ctor : Name) => mkApp3 (mkConst ctor [.zero,.zero]) cfArgs[0]! cfArgs[1]! (.bvar 0)
+        if pattern == patternFor ``Aeneas.Std.core.ops.control_flow.ControlFlow.Continue && okArm.isNone then
+          -- The Continue payload is the Ok value; the ControlFlow binder itself is not a local.
+          okArm := some (← reify (some (.local locals, okTy) :: none :: ctx) (locals+1) (fuel-1)
+            armBody returning calls expected)
+        else if pattern == patternFor ``Aeneas.Std.core.ops.control_flow.ControlFlow.Break && errArm.isNone then
+          let armBody := armBody.consumeMData
+          unless head armBody ``Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual 5 do
+            throwError "? Break arm must return from_residual"
+          let ra := armBody.getAppArgs
+          let sameFrom := mkApp (mkConst ``Aeneas.Std.core.convert.FromSame [.zero]) va[1]!
+          unless ra[3]!.consumeMData == sameFrom && ra[4]!.consumeMData == .bvar 0 do
+            throwError "? requires the reflexive From conversion"
+          errArm := some (.ret (.resultErr outOk (.local locals)))
+        else throwError "? match requires one Continue and one Break alternative"
+        rest := next
+      let (some okBranch, some errBranch) := (okArm, errArm) | throwError "? match requires both alternatives"
+      return .matchResult subject okBranch errBranch
+    -- `let x ← r.unwrap()` (or `expect`): the Ok arm runs the rest with the
+    -- payload as `x`; the Err arm panics.
+    if let some (okT, errT, r) := resultUnwrapSubject? value then
+      let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
+      let .result okTy _ := resTy | throwError "unsupported unwrap operand type"
+      let subject ← expression ctx fuel r (some resTy)
+      return .matchResult subject
+        (← reify (some (.local locals, okTy) :: ctx) (locals+1) (fuel-1) body returning calls expected) .panic
     if head value ``Aeneas.Std.massert 2 then
       unless ← isDefEq binderType (mkConst ``Unit) do throwError "expected assertion unit continuation"
       return .bind .unit
@@ -4853,7 +4930,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       (if fieldOptions || entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else []) ++
       (if optionResults || resultInputs || textResults ||
           entries.any (fun e => isResult e.result || hasResultMatch e.tree) then
-        ["AeneasScalar.encodeResult"] else [])
+        ["AeneasScalar.encodeResult", "Aeneas.Std.core.result.Result.unwrap",
+         "Aeneas.Std.core.result.Result.expect", "Aeneas.Std.core.result.Result.unwrap_or",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
+         "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual",
+         "Aeneas.Std.core.convert.FromSame", "Aeneas.Std.core.convert.FromSame.from"] else [])
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
