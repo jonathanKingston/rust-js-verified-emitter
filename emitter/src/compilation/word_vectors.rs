@@ -280,8 +280,22 @@ pub(super) fn split_reads(
     vectors: Vec<crate::aeneas_core::LiveVector>,
     invalid: &str,
 ) -> Result<(Vec<String>, Unit), String> {
+    if indices.len() != vectors.len() {
+        return Err(invalid.into());
+    }
+    let (order, roots, exports) = split_exports(manifest, indices, invalid)?;
+    let indexed = checked_mixed_reads(source, &roots, exports, vectors)?;
+    Ok((order, indexed))
+}
+
+type VectorExports = (Vec<String>, Vec<String>, Vec<super::ExportSpec>);
+
+fn split_exports(
+    manifest: &mut super::Manifest,
+    indices: &[usize],
+    invalid: &str,
+) -> Result<VectorExports, String> {
     if manifest.exports.len() != manifest.roots.len()
-        || indices.len() != vectors.len()
         || indices.is_empty()
         || indices.len() >= manifest.roots.len()
     {
@@ -312,9 +326,58 @@ pub(super) fn split_reads(
             manifest.exports.push(export);
         }
     }
-    let indexed = checked_mixed_reads(source, &vector_roots, vector_exports, vectors)?;
+    if vector_roots.len() != indices.len() {
+        return Err(invalid.into());
+    }
+    Ok((order, vector_roots, vector_exports))
+}
 
-    Ok((order, indexed))
+/// Partition exports only after authenticating the original order. Each
+/// section uses its own authority and contributes to a single Oxc module.
+pub fn emit_borrowed_writes(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
+    const ERROR: &str = "expected ordered borrowed vector and record exports";
+    let mut manifest = mixed_manifest(spec)?;
+    super::payloads::result_roots(&manifest.roots)?;
+    let parts = crate::aeneas_core::live_updates::borrowed_writes(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    let (order, roots, exports) = split_exports(&mut manifest, &parts.indices, ERROR)?;
+    let actions = update_actions(&parts.source, &roots, parts.pushes)?;
+    // An owned return shares the same successful functional equation.
+    // This mode requires a live borrow at every original push.
+    if actions
+        .iter()
+        .any(|v| !matches!(v.action, Action::PushBorrowed))
+    {
+        return Err("expected a borrowed vector push".into());
+    }
+    let vectors = vector_entries(exports, actions)?;
+    manifest.source_artifacts = None;
+    let (copies, targets) = super::close_updates(parts.copies, manifest, false)?;
+    let external = targets.external.as_ref().ok_or(ERROR)?;
+    let effects = external
+        .capabilities
+        .iter()
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    let module = backend_js::ClosedModule::new(core_ir::PointerWidth::Bits64)
+        .with_vectors(&vectors.0)
+        .and_then(|module| {
+            module.with_external(
+                &copies,
+                backend_js::CheckedExternalTargets {
+                    roots: &external.roots,
+                    effects: &effects,
+                },
+            )
+        })
+        .and_then(|module| module.finish(&order))
+        .map_err(|e| e.to_string())?;
+    let mut types = vectors.declarations()?;
+    types.push_str(&crate::declarations::external_section(&copies)?);
+    Ok((module.source().to_owned(), types))
 }
 
 fn checked_mixed_reads(

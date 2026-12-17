@@ -231,6 +231,84 @@ pub(crate) fn lower_mixed(
     ))
 }
 
+pub(crate) struct BorrowedWrites {
+    pub source: crate::llbc::Source,
+    pub indices: Vec<usize>,
+    pub pushes: Schedules,
+    pub copies: record_updates::CheckedUpdates,
+}
+
+/// The two families share the authenticated input and ordered declarations.
+/// A pure updated value supplies no permission to mutate either argument.
+pub(crate) fn borrowed_writes(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<BorrowedWrites> {
+    const ERROR: &str = "expected independent borrowed vector pushes and record field copies";
+    let inner = input
+        .strip_prefix(br#"{"mixed_aeneas_borrowed_writes":"#)
+        .and_then(|body| body.strip_suffix(b"}"))
+        .ok_or(ERROR)?;
+    let (source, mut doc) = bound(inner, roots, artifacts)?;
+    let [record] = doc.records.as_slice() else {
+        return Err(ERROR.into());
+    };
+    if record.fields.is_empty()
+        || record
+            .fields
+            .iter()
+            .any(|f| !matches!(f.ty, Scalar::Named(Primitive::Bool | Primitive::U32)))
+    {
+        return Err(ERROR.into());
+    }
+    let mut indices = Vec::new();
+    let mut vectors = Vec::new();
+    let mut vector_roots = Vec::new();
+    let mut copies = Vec::new();
+    let mut record_roots = Vec::new();
+    for (i, decl) in std::mem::take(&mut doc.functions).into_iter().enumerate() {
+        if matches!(decl.parameters.first(), Some(Scalar::Vector { .. })) {
+            let update = schedule(&decl)?;
+            if !matches!(update.item, Item::U32 | Item::Bool)
+                || update.arity != 1
+                || update.order != [0]
+            {
+                return Err(ERROR.into());
+            }
+            indices.push(i);
+            vector_roots.push(decl.name.clone());
+            vectors.push(decl);
+        } else {
+            if !record_updates::is_field_copy(&decl, &doc.records) {
+                return Err(ERROR.into());
+            }
+            record_roots.push(decl.name.clone());
+            copies.push(decl);
+        }
+    }
+    if vectors.is_empty() || copies.is_empty() {
+        return Err(ERROR.into());
+    }
+    let vector_doc = Document {
+        version: doc.version,
+        functions: vectors,
+        records: vec![],
+        enums: vec![],
+        hosts: vec![],
+        source_target: doc.source_target.clone(),
+    };
+    doc.functions = copies;
+    let pushes = schedules(vector_doc, &vector_roots)?;
+    let copies = record_updates::bound_updates(doc, &record_roots, &source, false, false)?;
+    Ok(BorrowedWrites {
+        source,
+        indices,
+        pushes,
+        copies,
+    })
+}
+
 fn bound(
     inner: &[u8],
     roots: &[String],

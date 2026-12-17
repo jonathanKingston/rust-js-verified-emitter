@@ -2889,6 +2889,33 @@ private def liveUpdateCount (records : Array RecordInfo) (entry : ClosedDeclarat
     (List.range args.length).all (fun i => order.contains (i+1)))
   return order.length
 
+-- Mixed borrowed writes retain one source document and the public order.
+-- Only vector appends require capacity. A reconstructed product identifies
+-- the copied field but cannot by itself authorize a live JavaScript setter.
+private def directWordPush (entry : ClosedDeclaration) : Bool := Id.run do
+  let [.vector ty, arg] := entry.parameters | return false
+  let .vectorAppend item (.param 0) (.param 1) := entry.tree | return false
+  return entry.loopInfo.isNone && (ty == .bool || ty == .u32) && ty == item &&
+    arg == elementScalar ty && entry.result == .vector ty
+
+private def directFieldCopy (records : Array RecordInfo) (entry : ClosedDeclaration) : Bool := Id.run do
+  let [layout] := records.toList | return false
+  unless liveRowLayout layout && entry.loopInfo.isNone &&
+      entry.parameters == [.record 0, .record 0] && entry.result == .record 0 do return false
+  let .ret (.record 0 values) := entry.tree | return false
+  unless values.length == layout.fields.size do return false
+  let mut copied := false
+  for (value, i) in values.zipIdx do
+    match value with
+    | .field 0 j (.param 0) => unless i == j do return false
+    | .field 0 j (.param 1) =>
+      let some src := layout.fields[j]? | return false
+      let some dst := layout.fields[i]? | return false
+      unless !copied && src.ty == .u32 && dst.ty == .u32 do return false
+      copied := true
+    | _ => return false
+  return copied
+
 -- Match the original source only on the dense vector domain. The JSON
 -- equality and the callee decoding claims remain unconditional.
 private def liveUpdateProof (count : Nat) : String × String × List String :=
@@ -3904,7 +3931,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (requestedHosts : List RequestedHost := []) (hostWireRecords := false)
     (signedFields := false) (stringChoices := false) (promotedChoices := false)
     (ownedLiterals := false) (liveIndex := false)
-    (liveUpdate := false) (mixedReads := false) (mixedUpdates := false)
+    (liveUpdate := false) (mixedReads := false) (mixedUpdates := false) (borrowedWrites := false)
     (signedCasts := false) (optionValues := false) (recordOptions := false)
     (signedStores := false) (textStores := false) (wrappingStores := false) (livePair := false) (optionResults := false) (resultInputs := false)
     (textResults := false) (realReads := false) (frontRemoval := false)
@@ -4110,7 +4137,13 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         sourceTarget.isSome && hosted.isEmpty && enums.isEmpty &&
         removals.all (fun e => (frontRemovePushes records e).isSome) do
       throw (IO.userError "expected a checked vector front removal")
-  if liveUpdate then
+  if borrowedWrites then
+    unless liveUpdate && sourceTarget.isSome && !privateProductResults && vectorAppend &&
+        hosted.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.any directWordPush && entries.any (directFieldCopy records) &&
+        entries.all (fun entry => directWordPush entry || directFieldCopy records entry) do
+      throw (IO.userError "expected independent borrowed vector pushes and record field copies")
+  else if liveUpdate then
     -- Only the vector roots receive a capacity assumption. A companion
     -- has no vector parameter and must carry the unconditional theorem.
     let updates := entries.filter (fun e => !scalarOffset e)
@@ -4634,6 +4667,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do
           let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")
           pure (liveUpdateProof n)
+        else if borrowedWrites then
+          -- The field-copy equation has no capacity hypothesis.
+          if directWordPush entry then pure (liveUpdateProof 1) else pure ("","",[])
         else if liveUpdate && !scalarOffset entry then do
           let some count := liveUpdateCount records entry | throw (IO.userError "missing push schedule")
           pure (liveUpdateProof count)
@@ -4753,6 +4789,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if recordOptions then "{\"live_aeneas_record_options\":"
     else if livePair then "{\"live_aeneas_pair\":"
     else if mixedReads then "{\"mixed_aeneas_index\":"
+    else if borrowedWrites then "{\"mixed_aeneas_borrowed_writes\":"
     else if mixedUpdates then "{\"mixed_aeneas_update\":"
     else if liveUpdate then "{\"live_aeneas_update\":"
     else if liveIndex then "{\"live_aeneas_index\":" else privateResultPrefix
@@ -4891,6 +4928,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (signedStores := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--mixed-borrowed-writes"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (vectorAppend := true) (liveUpdate := true) (borrowedWrites := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--mixed-vector-updates"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

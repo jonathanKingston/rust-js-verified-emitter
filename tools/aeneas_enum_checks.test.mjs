@@ -433,7 +433,12 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   assert.equal(mergedWord.generatedSourceSha256,prior.generatedSourceSha256);
   assert.deepEqual(mergedWord.cases,prior.cases);
  }
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),mergedWord.exporterSha256);
+ const writes=JSON.parse(fs.readFileSync(new URL('./fixtures/borrowed-writes-enum-replay.json',import.meta.url)));
+ assert.equal(writes.previousSha256,'c5763bf966871fccb13581119a7db2f0dbccfb6366e18ec586719d95cf779325');
+ assert.equal(writes.previousSha256,hash(new URL('./fixtures/joined-word-enum-replay.json',import.meta.url)));
+ assert.equal(writes.generatedSourceSha256,mergedWord.generatedSourceSha256);
+ assert.deepEqual(writes.cases,mergedWord.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),writes.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

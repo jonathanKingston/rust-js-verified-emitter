@@ -1663,3 +1663,23 @@ lifetime, and check for partial output. The [runtime comparison](../tools/aeneas
 covers Rust whitespace, lone surrogate rejection, reentry, a changing
 length including 2^32, and exception identity at each read. Getter
 behavior is tested separately from the pure Lean equations.
+
+### Independent borrowed pushes and field copies
+
+The optional `--mixed-borrowed-writes` mode assembles independent
+vector pushes and single field copies into one Oxc module. The exporter
+requires a bound 64-bit target, both families, and one flat record.
+The reader checks the order, original Charon loans, push argument,
+nominal fields and write schedule. It refuses a missing or duplicated
+export and never infers permission to write from the returned value.
+
+The [unchanged module](../tools/cli_equivalence/mixed_borrowed_writes.rs)
+comes from `mix_words_put_complex_addr`. Its [Lean checks](../tools/aeneas_mixed_borrowed_writes.mjs)
+cover the two functional equations, callees and exact document. Only
+the push requires capacity for one more item within the u32 limit.
+The [runtime comparison](../tools/aeneas_mixed_borrowed_writes_cases.mjs)
+covers updates to the original receiver, reentry, aliased arguments,
+signed zero and exceptions before and after a visible write. These
+JavaScript observations are outside the pure source equations. For
+a getter returning an invalid u32 after validation the shared paths
+refuse before writing. The old emitter stores the invalid value.

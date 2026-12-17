@@ -265,6 +265,13 @@ fn store_document(input: &[u8]) -> Result<Document> {
     })
 }
 
+pub(super) fn is_field_copy(decl: &Declaration, records: &[Record]) -> bool {
+    matches!(
+        flat::schedule(decl, records),
+        Ok((c::RecordId(0), Update::Flat(Change::Copy { .. })))
+    )
+}
+
 pub(crate) type CheckedUpdates = (Program, Vec<c::HostCapability>, c::ExternalAbi);
 
 pub(crate) fn lower(
