@@ -1326,6 +1326,7 @@ time (
             check node "$2/tools/export_names.mjs" "$1" "$2"
             check node "$2/tools/aeneas_records.mjs" "$1" "$2" "$3"
             check node "$2/tools/aeneas_owned_literals.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-owned-literals" "$1/dist/scalar.mjs"
+            check node "$2/tools/aeneas_finite_vector_check.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-finite-vector" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_promoted_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-promoted-choices" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_field_arithmetic.mjs" "$1" "$3" "$2/target/emitter/debug" \
                 "$2/target/browser-fixtures/aeneas-field-arithmetic" "$1/dist/scalar.mjs"

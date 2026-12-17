@@ -101,24 +101,29 @@ private theorem list_bytes (bs : ByteArray) : bs.toList = bs.data.toList := by
   unfold ByteArray.toList
   simpa using loop 0 []
 
--- The boundary copies the contents of the selected view. The size check
--- belongs to the pinned trim operation, before conversion to an owned result.
-theorem trim_projection {view : Str} {text : String} (h : decode view = some text)
-    (fits : (trimString text).toByteArray.size ≤ U32.max) :
-    (do toOwned (← trim view)) = .ok (trimString text) := by
-  have raw : bytes (Aeneas.Std.toStr (trimString text) fits) = (trimString text).toByteArray := by
+-- Copying a literal reads all its UTF-8 bytes, including embedded NULs.
+theorem toOwned_literal (text : String) (fits : text.toByteArray.size ≤ U32.max) :
+    toOwned (Aeneas.Std.toStr text fits) = .ok text := by
+  have raw : bytes (Aeneas.Std.toStr text fits) = text.toByteArray := by
     apply ByteArray.ext
     apply Array.toList_inj.mp
     simp only [bytes, Array.toList_map]
     rw [show (fun byte : U8 => UInt8.ofNat byte.val) = UInt8.ofNat ∘ (fun byte : U8 => byte.val) from rfl,
         ← List.map_map, toStr_values, List.map_map, list_bytes]
     simp [Function.comp_def]
+  simp [toOwned, decode, raw, String.fromUTF8?, text.isValidUTF8]
+
+-- The boundary copies the contents of the selected view. The size check
+-- belongs to the pinned trim operation, before conversion to an owned result.
+theorem trim_projection {view : Str} {text : String} (h : decode view = some text)
+    (fits : (trimString text).toByteArray.size ≤ U32.max) :
+    (do toOwned (← trim view)) = .ok (trimString text) := by
   have result : trim view = .ok (Aeneas.Std.toStr (trimString text) fits) := by
     have bound := fits
     rw [String.size_toByteArray] at bound
     simp [trim, toOwned, h, bound]
   rw [result]
-  simp [toOwned, decode, raw, String.fromUTF8?, (trimString text).isValidUTF8]
+  simp [toOwned_literal]
 
 -- Contents can cross the value boundary after either arm. These claims
 -- assume the two checked inputs decoded successfully, independent of which
@@ -144,6 +149,7 @@ end AeneasBorrowedText
 #print axioms AeneasBorrowedText.borrowOwned_bytes
 #print axioms AeneasBorrowedText.borrowOwned_accepts
 
+#print axioms AeneasBorrowedText.toOwned_literal
 #print axioms AeneasBorrowedText.trim_projection
 #print axioms AeneasBorrowedText.choice_content
 #print axioms AeneasBorrowedText.choice_bytes

@@ -86,3 +86,79 @@ export function ownedLiteral(source, doc) {
   lines[pos+1] = '    ' + quoted(text) + ')';
   return {source: lines.join('\n'), bytes: [...Buffer.from(text)]};
 }
+
+// Multiple promoted strings in one straight-line, nullary constructor.
+// Recover only the two String::from line layouts emitted by the pinned
+// printer. Each shared borrow must feed the very next conversion.
+export function ownedSequence(source, doc) {
+  assert.equal(doc.charon_version, '0.1.336');
+  assert.equal(doc.has_errors, false);
+  const {preset, crate_name, fun_decls, global_decls, type_decls, trait_decls} = doc.translated;
+  assert.equal(preset, 'Aeneas');
+  const entries = global_decls.filter(Boolean);
+  assert(entries.length > 1);
+  const owner = entries[0].item_meta.name.slice(0, -1);
+  const ident = name => ({Ident: [name, 0]});
+  const functionName = owner.at(-1).Ident[0];
+  assert.match(functionName, /^[a-zA-Z_][a-zA-Z_0-9]*$/);
+  assert.deepEqual(owner, [ident(crate_name), ident(functionName)]);
+  const local = fun_decls.filter(fn => fn?.item_meta.name[1]?.Ident?.[0] === functionName);
+  assert.equal(local.length, 1);
+  const [fn] = local;
+  assert.deepEqual(fn.item_meta.name, owner);
+  assert.deepEqual(fn.signature.inputs, []);
+  const steps = fn.body.Structured.body.statements;
+  const texts = [];
+  for (const [i, step] of steps.entries()) {
+    const assign = step.kind.Assign;
+    const ref = assign?.[1]?.Ref;
+    if (!ref?.place.kind.Global) continue;
+    const ordinal = texts.length;
+    const id = ref.place.kind.Global.id;
+    assert.equal(id, entries[ordinal]?.def_id, 'promoted declaration order');
+    assert.deepEqual(global_decls[id].item_meta.name,
+      [...owner, {Builtin: ['PromotedConst', ordinal]}], 'promoted declaration owner');
+    assert(Number.isSafeInteger(assign[0].kind.Local));
+    const call = steps[i + 1]?.kind.Call?.call;
+    assert.deepEqual(call?.args, [{Move: assign[0]}], 'expected immediate owned conversion');
+    const callee = fun_decls[call.func.Regular.kind.Fun];
+    assert.equal(callee.body, 'Opaque');
+    const path = callee.item_meta.name;
+    assert.deepEqual(path, [ident('alloc'), ident('string'), path[2], ident('from')]);
+    const trait = path[2].Impl.Trait;
+    assert.equal(trait.is_negative, false);
+    const impl = trait.impl_trait.Untagged.skip_binder;
+    assert.deepEqual(trait_decls[impl.id].item_meta.name, ['core','convert','From'].map(ident));
+    const {inputs, output, is_unsafe, is_variadic} = callee.signature;
+    assert(!is_unsafe && !is_variadic && inputs.length === 1);
+    assert.deepEqual(type_decls[output.Untagged.Adt.id].item_meta.name, ['alloc','string','String'].map(ident));
+    const [receiver, arg] = impl.generics.types;
+    assert.equal(impl.generics.types.length, 2);
+    assert.deepEqual(receiver, output);
+    for (const input of [inputs[0], arg]) {
+      const [, pointee, borrow] = input.Untagged.Ref;
+      assert.equal(borrow, 'Shared');
+      assert.deepEqual(pointee, global_decls[id].value.Untagged.ty);
+    }
+    assert.deepEqual(global_decls[id].ptr_metadata.Untagged, ref.ptr_metadata.Const.Untagged,
+      'promoted length metadata mismatch');
+    texts.push(literal(ref, global_decls));
+  }
+  assert.equal(texts.length, entries.length, 'unused promoted string');
+  const lines = source.split('\n');
+  const positions = lines.flatMap((line, i) => line.includes('toStr') ? [i] : []);
+  assert.equal(positions.length, texts.length, 'unmatched source literal');
+  const call = '    alloc.string.String.Insts.CoreConvertFromShared0Str.from (toStr';
+  for (const [i, pos] of positions.entries()) {
+    const def = lines.slice(0, pos).findLast(line => /^def /.test(line));
+    assert(def?.startsWith('def ' + functionName + ' : Result '), 'wrong literal owner');
+    if (lines[pos] === call + ' ' + printed(texts[i]) + ')') {
+      lines[pos] = call + ' ' + quoted(texts[i]) + ')';
+      continue;
+    }
+    assert.equal(lines[pos], call, 'owned conversion spelling');
+    assert.equal(lines[pos + 1], '      ' + printed(texts[i]) + ')', 'promoted String spelling');
+    lines[pos + 1] = '      ' + quoted(texts[i]) + ')';
+  }
+  return {source: lines.join('\n'), bytes: texts.map(t => [...Buffer.from(t)])};
+}

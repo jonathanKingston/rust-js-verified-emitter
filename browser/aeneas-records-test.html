@@ -8,6 +8,7 @@
 import {check as checkTextMove} from '../tools/aeneas_text_moves_cases.mjs';
 import * as promoted from '../tools/aeneas_promoted_choices_cases.mjs';
 import * as owned from '../tools/aeneas_owned_literals_cases.mjs';
+import * as finiteVector from '../tools/aeneas_finite_vector_cases.mjs';
 import * as fields from '../tools/aeneas_field_arithmetic_cases.mjs';
 import * as stores from '../tools/aeneas_field_stores_cases.mjs';
 import {check as checkTextView, checkOffset as checkViewOffset} from '../tools/aeneas_text_projections_cases.mjs';
@@ -128,6 +129,7 @@ try {
       checkViewOffset(await import(new URL(root + '/' + name + '.mjs', views)), root, viewRows);
   for (const [dir, test] of [
     ['aeneas-promoted-choices', promoted], ['aeneas-owned-literals', owned],
+    ['aeneas-finite-vector', finiteVector],
   ]) {
     const path = new URL('../target/browser-fixtures/' + dir + '/', import.meta.url);
     const rows = await (await fetch(new URL('rows.stdout', path))).text();
@@ -135,6 +137,7 @@ try {
       const counts = test.check(await import(new URL(name + '.mjs', path)), rows);
       const complete = test === promoted
         ? counts.valid === 2 && counts.malformed === 9
+        : test === finiteVector ? counts.valid === 4 && counts.invalid === 11
         : counts.valid === 4 && counts.histories === 1;
       if (!complete) throw Error('incomplete literal replay ' + dir);
     }

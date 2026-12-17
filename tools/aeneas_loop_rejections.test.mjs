@@ -317,6 +317,12 @@ test('combined Option captures bind current model and positive source bytes',()=
  assert.deepEqual(Object.keys(wordCasts.models).sort(),Object.keys(signedOps.models).sort());
  for(const key of ['kernelFlags','actualSourceSha256','positives','refusals','shiftSha256','resultValuesSha256'])
   assert.deepEqual(wordCasts[key],signedOps[key],key);
+ const finite=JSON.parse(readCapture('finite-vector-loop-replay'));
+ assert.equal(finite.previousSha256,'7b8ce25021c097e5898732169754f771b6c818e63b7b0f5b8da94e036b957f44');
+ assert.equal(finite.previousSha256,hash(readCapture('word-casts-loop-replay')));
+ assert.deepEqual(Object.keys(finite.models).sort(),Object.keys(wordCasts.models).sort());
+ for(const key of ['kernelFlags','actualSourceSha256','positives','refusals','shiftSha256','resultValuesSha256'])
+  assert.deepEqual(finite[key],wordCasts[key],key);
  for(const [model,row] of Object.entries(replay.models)){
   if(model!=='AeneasScalar')
    assert.equal(mergedWord.models[model].sourceSha256,negateWord.models[model].sourceSha256,model);
@@ -328,7 +334,9 @@ test('combined Option captures bind current model and positive source bytes',()=
   assert.match(signedOps.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(model!=='AeneasScalar')assert.equal(wordCasts.models[model].sourceSha256,signedOps.models[model].sourceSha256,model);
   assert.match(wordCasts.models[model].compiledSha256,/^[0-9a-f]{64}$/);
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),wordCasts.models[model].sourceSha256,model);
+  if(model!=='AeneasBorrowedText')assert.equal(finite.models[model].sourceSha256,wordCasts.models[model].sourceSha256,model);
+  assert.match(finite.models[model].compiledSha256,/^[0-9a-f]{64}$/);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),finite.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(negateWord.models[model].sourceSha256,checkedWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(checkedWord.models[model].sourceSha256,arithmeticWord.models[model].sourceSha256,model);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))assert.equal(arithmeticWord.models[model].sourceSha256,wrappingWord.models[model].sourceSha256,model);

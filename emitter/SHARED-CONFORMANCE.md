@@ -1181,6 +1181,35 @@ first returned record followed by a fresh call. Rust extraction, the
 projection, ownership checker and generated JavaScript remain outside
 the Lean theorem.
 
+### Bounded reduction of a private vector observation
+
+The [original Rust fixture](../tools/llbc_private_vector_observation_fixture.rs)
+constructs a private vector, reads each row and returns a word for a Boolean
+input. The [opt-in reduction](../tools/aeneas_finite_vector.mjs) works on
+fresh extraction in the verification tools. The ordinary exporter continues
+to refuse the allocation and the pinned printer still needs a correction
+for promoted strings. The correction checks the spelling against both
+length fields, the UTF-8 bytes and the immediate conversion of each borrow.
+
+The check accepts a closed three-function call graph with one Boolean
+root, a nullary constructor and a shared-row consumer. The constructor
+has two to eight promoted strings. Only a complete reduction for both
+inputs can supply the two candidate words. Lean applies the bounded
+append theorem at each push, unfolds the loop once per row plus the
+exit test, and proves the result for arbitrary Boolean input. The final
+certificate checks the resolver, the scalar tree against the original
+function and the exact functional JSON bytes. Only then does the driver
+invoke the fixed-width Core/Oxc reader. The vector never crosses the ABI.
+
+The [controls](../tools/aeneas_finite_vector_check.mjs) include another
+three-row program with distinct outcomes, malformed Charon identities,
+a false branch result with coherent bytes, a wrong callee and stale bytes.
+Native execution, strict declarations and browser comparisons are separate
+checks. Charon and Aeneas extraction, the printer correction, ordinary
+JavaScript generation and the runtime remain outside this proof.
+This technique does not handle mutable arguments, host effects, arbitrary
+vector loops or inputs with an unbounded domain.
+
 ### A promoted text choice consumed by a private call
 
 The pinned Aeneas printer emits an invalid Lean escape in the
