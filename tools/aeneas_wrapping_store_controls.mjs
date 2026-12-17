@@ -10,7 +10,23 @@ export function wrappingControls({file,doc,cert,original,policy,manifest,invoke,
  const refused='expected a wrapping word field increment with optional scalar offsets';
  refusedExport('Live.plus',['--wrapping-stores'],refused,'OffsetOnly');
  refusedExport('Live.subtract',['--wrapping-stores'],refused,'Subtract');
- reject('ordinary',doc,manifest,'unsupported scalar expression',[]);
+ // Fixed-width arithmetic now accepts wrapping_add. A pure caller still
+ // has no authority to consume a source binding or write back to the caller.
+ const unused='unused Aeneas source_target/source_artifacts';
+ reject('ordinary',doc,manifest,unused,[]);
+ const stripped=JSON.parse(original);
+ delete stripped.source_target;
+ const unbound=structuredClone(policy);
+ delete unbound.source_artifacts;
+ const plain=save(file('no-target.json'),JSON.stringify(stripped));
+ const spec=save(file('no-binding.json'),unbound);
+ reject('no-target',plain,manifest,'pointer-aware Aeneas requires source_target');
+ reject('no-binding',doc,spec,'pointer-aware Aeneas requires source_artifacts');
+ reject('stripped-ordinary',plain,spec,'UnsupportedSignature',[]);
+ const unknown=JSON.parse(original);
+ assert.equal(unknown.functions[0].body[2][1][0],'wrapping_add');
+ unknown.functions[0].body[2][1][0]='wrapping_unknown';
+ reject('unknown-operator',save(file('unknown.json'),JSON.stringify(unknown)),manifest,'unsupported scalar expression',[]);
  const mismatch='flat update disagrees with the original borrow, reads or writes';
  const update='expected a closed scalar field update';
  const storage='invalid word update storage or value';
@@ -22,7 +38,7 @@ export function wrappingControls({file,doc,cert,original,policy,manifest,invoke,
   assert.notDeepEqual(u,JSON.parse(original));
   reject(label,save(file(label+'.json'),JSON.stringify(u)),manifest,reason);
  };
- change('bad-width',u=>u.source_target.pointer_bytes=4,'Aeneas pointer admission requires explicit matching 64-bit');
+ change('bad-width',u=>u.source_target.pointer_bytes=4,'Aeneas pointer admission requires explicit matching 64-bit source and Lean widths');
  change('wrong-operation',(_,b)=>b[2][1][0]='wrapping_sub',shape);
  change('wrong-slot',(_,b)=>b[2][1][1][2]=1,shape);
  change('wrong-sibling',(_,b)=>b[3][1][2][1]=['boolean',false],shape);
