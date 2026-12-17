@@ -79,8 +79,17 @@ FIXTURES = [
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u8", "lt_u8"]),
+    ("U8Ops", "tools/u8_ops.rs", "u8_ops", "U8OpsSource",
+     ["id_u8", "widen_u8", "narrow_u32", "less_u8", "at_most_u8", "same_u8", "larger_u8"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
-     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total"],
+     ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
+      "swapped_left", "swapped_flag", "tiles"],
+     ["--inline-record-calls"]),
+    # The default emitter's own monomorphisation (emitter/src/monomorphise.rs).
+    # Struct receivers are not covered here yet: the checker does not read the
+    # default emitter's record objects (`v1.side`) passed to helper functions.
+    ("DefaultGenerics", "tools/generics.rs", "generics", "GenericsModel",
+     ["pick_u32", "pick_bool", "sides_total", "swapped_left", "swapped_flag"],
      ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
@@ -90,7 +99,7 @@ FIXTURES = [
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOpsArith", "ClosureCalls"}
+                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -147,6 +156,8 @@ MUTATIONS = {
                             r"return \4;\n\2} else {\n\3return \1;"),
     "trait instances swapped": (r"(\$\w+_kernel)\((\$\w+)\);\n(\s*const \$\w+ = )(\$\w+_kernel)\((\$\w+)\);",
                                 r"\4(\2);\n\3\1(\5);"),
+    "returned field swapped": (r"(function \$\w+_block\((\$\w+), (\$\w+)\) \{\n\s*return )\$\w+;",
+                               lambda m: m.group(1) + (m.group(2) if m.group(0).endswith(m.group(3) + ";") else m.group(3)) + ";"),
     "sum operand repeated": (r"checkedAddU32\((\$\w+), (\$\w+)\)", r"checkedAddU32(\1, \1)"),
 }
 
@@ -163,6 +174,10 @@ EQUIVALENT = {
     # fires; testing `>= 33` instead changes nothing.
     ("Wrapping", "wrapping_shl_u32", "shift guard widened"),
     ("Wrapping", "wrapping_shr_u32", "shift guard widened"),
+    # Charon keeps every method of an impl a module reaches. These exports never
+    # call Rect's overriding `doubled`, the first `+ 1` in their modules.
+    *(("DefaultGenerics", fn, "checked add dropped")
+      for fn in ["sides_total", "swapped_left", "swapped_flag"]),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
@@ -184,6 +199,8 @@ DEFAULT_MUTATIONS = {
     "multiplication made addition": (r"(?<!function )\$u32_mul\(", "$add("),
     "remainder made division": (r"(?<!function )\$u32_rem\(", "$u32_div("),
     "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
+    "u8 guard widened": (r"> 255\)", "> 256)"),
+    "u8 cast narrowed": (r"% 256\)", "% 255)"),
 }
 
 
@@ -281,7 +298,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
                 refused.append([fn, label])
     else:
         if name not in PER_EXPORT_AENEAS:
-            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports)
+            _, env = prepare(root, bundle, rust_env, out_root / name, name, source, crate, namespace, exports, *flags)
         for fn in exports:
             out = out_root / name
             if name in PER_EXPORT_AENEAS:
@@ -305,7 +322,7 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             text = js.read_text()
             for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0:
+                if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
                     continue
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused.append([fn, label])
