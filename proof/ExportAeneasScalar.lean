@@ -36,7 +36,23 @@ private structure EnumInfo where
   observer : Name
   constructors : Array (Name × Nat)
   deriving Inhabited
+/-- An internal resolver slot is tied to three exact local declarations.
+The slot never names a source constant or a public root. -/
+private structure ClosedInstance where
+  key : String
+  functionName : Name
+  carrier : Name
+  dictionary : Name
+
+private def ClosedInstance.source (s : ClosedInstance) : String :=
+  "(@_root_." ++ s.functionName.toString ++ " _root_." ++ s.carrier.toString ++
+    " _root_." ++ s.dictionary.toString ++ ")"
+
+private def ClosedInstance.applyPrefix (s : ClosedInstance) (fn : Expr) : Expr :=
+  mkApp2 fn (mkConst s.carrier) (mkConst s.dictionary)
+
 private structure ExportState where
+  instances : List ClosedInstance := []
   records : Array RecordInfo := #[]
   enums : Array EnumInfo := #[]
   optionalRecords : List Nat := []
@@ -87,6 +103,7 @@ private structure ExportContext where
   payloadRecords : Bool := false
   nestedPayloads : Bool := false
   taggedResults : Bool := false
+  closedInstances : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -1108,13 +1125,53 @@ private def reduceRecordProjections (env : Environment) (e : Expr) : Expr :=
       else none
     else none
 
+/-- Preserve the call edge instead of unrolling a generic body. Only the
+closed type and its concrete local dictionary are fixed. Runtime arguments
+are still checked by the ordinary first-order call reader. -/
+private def instanceCall (e : Expr) : ExportM (String × Expr × Array Expr) := do
+  let .const fn [.zero] := e.getAppFn | throwError "expected one closed source universe"
+  let args := e.getAppArgs
+  unless args.size > 2 do throwError "expected a closed instance and runtime operands"
+  let .const carrier [] := args[0]!.consumeMData | throwError "expected a closed nominal carrier"
+  let .const dict [] := args[1]!.consumeMData | throwError "expected a named source dictionary"
+  let env ← getEnv
+  for n in [fn,carrier,dict] do
+    unless validName n.toString && n.toString.toName == n && (← ownedBySource n) do
+      throwError "instance declaration is outside selected source: {n}"
+  let .defnInfo f ← getConstInfo fn | throwError "expected a defined generic function"
+  let .defnInfo d ← getConstInfo dict | throwError "expected a defined source dictionary"
+  unless f.levelParams.length == 1 && d.levelParams.isEmpty && isStructure env carrier do
+    throwError "expected a single type parameter and a nominal carrier"
+  let ty := f.type.instantiateLevelParams f.levelParams [.zero]
+  let .forallE _ sort rest .implicit := ty.consumeMData | throwError "expected implicit type argument"
+  let .forallE _ traitTy _ .default := rest.consumeMData | throwError "expected explicit instance argument"
+  let .const trait [.zero] := traitTy.getAppFn | throwError "expected a local trait application"
+  unless sort == mkSort (.succ .zero) && isStructure env trait && (← ownedBySource trait) &&
+      traitTy.getAppArgs == #[.bvar 0] && d.type == traitTy.instantiate1 (mkConst carrier) do
+    throwError "expected the exact local trait instance for the carrier"
+  unless d.value.consumeMData.isAppOf (getStructureCtor env trait).name do
+    throwError "expected a concrete local trait dictionary"
+  let instances := (← get).instances
+  let selected ← match instances.find? (fun s => s.functionName == fn &&
+      s.carrier == carrier && s.dictionary == dict) with
+    | some prior => pure prior
+    | none => do
+      let key := s!"_closedInstance{instances.length}"
+      unless instances.length < 256 && !env.contains key.toName do
+        throwError "closed instance slot exhausted or shadowed"
+      let slot : ClosedInstance := ⟨key, fn, carrier, dict⟩
+      modify fun state => {state with instances := instances ++ [slot]}
+      pure slot
+  return (selected.key, ← inferType (selected.applyPrefix e.getAppFn), args.extract 2 args.size)
+
 /-- Untrusted monomorphisation step. A call to a generic source function (one
 with universe or non-explicit parameters, i.e. type and trait-instance
 arguments) is replaced by its body at the call's arguments, and a trait method
 read from a closed source trait instance is replaced by that instance's field.
 The source proof unfolds the same definitions, so the kernel checks that the
 inlined tree computes exactly the generic Rust call. Recursive generic
-functions are refused: their bodies cannot be inlined. With
+functions cannot be inlined. The separate closed-instance mode leaves
+the call intact for the first-order resolver instead. With
 `--inline-record-calls`, a monomorphic source call given a record literal is
 inlined the same way. -/
 private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
@@ -1148,6 +1205,7 @@ private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
   -- Matchers carry implicit motives but are handled (and proved) as matches.
   if (← isMatcher callee) || callee.isInternalDetail then return none
   let info ← getConstInfo callee
+  if (← read).closedInstances && !info.levelParams.isEmpty then return none
   let rec explicitOnly : Expr → Bool
     | .forallE _ _ rest .default => explicitOnly rest
     | .forallE .. => false
@@ -1845,18 +1903,22 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
           throwError "functional borrowed text operation type mismatch"
         return .text op operand
   if calls then
-    let .const callee [] := e.getAppFn | do
-      if (← read).borrowedText || (← read).privateVectorLength then
-        if let .const called _ := e.getAppFn then
-          throwError "expected monomorphic direct functional call: {called}"
-      throwError "expected monomorphic direct functional call"
-    let mut signature := (← getConstInfo callee).type
+    let (key, ty, operands) ← match e.getAppFn with
+      | .const callee [] => pure (callee.toString, (← getConstInfo callee).type, a)
+      | _ => do
+        if (← read).closedInstances then instanceCall e
+        else
+          if (← read).borrowedText || (← read).privateVectorLength then
+            if let .const called _ := e.getAppFn then
+              throwError "expected monomorphic direct functional call: {called}"
+          throwError "expected monomorphic direct functional call"
+    let mut signature := ty
     let mut arguments := []
-    for arg in a do
+    for arg in operands do
       let .forallE _ ty rest .default := signature | throwError "functional call signature mismatch"
       arguments := arguments ++ [← expression ctx fuel arg (some (← scalar ty))]
       signature := rest.instantiate1 arg
-    return .call callee.toString arguments
+    return .call key arguments
   throwError "unsupported functional operation/effect: {e}"
 private def elementTerm : VectorElement → String
   | .words => ".words" | .flags => ".flags"
@@ -4120,14 +4182,14 @@ private def privateResultPrefix : String := "{\"private_aeneas_result\":"
 -- Keep names separate from heterogeneous argument decoding. Their small
 -- dispatch equalities can be used without unfolding any sibling decoder.
 private def callDecoder (definition : String) (index : Nat) (callee : String)
-    (parameters : List ParameterPlan) (result : Scalar) : String :=
+    (parameters : List ParameterPlan) (result : Scalar) (target : Option String := none) : String :=
   let patterns := String.intercalate "," (parameters.map (·.pattern))
   let arguments := String.intercalate " " (parameters.map (·.source))
   let checks := (parameters.flatMap (·.checks)).map DecodeCheck.binding
   let unpack := if checks.isEmpty then " " else "\n    " ++ String.intercalate "\n    " checks ++ "\n    "
   definition ++ s!" callDecoder{index} : CallResolver\n  | " ++ reprStr callee ++
     ", [" ++ patterns ++ "] => do" ++ unpack ++
-    "return " ++ valueCtor result ++ " (← _root_." ++ callee ++ " " ++ arguments ++ ")\n" ++
+    "return " ++ valueCtor result ++ " (← " ++ target.getD ("_root_." ++ callee) ++ " " ++ arguments ++ ")\n" ++
     "  | _, _ => .fail .undef\n"
 
 private def callDispatch (definition : String) (names : List String) : String :=
@@ -4353,7 +4415,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) (enumResults := false) (scalarResults := false)
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false)
     (payloadPairs := false) (payloadRecords := false) (nestedPayloads := false) (copyProjections := false) (signedCopyRecords := false)
-    (enumHelpers := false) (taggedResults := false) (boundScalarResults := false) : IO UInt32 := do
+    (enumHelpers := false) (taggedResults := false) (boundScalarResults := false)
+    (closedInstances := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -4411,18 +4474,29 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let mut index := 0
     while index < pending.length do
       if pending.length > 256 then throwError "functional function budget exceeded"
-      let callee := pending[index]!.toName
+      let slotKey := pending[index]!
+      let instanceSlot := (← get).instances.find? (·.key == slotKey)
+      if index < roots.length && instanceSlot.isSome then
+        throwError "an internal closed instance cannot be a source root"
+      let callee := (instanceSlot.map (·.functionName)).getD slotKey.toName
       let environment ← getEnv
       let some owner := environment.getModuleIdxFor? callee | throwError "source declaration has no imported owner"
       unless environment.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throwError "callee is outside selected source module: {callee}"
       let info ← getConstInfo callee
-      unless info.levelParams.isEmpty || realReads do throwError "polymorphic source declaration"
+      unless info.levelParams.isEmpty || realReads || instanceSlot.isSome do throwError "polymorphic source declaration"
       let some eqn ← getUnfoldEqnFor? callee (nonRec := true) |
         if privateOptionalRecord then throwError "source has no unfolding theorem: {callee}"
         else throwError "source has no unfolding theorem"
       let theoremInfo ← getConstInfo eqn
-      let (body, signatureType) ← if realReads then do
+      let (body, signatureType) ← if let some slot := instanceSlot then do
+        unless info.levelParams.length == 1 && theoremInfo.levelParams.length == 1 do
+          throwError "expected a single-universe instance equation"
+        let equation := theoremInfo.type.instantiateLevelParams theoremInfo.levelParams [.zero]
+        let fn ← equationBody callee equation 0 [.zero]
+        let specialized := slot.applyPrefix (mkConst callee [.zero])
+        pure ((slot.applyPrefix fn).headBeta, ← inferType specialized)
+      else if realReads then do
         -- This toolchain elaborates the unresolved F64 name as one implicit
         -- type binder. Instantiate its actual kernel equation. The concrete
         -- element and exact read are also mandatory in the Rust witness.
@@ -4461,6 +4535,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         else pure none
       let (body, negationRules) := negation.getD (body, [])
       let (params,result,tree,loopInfo) ← declarationWithLoops moduleText.toName body signatureType
+      if let some slot := instanceSlot then
+        for child in (← get).instances do
+          if child.functionName == slot.functionName && child.key != slot.key &&
+              (callees tree).contains child.key then
+            throwError "recursive call changed the selected closed instance"
       if copyProjections then
         unless loopInfo.isNone && [.u32, .bool].contains result && params == [result, result] &&
             (tree matches .ret (.param 0) | .ret (.param 1)) do
@@ -4481,7 +4560,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
       if choice.isSome && !matchers.isEmpty then
         throwError "expected a direct scalar Copy choice"
-      entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo, choice.map Prod.snd, negationRules⟩]
+      let key := if instanceSlot.isSome then slotKey else callee.toString
+      entries := entries ++ [⟨key, params, result, tree, eqn, matchers, textCalls, loopInfo, choice.map Prod.snd, negationRules⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
         if let some requested := requestedHosts.find? (·.functionName == dependency) then
@@ -4500,10 +4580,12 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
+  if closedInstances && state.instances.isEmpty then
+    throw (IO.userError "expected a reachable closed instance call")
   let nestedRead := nestedPayloads && payloadReads
   if taggedResults then
     unless wordPayloads && sourceTarget.isSome && state.payloadBases == [0] &&
@@ -5053,9 +5135,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let names := entry.parameters.zipIdx |>.map (fun (_,j) => s!"p{j}")
     let binders := entry.parameters.zip names |>.map (fun (ty,p) => s!"({p} : {typeName records ty})")
     let values := entry.parameters.zip names |>.map (fun (ty,p) => s!"{valueCtor ty} {p}")
-    let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
+    let slot := state.instances.find? (·.key == entry.callee)
+    let target := slot.map ClosedInstance.source
+    let source := target.getD ("_root_." ++ entry.callee) ++ " " ++ String.intercalate " " names
     let index := hosted.length + i
-    decoders := decoders ++ callDecoder callDefinition index entry.callee parameters entry.result
+    decoders := decoders ++ callDecoder callDefinition index entry.callee parameters entry.result target
     let readCases := match entry.parameters with
       | [.record id] => if nestedRead then nestedCases records id else ""
       | _ => ""
@@ -5154,7 +5238,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           let equations := entry.equation :: entry.choiceEquation.toList
           let names := equations.map fun eqn => "_root_." ++ eqn.toString
           "  conv_rhs => rw [" ++ String.intercalate ", " names ++ "]\n"
-        else "  scalar_expand_matchers _root_." ++ entry.callee ++ "\n"
+        else "  scalar_expand_matchers _root_." ++ (slot.map (·.functionName.toString)).getD entry.callee ++ "\n"
       let (domain, facts, room) ← if frontRemoval && !scalarOffset entry then do
           let some n := frontRemovePushes records entry | throw (IO.userError "missing front removal")
           pure (liveUpdateProof n)
@@ -5347,6 +5431,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--closed-instances"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (closedInstances := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--payload-pairs"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

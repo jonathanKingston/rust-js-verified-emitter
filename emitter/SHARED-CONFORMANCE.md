@@ -2104,3 +2104,25 @@ do not establish a general correctness theorem for JavaScript output.
 [Runtime comparisons](../tools/aeneas_tagged_results_cases.mjs) check
 the generated exports, error payloads, overflow and invalid arguments
 against native Rust and the existing JavaScript boundary.
+
+### Closed trait instances
+
+For the unchanged [generic functions](../tools/generics.rs), the explicit
+`--closed-calls --closed-instances` exporter mode keeps the recursive
+helper as a call. Each private resolver entry fixes one local function,
+its concrete record type and its named trait dictionary. Two calls with
+the same type and different dictionaries use distinct entries. The
+exporter checks the original unfolding equation at the selected type
+and dictionary. Runtime parameters, method calls and checked arithmetic
+remain in source order. Internal entries cannot be requested as source
+roots. The existing Core reader and Oxc emitter consume the resulting
+first-order document without a new runtime mode.
+
+The [replay](../tools/aeneas_instances.mjs) checks the five source and
+callee equations for `repeated`, the exact JSON bytes, a coherently
+altered recursive operand and stale bytes. The [runtime cases](../tools/aeneas_instances_cases.mjs)
+exercise zero iterations, overflow and invalid arguments. They use
+bounded recursion depths. JavaScript stack exhaustion at greater depths
+is outside this comparison. The generic JavaScript checker does not
+certify the recursive record calls. This fixture covers one selected
+export and does not establish whole-module support.

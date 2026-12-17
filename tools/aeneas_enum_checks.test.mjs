@@ -565,6 +565,14 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(combinedMultiply,{
   ...taggedError,previousSha256:beforeMultiply,mainSha256:mainMultiply,
   sourceBase:'fdc8cf027d99aa5580b376207d75af94e3e63040',otherParent:'cc4622d90356ceca01908b9b780ef4211ff0a372',
+  exporterSha256:'47baedd3f287e7db539f9323fb161e7819a2376c458f545742f9b983a862a2dc',
+ });
+ const priorInstance=hash(new URL('./fixtures/combined-multiply-enum-replay.json',import.meta.url));
+ assert.equal(priorInstance,'ba2988fedede13f9ee01516bc5404159050046b6c578473506296fe0009c89d8');
+ const instanceReplay=JSON.parse(fs.readFileSync(new URL('./fixtures/instance-enum-replay.json',import.meta.url)));
+ assert.deepEqual(instanceReplay,{
+  sourceBase:'efef75144e6f69fce81e74e1782e17cbfddcc1dc',previousSha256:priorInstance,
+  generatedSourceSha256:combinedMultiply.generatedSourceSha256,cases:combinedMultiply.cases,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(combinedMultiply.cases,multiply.cases);

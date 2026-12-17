@@ -56,7 +56,8 @@ test('broader source cohort keeps exhaustive contexts and mandatory causal/refus
 });
 
 test('closed matcher proofs expand metadata before simplification without auxiliary-name syntax',()=>{
- const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then'));assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ entry.callee'));
+ const exporter=read('proof/ExportAeneasScalar.lean');assert(exporter.includes('let unfold := if entry.matchers.isEmpty then')); assert(exporter.includes("let slot := state.instances.find? (·.key == entry.callee)"));
+ assert(exporter.includes('else "  scalar_expand_matchers _root_." ++ (slot.map (·.functionName.toString)).getD entry.callee'));
  assert(!exporter.includes('entry.matchers.map (fun n => "_root_." ++ n.toString)'));
  assert(exporter.includes('else if liveUpdate && !scalarOffset entry then do'),
    'a scalar companion must not inherit a push capacity premise');
