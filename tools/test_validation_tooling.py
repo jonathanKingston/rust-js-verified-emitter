@@ -111,14 +111,14 @@ class AeneasUnitTests(unittest.TestCase):
                     self.assertEqual(copy, edited.with_name("scalar.mjs"))
                     self.assertEqual(copy.read_bytes(), runtime.read_bytes())
                     edited.with_name(proof.name).write_text(
-                        "theorem e0_flip_checks : AeneasJsCoreCheck.chkT tab\n"
+                        "theorem e0_flip_checks : AeneasJsCoreCheck.chkTop tab\n"
                         "    args = true := by\n  decide_closed_kernel\n")
                     return subprocess.CompletedProcess(cmd, 0, "Aeneas exports certified: 1 (flip); not certified: 0.\n", "")
                 cert = cmd[-1]
                 self.assertNotEqual(cert.parent, out)
                 message = (f"{cert}:3:2: error: (kernel) application type mismatch\n"
                            "  id (Eq.refl true)\nargument has type\n  true = true\n"
-                           "but function has type\n  decide (AeneasJsCoreCheck.chkT tab args = true) = true\n")
+                           "but function has type\n  decide (AeneasJsCoreCheck.chkTop tab args = true) = true\n")
                 return subprocess.CompletedProcess(cmd, 1, message, "")
 
             args = (out, {}, out, "edit", "flip", js, "original", "changed", [("./scalar.mjs", runtime)])
@@ -171,11 +171,11 @@ class AeneasUnitTests(unittest.TestCase):
     def test_only_translation_failures_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / "Gflip.lean"
-            cert.write_text("theorem e0_flip_checks : AeneasJsCoreCheck.chkT tab\n"
+            cert.write_text("theorem e0_flip_checks : AeneasJsCoreCheck.chkTop tab\n"
                             "    args = true := by\n  decide_closed_kernel\n")
             error = (f"{cert}:3:2: error: (kernel) application type mismatch\n"
                      "  id (Eq.refl true)\nargument has type\n  true = true\n"
-                     "but function has type\n  decide (AeneasJsCoreCheck.chkT tab args = true) = true\n")
+                     "but function has type\n  decide (AeneasJsCoreCheck.chkTop tab args = true) = true\n")
             def check(code, message, stderr=""):
                 units.require_kernel_refusal(subprocess.CompletedProcess([], code, message, stderr),
                                              cert, "flip")
@@ -184,8 +184,9 @@ class AeneasUnitTests(unittest.TestCase):
                 check(1, error, "excessive memory consumption detected at 'interpreter'")
             for code, message in [
                 (0, error), (-9, error), (124, error), (1, error + "out of memory"),
-                (1, error.replace("chkT", "other")), (1, error.replace("Eq.refl true", "Eq.refl false")),
-                (1, error.replace("AeneasJsCoreCheck.chkT", "Option.map Tree.canon (symExport)")),
+                (1, error.replace("chkTop", "chkT")), (1, error.replace("chkTop", "chkTopExtra")),
+                (1, error.replace("chkTop", "other")), (1, error.replace("Eq.refl true", "Eq.refl false")),
+                (1, error.replace("AeneasJsCoreCheck.chkTop", "Option.map Tree.canon (symExport)")),
                 (1, error.replace(":3:2:", ":1:2:")), (1, error.replace("Gflip", "Other")),
                 (1, error + f"{cert}:5:2: error: unrelated\n"),
             ]:
