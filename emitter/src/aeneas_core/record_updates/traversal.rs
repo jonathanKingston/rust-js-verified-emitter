@@ -5,7 +5,7 @@ use crate::{
     aeneas_drain::layout::{Field, Owned, Shape},
     scalar_core::dispatch_prefix::nominals,
 };
-fn product<'a>(
+pub(super) fn product<'a>(
     source: &'a l::Source,
     ns: &str,
     shape: &Shape,

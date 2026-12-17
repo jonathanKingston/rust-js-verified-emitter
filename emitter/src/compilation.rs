@@ -860,6 +860,31 @@ pub fn compile_indexed_updates(
     close_updates(updates, manifest, true)
 }
 
+/// A readonly borrow yielding a fresh snapshot. Its live reads require
+/// the original source witness as well as the functional copy equations.
+pub fn compile_live_copy(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    let ([root], [export]) = (manifest.roots.as_slice(), manifest.exports.as_slice()) else {
+        return Err("expected one live copy export".into());
+    };
+    let names = payloads::result_roots(&manifest.roots)?;
+    if !matches!(manifest.boundary, BoundarySpec::Text)
+        || export.function != 0
+        || export.name != names[0]
+    {
+        return Err("expected the original named live copy at the text boundary".into());
+    }
+    let updates = aeneas_core::record_updates::live_copy::lower(
+        input,
+        root,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    close_updates(updates, manifest, true)
+}
+
 pub fn compile_pair_updates(
     input: &[u8],
     spec: &[u8],

@@ -1850,6 +1850,35 @@ each standalone export and the combined module. They test adjacent
 removals, duplicate IDs, aliases, replacement rows, a length of 2³²,
 shrinking arrays and exceptions on both sides of each mutation.
 
+### Copying a live vector into an owned result
+
+The opt-in `--live-copy` profile checks a readonly traversal that
+copies an integer, a Boolean and an owned string from each row,
+calls a private version helper and reads a final integer from the
+owner. The [snapshot fixture](../tools/llbc_bounded_vec_traversal_fixture.rs)
+exercises the whole module and the selected operation.
+
+The [functional equations](../proof/AeneasLiveSnapshot.lean.in)
+check the body, loop, root, version, full-width cursor and exit before
+indexing. The [copy proof](../proof/AeneasLiveCopy.lean) shows that a
+successful borrowed UTF-8 view copies back to the same string.
+The [driver](../tools/aeneas_live_copy_proof.mjs) links the two pinned
+string declarations, checks the source and exact document in Lean,
+and preserves the original Charon input. The ordinary scalar route
+still refuses this loop.
+
+The [reader](src/aeneas_core/record_updates/live_copy.rs) joins these
+roles with Charon's checked read, borrow and cleanup order. This remains
+a two-input profile. The pure model cannot establish the behavior of
+changing getters. The [browser cases](../tools/aeneas_live_copy_cases.mjs)
+check repeated length reads, replacement vectors, aliases, reentrancy,
+a length of 2³² and exception identity at each observation.
+They also retain three differences for fields that turn invalid after
+the entry check. The original returns those values. Both shared paths
+reject malformed integers, strings and Booleans during result construction.
+The document theorem covers the input to Core. Emitted JavaScript and
+declarations have repeat, differential and strict TypeScript checks.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

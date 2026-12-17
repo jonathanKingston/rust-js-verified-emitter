@@ -24,6 +24,7 @@ import * as payloadModule from '../tools/aeneas_payload_module_cases.mjs';
 import * as scalarDispatch from '../tools/aeneas_scalar_dispatch_cases.mjs';
 import * as booleanMap from '../tools/aeneas_boolean_map_cases.mjs';
 import * as indexedEdits from '../tools/aeneas_indexed_edits_cases.mjs';
+import * as liveCopy from '../tools/aeneas_live_copy_cases.mjs';
 import * as payloadObservers from '../tools/aeneas_payload_observers_cases.mjs';
 import * as signedCopyRecords from '../tools/aeneas_signed_copy_records_cases.mjs';
 import {receivers} from '../tools/aeneas_effect_companion_cases.mjs';
@@ -41,6 +42,14 @@ async function replay(dir, {check,lateInvalid}, counts) {
     const module = await import(new URL(name + '.mjs', base));
     const result = check(module, native);
     if (lateInvalid) lateInvalid(module, name === 'reference');
+    if (check === liveCopy.check && name !== 'aeneas') {
+      const selection=await import(new URL('selected-'+name+'.mjs',base));
+      const single=check(selection,native);
+      lateInvalid(selection,name==='reference');
+      for (const [key,n] of Object.entries(counts)) {
+        if (single[key]!==n) throw Error('incomplete selected snapshot '+name+' '+key);
+      }
+    }
     if (check === indexedEdits.check) {
       for (const [op,expected] of Object.entries(indexedEdits.individual)) {
         const path=op+(name==='aeneas'?'':'-'+name)+'.mjs';
@@ -101,6 +110,7 @@ await replay('aeneas-payload-module', payloadModule, payloadModule.expected);
 await replay('aeneas-scalar-dispatch', scalarDispatch, scalarDispatch.expected);
 await replay('aeneas-boolean-map', booleanMap, booleanMap.expected);
 await replay('aeneas-indexed-edits', indexedEdits, indexedEdits.expected);
+await replay('aeneas-live-copy', liveCopy, liveCopy.expected);
 await replay('aeneas-payload-observers', payloadObservers, payloadObservers.expected);
 await replay('aeneas-signed-copy-records', signedCopyRecords, signedCopyRecords.expected);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
