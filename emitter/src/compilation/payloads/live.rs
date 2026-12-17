@@ -3,7 +3,9 @@
 //! wrapper may pass a checked argument identity to these kernels.
 use super::*;
 mod functional;
+mod tagged;
 pub use functional::{compile_live_aeneas, emit_mixed_products};
+pub use tagged::compile_tagged_reads;
 
 #[cfg(test)]
 mod tests;

@@ -6,6 +6,7 @@ import * as nestedOptions from '../tools/aeneas_nested_option_cases.mjs';
 import * as optionArithmetic from '../tools/aeneas_option_arithmetic_cases.mjs';
 import * as enumResults from '../tools/aeneas_enum_results_cases.mjs';
 import * as wordOutputs from '../tools/aeneas_word_outputs_cases.mjs';
+import * as tagged from '../tools/aeneas_tagged_reads_cases.mjs';
 import * as scalarResults from '../tools/aeneas_scalar_results_cases.mjs';
 import * as sections from '../tools/aeneas_sections_cases.mjs';
 import * as mixed from '../tools/aeneas_mixed_reads_cases.mjs';
@@ -45,8 +46,10 @@ await replay('aeneas-direct-results', scalarResults.direct, {valid: 10, signedZe
 await replay('aeneas-scalar-results', scalarResults, {valid: 1400, panics: 125, first: 450, second: 309, signedZero: 21, invalid: 121});
 await replay('aeneas-word-outputs', wordOutputs, wordOutputs.expected);
 await replay('aeneas-pick-outputs', wordOutputs.either, wordOutputs.either.expected);
+await replay('aeneas-tagged-reads', tagged.borrowed, tagged.borrowed.expected);
+await replay('aeneas-direct-reads', tagged.direct, tagged.direct.expected);
 await replay('aeneas-sections', sections, {valid: 64, invalid: 30, histories: 6, cuts: 99});
 await replay('aeneas-mixed-reads', mixed, {valid: 42, invalid: 36, histories: 32});
 for (const cases of [...companions,...receivers]) await replay(cases.directory, cases, cases.expected);
-document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS';
+document.querySelector('#result').textContent = 'WORD BITS PASS AND LIVE COMPANIONS PASS AND MIXED READS PASS AND OPTION INPUTS PASS AND ENUM RESULTS PASS AND SCALAR RESULTS PASS AND PRODUCT SECTIONS PASS AND ENUM CONSTRUCTORS PASS AND TAGGED READS PASS';
 </script>

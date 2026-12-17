@@ -81,6 +81,7 @@ private structure ExportContext where
   sourceModule : Name := .anonymous
   inlineRecordCalls : Bool := false
   wordPayloads : Bool := false
+  payloadReads : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -1295,6 +1296,58 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
             body returning calls expected)
           (fun body => reify (none :: ctx) locals (fuel-1) body returning calls expected)
         return dispatch subject someBranch noneBranch
+    if (← read).payloadReads then
+      let .lam _ _ target .default := matcher.motive | throwError "expected an explicit payload motive"
+      let records ← getRecords
+      unless !target.hasLooseBVar 0 && locals == 0 && records.size == matcher.alts.size + 1 &&
+          (← scalar discrType) == .record 0 do throwError "expected a direct exhaustive payload read"
+      let .param 0 ← expression ctx fuel matcher.discrs[0]! (some (.record 0))
+        | throwError "expected a payload parameter"
+      -- The matcher type records which constructor the alternative actually
+      -- binds. A source-level arm number alone is not a variant identity.
+      let mut rest := rest
+      let mut arms : Array (Option Tree) := Array.replicate matcher.alts.size none
+      for i in [:matcher.alts.size] do
+        let .forallE _ alt next _ := rest | throwError "missing payload alternative"
+        let mut patternType := alt
+        let mut body := matcher.alts[i]!
+        let mut types := #[]
+        while patternType.isForall do
+          let .forallE _ t result .default := patternType | throwError "invalid payload binder"
+          let .lam _ actual inner .default := body | throwError "expected explicit payload binders"
+          unless ← isDefEq actual t do throwError "payload binder type mismatch"
+          types := types.push t
+          body := inner
+          patternType := result
+        unless patternType.getAppFn == .bvar (i + types.size + 1) && patternType.getAppNumArgs == 1 do
+          throwError "dependent payload pattern"
+        let pattern := patternType.getAppArgs[0]!
+        let .const ctor [] := pattern.getAppFn | throwError "expected nominal constructor"
+        let some slot := records[0]!.fields.findIdx? (fun f => f.projection == ctor)
+          | throwError "foreign payload constructor"
+        let row := records[slot+1]!
+        unless arms[slot]!.isNone && row.ctor == ctor && pattern.getAppNumArgs == row.fields.size do
+          throwError "invalid or repeated payload pattern"
+        let mut branchCtx := ctx
+        if row.fields.isEmpty then
+          unless types == #[mkConst ``Unit] do throwError "expected unit alternative"
+          branchCtx := none :: ctx
+        else
+          unless types.size == row.fields.size do throwError "wrong payload arity"
+          for j in [:types.size] do
+            let field := row.fields[j]!
+            unless pattern.getAppArgs[j]! == .bvar (types.size-1-j) && (← scalar types[j]!) == field.ty do
+              throwError "wrong payload binder position or type"
+            branchCtx := some (.field (slot+1) j (.local 0),field.ty) :: branchCtx
+        let arm ← reify branchCtx 1 (fuel-1) body returning calls expected
+        arms := arms.set! slot (some arm)
+        rest := next
+      let mut tree := Tree.panic
+      for i in [:arms.size] do
+        let j := arms.size-1-i
+        let some arm := arms[j]! | throwError "missing payload constructor"
+        tree := .matchOption (.field 0 j (.param 0)) tree arm
+      return tree
     if (← read).privateEnumMatch then
       if let .enumeration id ← scalar discrType then
         let constructors := (← getEnums)[id]!.constructors
@@ -2893,6 +2946,42 @@ private def payloadCodec (records : Array RecordInfo) : String := Id.run do
       " => Value.record 0 [" ++ String.intercalate "," slots ++ "]\n"
   return code
 
+private def payloadDecoder (records : Array RecordInfo) : String := Id.run do
+  let mut code := "def decodePayload : Value → Option _root_." ++ records[0]!.declName.toString ++ "\n"
+  for i in [1:records.size] do
+    let row := records[i]!
+    let args := (List.range row.fields.size).map fun j => s!"p{j}"
+    let fields := (row.fields.toList.zip args).map fun (f,x) => valueCtor f.ty ++ " " ++ x
+    let child := "Value.optSome (Value.record " ++ toString i ++ " [" ++ String.intercalate "," fields ++ "])"
+    let slots := (List.range (records.size-1)).map fun j => if j+1 == i then child else "Value.optNone"
+    code := code ++ "  | Value.record 0 [" ++ String.intercalate "," slots ++ "] => some (_root_." ++
+      row.ctor.toString ++ " " ++ String.intercalate " " args ++ ")\n"
+  return code ++ "  | _ => none\n"
+
+private def payloadRead (records : Array RecordInfo) (entries : List ClosedDeclaration) : Bool := Id.run do
+  unless entries.all (fun e => e.parameters == [.record 0] && e.result == .u32 && e.loopInfo.isNone) do
+    return false
+  let mut tree ← match entries with
+    | [entry] => pure entry.tree
+    | [caller,helper] =>
+      let .call target [.param 0] := caller.tree | return false
+      unless target == helper.callee do return false
+      pure helper.tree
+    | _ => return false
+  for i in [1:records.size] do
+    let .matchOption (.field 0 slot (.param 0)) rest arm := tree | return false
+    unless slot + 1 == i do return false
+    let field : ScalarExpr → Bool := fun e => match e with
+      | .field id j (.local 0) => id == i && (records[i]!.fields[j]?).any (·.ty == .u32)
+      | _ => false
+    match arm with
+    | .ret (.literal _) => pure ()
+    | .ret x => unless field x do return false
+    | .add x y => unless field x && field y do return false
+    | _ => return false
+    tree := rest
+  return match tree with | .panic => true | _ => false
+
 private def payloadOutput (width : Nat) (entry : ClosedDeclaration) : Bool := Id.run do
   let rec valid : Nat → Tree → Bool
     | 0, _ => false
@@ -3621,7 +3710,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (textResults := false) (realReads := false) (frontRemoval := false)
     (scalarEnumMatch := false) (optionalTextHost := false) (hostedValues := false)
     (staticText := false) (freshRecords := false) (signedRem := false) (wordBits := false) (checkedWords := false) (optionInputs := false) (enumResults := false) (scalarResults := false)
-    (inlineRecordCalls := false) (wordPayloads := false) : IO UInt32 := do
+    (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) : IO UInt32 := do
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
   if !requestedHosts.isEmpty && sourceTarget.isNone then
@@ -3752,11 +3841,16 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
-  if wordPayloads then
+  if payloadReads then
+    unless wordPayloads && sourceTarget.isSome && state.payloadType.isSome && hosted.isEmpty &&
+        roots.length == 1 && !records.isEmpty && records.size == records[0]!.fields.size + 1 &&
+        enums.isEmpty && payloadRead records entries do
+      throw (IO.userError "expected a direct payload observation")
+  else if wordPayloads then
     unless sourceTarget.isSome && state.payloadType.isSome && enums.isEmpty && hosted.isEmpty &&
         roots.length == 1 && entries.length == 1 && !records.isEmpty &&
         records.size == records[0]!.fields.size + 1 &&
@@ -4127,7 +4221,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let some owner := env.getModuleIdxFor? observedName | throw (IO.userError "enum observation has no source owner")
       unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
         throw (IO.userError "enum observation is outside selected source module")
-  let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) =>
+  let plans ← entries.mapM fun entry => entry.parameters.zipIdx |>.mapM fun (ty,index) => do
+    if payloadReads then
+      return ({pattern := "raw", source := "p0", patternIsBinding := true,
+               checks := [⟨"p0","raw","decodePayload"⟩]} : ParameterPlan)
     parameterPlan records ty s!"p{index}" privateVectors privateEnums (optionalRecords := hostWireRecords || recordOptions)
       (liveIndex := liveIndex) (optionResults := optionResults) (resultInputs := resultInputs)
       (textPresence := textPresence) (checkedWords := checkedWords) (optionInputs := optionInputs)
@@ -4148,7 +4245,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     decodedOptions.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
   let codecs := enumCodecDefinitions enums ++
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
-    (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← if wordPayloads then pure (payloadCodec records) else codecDefinitions records) ++
+    (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← if wordPayloads then pure (payloadCodec records ++ if payloadReads then payloadDecoder records else "") else codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
     (← optionalRecordDecoderDefinitions records decodedOptions) ++
     (← if resultInputs then resultPayloadDecoders records else pure "") ++
@@ -4181,7 +4278,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let source := "_root_." ++ entry.callee ++ " " ++ String.intercalate " " names
     let index := hosted.length + i
     decoders := decoders ++ callDecoder callDefinition index entry.callee parameters entry.result
-    let calleeFinish := if parameters.all (·.checks.isEmpty) then
+    let calleeFinish := if payloadReads then
+        s!"cases p0 <;> exact (calls_lookup{index} _).trans (by rfl)\n"
+      else if parameters.all (·.checks.isEmpty) then
         s!"exact (calls_lookup{index} _).trans (by rfl)\n"
       else
         "simp only [" ++ String.intercalate "," ([s!"calls_lookup{index}", s!"callDecoder{index}"] ++
@@ -4313,6 +4412,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
               ["Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
                "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"]
             else []) ++ "]\n"
+        else if payloadReads then
+          "  cases p0 <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && !scalarOffset entry) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||
@@ -4361,7 +4462,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         " [" ++ String.intercalate "," documents ++ "]"
     | none => documentCode
   let encapsulated := wordPayloads || scalarResults || optionInputs || recordOptions || ownedLiterals || promotedChoices || signedRem || privateProductResults || liveIndex || liveUpdate || livePair || optionResults || resultInputs || textResults
-  let resultEnvelope := if wordPayloads then "{\"aeneas_payload_outputs\":"
+  let resultEnvelope := if payloadReads then "{\"aeneas_payload_reads\":"
+    else if wordPayloads then "{\"aeneas_payload_outputs\":"
     else if scalarResults then "{\"aeneas_scalar_results\":"
     else if enumResults then "{\"aeneas_enum_results\":"
     else if ownedLiterals then "{\"aeneas_owned_literals\":"
@@ -4417,6 +4519,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--payload-reads"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (wordPayloads := true) (payloadReads := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--payload-outputs"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

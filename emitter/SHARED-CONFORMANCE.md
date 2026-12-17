@@ -1203,6 +1203,31 @@ this envelope. Enum inputs, nested payloads and calls require separate
 support. Source pairing, upstream extraction and the emitted JavaScript
 remain outside the constructor theorem.
 
+### Live unary payload matches
+
+The separate Aeneas `--payload-reads` mode accepts a single public
+by-value enum input with an exhaustive match, optionally forwarded once
+to a helper. Each arm returns a u32 literal, a bound u32 field or the
+checked sum of two bound fields. The [exporter](../proof/ExportAeneasScalar.lean)
+checks the constructor and binder positions and emits the pure match
+in nominal order. Lean checks the functional source and callees and the
+exact document. The [reader](src/compilation/payloads/live/tagged.rs)
+requires the paired Charon declarations, nominal labels, forwarding
+arguments and matching arm computations in the same observation order.
+A repeated use of a single binding captures its value once. Two separate
+source observations of the same field are outside this contract.
+
+The public boundary validates the object first. The match then reads
+the live tag once and only the fields of the selected arm. The
+[regressions](../tools/aeneas_tagged_reads.mjs) cover the direct
+`sums_0` match and `payload_enum::perimeter` through its borrowed helper.
+They compare every tag transition and throwing prefix in Node and
+Chromium. An invalid tag or field returned *after* validation still
+causes a stricter refusal on the shared paths. These cases are separate
+from valid-input parity. Nested patterns, multiple inputs and arbitrary
+calls remain excluded. The source pairing, live specialization, browser
+observations and JavaScript bytes are outside the pure Lean theorem.
+
 ### Scalar Result returns
 
 The opt-in `--scalar-results` mode handles pure Rust values, a direct observer and short chains of checked calls.

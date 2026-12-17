@@ -102,6 +102,8 @@ test('closed matcher proofs expand metadata before simplification without auxili
               ["Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
                "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual"]
             else []) ++ "]\n"
+        else if payloadReads then
+          "  cases p0 <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && !scalarOffset entry) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||

@@ -75,25 +75,79 @@ pub(crate) fn lower(
         aeneas_payload_outputs: doc,
     } = serde_json::from_slice(input).map_err(|e| format!("Aeneas payload output: {e}"))?;
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
-    let ([f], [outer, rows @ ..]) = (doc.functions.as_slice(), doc.records.as_slice()) else {
+    let [f] = doc.functions.as_slice() else {
         return Err(INVALID.into());
     };
-    if doc.version != 1
-        || !doc.enums.is_empty()
-        || !doc.hosts.is_empty()
-        || roots != std::slice::from_ref(&f.name)
+    if roots != std::slice::from_ref(&f.name)
         || !f
             .parameters
             .iter()
             .all(|p| matches!(p, Scalar::Named(Primitive::U32 | Primitive::Bool)))
         || !matches!(f.result, Scalar::Record { record: 0 })
+    {
+        return Err(INVALID.into());
+    }
+    let count = doc.records.len().checked_sub(1).ok_or(INVALID)?;
+    constructor(&f.body, count, 33)?;
+    let (nominal, program) = lower_rows(doc, roots)?;
+    Ok((source, nominal, program))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reads {
+    aeneas_payload_reads: Document<Declaration, Record<Value>>,
+}
+
+pub(crate) fn read(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(
+    crate::llbc::Source,
+    String,
+    Vec<String>,
+    crate::compilation::Program,
+)> {
+    let Reads {
+        aeneas_payload_reads: doc,
+    } = serde_json::from_slice(input).map_err(|e| format!("Aeneas payload reads: {e}"))?;
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let names: Vec<_> = doc.functions.iter().map(|f| f.name.clone()).collect();
+    if !(1..=2).contains(&names.len())
+        || roots.len() != 1
+        || roots.first() != names.first()
+        || doc.functions.iter().any(|f| {
+            !matches!(f.parameters.as_slice(), [Scalar::Record { record: 0 }])
+                || !matches!(f.result, Scalar::Named(Primitive::U32))
+        })
+    {
+        return Err("expected one unary payload reader and at most one helper".into());
+    }
+    // Only the exact public forwarding call may link a private observer.
+    if names.len() == 2 && doc.functions[0].body != json!(["call", names[1], [["param", 0]]]) {
+        return Err("invalid payload forwarding call".into());
+    }
+    let (nominal, program) = lower_rows(doc, roots)?;
+    Ok((source, nominal, names, program))
+}
+
+fn lower_rows(
+    doc: Document<Declaration, Record<Value>>,
+    roots: &[String],
+) -> Result<(String, crate::compilation::Program)> {
+    let [outer, rows @ ..] = doc.records.as_slice() else {
+        return Err(INVALID.into());
+    };
+    if doc.version != 1
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
         || !(2..=32).contains(&rows.len())
         || outer.fields.len() != rows.len()
         || rows.iter().all(|r| r.fields.is_empty())
     {
         return Err(INVALID.into());
     }
-    constructor(&f.body, rows.len(), 33)?;
     let mut records = vec![Record {
         name: outer.name.clone(),
         fields: vec![],
@@ -144,5 +198,5 @@ pub(crate) fn lower(
         roots,
         Features::WordOutputs,
     )?;
-    Ok((source, nominal, program))
+    Ok((nominal, program))
 }
