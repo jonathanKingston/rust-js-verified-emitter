@@ -546,6 +546,10 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
       let .bytes j ← pureE st.env st.heap o | none
       let .scalar s .u32 ← pureE st.env st.heap i | none
       return .let_ (.byteAt j s) (.leaf (.scalar (.local st.n) .u32, st.heap, st.n + 1))
+    -- `c ? y : n` with a Boolean `c`: each arm on its own path.
+    | .cond c y n => do
+      let .scalar s .bool ← pureE st.env st.heap c | none
+      return .branch s (← symRhs k p path st y) (← symRhs k p path st n)
     | e => do return .leaf (← pureE st.env st.heap e, st.heap, st.n)
 
 def symDecl : Nat → Program → String → Bool → St → List (Name × Option Expr) → Option (STree Out)
