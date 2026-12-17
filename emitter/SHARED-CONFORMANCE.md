@@ -404,8 +404,43 @@ The [original wrappers](../tools/generics.rs) pass through the normal
 Core branches. [Controls](../tools/fixtures/ChoiceControls.lean) cover
 dictionary replacement, foreign helper ownership, argument order and
 a reversed definition. This covers three wrappers in the generics
-workload. Trait calls, generic records and the rest of that module
-require separate work.
+workload. The generic pair checks below have a separate entry point.
+
+### Scalar projections through a generic pair
+
+With `--closed-calls --copy-projections`, a wrapper creates a fresh
+two-field record from two u32 or two boolean arguments. It passes the
+record to a local generic helper and returns one field. The helper's
+unfolding equation must rebuild the same record with each field used
+once. The exporter checks the constructor, field projections and exact
+Copy dictionary before specializing that equation.
+
+The kernel checks the wrapper against both original equations. The
+public boundary checks both arguments, even the unused one. The
+[projection checks](../tools/aeneas_copy_projections.mjs) read the
+emitted JavaScript in JsCore and check agreement and rejection for both
+exports. Swapping the return operand must fail at the affected export's
+agreement theorem. [Source controls](../tools/fixtures/ProjectionControls.lean)
+cover renamed fields, changed dictionaries, foreign helpers, reversed
+arguments, duplicated fields, stale reads and an identity helper.
+A generic product cannot cross this public boundary.
+
+### Private discriminant observers
+
+With `--closed-calls --enum-helpers`, public inputs and results stay
+u32 or boolean. Only internal helpers may receive a fieldless enum,
+and each helper must observe the discriminant of its own nominal
+parameter and return it as u32. The decoder is available only after the
+public roots. Selecting a helper directly must fail.
+
+The [numeric enum checks](../tools/aeneas_enum_helpers.mjs) use the
+[original nonconsecutive discriminants](../tools/numeric_enum.rs),
+including u32::MAX. They check the extracted source, callees and exact
+interchange bytes. A changed valid constructor must fail the source
+claim even when the document and its byte certificate agree.
+Native, TypeScript and browser comparisons exercise the generated
+module. A general proof for the JavaScript of these observers remains
+open.
 
 ### Signed literal dispatch
 

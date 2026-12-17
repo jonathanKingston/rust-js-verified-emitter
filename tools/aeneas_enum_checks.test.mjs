@@ -406,7 +406,14 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(payloadPairs.linkedSha256,payloadMaps.linkedSha256);
  assert.equal(payloadPairs.generatedSourceSha256,payloadMaps.generatedSourceSha256);
  assert.deepEqual(payloadPairs.cases,payloadMaps.cases);
- assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),payloadPairs.exporterSha256);
+ const scalarHelpers=JSON.parse(fs.readFileSync(new URL('./fixtures/scalar-helpers-enum-replay.json',import.meta.url)));
+ assert.equal(scalarHelpers.sourceBase,'256bd9ca1e781e237a490401ce1e3d56e73bf1de');
+ assert.equal(scalarHelpers.previousSha256,'09f4745c2ba6db3f78c05cb7ddd1a2d1232db5f17596888f29e9aa7befcfad8c');
+ assert.equal(hash(new URL('./fixtures/payload-pairs-enum-replay.json',import.meta.url)),scalarHelpers.previousSha256);
+ assert.equal(scalarHelpers.linkedSha256,payloadPairs.linkedSha256);
+ assert.equal(scalarHelpers.generatedSourceSha256,payloadPairs.generatedSourceSha256);
+ assert.deepEqual(scalarHelpers.cases,payloadPairs.cases);
+ assert.equal(hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),scalarHelpers.exporterSha256);
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);
  assert.deepEqual(combined.cases,frontRemovalProof.cases);
  assert.equal(frontRemovalProof.generatedSourceSha256,realReadsProof.generatedSourceSha256);

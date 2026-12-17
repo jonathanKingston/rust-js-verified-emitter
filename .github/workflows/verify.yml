@@ -491,6 +491,10 @@ jobs:
             target/browser-fixtures/aeneas-mapped-reads/comparison.json
             target/browser-fixtures/aeneas-paired-reads/report.json
             target/browser-fixtures/aeneas-paired-reads/comparison.json
+            target/browser-fixtures/aeneas-copy-projections/report.json
+            target/browser-fixtures/aeneas-copy-projections/comparison.json
+            target/browser-fixtures/aeneas-enum-helpers/report.json
+            target/browser-fixtures/aeneas-enum-helpers/comparison.json
             target/browser-fixtures/aeneas-option-field-sums/report.json
             target/browser-fixtures/aeneas-option-field-sums/comparison.json
             target/browser-fixtures/aeneas-word-methods/report.json
