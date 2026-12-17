@@ -3840,6 +3840,16 @@ theorem objFields_eval {ps : Ctx} {base : Nat} {lv : List Value} {sh : SHeap} {h
           obtain ⟨rv, e2, a2⟩ := objFields_eval hh d hrest h2
           refine ⟨.cons k (.obj iv) rv, ?_, _, fs, rfl, ⟨base + b, ws, rfl, by simpa [ObjectKind.make] using hws, ia⟩, a2⟩
           simp [evalRF, evalRE, ie, e2, bind, Option.bind, pure]
+    | null =>
+      simp only [SVal.Den] at hv; subst hv
+      simp only [objFields, bind, Option.bind] at hr
+      cases h1 : objFields sh d r with
+      | none => simp [h1] at hr
+      | some rf' =>
+        simp only [h1, pure, Option.some.injEq] at hr; subst hr
+        obtain ⟨rv, e1, a1⟩ := objFields_eval hh d hrest h1
+        refine ⟨.cons k (.val .null) rv, ?_, .null, fs, rfl, rfl, a1⟩
+        simp [evalRF, evalRE, evalE, e1, bind, Option.bind, pure]
     | _ => simp [objFields] at hr
 
 /-! ## Soundness -/
