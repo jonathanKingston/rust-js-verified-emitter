@@ -84,10 +84,12 @@ FIXTURES = [
       "swapped_left", "swapped_flag", "tiles"],
      ["--inline-record-calls"]),
     # The default emitter's own monomorphisation (emitter/src/monomorphise.rs).
-    # Struct receivers are not covered here yet: the checker does not read the
-    # default emitter's record objects (`v1.side`) passed to helper functions.
+    # Struct receivers: the emitter calls `area()` twice where Aeneas binds it once,
+    # which the checker reads through `Tree.reuse`. `tiles` (a branching helper
+    # called twice) is not covered yet.
     ("DefaultGenerics", "tools/generics.rs", "generics", "GenericsModel",
-     ["pick_u32", "pick_bool", "sides_total", "swapped_left", "swapped_flag"],
+     ["pick_u32", "pick_bool", "sides_total", "swapped_left", "swapped_flag",
+      "square_total", "rect_total", "mixed", "scores", "chosen_total"],
      ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
@@ -175,7 +177,10 @@ EQUIVALENT = {
     # Charon keeps every method of an impl a module reaches. These exports never
     # call Rect's overriding `doubled`, the first `+ 1` in their modules.
     *(("DefaultGenerics", fn, "checked add dropped")
-      for fn in ["sides_total", "swapped_left", "swapped_flag"]),
+      for fn in ["sides_total", "swapped_left", "swapped_flag", "mixed"]),
+    # The first numeric literal in these modules is in an unused method (`sides()` or `label()`).
+    *(("DefaultGenerics", fn, "literal changed")
+      for fn in ["square_total", "rect_total", "mixed", "scores", "chosen_total"]),
 }
 
 # The default emitter's spellings: checked helpers from scalar.mjs and numbered locals.
