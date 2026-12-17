@@ -63,7 +63,7 @@ inductive BinOp where
   | band | bor | bxor | ushr
   /-- `<<`: the left operand through ToInt32, shifted by the masked count. -/
   | shl
-  /-- `*`, modelled where the product is exact (at most 2^53 in magnitude). -/
+  /-- `*` of safe integers, rounded to a double. -/
   | mul
   deriving DecidableEq, Repr
 
@@ -203,6 +203,19 @@ def exactLimit : Int := 9007199254740992
 def exact (n : Int) : Except Fault Value :=
   if -exactLimit ≤ n ∧ n ≤ exactLimit then .ok (.num n) else .error .stuck
 
+/-- The double nearest the integer `n` (ties to even), for `|n| < 2^1024`: past
+2^53 only 53 significant bits are kept. -/
+def roundDouble (n : Int) : Int :=
+  let a := n.natAbs
+  if a ≤ 2 ^ 53 then n else
+    let e := Nat.log2 a - 52
+    let q := a / 2 ^ e
+    let r := a % 2 ^ e
+    let half := 2 ^ (e - 1)
+    let q' := if r > half ∨ (r = half ∧ q % 2 = 1) then q + 1 else q
+    let m : Int := ((q' * 2 ^ e : Nat) : Int)
+    if n < 0 then -m else m
+
 def Lit.value : Lit → Value
   | .num n => .num n
   | .str s => .str s
@@ -315,8 +328,12 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .ushr, .num x, .num y => .ok (.num ((toUint32 x) >>> (toUint32 y % 32)))
   -- Shifting the unsigned pattern and keeping 32 bits gives the same bits as ToInt32.
   | .shl, .num x, .num y => .ok (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
-  -- A product past 2^53 is rounded by JavaScript: unmodelled.
-  | .mul, .num x, .num y => exact (x * y)
+  -- A product of safe integers, rounded to a double as JavaScript does; `-0`
+  -- (zero times a negative) is unmodelled.
+  | .mul, .num x, .num y =>
+    if x.natAbs ≤ 2 ^ 53 ∧ y.natAbs ≤ 2 ^ 53 ∧ ¬ (x * y = 0 ∧ (x < 0 ∨ y < 0)) then
+      .ok (.num (roundDouble (x * y)))
+    else .error .stuck
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value

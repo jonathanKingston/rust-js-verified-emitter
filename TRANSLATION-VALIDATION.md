@@ -653,15 +653,27 @@ checks as any other call. Closures with several captures (a tuple), closures
 passed to a generic `F: Fn*` parameter and the `Option` combinators are not
 read yet.
 
-`u32` division and remainder are certified. JsCore parses `*` (an exact
-product: a result beyond `2^53` is stuck rather than rounded) and
+`u32` division and remainder are certified. JsCore parses `*` (see below; an
+operand beyond `2^53` or a negative zero product is stuck) and
 `Math.floor(a / b)` (a quotient of two safe non-negative integers with a
 positive divisor; anything else is stuck), and `/` only inside it. The
 executor reads the default emitter's `$u32_div` and `$u32_rem` (a throw when
 the divisor is `0`, then the quotient or `%`) as checked operations that panic
 on a zero divisor, as Aeneas's `/` and `%` on `U32` fail. The exporter reads
 `HDiv` and `HMod` on `U32` as `Tree.div` and `Tree.rem`, whose `source_eq`
-cases use `UScalar.div_spec` and `rem_spec`. `$u32_mul` is not read yet.
+cases use `UScalar.div_spec` and `rem_spec`.
+
+`u32` multiplication is certified too. JsCore's `*` now follows IEEE-754:
+products of safe integers are rounded to the nearest double (ties to even, as
+`roundDouble`), and the fuzz compares products past `2^53` exactly against
+Node's (as `BigInt` digits). The executor reads `$u32_mul` (`const product =
+left * right`, a throw when it is above `0xffffffff`, then the product) as a
+checked multiplication: a rounded product above `2^53` is still above the
+bound, so the throw matches Aeneas's overflow. The exporter reads `HMul` on
+`U32` as `Tree.mul` (`UScalar.mul_equiv`). This certifies `tools/bit_ops.rs`'s
+`mul_u32`, `div_u32`, `rem_u32` and `even`, and `tools/closures.rs`'s
+`direct` (`|v| v * v`) and `captured` (`|v| v * k`). Their edits make a
+multiplication an addition and a remainder a division.
 
 An inlined callee may now take several steps (`let r = x % 2;` then a branch
 returning `Some(x / 2)` or `None`): each bound value is one checked step, and
