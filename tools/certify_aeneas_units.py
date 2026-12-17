@@ -33,7 +33,7 @@ from time import monotonic
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
     ("Loops", "tools/aeneas_loop_fixture.rs", "loop_proof_source", "LoopProof",
-     ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded"]),
+     ["rotate", "flip", "classify", "record", "calls", "captured", "nested", "guarded", "snapshot"]),
     ("Options", "tools/llbc_optional_scalar_fixture.rs", "optional_scalar_fixture", "OptionSource",
      ["read", "wrap", "either"]),
     ("ByteMatches", "tools/aeneas_byte_matches_fixture.rs", "aeneas_byte_matches_fixture", "ByteMatchSource",
@@ -63,6 +63,12 @@ FIXTURES = [
     ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    ("BitOps", "tools/aeneas_bit_ops_fixture.rs", "aeneas_bit_ops_fixture", "BitOpsSource",
+     ["mask", "merge", "toggle", "high_bits", "shared", "bumped"]),
+    ("ScalarBitOps", "tools/bit_ops.rs", "bit_ops", "ScalarBitOpsSource",
+     ["and_u32", "or_u32", "xor_u32", "not_u32", "low_byte", "shl_u32", "shr_u32", "pack"]),
+    ("Wrapping", "tools/wrapping_checked.rs", "wrapping_checked", "WrappingSource",
+     ["wrapping_add_u32", "wrapping_sub_u32"]),
     # The u8 comparisons of a default-emitter fixture (#437 certifies the rest
     # through the default emitter).
     ("CompareNotU8", "tools/compare_not.rs", "compare_not", "CompareNotSource",
@@ -72,13 +78,13 @@ FIXTURES = [
      ["--inline-record-calls"]),
     ("GenericDispatch", "tools/aeneas_generics_fixture.rs", "aeneas_generics_fixture", "GenericDispatch",
      ["sizes", "padded"]),
-    ("BitOps", "tools/bit_ops.rs", "bit_ops", "BitOpsSource", ["mul_u32", "div_u32", "rem_u32", "even"]),
+    ("BitOpsArith", "tools/bit_ops.rs", "bit_ops", "BitOpsArithSource", ["mul_u32", "div_u32", "rem_u32", "even"]),
     ("ClosureCalls", "tools/closures.rs", "closures", "ClosureCallsSource", ["direct", "captured"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOps", "ClosureCalls"}
+                   "BitOpsArith", "ClosureCalls"}
 
 # Default-emitter exports whose edits are not run: refuting a false claim about
 # nested loops makes the kernel exhaust memory (rotate and calls cover loop edits).
@@ -86,7 +92,7 @@ NO_MUTATIONS = {"nested"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
-PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOps", "ClosureCalls"}
+PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
@@ -114,6 +120,17 @@ MUTATIONS = {
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
+    "bitwise or made xor": (r"\| (\$\w+)\) >>> 0", r"^ \1) >>> 0"),
+    "bitwise xor made and": (r"\^ (\$\w+)\) >>> 0", r"& \1) >>> 0"),
+    "unsigned read dropped": (r"\((\$\w+ [&|^] \$\w+)\) >>> 0;", r"\1;"),
+    "wrapping add made sub": (r"(\$\w+) \+ (\$\w+) >>> 0", r"\1 - \2 >>> 0"),
+    "wrapping operands swapped": (r"(\$\w+) - (\$\w+) >>> 0", r"\2 - \1 >>> 0"),
+    "wrapping read dropped": (r"(\$\w+ [-+] \$\w+) >>> 0;", r"\1;"),
+    "shift guard widened": (r">= 32\)", ">= 33)"),
+    "left shift made right": (r"(\$\w+) << (\$\w+) >>> 0", r"\1 >>> \2 >>> 0"),
+    "right shift made left": (r"= (\$\w+) >>> (\$\w+);", r"= \1 << \2 >>> 0;"),
+    "shift read dropped": (r"(\$\w+ << \$\w+) >>> 0;", r"\1;"),
     "comparison changed": (r"(= \$\w+ )(<=|>=|===|!==|<|>)( \$\w+;)", lambda m: m.group(1) + {
         "<=": "<", ">=": ">", "===": "!==", "!==": "===", "<": "<=", ">": ">="}[m.group(2)] + m.group(3)),
     "branch arms swapped": (r"return (\$\w+);\n(\s*)\} else \{\n(\s*)return (\$\w+);",
@@ -222,7 +239,7 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
                                      f"{checked.stdout[-3000:]}")
     finally:
         js.write_text(text)
-    print(f"  {label}: refused", flush=True)
+    print(f"  {fn}: {label}: refused", flush=True)
 
 
 def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, rust_env, fixture):

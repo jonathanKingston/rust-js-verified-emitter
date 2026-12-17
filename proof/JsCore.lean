@@ -13,7 +13,7 @@ and `const`, assignment (`=`, `+=`, `-=`) to locals and object fields, `if`,
 labelled `while`, `switch` with JavaScript fall-through, `break`, `continue`,
 `return`, `throw`, calls, object literals, fixed dense array literals and literal-index accesses,
 `Uint8Array` length and indexing,
-`+`, `-`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
+`+`, `-`, `%`, `&`, `|`, `^`, `>>>`, comparisons, strict equality, `!`, `&&`, `||`, `typeof`,
 `Number.isInteger`, `Number(x)` on numbers, `instanceof Uint8Array` and `new Error(...)`.
 
 ## Fidelity rules
@@ -59,6 +59,10 @@ inductive BinOp where
   | add | sub | lt | gt | le | ge | strictEq | strictNe
   /-- `%`, modelled for a non-negative dividend and a positive divisor only. -/
   | rem
+  /-- `&`, `|`, `^` and `>>>` on integers, through ToInt32 / ToUint32. -/
+  | band | bor | bxor | ushr
+  /-- `<<`: the left operand through ToInt32, shifted by the masked count. -/
+  | shl
   /-- `*` of safe integers, rounded to a double. -/
   | mul
   deriving DecidableEq, Repr
@@ -294,6 +298,18 @@ def isBytesValue (h : Heap) : Value → Bool
     | _ => false
   | _ => false
 
+/-- ToUint32 of an integer: its residue modulo `2^32`. -/
+def toUint32 (n : Int) : Nat := (n % 4294967296).toNat
+
+/-- The signed 32-bit integer with this bit pattern (`n < 2^32`). -/
+def ofInt32Bits (n : Nat) : Int := if n < 2147483648 then n else (n : Int) - 4294967296
+
+/-- `x op y` for `&`, `|` and `^`: both operands go through ToInt32, and
+the result is the signed 32-bit integer of the combined bit patterns.
+Working on the unsigned patterns gives the same bits. -/
+def bitwise (f : Nat → Nat → Nat) (x y : Int) : Value :=
+  .num (ofInt32Bits (f (toUint32 x) (toUint32 y) % 4294967296))
+
 def binary : BinOp → Value → Value → Except Fault Value
   | .add, .num x, .num y => exact (x + y)
   | .sub, .num x, .num y => exact (x - y)
@@ -305,6 +321,13 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .strictNe, x, y => .ok (.bool (decide (x ≠ y)))
   -- A negative dividend may give `-0`, a zero divisor `NaN`: both are unmodelled.
   | .rem, .num x, .num y => if 0 ≤ x ∧ 0 < y then .ok (.num (x % y)) else .error .stuck
+  | .band, .num x, .num y => .ok (bitwise Nat.land x y)
+  | .bor, .num x, .num y => .ok (bitwise Nat.lor x y)
+  | .bxor, .num x, .num y => .ok (bitwise Nat.xor x y)
+  -- The shift count is ToUint32 of the right operand, masked to five bits.
+  | .ushr, .num x, .num y => .ok (.num ((toUint32 x) >>> (toUint32 y % 32)))
+  -- Shifting the unsigned pattern and keeping 32 bits gives the same bits as ToInt32.
+  | .shl, .num x, .num y => .ok (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
   -- A product of safe integers, rounded to a double as JavaScript does; `-0`
   -- (zero times a negative) is unmodelled.
   | .mul, .num x, .num y =>

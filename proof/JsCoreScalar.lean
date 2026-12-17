@@ -23,7 +23,27 @@ inductive Ty where
   | bytes
   /-- An integer from 0 to 255 (Rust's `u8`). -/
   | u8
+  /-- A signed 32-bit integer: what JavaScript's `&`, `|` and `^` return. -/
+  | i32
+  /-- An integer of magnitude below `2^34`: a sum or difference of 32-bit integers. -/
+  | wide
   deriving DecidableEq, Repr
+
+/-- The JavaScript bitwise operators on numbers. -/
+inductive BitOp where
+  | and | or | xor
+  deriving DecidableEq, Repr
+
+/-- The operation on the unsigned 32-bit patterns. -/
+def BitOp.bits : BitOp → Nat → Nat → Nat
+  | .and => Nat.land
+  | .or => Nat.lor
+  | .xor => Nat.xor
+
+def BitOp.js : BitOp → BinOp
+  | .and => .band
+  | .or => .bor
+  | .xor => .bxor
 
 /-- What a tree is evaluated against: the arguments, the heap the caller
 built them in (byte arrays live there), and a bound on loop iterations. -/
@@ -31,6 +51,14 @@ structure Ctx where
   args : List Value
   heap : Heap := []
   fuel : Nat := 0
+
+inductive Op where
+  | add | sub
+  /-- `u32` division and remainder: a zero divisor is a Rust panic. -/
+  | div | rem
+  /-- `u32` multiplication: a product past `u32::MAX` is a Rust panic. -/
+  | mul
+  deriving DecidableEq, Repr
 
 inductive SExpr where
   | param (index : Nat)
@@ -56,6 +84,16 @@ inductive SExpr where
   | undef
   /-- `%` of a `u32` by a positive `u32`. -/
   | rem (left right : SExpr)
+  /-- JavaScript `left op right` for `&`, `|` or `^` (a signed 32-bit result). -/
+  | bit (op : BitOp) (left right : SExpr)
+  /-- JavaScript `value >>> 0`: the unsigned 32-bit pattern of `value`. -/
+  | toU32 (value : SExpr)
+  /-- JavaScript `left + right` or `left - right` on 32-bit integers (exact). -/
+  | sum (op : Op) (left right : SExpr)
+  /-- JavaScript `left << right` (a signed 32-bit result). -/
+  | shl (left right : SExpr)
+  /-- JavaScript `left >>> right` for a count that may be non-zero. -/
+  | shr (left right : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -68,14 +106,6 @@ def Cond.expr : Cond → SExpr
   | .atom e => e
   | .less a b => .less a b
   | .greater a b => .greater a b
-
-inductive Op where
-  | add | sub
-  /-- `u32` division and remainder: a zero divisor is a Rust panic. -/
-  | div | rem
-  /-- `u32` multiplication: a product past `u32::MAX` is a Rust panic. -/
-  | mul
-  deriving DecidableEq, Repr
 
 mutual
 /-- A returned record field: a scalar, or a fresh record (nested records). -/
@@ -117,6 +147,8 @@ def hasTy : Value → Ty → Prop
   | .num n, .u32 => 0 ≤ n ∧ n ≤ u32Max
   | .bool _, .bool => True
   | .num n, .u8 => 0 ≤ n ∧ n ≤ 255
+  | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
+  | .num n, .wide => -17179869184 < n ∧ n < 17179869184
   | _, _ => False
 
 /-- The contents of the byte array passed as argument `i`. -/
@@ -166,6 +198,21 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
   | .undef => some .undef
   | .rem a b => match evalE params locals a, evalE params locals b with
     | some (.num x), some (.num y) => if 0 ≤ x ∧ 0 < y then some (.num (x % y)) else none
+    | _, _ => none
+  | .bit op a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (bitwise op.bits x y)
+    | _, _ => none
+  | .toU32 a => match evalE params locals a with
+    | some (.num x) => some (.num (toUint32 x))
+    | _ => none
+  | .sum op a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (.num (match op with | .add => x + y | .sub => x - y | .div => if y = 0 then -1 else x / y | .rem => if y = 0 then -1 else x % y | .mul => x * y))
+    | _, _ => none
+  | .shl a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (.num (ofInt32Bits ((toUint32 x <<< (toUint32 y % 32)) % 4294967296)))
+    | _, _ => none
+  | .shr a b => match evalE params locals a, evalE params locals b with
+    | some (.num x), some (.num y) => some (.num (toUint32 x >>> (toUint32 y % 32)))
     | _, _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
