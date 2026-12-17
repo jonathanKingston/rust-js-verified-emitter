@@ -8,7 +8,7 @@ pub(crate) mod aeneas_change_apply;
 mod aeneas_ordered;
 pub(crate) mod aeneas_restore;
 mod external;
-pub(crate) use external::witness_record_update;
+pub(crate) use external::{witness_owned_projection, witness_record_update};
 mod fixed_array;
 #[cfg(test)]
 mod revised_todo_leaves_fixture;
@@ -269,6 +269,69 @@ pub(crate) fn source_records<'source>(
             .collect();
     }
     Ok(records)
+}
+
+pub(crate) fn check_record_traits<'a>(
+    source: &l::Source,
+    records: &RecordContext<'_>,
+    declarations: impl Iterator<Item = &'a l::Declaration>,
+) -> Result<()> {
+    // A record destructor/trait implementation is not a plain product value.
+    // Retain the existing record subset's trait refusal even if its method body
+    // is not in the selected normal-function call graph. Ignore generated glue.
+    if !records.ids.is_empty() {
+        record_traits::validate_trait_table(source, records)?;
+        fn uses_record(ty: &l::Type, records: &RecordContext) -> Result<bool> {
+            Ok(match ty {
+                l::Type::Adt(adt) => {
+                    if records.ids.contains_key(&adt.id) {
+                        true
+                    } else {
+                        let mut found = false;
+                        for argument in adt.generics.get("types").into_iter().flatten() {
+                            let ty: l::Untagged<l::Type> = serde_json::from_value(argument.clone())
+                                .map_err(|e| e.to_string())?;
+                            found |= uses_record(ty.get(), records)?;
+                        }
+                        found
+                    }
+                }
+                l::Type::Ref(_, inner, _)
+                | l::Type::Array(inner, ..)
+                | l::Type::Slice(inner, _) => uses_record(inner.get(), records)?,
+                _ => false,
+            })
+        }
+        for declaration in declarations.filter(|d| d.item_meta.is_local) {
+            if declaration
+                .item_meta
+                .name
+                .last()
+                .is_some_and(l::PathPart::drop_glue)
+            {
+                continue;
+            }
+            if let Some(method) = declaration.src.get("TraitImpl") {
+                let method: l::TraitMethodSource =
+                    serde_json::from_value(method.clone()).map_err(|e| e.to_string())?;
+                let self_type = method
+                    .trait_ref
+                    .generics
+                    .get("types")
+                    .and_then(|types| types.first())
+                    .ok_or("missing trait Self type")?;
+                let self_type: l::Untagged<l::Type> =
+                    serde_json::from_value(self_type.clone()).map_err(|e| e.to_string())?;
+                if uses_record(self_type.get(), records)? {
+                    return Err(
+                        "trait implementations on admitted records require separate lowering"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn select_storage_scope(
@@ -1458,61 +1521,7 @@ fn lower_selected<'source>(
                 .into(),
         });
     }
-    // A record destructor/trait implementation is not a plain product value.
-    // Retain the existing record subset's trait refusal even if its method body
-    // is not in the selected normal-function call graph. Ignore generated glue.
-    if !records.ids.is_empty() {
-        record_traits::validate_trait_table(source, &records)?;
-        fn uses_record(ty: &l::Type, records: &RecordContext) -> Result<bool> {
-            Ok(match ty {
-                l::Type::Adt(adt) => {
-                    if records.ids.contains_key(&adt.id) {
-                        true
-                    } else {
-                        let mut found = false;
-                        for argument in adt.generics.get("types").into_iter().flatten() {
-                            let ty: l::Untagged<l::Type> = serde_json::from_value(argument.clone())
-                                .map_err(|e| e.to_string())?;
-                            found |= uses_record(ty.get(), records)?;
-                        }
-                        found
-                    }
-                }
-                l::Type::Ref(_, inner, _)
-                | l::Type::Array(inner, ..)
-                | l::Type::Slice(inner, _) => uses_record(inner.get(), records)?,
-                _ => false,
-            })
-        }
-        for declaration in declarations.values().filter(|d| d.item_meta.is_local) {
-            if declaration
-                .item_meta
-                .name
-                .last()
-                .is_some_and(l::PathPart::drop_glue)
-            {
-                continue;
-            }
-            if let Some(method) = declaration.src.get("TraitImpl") {
-                let method: l::TraitMethodSource =
-                    serde_json::from_value(method.clone()).map_err(|e| e.to_string())?;
-                let self_type = method
-                    .trait_ref
-                    .generics
-                    .get("types")
-                    .and_then(|types| types.first())
-                    .ok_or("missing trait Self type")?;
-                let self_type: l::Untagged<l::Type> =
-                    serde_json::from_value(self_type.clone()).map_err(|e| e.to_string())?;
-                if uses_record(self_type.get(), &records)? {
-                    return Err(
-                        "trait implementations on admitted records require separate lowering"
-                            .into(),
-                    );
-                }
-            }
-        }
-    }
+    check_record_traits(source, &records, declarations.values().copied())?;
     let calls = order
         .iter()
         .map(|id| {

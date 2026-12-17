@@ -696,6 +696,29 @@ pub fn compile_record_updates(
     record_updates(input, spec, false)
 }
 
+/// Expose only the named terminal projections checked against both sources.
+pub fn compile_owned_projections(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Text)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest.exports.iter().enumerate().any(|(i, e)| {
+            e.function != i
+                || manifest.roots[i].rsplit_once('.').map(|(_, name)| name) != Some(e.name.as_str())
+        })
+    {
+        return Err("expected each named projection at its original text boundary".into());
+    }
+    let updates = aeneas_core::record_updates::projections::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    close_updates(updates, manifest, true)
+}
+
 pub fn compile_pair_updates(
     input: &[u8],
     spec: &[u8],

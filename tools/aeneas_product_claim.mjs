@@ -7,7 +7,7 @@ import {load, read, save} from './cli_parity/checks.mjs';
 // Require all source, callee and exact document theorems. Then distinguish
 // a changed program with valid bytes from the original program with stale
 // bytes. Only the named false proposition may account for each rejection.
-export function checkProductClaim(f, file, count, subject, index, edit, mutation) {
+export function checkProductClaim(f, file, count, subject, index, edit, mutation, envelope) {
   const cert = file('unit.lean'), proof = read(cert);
   const kernel = (label, path) => f.invoke(label, 'lean', [...f.kernel, path]);
   const compiled = f.invoke('positive', 'lean', [...f.kernel, '-o', file('unit.olean'), cert]);
@@ -15,7 +15,7 @@ export function checkProductClaim(f, file, count, subject, index, edit, mutation
   const wrong = file('changed');
   mkdirSync(wrong);
   const changed = load(file('unit.json'));
-  edit(changed.functions[index]);
+  edit((envelope === undefined ? changed : changed[envelope]).functions[index]);
   save(join(wrong, 'unit.json'), JSON.stringify(changed));
   const forged = mutateProgramCertificate(proof, index, ...mutation);
   const coherent = withoutSourceProofs(forged);

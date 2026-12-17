@@ -1632,6 +1632,27 @@ and check for spurious reads, writes and deletions after validation.
 These cases still require Charon for live behavior. The source proofs
 cover the successful functional computation.
 
+The separate `--owned-projections` mode authenticates a terminal `u32`
+read through an owned record. A sibling may release another input and
+return unit. Use the 64-bit target binding and the private product,
+vector, fieldless enum and optional word decoders. The ordinary reader
+and mutable update reader still refuse that private document. The mode
+requires the original Charon declarations, nominal layouts, field path
+and generated drop with its normal and unwind exits. A custom destructor
+is refused. No field read or release can register a host operation.
+
+[The fixture](../tools/aeneas_owned_projection.mjs) checks the extracted
+source and callee equations, exact functional document and forged claims.
+[The terminal read model](../proof/LiveFunctionalFields.lean) assumes
+validation has succeeded and dropping the product needs no user action.
+Stable fields agree with a pure projection. A changing getter observes
+the current receiver and a throwing getter stops the trace in that
+state. The model does not prove the Charon drop checker or the JavaScript
+printer. [Runtime controls](../tools/aeneas_owned_projection_cases.mjs)
+cover reentrancy, aliasing and the final read. A value that first becomes
+invalid at that read raises a range error on the shared routes. The
+original emitter returns that invalid value.
+
 ### Live writes with a structural pair on success
 
 The opt-in Aeneas flag `--wrapping-stores` checks an increment of one

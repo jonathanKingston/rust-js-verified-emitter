@@ -8,6 +8,7 @@ use serde_json::json;
 mod flat;
 pub(crate) use flat::Change;
 mod pair;
+pub(crate) mod projections;
 
 const BODY: &str = "expected one nested word update or a sibling copy and replacement";
 const ROOT: &str = "expected a unique mutable product in the selected extraction namespace";

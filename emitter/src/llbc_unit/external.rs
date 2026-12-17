@@ -277,6 +277,25 @@ fn lower_text_replacement(
     }
 }
 
+/// Aeneas fixes the receiver, return kind and complete projection path.
+/// The Rust declaration must independently supply exactly that read,
+/// followed by an authenticated compiler-generated drop on both edges.
+pub(crate) fn witness_owned_projection(
+    source: &l::Source,
+    d: &l::Declaration,
+    ctx: &RecordContext<'_>,
+    root: c::RecordId,
+    path: Option<Vec<usize>>,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    let mut plan = consumed_source::check(source, d, ctx)?;
+    if ctx.ids.get(&plan.input) != Some(&root) || plan.path != path {
+        return Err("functional projection disagrees with the original owned place".into());
+    }
+    plan.path = path;
+    consumed::lower(&plan, ctx, effects)
+}
+
 // The pure Aeneas term is necessary but insufficient. Match the exact
 // borrowed place and ordering against the original assignment witness,
 // then use the shared Core effect constructors for that schedule.

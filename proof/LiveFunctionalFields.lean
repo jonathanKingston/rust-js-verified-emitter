@@ -121,4 +121,63 @@ theorem second_parent_failed (parent : Nat → σ → Except ε H × σ)
 #print axioms second_parent_failed
 end Arithmetic
 
+namespace Terminal
+
+-- A checked owned argument remains live. Start in the state returned by
+-- validation. The discharge of compiler-generated drop glue is a separate
+-- source-side obligation. No destructor action is assumed for this model.
+variable {H : Type}
+abbrev Read (H σ ε α : Type) := H → Nat → σ → Except ε α × σ
+
+def project (child : Read H σ ε H) (word : Read H σ ε α) (last : Nat) :
+    List Nat → H → σ → List Nat × Except ε α × σ
+  | [], h, s => ([last], word h last s)
+  | i :: rest, h, s =>
+    match child h i s with
+    | (.error e, t) => ([i], .error e, t)
+    | (.ok k, t) =>
+      let (seen, result) := project child word last rest k t
+      (i :: seen, result)
+
+theorem stable (child : H → Nat → H) (word : H → Nat → α)
+    (last : Nat) (path : List Nat) (h : H) (s : σ) :
+    project (ε := ε) (fun r i t => (.ok (child r i), t)) (fun r i t => (.ok (word r i), t))
+      last path h s = (path ++ [last], .ok (word (path.foldl child h) last), s) := by
+  induction path generalizing h with
+  | nil => rfl
+  | cons i rest ih => simp [project, ih]
+
+-- Only the successful steps before the failing read are premises. Nothing
+-- may force another getter or roll back state after that exact exception.
+inductive Prefix (child : Read H σ ε H) : List Nat → H → σ → H → σ → Prop where
+  | nil : Prefix child [] h s h s
+  | cons : child h i s = (.ok k, t) → Prefix child rest k t r u →
+      Prefix child (i :: rest) h s r u
+
+variable {child : Read H σ ε H} (word : Read H σ ε α)
+    {before : List Nat} {h k : H} {s t u : σ}
+
+theorem after_prefix (p : Prefix child before h s k t) (rest : List Nat) (last : Nat) :
+    project child word last (before ++ rest) h s =
+      let (seen, result) := project child word last rest k t
+      (before ++ seen, result) := by
+  induction p with
+  | nil => rfl
+  | cons step _ ih => simp [project, step, ih]
+
+theorem stopped (p : Prefix child before h s k t) {i : Nat} {e : ε}
+    (failed : child k i t = (.error e, u)) (rest : List Nat) (last : Nat) :
+    project child word last (before ++ i :: rest) h s = (before ++ [i], .error e, u) := by
+  rw [after_prefix word p]
+  simp [project, failed]
+
+theorem observed (p : Prefix child before h s k t) (last : Nat) :
+    project child word last before h s = (before ++ [last], word k last t) := by
+  simpa [project] using after_prefix word p [] last
+
+#print axioms stable
+#print axioms stopped
+#print axioms observed
+end Terminal
+
 end LiveFunctionalFields

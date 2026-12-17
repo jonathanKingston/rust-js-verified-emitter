@@ -29,6 +29,7 @@ import * as owned from './aeneas_owned_literals_cases.mjs';
 import * as finiteVector from './aeneas_finite_vector_cases.mjs';
 import * as fields from './aeneas_field_arithmetic_cases.mjs';
 import * as paths from './aeneas_field_paths_cases.mjs';
+import * as ownedProjection from './aeneas_owned_projection_cases.mjs';
 import * as consumed from './aeneas_consumed_cases.mjs';
 import * as stores from './aeneas_field_stores_cases.mjs';
 
@@ -120,5 +121,6 @@ await replay('aeneas-owned-literals', 'Owned', owned);
 await replay('aeneas-finite-vector', 'Bound', finiteVector);
 await replay('aeneas-field-arithmetic', 'Fields', fields);
 await replay('aeneas-field-paths', 'Paths', paths);
+await replay('aeneas-owned-projection', 'Projection', ownedProjection);
 await replay('aeneas-consumed', 'Consumed', consumed);
 await replay('aeneas-field-stores', 'Stores', stores);

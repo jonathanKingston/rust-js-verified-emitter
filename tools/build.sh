@@ -1334,6 +1334,8 @@ time (
                 "$2/target/browser-fixtures/aeneas-field-paths" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_consumed.mjs" "$1" "$3" "$2/target/emitter/debug" \
                 "$2/target/browser-fixtures/aeneas-consumed"
+            check node "$2/tools/aeneas_owned_projection.mjs" "$1" "$3" "$2/target/emitter/debug" \
+                "$2/target/browser-fixtures/aeneas-owned-projection"
             check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-word-bits"
             check node "$2/tools/aeneas_word_bits.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-negation" --negate
             check node "$2/tools/aeneas_copy_choices.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-copy-choices" "$1/dist/scalar.mjs"

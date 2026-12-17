@@ -144,12 +144,20 @@ try {
   }
   for (const [directory, test, valid, invalid, histories, cuts] of [
     ['aeneas-field-paths', await import('../tools/aeneas_field_paths_cases.mjs'), 105, 21, 6, 194],
+    ['aeneas-owned-projection', await import('../tools/aeneas_owned_projection_cases.mjs'), 12, 17, 3, 82],
     ['aeneas-consumed', await import('../tools/aeneas_consumed_cases.mjs'), 12, 10, 1, 6],
   ]) {
     const base = new URL('../target/browser-fixtures/' + directory + '/', import.meta.url);
     const rows = await (await fetch(new URL('rows.stdout', base))).text();
     for (const name of ['reference', 'llbc', 'aeneas']) {
-      const counts = test.check(await import(new URL(name + '.mjs', base)), rows);
+      const api = await import(new URL(name + '.mjs', base));
+      const counts = test.check(api, rows);
+      if (directory === 'aeneas-owned-projection') {
+        test.lateInvalid(api, name === 'reference');
+        const {sibling} = counts;
+        if (sibling.valid !== 12 || sibling.invalid !== 10 || sibling.histories !== 1 || sibling.cuts !== 6)
+          throw Error('incomplete sibling release replay ' + name);
+      }
       if (counts.valid !== valid || counts.invalid !== invalid ||
           counts.histories !== histories || counts.cuts !== cuts)
         throw Error('incomplete record replay ' + directory + ' ' + name);
