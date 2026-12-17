@@ -81,18 +81,23 @@ def WordOp.apply : WordOp → U32 → U32 → U32
   | .or, x, y => x ||| y
   | .xor, x, y => x ^^^ y
 
-/-- `wrapping_add` and `wrapping_sub` on `u32`. -/
+/-- `wrapping_add`, `wrapping_sub`, `wrapping_shl` and `wrapping_shr` on `u32`
+(the shifts take the count modulo 32). -/
 inductive WrapOp where
-  | add | sub
+  | add | sub | shl | shr
   deriving DecidableEq, Repr
 
 def WrapOp.apply : WrapOp → U32 → U32 → U32
   | .add, x, y => core.num.U32.wrapping_add x y
   | .sub, x, y => core.num.U32.wrapping_sub x y
+  | .shl, x, y => core.num.U32.wrapping_shl x y
+  | .shr, x, y => core.num.U32.wrapping_shr x y
 
 def WrapOp.tag : WrapOp → String
   | .add => "wrapping_add"
   | .sub => "wrapping_sub"
+  | .shl => "wrapping_shl"
+  | .shr => "wrapping_shr"
 
 /-- `<<` and `>>` on `u32`: they fail when the count is 32 or more. -/
 inductive ShiftOp where

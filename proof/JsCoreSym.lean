@@ -205,6 +205,9 @@ def litBool : SExpr → Option Bool
   | .boolean b => some b
   -- `!r[0]` on a result whose arm is known on this path.
   | .not (.boolean b) => some (!b)
+  -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
+  -- whose count was masked to five bits just before.
+  | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
@@ -722,6 +725,8 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | 0, _ => none
   | _ + 1, [] => some .nil
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  -- `None` in a returned record (Core's packed `Result` slots) is `null`.
+  | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none
