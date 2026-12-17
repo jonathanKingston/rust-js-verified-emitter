@@ -49,17 +49,21 @@ def publish(outputs, check):
 
 
 WEB_CRATE = ROOT / "browser-rust" / "js-dom"
-WEB_PROFILES = {"tab-audio": "tab_audio"}
+WEB_PROFILES = {
+    "tab-audio": ("tab_audio", "web_media_profile.rs"),
+    "canvas-pixels": ("canvas_pixels", "canvas_pixels_profile.rs"),
+    "canvas-download": ("canvas_download", "canvas_download_profile.rs"),
+}
 
 
-def extract_web_profile(charon, temp, source, crate, profile, declarations, llbc, env):
+def extract_web_profile(charon, temp, source, crate, profile, profile_api, declarations, llbc, env):
     # Only extract the selected web module. The ordinary js-dom wrappers have a
     # different host ABI and are not part of this application's output.
     web = temp / "web"
     (web / "src").mkdir(parents=True)
     shutil.copyfile(WEB_CRATE / "Cargo.toml", web / "Cargo.toml")
     shutil.copyfile(declarations, web / "src" / f"{profile}_imports.rs")
-    shutil.copyfile(WEB_CRATE / "src" / "web_media_profile.rs", web / "src" / "lib.rs")
+    shutil.copyfile(WEB_CRATE / "src" / profile_api, web / "src" / "lib.rs")
     app = temp / "app"
     (app / "src").mkdir(parents=True)
     shutil.copyfile(source, app / "src" / "lib.rs")
@@ -84,7 +88,7 @@ def build(args):
     bindings = args.bindings or source.with_name("bindings.json")
     browser_manifest = args.browser_bindings
     browser_output = args.browser_output
-    web_profile = WEB_PROFILES.get(args.web_profile)
+    web_profile, profile_api = WEB_PROFILES.get(args.web_profile, (None, None))
     if web_profile:
         if browser_manifest or args.bindings:
             raise ValueError("--web-profile supplies its own browser bindings")
@@ -136,7 +140,7 @@ def build(args):
             # agrees with the profile used to generate the browser host.
             declarations = WEB_CRATE / "src" / f"{web_profile}_imports.rs"
             publish([(staged_rust, declarations)], check=True)
-            extract_web_profile(charon, temp, source, crate, web_profile, staged_rust, llbc, extraction_env)
+            extract_web_profile(charon, temp, source, crate, web_profile, profile_api, staged_rust, llbc, extraction_env)
         else:
             run(charon, "rustc", "--preset=aeneas", "--sysroot=default",
                 "--no-dedup-serialized-ast", f"--dest-file={llbc}", "--",

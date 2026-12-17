@@ -7,3 +7,5 @@ publish = false
 
 [features]
 tab-audio-host = []
+canvas-pixels-host = []
+canvas-download-host = []

@@ -3,6 +3,11 @@
 #[cfg(feature = "tab-audio-host")]
 include!("web_media_profile.rs");
 
+#[cfg(feature = "canvas-pixels-host")]
+include!("canvas_pixels_profile.rs");
+#[cfg(feature = "canvas-download-host")]
+include!("canvas_download_profile.rs");
+
 /// A node handle valid within the current browser callback.
 pub struct Element {
     raw: u32,
