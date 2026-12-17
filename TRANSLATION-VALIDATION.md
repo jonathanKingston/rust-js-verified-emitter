@@ -723,6 +723,21 @@ fixtures: `not_u32` and `low_byte` in `tools/bit_ops.rs`, and
 `wrapping_add_u32` and `wrapping_sub_u32` in `tools/wrapping_checked.rs`. The
 edits swap `+` for `-`, swap the operands of `-`, and drop the `>>> 0`.
 
+### Wrapping shifts on `u32`
+
+`x.wrapping_shl(n)` and `x.wrapping_shr(n)` shift by `n % 32` and never fail,
+so they export as `ScalarExpr.wrap` like `wrapping_add`. The compact-control
+emitter masks the count as the default emitter does, `m = (n & 31) >>> 0`, and
+then prints the ordinary shift, including its `if (m >= 32) throw` guard. The
+symbolic executor decides that guard: `litBool` reads `(x & k) >>> 0 >= b` with
+`k < b` as `false` (`masked_eval` proves it never holds), so the guard leaves
+no branch. The checker reads `wrap shl a b` as `toU32 (shl a m)` and
+`wrap shr a b` as `shr a m`; `wrap_shl_js` and `wrap_shr_js` prove these equal
+to Aeneas's `wrapping_shl` and `wrapping_shr`. Certified: `wrapping_shl_u32`
+and `wrapping_shr_u32` in `tools/wrapping_checked.rs`. The edits widen the mask
+to 63 (the guard then stays and is refused), swap the shift direction and drop
+the shift; widening the dead guard to `>= 33` changes nothing and is skipped.
+
 ### Shifts on `u32`
 
 `x << y` and `x >> y` on `u32` by a `u32` count fail in Aeneas when the count

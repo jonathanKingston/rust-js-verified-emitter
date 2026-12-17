@@ -204,6 +204,9 @@ def litBool : SExpr → Option Bool
   | .boolean b => some b
   -- `!r[0]` on a result whose arm is known on this path.
   | .not (.boolean b) => some (!b)
+  -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
+  -- whose count was masked to five bits just before.
+  | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
