@@ -261,6 +261,7 @@ pub fn lower_scalar_private(
 }
 #[derive(Clone, Copy)]
 struct FunctionLinks<'a> {
+    inline_forward: bool,
     entries: &'a [Symbol],
     entry: &'a Symbol,
 }
@@ -734,7 +735,7 @@ fn scalar_into(
         Some((_, _, shape)) => Some(reloop::Emitter::new(m, shape, ir)?),
         None => None,
     };
-    let mut plan = forward::Plan::new(m, ir, cyclic)?;
+    let mut plan = forward::Plan::new(m, ir, cyclic, links.is_some_and(|l| l.inline_forward))?;
     let mut dispatch_body = vec![];
     let mut blocks = BTreeMap::new();
     let order: Vec<usize> = match &reloop {
@@ -1781,7 +1782,35 @@ fn lower_unit_with_targets(
         owned_imports,
         wire,
         external,
-        byte_reads,
+        SectionPolicy::Standard(byte_reads),
+    )?
+    .finish()
+}
+
+enum SectionPolicy {
+    Standard(ByteReads),
+    InlineClosedCalls,
+}
+
+/// Lower a host-free scalar module with single-use forward continuations
+/// inlined. This keeps a recursive kernel call from retaining a JS frame
+/// per preceding bind. The call itself and its argument order are unchanged.
+pub fn lower_closed_calls(
+    unit: &core_ir::CompilationUnit,
+) -> Result<GeneratedModule, LoweringError> {
+    if unit.boundary() != core_ir::Boundary::CheckedRustScalars
+        || !unit.host_capabilities().is_empty()
+    {
+        return Err(LoweringError::UnsupportedSignature);
+    }
+    unit_section(
+        None,
+        unit,
+        host_imports::PrimitiveImports::CheckText(&[]),
+        &[],
+        None,
+        None,
+        SectionPolicy::InlineClosedCalls,
     )?
     .finish()
 }
@@ -1793,8 +1822,12 @@ fn unit_section(
     owned_imports: &[CheckedOwnedRecordImport<'_>],
     wire: Option<CheckedWireTargets<'_>>,
     external: Option<CheckedExternalTargets<'_>>,
-    byte_reads: ByteReads,
+    policy: SectionPolicy,
 ) -> Result<Section, LoweringError> {
+    let (byte_reads, inline_forward) = match policy {
+        SectionPolicy::Standard(reads) => (reads, false),
+        SectionPolicy::InlineClosedCalls => (ByteReads::CheckEveryRead, true),
+    };
     if matches!(byte_reads, ByteReads::BoundedWords { .. })
         && (unit.boundary() != core_ir::Boundary::CheckedRustScalars
             || !unit.host_capabilities().is_empty()
@@ -2100,6 +2133,7 @@ fn unit_section(
                 function,
                 &mut decls,
                 Some(FunctionLinks {
+                    inline_forward,
                     entries: &entries,
                     entry: &entries[index],
                 }),

@@ -76,6 +76,11 @@ pub(super) fn direct(input: &[u8], roots: &[String], shape: &'static str) -> Res
     Ok(doc)
 }
 
+pub(super) fn permutation(body: &Value, record: usize) -> bool {
+    let order = |a, b| serde_json::json!(["ret", ["record", record, [["param", a], ["param", b]]]]);
+    *body == order(0, 1) || *body == order(1, 0)
+}
+
 /// An explicitly selected fresh record can only permute its two signed
 /// arguments. Keep ordinary record deserialization unchanged. The Lean
 /// certificate separately binds the field names, order and source helper.
@@ -98,9 +103,7 @@ pub(crate) fn copy_record(input: &[u8], roots: &[String]) -> Result<crate::compi
     {
         return Err(BAD.into());
     }
-    let permutation =
-        |a, b| serde_json::json!(["ret", ["record", 0, [["param", a], ["param", b]]]]);
-    if function.body != permutation(0, 1) && function.body != permutation(1, 0) {
+    if !permutation(&function.body, 0) {
         return Err(BAD.into());
     }
     let signed = Scalar::Named(Primitive::I32);

@@ -2115,14 +2115,36 @@ the same type and different dictionaries use distinct entries. The
 exporter checks the original unfolding equation at the selected type
 and dictionary. Runtime parameters, method calls and checked arithmetic
 remain in source order. Internal entries cannot be requested as source
-roots. The existing Core reader and Oxc emitter consume the resulting
-first-order document without a new runtime mode.
+roots. Pass the resulting document to `scalar-unit-emit aeneas` with
+`--generic-module` to inline single-use forward continuations.
 
 The [replay](../tools/aeneas_instances.mjs) checks the five source and
 callee equations for `repeated`, the exact JSON bytes, a coherently
 altered recursive operand and stale bytes. The [runtime cases](../tools/aeneas_instances_cases.mjs)
-exercise zero iterations, overflow and invalid arguments. They use
-bounded recursion depths. JavaScript stack exhaustion at greater depths
-is outside this comparison. The generic JavaScript checker does not
-certify the recursive record calls. This fixture covers one selected
-export and does not establish whole-module support.
+exercise zero through 2,000 iterations, overflow and invalid arguments.
+
+### Multiple concrete instantiations in one module
+
+For the [whole generic module](../tools/aeneas_generic_module.mjs),
+use `--closed-calls --generic-module` in the Lean exporter and
+`--generic-module` in the opt-in scalar emitter. The exporter inlines
+nonrecursive generic calls, specializes recursive calls and retains the
+checked scalar choice, product projection and fresh signed pair rules.
+The [reader](src/aeneas_core/generic_module.rs) requires ordered checked
+scalar exports. Records with unsigned or Boolean fields stay private.
+Only a fresh permutation of two signed inputs can return a signed pair.
+The reader rejects hosts, pointers, mixed signed fields and unused layouts.
+
+The [Oxc backend](../crates/backend-js/src/forward.rs) splices single-use
+forward continuations into their predecessors without duplicating or
+reordering instructions. Each recursive call still uses the JavaScript
+stack. Plain block printing exhausted the stack at 2,000 iterations
+locally. The opt-in replay checks this depth in Node and Chromium.
+There is no general stack bound.
+
+The source, callee and exact IR document checks cover 14 roots and eight
+helpers. The [native and browser comparison](../tools/aeneas_generic_module_cases.mjs)
+also tests fresh record identity and overflow. The generic JavaScript
+checker cannot certify the recursive record call tree. Its current
+parser also rejects the combined JavaScript module. Ordinary public
+compiler invocation and default selection are unchanged.

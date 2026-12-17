@@ -502,8 +502,10 @@ jobs:
             target/browser-fixtures/aeneas-paired-reads/comparison.json
             target/browser-fixtures/aeneas-copy-projections/report.json
             target/browser-fixtures/aeneas-instances/report.json
+            target/browser-fixtures/aeneas-generic-module/report.json
             target/browser-fixtures/aeneas-copy-projections/comparison.json
             target/browser-fixtures/aeneas-instances/comparison.json
+            target/browser-fixtures/aeneas-generic-module/comparison.json
             target/browser-fixtures/aeneas-enum-helpers/report.json
             target/browser-fixtures/aeneas-enum-helpers/comparison.json
             target/browser-fixtures/aeneas-option-field-sums/report.json

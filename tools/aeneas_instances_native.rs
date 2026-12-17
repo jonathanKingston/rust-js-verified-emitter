@@ -18,7 +18,7 @@ fn main() {
         u32::MAX - 1,
         u32::MAX,
     ] {
-        for times in [0_u32, 1, 2, 3, 8, 33, 128] {
+        for times in [0_u32, 1, 2, 3, 8, 33, 128, 2000] {
             match std::panic::catch_unwind(|| generics::repeated(side, times)) {
                 Ok(value) => println!("[{side},{times},{value}]"),
                 Err(_) => println!("[{side},{times},null]"),

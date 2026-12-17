@@ -573,6 +573,14 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(instanceReplay,{
   sourceBase:'efef75144e6f69fce81e74e1782e17cbfddcc1dc',previousSha256:priorInstance,
   generatedSourceSha256:combinedMultiply.generatedSourceSha256,cases:combinedMultiply.cases,
+  exporterSha256:'d3aa86aec8cef762e76d4354f64027621aea29b0c9c0c84d4feeffdbbb0d132e',
+ });
+ const priorGeneric=hash(new URL('./fixtures/instance-enum-replay.json',import.meta.url));
+ assert.equal(priorGeneric,'06c35d8781803fbf1baf543a6a6d083327fbc86756aff7e21b09a4ba7c7dc785');
+ const genericReplay=JSON.parse(fs.readFileSync(new URL('./fixtures/generic-module-enum-replay.json',import.meta.url)));
+ assert.deepEqual(genericReplay,{
+  sourceBase:'6568d77183f17e79c3da8f10ace0197d108a06a2',previousSha256:priorGeneric,
+  generatedSourceSha256:instanceReplay.generatedSourceSha256,cases:instanceReplay.cases,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(combinedMultiply.cases,multiply.cases);

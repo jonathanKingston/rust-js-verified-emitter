@@ -9,6 +9,7 @@ pub(crate) use text_values::{
 };
 pub(crate) mod checked_words;
 mod fresh_records;
+pub(crate) mod generic_module;
 pub(crate) use fresh_records::lower as lower_fresh_records;
 pub(crate) mod enum_results;
 mod fresh_vectors;

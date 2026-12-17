@@ -53,6 +53,7 @@ private def ClosedInstance.applyPrefix (s : ClosedInstance) (fn : Expr) : Expr :
 
 private structure ExportState where
   instances : List ClosedInstance := []
+  signedProduct : Option Nat := none
   records : Array RecordInfo := #[]
   enums : Array EnumInfo := #[]
   optionalRecords : List Nat := []
@@ -104,6 +105,7 @@ private structure ExportContext where
   nestedPayloads : Bool := false
   taggedResults : Bool := false
   closedInstances : Bool := false
+  genericModule : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -257,7 +259,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
         (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   let policy ← read
   if policy.realReads && e == mkConst ``UInt64 then return .f64
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs || policy.genericModule) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   -- Checked i32 operations bind the concrete IScalar instance result.
   if policy.wordBits && e == mkApp (mkConst ``Aeneas.Std.IScalar) (mkConst ``Aeneas.Std.IScalarTy.I32) then
@@ -1164,6 +1166,15 @@ private def instanceCall (e : Expr) : ExportM (String × Expr × Array Expr) := 
       pure slot
   return (selected.key, ← inferType (selected.applyPrefix e.getAppFn), args.extract 2 args.size)
 
+-- A partial_fixpoint definition need not be marked as a recursive
+-- definition by Lean. Inspect only the RHS of its own unfolding theorem.
+private def hasSelfCall (callee : Name) : MetaM Bool := do
+  let some eqn ← getUnfoldEqnFor? callee (nonRec := true) | return false
+  let rec self : Expr → Bool
+    | .forallE _ _ rest _ => self rest
+    | e => head e ``Eq 3 && e.getAppArgs[2]!.getUsedConstants.contains callee
+  return self (← getConstInfo eqn).type
+
 /-- Untrusted monomorphisation step. A call to a generic source function (one
 with universe or non-explicit parameters, i.e. type and trait-instance
 arguments) is replaced by its body at the call's arguments, and a trait method
@@ -1205,7 +1216,9 @@ private def monomorphiseStep (e : Expr) : ExportM (Option Expr) := do
   -- Matchers carry implicit motives but are handled (and proved) as matches.
   if (← isMatcher callee) || callee.isInternalDetail then return none
   let info ← getConstInfo callee
-  if (← read).closedInstances && !info.levelParams.isEmpty then return none
+  if (← read).closedInstances && !info.levelParams.isEmpty then
+    unless (← read).genericModule do return none
+    if ← hasSelfCall callee then return none
   let rec explicitOnly : Expr → Bool
     | .forallE _ _ rest .default => explicitOnly rest
     | .forallE .. => false
@@ -2265,9 +2278,28 @@ private def copyProjection (owner : Name) (wrapper : Expr) : MetaM (Expr × Name
   unless ← isDefEq observed reduced do throwError refuse
   return (reduced, plan.equation)
 
+-- Select the proof rule from the kernel signature before reading the tree.
+-- Once selected, a malformed product must fail its own checker.
+private inductive CopyShape where
+  | signedRecord
+  | projection
+  | other
+  deriving BEq
+
+private def copyShape (body : Expr) : CopyShape := Id.run do
+  let .lam _ ty tail .default := body.consumeMData | return .other
+  let .lam _ ty' value .default := tail.consumeMData | return .other
+  if ty != ty' then return .other
+  if ty == mkConst ``Aeneas.Std.I32 then return .signedRecord
+  let e := value.consumeMData
+  unless head e ``Aeneas.Std.bind 4 do return .other
+  let product := e.getAppArgs[0]!
+  if product.getAppArgs == #[ty] then return .projection
+  return .other
+
 -- A direct return differs from a scalar projection. Retain both field
 -- labels and compose the input and output permutations before emission.
-private def signedCopyRecord (owner : Name) (wrapper : Expr) : MetaM (RecordInfo × Tree × Name) := do
+private def signedCopyRecord (owner : Name) (wrapper : Expr) (id : Nat) : MetaM (RecordInfo × Tree × Name) := do
   let refuse := "expected a fresh two-field i32 record from a local Copy helper"
   let .lam _ ty tail .default := wrapper.consumeMData | throwError refuse
   let .lam _ ty' expr .default := tail.consumeMData | throwError refuse
@@ -2296,7 +2328,7 @@ private def signedCopyRecord (owner : Name) (wrapper : Expr) : MetaM (RecordInfo
   unless ← isDefEq (close plan.instantiated) (close result) do throwError refuse
   let index := fun i => if arg i == mkBVar 1 then 0 else 1
   return (⟨recordName, ctor, fields, true, false, false⟩,
-    .ret (.record 0 [.param (index plan.left), .param (index plan.right)]), plan.equation)
+    .ret (.record id [.param (index plan.left), .param (index plan.right)]), plan.equation)
 
 -- A direct wrapper forwards exactly its three binders to a scalar
 -- instantiation. Specialize the *kernel equation*, then use the usual
@@ -3663,7 +3695,7 @@ private def payloadObservation (records : Array RecordInfo) (entries : List Clos
   return tree matches .panic
 
 private def codecDefinitions (records : Array RecordInfo) (readyIds : List Nat := [])
-    (signedCopy : Bool := false) : IO String := do
+    (signedCopy : Option Nat := none) : IO String := do
   let mut emitted := readyIds
   let mut code := ""
   while emitted.length < records.size do
@@ -3675,7 +3707,7 @@ private def codecDefinitions (records : Array RecordInfo) (readyIds : List Nat :
         let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
         let binder := if record.fields.isEmpty then "_value" else "value"
         let nominal := typeName records (.record id)
-        let recordType := if signedCopy then "(" ++ nominal ++ " I32)" else nominal
+        let recordType := if signedCopy == some id then "(" ++ nominal ++ " I32)" else nominal
         code := code ++ s!"def encodeRecord{id} ({binder} : {recordType}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
         emitted := emitted ++ [id]
     if emitted.length == before then throw (IO.userError "cyclic record codecs")
@@ -4416,7 +4448,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false)
     (payloadPairs := false) (payloadRecords := false) (nestedPayloads := false) (copyProjections := false) (signedCopyRecords := false)
     (enumHelpers := false) (taggedResults := false) (boundScalarResults := false)
-    (closedInstances := false) : IO UInt32 := do
+    (closedInstances := false) (genericModule := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -4517,16 +4549,22 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       else do
         pure (← equationBody callee theoremInfo.type, info.type)
       unless ← isDefEq (← inferType body) signatureType do throwError "source unfolding signature mismatch"
-      if signedCopyRecords then
-        unless roots.length == 1 && requestedHosts.isEmpty && (← getRecords).isEmpty do
+      let shape := if genericModule && index < roots.length then copyShape body else .other
+      if signedCopyRecords || shape == .signedRecord then
+        let id := (← getRecords).size
+        unless (genericModule || (roots.length == 1 && id == 0)) &&
+            requestedHosts.isEmpty && (← get).signedProduct.isNone && id < 256 do
           throwError "expected one direct signed Copy record"
-        let (row, tree, helper) ← signedCopyRecord moduleText.toName body
-        modifyRecords (·.push row)
-        entries := entries ++ [⟨callee.toString, [.i32, .i32], .record 0, tree, eqn, [], [], none, some helper, []⟩]
+        let (row, tree, helper) ← signedCopyRecord moduleText.toName body id
+        unless !(← getRecords).any (·.declName == row.declName) do
+          throwError "duplicate signed product layout"
+        modify fun state => { state with records := state.records.push row, signedProduct := some id }
+        entries := entries ++ [⟨callee.toString, [.i32, .i32], .record id, tree, eqn, [], [], none, some helper, []⟩]
         index := index + 1
         continue
-      let choice ← if copyProjections then some <$> copyProjection moduleText.toName body
-        else if wordBits then specializeCopyChoice moduleText.toName body else pure none
+      let project := copyProjections || shape == .projection
+      let choice ← if project then some <$> copyProjection moduleText.toName body
+        else if wordBits || genericModule then specializeCopyChoice moduleText.toName body else pure none
       let body := (choice.map Prod.fst).getD body
       let negation ← if wordBits || checkedWords then
           let linked ← linkedNegation moduleText.toName callee body checkedWords
@@ -4540,7 +4578,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           if child.functionName == slot.functionName && child.key != slot.key &&
               (callees tree).contains child.key then
             throwError "recursive call changed the selected closed instance"
-      if copyProjections then
+      if project then
         unless loopInfo.isNone && [.u32, .bool].contains result && params == [result, result] &&
             (tree matches .ret (.param 0) | .ret (.param 1)) do
           throwError "expected a scalar Copy product projection"
@@ -4580,7 +4618,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances,genericModule⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -5100,7 +5138,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       let sum := records.extract 0 count
       pure (payloadCodec sum ++ product ++ if payloadRecords && entries.length == 4 then payloadDecoder sum else "")
     else if wordPayloads then pure (payloadCodec records ++ if payloadReads then payloadDecoder records else "")
-    else codecDefinitions records (signedCopy := signedCopyRecords)) ++
+    else codecDefinitions records (signedCopy := state.signedProduct)) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
     (← optionalRecordDecoderDefinitions records decodedOptions) ++
     (← if resultInputs then resultPayloadDecoders records else pure "") ++
@@ -5431,6 +5469,9 @@ private def exportClosed (moduleText rootsText output certificate reference : St
 
 private def exportOne (args : List String) (sourceEnv : Option Environment := none) : IO UInt32 := do
   -- Match the complete option list before consuming any private or hosted flags.
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--generic-module"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv
+      (closedInstances := true) (inlineRecordCalls := true) (genericModule := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--closed-instances"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (closedInstances := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",

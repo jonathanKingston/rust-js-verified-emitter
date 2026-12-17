@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--vector-module|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--mixed-text-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--mixed-borrowed-writes|--signed-casts|--signed-copy-records|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--owned-projections|--live-scalar-dispatch|--live-boolean-map|--live-copy|--live-indexed-edits|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--tagged-results|--result-module|--payload-outputs|--nested-payload-outputs|--nested-payload-reads|--payload-module|--payload-records|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--vector-module|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--mixed-text-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--mixed-borrowed-writes|--signed-casts|--generic-module|--signed-copy-records|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--owned-projections|--live-scalar-dispatch|--live-boolean-map|--live-copy|--live-indexed-edits|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--tagged-results|--result-module|--payload-outputs|--nested-payload-outputs|--nested-payload-reads|--payload-module|--payload-records|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -120,6 +120,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 | "--word-bits"
                 | "--checked-words"
                 | "--signed-casts"
+                | "--generic-module"
                 | "--signed-copy-records"
                 | "--enum-results"
                 | "--option-values"
@@ -146,6 +147,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             compilation::compile_checked_words(&input, &manifest)?
         } else if flag == "--word-bits" {
             compilation::compile_word_bits(&input, &manifest)?
+        } else if flag == "--generic-module" {
+            compilation::compile_generic_module(&input, &manifest)?
         } else if flag == "--signed-copy-records" {
             compilation::compile_signed_copy_record(&input, &manifest)?
         } else if flag == "--signed-casts" {
@@ -155,7 +158,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             compilation::compile_fresh_aeneas(&input, &manifest)?
         };
-        let (js, types) = unit_output::emit(unit, HostTargets::default(), false)?;
+        let (js, types) = if flag == "--generic-module" {
+            let module = backend_js::lower_closed_calls(&unit)?;
+            (
+                module.source().to_owned(),
+                llbc_emit_js::declarations::emit(&unit)?,
+            )
+        } else {
+            unit_output::emit(unit, HostTargets::default(), false)?
+        };
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
             (path.to_owned(), js),

@@ -76,7 +76,7 @@ fn pipeline(f: &Declaration) -> Result<bool> {
 
 // The closed exporter proves a specialized Copy choice against the
 // original call. No generic data or dictionaries cross into the runtime.
-fn word_choice(f: &Declaration) -> bool {
+pub(super) fn word_choice(f: &Declaration) -> bool {
     let ty = f.result.core();
     matches!(ty, U32 | c::Type::I32 | c::Type::Bool)
         && matches!(f.parameters.as_slice(), [flag, left, right]

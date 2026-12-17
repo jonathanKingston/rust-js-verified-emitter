@@ -1,6 +1,6 @@
 // Replayed with the same native rows in Node and Chromium.
 export const names = ['repeated'];
-export const expected = {valid: 45, panics: 39, invalid: 22, signedZero: 3};
+export const expected = {valid: 50, panics: 46, invalid: 22, signedZero: 3};
 
 export function check(api, native) {
   if (Object.keys(api).join() !== 'repeated') throw Error('unexpected recursive export surface');

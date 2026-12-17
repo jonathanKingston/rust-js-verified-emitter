@@ -95,7 +95,7 @@ const manifest = save(file('selection.json'), selection);
 const emit = join(bin, 'scalar-unit-emit'), js = file('aeneas.mjs');
 for (const dest of [js, file('repeat.mjs')]) {
   absent(pair(dest));
-  f.run('emit-' + dest.split('/').at(-1), emit, ['aeneas', doc, manifest, dest]);
+  f.run('emit-' + dest.split('/').at(-1), emit, ['aeneas', doc, manifest, dest, '--generic-module']);
 }
 matchPair(js, file('repeat.mjs'));
 const mismatch = value => 'Function { function: FunctionId(1), error: TypeMismatch { value: ValueId(' +
@@ -110,7 +110,7 @@ for (const [label, edit, message] of [
   const u = load(doc), dest = file(label + '.mjs');
   edit(u);
   absent(pair(dest));
-  const result = f.invoke(label, emit, ['aeneas', save(file(label + '.json'), u), manifest, dest]);
+  const result = f.invoke(label, emit, ['aeneas', save(file(label + '.json'), u), manifest, dest, '--generic-module']);
   refusal(result, label, 'scalar unit refused: ' + message, pair(dest));
 }
 const bindings = save(file('bindings.json'), {export_only: names});

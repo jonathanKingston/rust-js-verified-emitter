@@ -1363,6 +1363,7 @@ time (
             check node "$2/tools/aeneas_tagged_reads.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-paired-reads" "$1/dist/scalar.mjs" --pairs
             check node "$2/tools/aeneas_copy_projections.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-copy-projections" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_instances.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-instances" "$1/dist/scalar.mjs"
+            check node "$2/tools/aeneas_generic_module.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-generic-module" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_enum_helpers.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-enum-helpers" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_option_field_sums.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-option-field-sums" "$1/dist/scalar.mjs"
             check node "$2/tools/aeneas_word_methods.mjs" "$1" "$3" "$2/target/emitter/debug" "$2/target/browser-fixtures/aeneas-word-methods"

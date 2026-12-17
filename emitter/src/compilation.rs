@@ -350,6 +350,16 @@ pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<Compilation
     )
 }
 
+/// Closed generic functions with private record receivers and a signed Copy result.
+pub fn compile_generic_module(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    direct_scalars(
+        input,
+        manifest,
+        "generic modules",
+        aeneas_core::generic_module::lower,
+    )
+}
+
 /// Explicit opt-in for a fresh record built from two signed parameters.
 pub fn compile_signed_copy_record(
     input: &[u8],
