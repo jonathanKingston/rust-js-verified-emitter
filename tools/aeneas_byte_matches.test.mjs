@@ -66,7 +66,11 @@ test('closed matcher proofs expand metadata before simplification without auxili
  assert(!exporter.includes('resultInputs && !scalarOffset entry'),
    'a vector companion must not be case-split as a Result');
  assert(exporter.includes('let payloadCases := if payloadPairs then "cases p0 <;> cases p1" else "cases p0"'));
- assert(exporter.includes('let payloadParam := payloadReads || (payloadRecords && entry.parameters == [.record 0])\n    let calleeFinish := if payloadParam then\n        s!"{payloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)'));
+ assert(exporter.includes(String.raw`let payloadParam := payloadReads || (payloadRecords && entry.parameters == [.record 0])
+    let calleeFinish := if nestedRead then
+        readCases ++ s!"exact (calls_lookup{index} _).trans (by rfl)\n"
+      else if payloadParam then
+        s!"{payloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)\n"`));
  assert(exporter.includes(String.raw`unfold ++ facts ++
         (if frontRemoval && !scalarOffset entry then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
@@ -115,6 +119,9 @@ test('closed matcher proofs expand metadata before simplification without auxili
           "  simp [" ++ String.intercalate "," prepare ++ "]\n" ++
           "  refine congrArg (Aeneas.Std.bind _) (funext fun row => ?_)\n" ++
           "  cases h : _root_." ++ projection ++ " row <;> scalar_finish [h," ++ lemmas ++ "]\n"
+        else if nestedRead then
+          let rules := state.payloadBases.map fun id => s!"decodePayload{id}"
+          "  " ++ readCases ++ "scalar_finish [" ++ String.intercalate "," (simps ++ rules) ++ "]\n"
         else if payloadParam then
           "  " ++ payloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps

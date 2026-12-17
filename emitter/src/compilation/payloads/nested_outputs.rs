@@ -5,7 +5,7 @@ use crate::aeneas_core;
 
 const BAD: &str = "nested payload disagrees with Rust signature or nominal layout";
 
-fn restore_labels(
+pub(super) fn restore_labels(
     ctx: &Context<'_>,
     ids: &BTreeMap<c::RecordId, c::RecordId>,
     records: &mut [c::RecordLayout],

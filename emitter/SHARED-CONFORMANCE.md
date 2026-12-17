@@ -1448,7 +1448,35 @@ branches. It compares the public values, fresh identities, invalid
 arguments and declarations across native Rust and JavaScript where
 applicable. These proofs cover the functional document. Input pairing,
 field label recovery and JavaScript behavior have separate checks.
-Nested enum arguments and live matching still require a separate path.
+The constructor profile accepts only scalar arguments.
+
+### Nested enum reads
+
+Use `--nested-payload-reads` with the same source and target arguments
+as the constructor profile, and request this mode on the scalar emitter.
+It accepts a single by-value tagged input, a match on a child, and one
+private helper that reads a child. Both functions return `u32`.
+
+For example, [score](../tools/payload_enum.rs) applied to
+`Draw(Circle(2), false)` calls `size` and returns 5. In JavaScript the
+flag may be a getter. If the first two reads after validation give
+`false` and then `true`, the original Rust match falls through to 3.
+The helper must never run on this path. An empty shape has no fields,
+so Aeneas can reconstruct its nullary constructor. In the live module
+the helper needs a fresh read of the original field. The [lowering](src/compilation/payloads/live/nested/lower.rs)
+recovers this place only in the corresponding selected arm.
+
+The functional document supplies the program. Charon separately supplies
+nominal layouts and an observation witness. The [comparison](src/compilation/payloads/live/nested/trace.rs)
+checks captures, reads, branches, helper calls, checked operations and
+terminal results on both live graphs before emission. It discards copies
+and block parameter renaming. A disagreement refuses the whole module.
+The Lean certificates cover the caller, helper and exact document bytes
+for stable inputs. They do not prove the live comparison or the JavaScript
+printer. [Node and Chromium](../tools/aeneas_nested_reads_cases.mjs)
+exercise changing receivers and throw at each read. Both shared routes
+also reject three invalid late getter values that the original emitter
+returns. This remains a boundary difference.
 
 ### Live unary payload matches
 

@@ -11,6 +11,12 @@ struct Envelope {
     aeneas_nested_payloads: Document<Declaration, Record<Value>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadEnvelope {
+    aeneas_nested_reads: Document<Declaration, Record<Value>>,
+}
+
 pub(crate) struct Output {
     pub source: crate::llbc::Source,
     pub names: Vec<String>,
@@ -170,6 +176,26 @@ pub(crate) fn lower(
     let Envelope {
         aeneas_nested_payloads: doc,
     } = serde_json::from_slice(input).map_err(|_| BAD)?;
+    lower_sum(doc, roots, artifacts, false)
+}
+
+pub(crate) fn read(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<Output> {
+    let ReadEnvelope {
+        aeneas_nested_reads: doc,
+    } = serde_json::from_slice(input).map_err(|_| BAD)?;
+    lower_sum(doc, roots, artifacts, true)
+}
+
+fn lower_sum(
+    doc: Document<Declaration, Record<Value>>,
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+    read: bool,
+) -> Result<Output> {
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
     if doc.version != 1
         || !(2..=256).contains(&doc.functions.len())
@@ -181,20 +207,37 @@ pub(crate) fn lower(
         return Err(BAD.into());
     }
     let (records, sums) = layouts(&doc.records)?;
-    for (i, f) in doc.functions.iter().enumerate() {
-        let Scalar::Record { record } = f.result else {
-            return Err(BAD.into());
-        };
-        if (i == 0) != (record == 0)
-            || !sums.values().any(|id| id.0 == record)
-            || !f
-                .parameters
-                .iter()
-                .all(|p| matches!(p, Scalar::Named(Primitive::U32 | Primitive::Bool)))
-        {
+    if read {
+        if doc.functions.len() != 2 {
             return Err(BAD.into());
         }
-        constructor(&f.body, record, &records, 33)?;
+        for (i, f) in doc.functions.iter().enumerate() {
+            let [Scalar::Record { record }] = f.parameters.as_slice() else {
+                return Err(BAD.into());
+            };
+            if (i == 0) != (*record == 0)
+                || !sums.values().any(|id| id.0 == *record)
+                || !matches!(f.result, Scalar::Named(Primitive::U32))
+            {
+                return Err(BAD.into());
+            }
+        }
+    } else {
+        for (i, f) in doc.functions.iter().enumerate() {
+            let Scalar::Record { record } = f.result else {
+                return Err(BAD.into());
+            };
+            if (i == 0) != (record == 0)
+                || !sums.values().any(|id| id.0 == record)
+                || !f
+                    .parameters
+                    .iter()
+                    .all(|p| matches!(p, Scalar::Named(Primitive::U32 | Primitive::Bool)))
+            {
+                return Err(BAD.into());
+            }
+            constructor(&f.body, record, &records, 33)?;
+        }
     }
     let doc = Document {
         version: 1,
