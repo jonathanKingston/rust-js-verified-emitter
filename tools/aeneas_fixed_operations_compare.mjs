@@ -22,6 +22,7 @@ import * as writesMixed from './aeneas_mixed_borrowed_writes_cases.mjs';
 import * as payloadRecords from './aeneas_payload_records_cases.mjs';
 import * as nestedOutputs from './aeneas_nested_outputs_cases.mjs';
 import * as nestedReads from './aeneas_nested_reads_cases.mjs';
+import * as payloadModule from './aeneas_payload_module_cases.mjs';
 import * as payloadObservers from './aeneas_payload_observers_cases.mjs';
 import * as signedCopyRecords from './aeneas_signed_copy_records_cases.mjs';
 import {receivers} from './aeneas_effect_companion_cases.mjs';
@@ -41,7 +42,7 @@ const [base, pkg, reference] = process.argv.slice(2).map(p => resolve(p));
 const llbc = join(pkg, 'llbc-emit-js-standalone');
 assert.equal(hash(llbc), load(join(pkg, 'package.json')).standalone);
 
-async function replay(directory, module, {check, names, lateInvalid}) {
+async function replay(directory, module, {check, names, lateInvalid}, lateCount = 3) {
   const out = join(base, directory);
   const file = p => join(out, p);
   const proof = load(file('report.json'));
@@ -66,7 +67,7 @@ async function replay(directory, module, {check, names, lateInvalid}) {
     if (key !== 'reference') types.compare(original, await types.surface(js, names), map);
     assert.deepEqual(check(await moduleAt(js), results), proof.result);
     if (lateInvalid) {
-      assert.equal(proof.stricterLateRefusals, 3);
+      assert.equal(proof.stricterLateRefusals, lateCount);
       lateInvalid(await moduleAt(js), key === 'reference');
     }
   }
@@ -118,6 +119,7 @@ await replay('aeneas-mixed-borrowed-writes', 'Writes', writesMixed);
 await replay('aeneas-payload-records', 'Payload', payloadRecords);
 await replay('aeneas-nested-outputs', 'Payload', nestedOutputs);
 await replay('aeneas-nested-reads', 'Payload', nestedReads);
+await replay('aeneas-payload-module', 'Payload', payloadModule, 12);
 await replay('aeneas-payload-observers', 'Payload', payloadObservers);
 await replay('aeneas-signed-copy-records', 'Generics', signedCopyRecords);
 for (const cases of [...companions,...receivers]) await replay(cases.directory, 'Companion', cases);

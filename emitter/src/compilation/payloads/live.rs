@@ -3,6 +3,8 @@
 //! wrapper may pass a checked argument identity to these kernels.
 use super::*;
 mod functional;
+mod group;
+pub use group::emit as emit_group;
 mod nested;
 mod tagged;
 pub use functional::{compile_live_aeneas, emit_mixed_products};

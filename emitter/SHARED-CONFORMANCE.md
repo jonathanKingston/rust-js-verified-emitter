@@ -1478,6 +1478,32 @@ exercise changing receivers and throw at each read. Both shared routes
 also reject three invalid late getter values that the original emitter
 returns. This remains a boundary difference.
 
+### Multiple public payload functions
+
+`--payload-module` accepts an ordered JSON array of exact functional
+document strings and a single manifest. Select at least two public
+functions from the same extraction. Each export keeps its original
+name and slot. Constructors and observers use the same admission checks
+as their individual modes. A mismatched root, source pair, role or live
+observation rejects the entire output. The [assembler](src/compilation/payloads/live/group.rs)
+keeps the checked calls local to each document and builds a single
+Oxc module. Private helpers can occur in several sections.
+
+[The module test](../tools/aeneas_payload_module.mjs) compiles all eight
+public functions in [the unchanged Rust file](../tools/payload_enum.rs).
+It checks the four earlier proof receipts from the same build against
+the current input hashes and Lean completion records. It exports and
+checks the other four functions afresh because their single-function
+tests use another namespace. The combined tests replay all eight
+individual histories, including getter interruptions, then pass
+public results between exports. Twelve invalid late reads across four
+observers still get stricter checks than in the old emitter.
+
+This profile uses paired Charon and Aeneas inputs. The individual Lean
+theorems cover functional programs and their exact JSON documents.
+Module assembly, the live checks and JavaScript printing are separately
+tested. The production command continues to select the original emitter.
+
 ### Live unary payload matches
 
 The separate Aeneas `--payload-reads` mode accepts a single public
