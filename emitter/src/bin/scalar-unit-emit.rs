@@ -4,7 +4,7 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --host-bindings BINDINGS.json --host-optional-text|--hosted-values|--static-text-host or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--mixed-products|--fresh-vectors|--fresh-records|--word-methods|--signed-remainder|--text-values|--live-vector-reads|--mixed-vector-reads|--mixed-result-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--mixed-vector-updates|--signed-casts|--word-bits|--checked-words|--enum-results|--option-values|--option-inputs|--live-record-updates|--live-pair-updates|--record-options|--option-results|--result-inputs|--scalar-results|--payload-outputs|--payload-reads|--payload-maps|--payload-pairs|--text-results or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --bounded-byte-slices32|--bounded-byte-slices64 [--reuse-byte-guards]";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
@@ -152,6 +152,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 | "--live-front-removal"
                 | "--live-vector-updates"
                 | "--mixed-vector-reads"
+                | "--mixed-result-reads"
                 | "--mixed-vector-updates"
         )
     {
@@ -161,6 +162,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (js, types) = if flag == "--mixed-vector-reads" {
             compilation::word_vectors::emit_mixed_aeneas(&input, &manifest)?
+        } else if flag == "--mixed-result-reads" {
+            compilation::payloads::result_inputs::emit_mixed_reads(&input, &manifest)?
         } else if flag == "--mixed-vector-updates" {
             compilation::word_vectors::emit_mixed_updates(&input, &manifest)?
         } else if flag == "--live-front-removal" {

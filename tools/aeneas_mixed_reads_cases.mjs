@@ -32,7 +32,7 @@ function nested(api, name) {
   expect(api[name]([-0], -0), -0);
 }
 
-function live(fn, mode, cut) {
+export function live(fn, mode, cut) {
   const log = [], token = {};
   const v = new Proxy([7], {get(a, key) {
     log.push(key);

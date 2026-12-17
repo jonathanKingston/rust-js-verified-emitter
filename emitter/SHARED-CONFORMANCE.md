@@ -1463,6 +1463,32 @@ would let it through. The Lean certificate covers the functional source,
 callees and serialized document. The live effects rely on the retained
 Charon witness and executable comparisons.
 
+### Independent Rust Result matches and live vector reads
+
+The opt-in `--mixed-result-reads` exporter and reader bind all selected
+functions to one 64-bit input. They require both a direct
+`(Result<u32, bool>, u32) -> u32` match and a word-vector read with a
+checked u32 selector. They accept multiple independent functions in
+source order. Each export must use its own index. A caller can choose a
+public alias. Calls between the two groups, extra helpers and hosted
+operations remain outside this profile.
+
+The [reader](src/aeneas_core/result_inputs/mixed.rs) checks the receiver
+types before lowering the bodies. The [assembler](src/compilation/payloads/result_inputs.rs)
+checks the Charon branches and the vector borrow and selector separately,
+then emits one Oxc module. The stable functional equations do not model
+mutable JavaScript getters. The [runtime cases](../tools/aeneas_mixed_result_reads_cases.mjs)
+cover a changing Result tag, reentry across the two exports, full-width
+bounds, exception identity and the order of validation.
+
+The [fixture](../tools/aeneas_mixed_result_reads.mjs) pins the Rust source
+from `mix_complex_flag_words_at`. It checks the source and callee equations
+and the bytes of the functional document. Changing either the successful
+payload or the index must fail the corresponding source theorem even
+with a consistent byte witness. The JavaScript and declarations are
+checked separately by repeated emission, strict TypeScript and comparisons
+against the original emitter, shared LLBC and native Rust.
+
 ### Checked scalar offsets alongside vector operations
 
 The opt-in profiles `--mixed-vector-reads` and `--mixed-vector-updates`

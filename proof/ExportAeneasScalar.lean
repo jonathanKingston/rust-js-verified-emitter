@@ -4094,7 +4094,21 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         !roots.isEmpty && entries.length == roots.length && entries.any (liveRecordOption records) &&
         entries.all (fun e => liveRecordOption records e || scalarOffset e || fieldSumCompanion records e) do
       throw (IO.userError "expected a direct optional field read or fresh conditional record")
-  if mixedReads then
+  -- Two independent receiver families, one source-target binding. Each
+  -- root must satisfy its own complete single-family predicate.
+  let resultReads := resultInputs && liveIndex
+  if resultReads then
+    let read := fun (e : ClosedDeclaration) =>
+      e.parameters == [.vector .u32, .u32] && liveIndexBody records e
+    let observe := fun (e : ClosedDeclaration) =>
+      e.parameters == [.result .u32 .bool, .u32] && e.result == .u32 &&
+      resultInputBody records e
+    unless sourceTarget.isSome && !privateProductResults && records.isEmpty &&
+        hosted.isEmpty && enums.isEmpty && entries.length == roots.length &&
+        entries.any read && entries.any observe &&
+        entries.all (fun e => read e || observe e) do
+      throw (IO.userError "expected independent Rust Result matches and indexed word reads")
+  else if mixedReads then
     -- Preserve certificate slots while requiring a uniform vector family.
     -- Row and nested reads also require the original borrow witness.
     let reads := entries.filter (fun e => !scalarOffset e)
@@ -4167,7 +4181,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     unless sourceTarget.isSome && borrowedText && entries.length == roots.length &&
         hosted.isEmpty && records.isEmpty && enums.isEmpty && entries.all textResultBody do
       throw (IO.userError "expected a conditional borrowed text Rust Result")
-  if resultInputs then
+  if resultInputs && !resultReads then
     unless sourceTarget.isSome && entries.length == roots.length && hosted.isEmpty &&
         records.all flatResultRecord && enums.isEmpty && entries.any (resultInputBody records) &&
         entries.all (fun e => resultInputBody records e || scalarOffset e) do
@@ -4618,7 +4632,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         else if payloadReads then
           "  " ++ payloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
-        else if (resultInputs && !scalarOffset entry) ||
+        else if (resultInputs && entry.parameters.any isResult) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||
             ((textPresence || liveIndex || optionResults) && entry.parameters.any isOption) then
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
@@ -4679,6 +4693,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     else if frontRemoval then "{\"live_aeneas_remove_front\":"
     else if realReads then "{\"live_aeneas_f64_index\":"
     else if textResults then "{\"live_aeneas_text_result\":"
+    else if resultReads then "{\"mixed_aeneas_result_index\":"
     else if resultInputs then "{\"live_aeneas_result_input\":"
     else if optionResults then "{\"live_aeneas_option_result\":"
     else if optionInputs then "{\"live_aeneas_option_input\":"
@@ -4853,6 +4868,11 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     let target ← AeneasSourceTarget.load moduleText header source leanModule
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
       (recordOptions := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls",
+      "--source-target64", header, source, leanModule, "--mixed-result-reads"] := args then
+    let target ← AeneasSourceTarget.load moduleText header source leanModule
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (some target)
+      (liveIndex := true) (resultInputs := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls",
       "--source-target64", header, source, leanModule, "--mixed-vector-reads"] := args then
     let target ← AeneasSourceTarget.load moduleText header source leanModule

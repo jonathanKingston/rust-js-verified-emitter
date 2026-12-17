@@ -506,6 +506,8 @@ jobs:
             target/browser-fixtures/aeneas-sections/comparison.json
             target/browser-fixtures/aeneas-mixed-reads/report.json
             target/browser-fixtures/aeneas-mixed-reads/comparison.json
+            target/browser-fixtures/aeneas-mixed-result-reads/report.json
+            target/browser-fixtures/aeneas-mixed-result-reads/comparison.json
             target/browser-fixtures/aeneas-field-stores/report.json
             target/browser-fixtures/aeneas-field-stores/comparison.json
             target/browser-fixtures/aeneas-records/unit_results/report.json

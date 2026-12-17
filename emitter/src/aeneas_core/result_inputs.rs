@@ -1,6 +1,7 @@
 //! Result receiver matches with one typed payload per branch.
 //! The Rust witness authorizes the actual projection schedule. The functional
 //! document supplies the output type, branch result tags and operands.
+pub(crate) mod mixed;
 use super::option_results::{Arm, Leaf, Operand};
 use super::*;
 use c::{

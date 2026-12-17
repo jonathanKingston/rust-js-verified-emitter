@@ -57,9 +57,20 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<AeneasInputs> {
         manifest.source_artifacts.as_ref(),
     )?;
     let offsets = super::super::offsets::Offsets::split(&source, &mut manifest, offsets)?;
+    let receivers = checked_matches(source, manifest, &layouts, plans)?;
+    Ok(AeneasInputs { receivers, offsets })
+}
+
+fn checked_matches(
+    source: l::Source,
+    mut manifest: super::super::Manifest,
+    layouts: &crate::aeneas_core::result_inputs::Layouts,
+    plans: Vec<crate::aeneas_core::result_inputs::Plan>,
+) -> Result<Inputs> {
+    const INVALID: &str = "expected ordered scalar Rust Result roots";
     manifest.roots = super::result_roots(&manifest.roots)?;
     let profile = c::PointerWidth::Bits64;
-    let Inputs(witnesses) = checked(source, profile, manifest, Some(&layouts))?.ok_or(INVALID)?;
+    let Inputs(witnesses) = checked(source, profile, manifest, Some(layouts))?.ok_or(INVALID)?;
     if plans.len() != witnesses.len() {
         return Err(INVALID.into());
     }
@@ -73,10 +84,65 @@ pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<AeneasInputs> {
             &layouts.records,
         )?);
     }
-    Ok(AeneasInputs {
-        receivers: Inputs(entries),
-        offsets,
-    })
+    Ok(Inputs(entries))
+}
+
+/// The certificate order binds all original positions. Each family receives
+/// only its own roots, renumbered together with their public aliases.
+pub fn emit_mixed_reads(input: &[u8], spec: &[u8]) -> Result<(String, String)> {
+    use crate::aeneas_core::result_inputs::mixed;
+    use crate::compilation::{BoundarySpec, word_vectors};
+    const ORDER: &str = "expected ordered independent Result and vector exports";
+    let mut manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.roots.len() != manifest.exports.len()
+    {
+        return Err(ORDER.into());
+    }
+    super::result_roots(&manifest.roots)?;
+    let mixed::Selection {
+        source,
+        layouts,
+        receivers,
+        vectors,
+        indices,
+    } = mixed::lower(input, &manifest.roots, manifest.source_artifacts.as_ref())?;
+    let mut names = BTreeSet::new();
+    let mut order = Vec::new();
+    let mut vector_roots = Vec::new();
+    let mut vector_exports = Vec::new();
+    let roots = std::mem::take(&mut manifest.roots);
+    let exports = std::mem::take(&mut manifest.exports);
+    for (i, (root, mut export)) in roots.into_iter().zip(exports).enumerate() {
+        if export.function != i
+            || !names.insert(export.name.clone())
+            || !backend_js::is_binding_name(&export.name)
+        {
+            return Err(ORDER.into());
+        }
+        backend_js::validate_export_name(&export.name).map_err(|e| e.to_string())?;
+        order.push(export.name.clone());
+        if indices.get(vector_roots.len()) == Some(&i) {
+            export.function = vector_roots.len();
+            vector_roots.push(root);
+            vector_exports.push(export);
+        } else {
+            export.function = manifest.roots.len();
+            manifest.roots.push(root);
+            manifest.exports.push(export);
+        }
+    }
+    let indexed =
+        word_vectors::checked_mixed_reads(&source, &vector_roots, vector_exports, vectors)?;
+    let matches = checked_matches(source, manifest, &layouts, receivers)?;
+    let output = backend_js::ClosedModule::new(c::PointerWidth::Bits64)
+        .with_results(&matches.0)
+        .and_then(|module| module.with_vectors(&indexed.0))
+        .and_then(|module| module.finish(&order))
+        .map_err(|e| e.to_string())?;
+    let mut declarations = matches.declarations()?;
+    declarations.push_str(&indexed.declarations()?);
+    Ok((output.source().to_owned(), declarations))
 }
 
 fn checked(

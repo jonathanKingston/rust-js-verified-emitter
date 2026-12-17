@@ -261,6 +261,53 @@ mod tests {
         source_profile(doc.to_string().as_bytes(), artifacts)
     }
     #[test]
+    fn mixed_receivers_keep_original_indices_and_require_both_families() {
+        use crate::aeneas_core::result_inputs::mixed::lower;
+        let (mut doc, artifacts) = fixture(8);
+        let roots = ["M.first", "M.pick", "M.second", "M.other"].map(str::to_owned);
+        let vector = |i: usize| {
+            json!({"name":roots[i],"parameters":[{"vector":"u32"},"u32"],
+            "result":"u32","body":["bind","usize",["ret",["cast","usize",["param",1]]],
+                ["vector_index","u32",["param",0],["local",0]]]})
+        };
+        let observe = |i: usize| {
+            json!({"name":roots[i],"parameters":[{"result":["u32","bool"]},"u32"],
+            "result":"u32","body":["match_result",["param",0],["add",["local",0],["param",1]],["ret",["param",1]]]})
+        };
+        doc["functions"] = json!([vector(0), observe(1), vector(2), observe(3)]);
+        let encode =
+            |d: &Value| serde_json::to_vec(&json!({"mixed_aeneas_result_index":d})).unwrap();
+        let bytes = encode(&doc);
+        let split = lower(&bytes, &roots, Some(&artifacts)).unwrap();
+        assert_eq!(split.indices, [0, 2]);
+        assert_eq!(split.vectors.len(), 2);
+        assert_eq!(split.receivers.len(), 2);
+        assert!(lower(&bytes, &roots, None).is_err());
+        assert!(lower(&bytes, &roots[..3], Some(&artifacts)).is_err());
+        for (field, value) in [
+            (
+                "/functions/2/parameters/0",
+                json!({"vector":"u32","result":["u32","bool"]}),
+            ),
+            ("/functions/0/body/2/1/2/1", json!(0)),
+            ("/functions/3/body/2/1/1", json!(1)),
+            ("/functions/1/result", json!("bool")),
+            ("/functions/2/body", json!(["call", "M.first", []])),
+        ] {
+            let mut bad = doc.clone();
+            *bad.pointer_mut(field).unwrap() = value;
+            assert!(
+                lower(&encode(&bad), &roots, Some(&artifacts)).is_err(),
+                "{field}"
+            );
+        }
+        for single in [vector(0), observe(0)] {
+            doc["functions"] = json!([single]);
+            assert!(lower(&encode(&doc), &roots[..1], Some(&artifacts)).is_err());
+        }
+    }
+
+    #[test]
     fn private_arrays_use_the_full_bound_index_and_require_a_verified_profile() {
         use crate::aeneas_core::{lower_unit, lower_with_profile};
         use core_ir::{ExecutionError, Trap, UInt, Value};

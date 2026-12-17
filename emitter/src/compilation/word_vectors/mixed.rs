@@ -32,19 +32,23 @@ pub(super) fn check_offsets<V>(
     Ok(())
 }
 
-pub(super) fn check_reads(source: &l::Source, mixed: &Mixed) -> Result<(), String> {
-    if mixed.vectors.iter().any(|v| {
+pub(super) fn check_reads(
+    source: &l::Source,
+    roots: &[String],
+    vectors: &[crate::aeneas_core::LiveVector],
+) -> Result<(), String> {
+    if vectors.iter().any(|v| {
         matches!(v.receiver, LiveReceiver::Row { .. })
             || matches!(v.action, super::Action::Nested { .. })
     }) {
-        return super::check_rows(source, &mixed.vector_roots, &mixed.vectors);
+        return super::check_rows(source, roots, vectors);
     }
-    let names = super::super::payloads::result_roots(&mixed.vector_roots)?;
+    let names = super::super::payloads::result_roots(roots)?;
     let original = root_actions(source, &names, l::option_schema::identify(source)?)?;
-    if original.len() != mixed.vectors.len() {
+    if original.len() != vectors.len() {
         return Err(READ.into());
     }
-    for ((element, action, shape), v) in original.into_iter().zip(&mixed.vectors) {
+    for ((element, action, shape), v) in original.into_iter().zip(vectors) {
         let same = match (&v.receiver, shape) {
             (LiveReceiver::Direct, Shape::Direct) => true,
             (LiveReceiver::Field(field), Shape::Field(name)) => field == &name,

@@ -257,6 +257,17 @@ fn plan(decl: &Declaration, records: &[Record]) -> Result<LiveVector> {
     }
 }
 
+// A mixed selection has already checked the complete source header.
+// Still validate the vector terms as Core before using the live schedule.
+pub(super) fn direct_reads(doc: Document, roots: &[String]) -> Result<Vec<LiveVector>> {
+    let actions = doc
+        .functions
+        .iter()
+        .map(|f| plan(f, &doc.records))
+        .collect::<Result<_>>()?;
+    validate(doc, roots, actions)
+}
+
 fn checked_offset(body: &Value, parameter: usize) -> Result<Offset> {
     match offset::literal(body, parameter)? {
         Some((c::Arithmetic::Add, k)) => Ok(Offset::Add(k)),

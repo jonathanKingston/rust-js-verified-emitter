@@ -255,7 +255,7 @@ pub fn emit_mixed_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), 
         manifest.source_artifacts.as_ref(),
     )?;
     mixed::check_offsets(&source, &manifest.roots, &mixed)?;
-    mixed::check_reads(&source, &mixed)?;
+    mixed::check_reads(&source, &mixed.vector_roots, &mixed.vectors)?;
     emit_sections(manifest, mixed.slots, mixed.scalars, mixed.vectors)
 }
 
@@ -269,6 +269,16 @@ pub fn emit_mixed_updates(input: &[u8], spec: &[u8]) -> Result<(String, String),
     mixed::check_offsets(&source, &manifest.roots, &mixed)?;
     let vectors = update_actions(&source, &mixed.vector_roots, mixed.vectors)?;
     emit_sections(manifest, mixed.slots, mixed.scalars, vectors)
+}
+
+pub(super) fn checked_mixed_reads(
+    source: &l::Source,
+    roots: &[String],
+    exports: Vec<super::ExportSpec>,
+    vectors: Vec<crate::aeneas_core::LiveVector>,
+) -> Result<Unit, String> {
+    mixed::check_reads(source, roots, &vectors)?;
+    vector_entries(exports, vectors)
 }
 
 fn mixed_manifest(spec: &[u8]) -> Result<super::Manifest, String> {
