@@ -1,4 +1,4 @@
-export const labels={js:'Emitted JavaScript',wasm:'Direct Rust Wasm','js-vm':'Bytecode in JavaScript VM','wasm-vm':'Bytecode in Wasm VM',handwritten:'Handwritten JS scan',kdbush:'KDBush point index'};
+export const labels={js:'Emitted JS',wasm:'Direct Wasm','js-vm':'Bytecode + JS VM','wasm-vm':'Bytecode + Wasm VM',handwritten:'Handwritten JS scan',kdbush:'KDBush point index'};
 export function seededPoints(n,seed=3946907){
   let s=seed>>>0;const a=new Uint8Array(n*2);
   for(let i=0;i<a.length;i++){s^=s<<13;s^=s>>>17;s^=s<<5;a[i]=s>>>24}

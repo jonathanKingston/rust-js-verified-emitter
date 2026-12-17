@@ -1,4 +1,4 @@
-/* Shared navigation only. Demo and document layouts remain local. */
+/* Shared navigation and demo build controls. Demo layouts remain local. */
 nav.vetch-site-header[aria-label="Site"] {
   display: flex;
   align-items: center;
@@ -86,4 +86,46 @@ body.csv-page > nav.vetch-site-header ~ main {
 }
 body.csv-page > nav.vetch-site-header ~ main > .intro {
   margin-block-start: clamp(.9rem, 2vw, 1.5rem);
+}
+
+/* The native picker remains keyboard- and touch-operable. */
+label.vetch-engine-picker {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  gap: .25rem .5rem;
+  font: 650 .88rem/1.35 system-ui, sans-serif;
+}
+.vetch-engine-picker-full {
+  grid-column: 1 / -1;
+}
+label.vetch-engine-picker > select {
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 2.5rem;
+  padding: .35rem .6rem;
+  border: 1px solid #9d9182;
+  border-radius: .3rem;
+  background: #fbf6ed;
+  color: #24443e;
+  font: inherit;
+}
+label.vetch-engine-picker > select:focus-visible {
+  outline: 3px solid #633b52;
+  outline-offset: 2px;
+}
+.vetch-engine-note,
+.vetch-engine-current {
+  font: 500 .85rem/1.4 system-ui, sans-serif;
+}
+.vetch-engine-current > span {
+  font-weight: 650;
+}
+.vetch-engine-current-standalone {
+  width: calc(100% - 2rem);
+  max-width: 64rem;
+  margin: .6rem auto;
 }

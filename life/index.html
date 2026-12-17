@@ -7,7 +7,7 @@
 <nav class="vetch-section-links" aria-label="On this demo"><a href="../sizes/">Size register</a></nav>
 <header><p class="eyebrow">Field notes · Cellular automata</p><h1>Life, in four engines</h1><p>The same Rust rule runs this board in ordinary JavaScript, native Wasm or one bytecode program interpreted by either engine. Change engines mid-run without changing the world.</p></header>
 <section class="instrument" aria-labelledby="board-title">
-<div class="cap"><div><p class="eyebrow" id="board-title">Finite board · no wrapping</p><p id="status" role="status">Loading engine…</p></div><label>Engine<select id="mode"><option value="js">Emitted JavaScript</option><option value="wasm">Direct Rust to Wasm</option><option value="js-vm">JavaScript bytecode VM</option><option value="wasm-vm">Wasm bytecode VM</option></select></label></div>
+<div class="cap"><div><p class="eyebrow" id="board-title">Finite board · no wrapping</p><p id="status" role="status">Loading engine…</p></div><label class="vetch-engine-picker"><span>Run with</span><select id="mode"><option value="js">Emitted JS</option><option value="wasm">Direct Wasm</option><option value="js-vm">Bytecode + JS VM</option><option value="wasm-vm">Bytecode + Wasm VM</option></select></label></div>
 <canvas id="board" tabindex="0" aria-label="Game of Life board" aria-describedby="instructions">This demo needs an HTML canvas.</canvas>
 <div class="readout"><span>Generation <output id="generation">0</output></span><span>Alive <output id="population">0</output></span><span id="cursor"></span></div>
 <div class="transport"><button id="run" disabled>Run</button><button id="step" disabled>Step</button><button id="reset">Reset</button><button id="clear">Clear</button></div>

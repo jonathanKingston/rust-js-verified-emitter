@@ -31,6 +31,7 @@ try {
     const run = await loadStep(['', '', 'emitted', 'js-vm', 'wasm-vm'][mode]);
     return (state,_n,x,y,twist)=>run(state,x,y,twist);
   }
+  const buildNames = ['Direct Wasm','Handwritten JS reference','Emitted JS','Bytecode + JS VM','Bytecode + Wasm VM'];
   const colors = ['#f9f3e8','#f9f3e815','#2f52464a','#633b524e','#9e612d69'];
   const ids = ['engine','spin','play','reset'];
   const controls = byId('controls');
@@ -51,7 +52,7 @@ try {
     },
     control(kind,id,ptr,len,low,high,initial) {
       const control=document.createElement(['select','input','button'][kind]);
-      const text=str(ptr,len);
+      const text=id===0 ? 'Run with' : str(ptr,len);
       control.id=ids[id];
       if(kind===2){
         control.type='button'; control.textContent=text;
@@ -64,10 +65,11 @@ try {
         const label=document.createElement('label');
         if(kind===1){control.type='range';control.min=low;control.max=high;control.value=initial;}
         control.addEventListener(kind===1?'input':'change',()=>ui.input(id,Number(control.value)));
+        if(id===0)label.className='vetch-engine-picker';
         label.append(text+' ',control); controls.append(label);
       }
     },
-    option(id,value,ptr,len) { byId(ids[id]).add(new Option(str(ptr,len),value)); },
+    option(id,value,ptr,len) { byId(ids[id]).add(new Option(id===0 ? buildNames[value] : str(ptr,len),value)); },
     status(running,engine,count) {
       activeMode=engine;
       const text=count.toLocaleString()+' points · '+byId('engine').options[engine].textContent;
@@ -93,7 +95,7 @@ try {
   }});
   ui=uiExports;
   const points=()=>new Int32Array(ui.memory.buffer,ui.positions(),4096*4);
-  const initialMode = ({wasm:0,js:1,emitted:2,'js-vm':3,'wasm-vm':4})[new URLSearchParams(location.search).get('engine')]??0;
+  const initialMode = ({wasm:0,js:1,emitted:2,'js-vm':3,'wasm-vm':4})[new URLSearchParams(location.search).get('engine')]??2;
   ui.setup(Number(matchMedia('(prefers-reduced-motion: reduce)').matches), initialMode);
   byId('engine').value=String(initialMode);
   ui.reset();

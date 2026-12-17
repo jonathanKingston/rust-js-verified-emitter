@@ -1,7 +1,8 @@
 const form = document.querySelector('form');
 const status = document.querySelector('#status');
 const summary = document.querySelector('#mode-summary');
-const select = () => form.elements.mode.value;
+const modeControl = document.querySelector('#bytecode-mode');
+const select = () => modeControl.value;
 const paths = ['js', 'wasm', 'direct', 'generated'];
 const labels = {js:'JavaScript interpreter',wasm:'Wasm interpreter',direct:'Direct Rust to Wasm',generated:'Direct generated JS (experiment)'};
 const sizes = {
@@ -61,16 +62,16 @@ async function run(event) {
 }
 function refresh() {
   const mode = new URL(location.href).searchParams.get('mode');
-  form.elements.mode.value = paths.includes(mode) ? mode : 'all';
+  modeControl.value = paths.includes(mode) || mode === 'all' ? mode : 'generated';
   run();
 }
 form.addEventListener('submit', run);
-form.elements.mode.forEach(radio=>radio.addEventListener('change',()=>{
+modeControl.addEventListener('change',()=>{
   const url = new URL(location.href);
-  if (select() === 'all') url.searchParams.delete('mode');
+  if (select() === 'generated') url.searchParams.delete('mode');
   else url.searchParams.set('mode', select());
   history.replaceState(null, '', url);
   run();
-}));
+});
 window.addEventListener('popstate', refresh);
 refresh();
