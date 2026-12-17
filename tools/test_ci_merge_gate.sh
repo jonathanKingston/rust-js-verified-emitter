@@ -14,7 +14,9 @@ for classification in success failure cancelled skipped ""; do
                             expected=pass
                         fi
                     fi
-                    if bash "$here/ci_merge_gate.sh" "$classification" "$code" "$full" "$quick" "$pinned" >/dev/null 2>&1; then
+                    route=
+                    if [[ $code == true ]]; then route=full; fi
+                    if bash "$here/ci_merge_gate.sh" "$classification" "$code" "$full" "$quick" "$pinned" "$route" skipped >/dev/null 2>&1; then
                         actual=pass
                     else
                         actual=fail
@@ -30,4 +32,21 @@ for classification in success failure cancelled skipped ""; do
         done
     done
 done
+check() {
+    local expected=$1 actual=fail
+    shift
+    if bash "$here/ci_merge_gate.sh" "$@" >/dev/null 2>&1; then actual=pass; fi
+    [[ $actual == "$expected" ]] || { printf 'Unexpected verdict: %s (%s)\n' "$actual" "$*" >&2; exit 1; }
+    ((n+=1))
+}
+check pass success true true success skipped browser-proofs success
+for area in failure cancelled skipped ''; do
+    check fail success true true success skipped browser-proofs "$area"
+done
+check fail success true true success skipped full success
+check fail success true true success skipped '' success
+check fail success true true success success browser-proofs success
+check fail success true true failure skipped browser-proofs success
+check fail success true true success success full success
+check fail success false false skipped skipped browser-proofs success
 printf 'Checked %s verdict combinations\n' "$n"
