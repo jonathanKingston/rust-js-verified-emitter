@@ -1152,13 +1152,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     unless ← isDefEq alpha binderType do throwError "functional bind signature mismatch"
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
-  if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
+  -- Checked `u8` `+ - * / %`.
+  let byteOp? : Option ByteOp :=
+    if head e ``HAdd.hAdd 6 then some .add else if head e ``HSub.hSub 6 then some .sub
+    else if head e ``HMul.hMul 6 then some .mul else if head e ``HDiv.hDiv 6 then some .div
+    else if head e ``HMod.hMod 6 then some .rem else none
+  if let some op := byteOp? then
     if (← isDefEq a[0]! (mkConst ``Aeneas.Std.U8)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U8)) then
       let left ← expression ctx fuel a[4]! (some .u8)
       let right ← expression ctx fuel a[5]! (some .u8)
       unless (← operandType ctx left) == .u8 && (← operandType ctx right) == .u8 do
         throwError "checked u8 arithmetic operand type mismatch"
-      return .byteArith (if head e ``HAdd.hAdd 6 then .add else .sub) left right
+      return .byteArith op left right
+  if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
       throwError "checked arithmetic is currently limited to u32"
     let left ← expression ctx fuel a[4]!
@@ -1365,7 +1371,8 @@ private def term : Tree → String
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
   | .matchResult subject ok err => s!"(.matchResult {termExpr subject} {term ok} {term err})"
   | .shift op a b => s!"(.shift .{match op with | .left => "left" | .right => "right"} {termExpr a} {termExpr b})"
-  | .byteArith op a b => s!"(.byteArith .{match op with | .add => "add" | .sub => "sub"} {termExpr a} {termExpr b})"
+  | .byteArith op a b =>
+    s!"(.byteArith .{match op with | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem"} {termExpr a} {termExpr b})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
