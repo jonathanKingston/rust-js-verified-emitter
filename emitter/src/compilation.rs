@@ -47,6 +47,65 @@ struct Manifest {
     boundary: BoundarySpec,
     #[serde(default, deserialize_with = "source_artifacts")]
     source_artifacts: Option<aeneas_core::SourceArtifacts>,
+    /// Records that stand for Rust payload enums, shown at the export
+    /// boundary as `{ $tag: "Variant", field: value }` (the default emitter's
+    /// wire shape). Variants are listed in declaration order with their field
+    /// names (`_0`, `_1`, … for tuple variants); variant `V`'s field `i` is the
+    /// record field named `V_i`.
+    #[serde(default)]
+    payload_views: Vec<PayloadViewSpec>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PayloadViewSpec {
+    record: usize,
+    variants: Vec<(String, Vec<String>)>,
+}
+fn payload_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    name != "__proto__"
+        && chars
+            .next()
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+fn payload_views(
+    program: &Program,
+    specs: Vec<PayloadViewSpec>,
+) -> Result<Vec<(core_ir::RecordId, core_ir::PayloadView)>, String> {
+    specs
+        .into_iter()
+        .map(|spec| {
+            let layout = program
+                .records
+                .get(spec.record)
+                .ok_or("unknown payload view record")?;
+            let mut variants = vec![];
+            for (variant, keys) in spec.variants {
+                if !payload_key(&variant) || variants.iter().any(|(v, _)| v == &variant) {
+                    return Err("unsupported payload variant name".to_owned());
+                }
+                let mut fields: Vec<(String, usize)> = vec![];
+                for (i, key) in keys.into_iter().enumerate() {
+                    let slot_name = format!("{variant}_{i}");
+                    let slot = layout
+                        .fields
+                        .iter()
+                        .position(|f| f.name == slot_name)
+                        .ok_or("payload view field has no record slot")?;
+                    if !payload_key(&key) || fields.iter().any(|(k, _)| k == &key) {
+                        return Err("unsupported payload field name".to_owned());
+                    }
+                    fields.push((key, slot));
+                }
+                variants.push((variant, fields));
+            }
+            Ok((
+                core_ir::RecordId(spec.record),
+                core_ir::PayloadView { variants },
+            ))
+        })
+        .collect()
 }
 fn source_artifacts<'de, D>(
     deserializer: D,
@@ -969,6 +1028,35 @@ fn checked_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
+// Partitions rebuild each section's record table and public layout.
+// A view indexed in the outer table cannot be silently dropped or reused.
+fn partition_manifest(bytes: &[u8]) -> Result<Manifest, String> {
+    let manifest = checked_manifest(bytes)?;
+    if !manifest.payload_views.is_empty() {
+        return Err("partitioned Aeneas units cannot carry scalar payload views".into());
+    }
+    Ok(manifest)
+}
+
+#[test]
+fn partitioned_units_refuse_outer_payload_views() {
+    let selection =
+        br#"{"roots":["Fixture.first","Fixture.second"],"boundary":"checked_rust_scalars",
+        "exports":[{"name":"first","function":0},{"name":"second","function":1}],
+        "payload_views":[{"record":0,"variants":[["First",["value"]],["Second",[]]]}]}"#;
+    assert_eq!(checked_manifest(selection).unwrap().payload_views.len(), 1);
+    for emit in [
+        payloads::emit_mixed_products,
+        record_options::emit_aeneas,
+        word_vectors::emit_group,
+    ] {
+        assert_eq!(
+            emit(b"[]", selection).unwrap_err(),
+            "partitioned Aeneas units cannot carry scalar payload views"
+        );
+    }
+}
+
 fn checked_llbc(
     input: &[u8],
     manifest: &Manifest,
@@ -1029,7 +1117,13 @@ fn close_at_boundary(
             function: FunctionId(e.function),
         })
         .collect();
-    validate_program(program, profile, boundary, exports, capabilities, external)
+    let views = payload_views(&program, manifest.payload_views)?;
+    let unit = validate_program(program, profile, boundary, exports, capabilities, external)?;
+    if views.is_empty() {
+        Ok(unit)
+    } else {
+        unit.with_payload_views(views)
+    }
 }
 
 fn validate_program(

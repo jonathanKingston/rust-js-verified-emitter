@@ -116,7 +116,7 @@ fn rust_selection(names: &[String]) -> Result<Vec<u8>, String> {
 }
 
 pub fn emit_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
-    let mut manifest = unit::checked_manifest(spec)?;
+    let mut manifest = unit::partition_manifest(spec)?;
     let artifacts = manifest.source_artifacts.take();
     if !matches!(manifest.boundary, unit::BoundarySpec::Scalars) || !unit::ordered_direct(&manifest)
     {
@@ -138,6 +138,7 @@ pub fn emit_aeneas(input: &[u8], spec: &[u8]) -> Result<(String, String), String
         exports: vec![],
         boundary: unit::BoundarySpec::Scalars,
         source_artifacts: None,
+        payload_views: vec![],
     };
     let mut offsets = Vec::new();
     let mut scalar_exports = Vec::new();

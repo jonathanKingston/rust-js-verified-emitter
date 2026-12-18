@@ -66,12 +66,12 @@ test('closed matcher proofs expand metadata before simplification without auxili
  assert(exporter.includes('private def isResult : Scalar → Bool | .result .. => true | _ => false'));
  assert(!exporter.includes('resultInputs && !scalarOffset entry'),
    'a vector companion must not be case-split as a Result');
- assert(exporter.includes('let payloadCases := if payloadPairs then "cases p0 <;> cases p1" else "cases p0"'));
+ assert(exporter.includes('let wordPayloadCases := if payloadPairs then "cases p0 <;> cases p1" else "cases p0"'));
  assert(exporter.includes(String.raw`let payloadParam := payloadReads || (payloadRecords && entry.parameters == [.record 0])
     let calleeFinish := if nestedRead then
         readCases ++ s!"exact (calls_lookup{index} _).trans (by rfl)\n"
       else if payloadParam then
-        s!"{payloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)\n"`));
+        s!"{wordPayloadCases} <;> exact (calls_lookup{index} _).trans (by rfl)\n"`));
  assert(exporter.includes(String.raw`unfold ++ facts ++
         (if frontRemoval && !scalarOffset entry then
           -- The pure element and remainder theorem is independent of the live Rust ABI.
@@ -134,7 +134,7 @@ test('closed matcher proofs expand metadata before simplification without auxili
           let rules := state.payloadBases.map fun id => s!"decodePayload{id}"
           "  " ++ readCases ++ "scalar_finish [" ++ String.intercalate "," (simps ++ rules) ++ "]\n"
         else if payloadParam then
-          "  " ++ payloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
+          "  " ++ wordPayloadCases ++ " <;> scalar_finish [" ++ String.intercalate "," (simps ++ ["decodePayload"]) ++ "]\n"
         else if checkedWords then checkedProof entry simps
         else if (resultInputs && entry.parameters.any isResult) ||
             (recordOptions && entry.parameters.any isOptionalRecord) ||
@@ -142,7 +142,7 @@ test('closed matcher proofs expand metadata before simplification without auxili
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else if signedRem && hasOptionMatch entry.tree then
           "  cases hr : I32.checked_rem p0 p1 <;> scalar_finish [hr,evalTryRem," ++ String.intercalate "," simps ++ "]\n"
-        else sourceProofTactic entry.tree program (room ++ simps) ordered) ++`),
+        else sourceProofTactic entry.tree program (room ++ simps) payloadCases ordered) ++`),
    'expand matchers first and keep scalar offsets and vector reads independent of Result proof tactics');
  assert(!exporter.includes('linter.auxLemma false'));
 });

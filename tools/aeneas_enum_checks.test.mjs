@@ -627,7 +627,7 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   mainSha256:hash(new URL('./fixtures/generic-structs-enum-replay.json',import.meta.url)),
   exporterSha256:'fbeb5a0fba3a2593760d0db05dc256f9641a5871e5cf492857c364b51e5d36a3',
  });
- const byteMain=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ const byteMain=new URL('./fixtures/pre-payload-checker-text-values-enum-replay.json',import.meta.url);
  assert.equal(hash(byteMain),'213d14f405b5846e56638c0417ae8827987b5f9bf3900efe15a845ca42872027');
  assert.deepEqual(JSON.parse(fs.readFileSync(byteMain)),{...fieldless,exporterSha256:'a7fa9279d7f0c39243af1235ee1ebad573c4f668e9d69aa7546021a531988e5f'});
  const byteMath=JSON.parse(fs.readFileSync(new URL('./fixtures/byte-arithmetic-enum-replay.json',import.meta.url)));
@@ -646,6 +646,29 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(joinedByte,{
   ...joinedStructs,sourceBase:'f61d96f8a06f5496b6673b5239737c4751201221',otherParent:'1cbc1de01b7ff2644ae337212466b8c390722489',
   previousSha256:structSha,mainSha256:byteSha,
+  exporterSha256:'3b8932c6e05bd0e611c087c2a41af02a32f1cc70a485af91f83c396188a3fa0b',
+ });
+ const payloadMain=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ assert.equal(hash(payloadMain),'06cf81a458a497cf48bd52d7cdfbb28dc798410cc692b21abd8e20c898249908');
+ assert.deepEqual(JSON.parse(fs.readFileSync(payloadMain)),{
+  ...fieldless,exporterSha256:'c34c4cb2798f3fb60e4540ef23e0cefcb617587dde8c8771b763985ed0a7cb9a',
+ });
+ const bytesParent=hash(new URL('./fixtures/byte-arithmetic-enum-replay.json',import.meta.url));
+ assert.equal(bytesParent,'a261b49aa798b067dbacf9bcd2ec86c885478461abbb63fd76fa9e37b4fa701f');
+ const payloadChecker=JSON.parse(fs.readFileSync(new URL('./fixtures/payload-checker-enum-replay.json',import.meta.url)));
+ assert.deepEqual(payloadChecker,{
+  ...byteMath,previousSha256:bytesParent,mainSha256:hash(payloadMain),
+  sourceBase:'1cbc1de01b7ff2644ae337212466b8c390722489',otherParent:'01dd7a90e9eab587d4e8a3e72460a88e1d15ad80',
+  exporterSha256:'3d5816f5b8929836e775c45a628ceab3ef9005ff564c6bbcb436fc5c32dc811d',
+ });
+ const groupedEnum=hash(new URL('./fixtures/combined-byte-arithmetic-enum-replay.json',import.meta.url));
+ const currentEnum=hash(new URL('./fixtures/payload-checker-enum-replay.json',import.meta.url));
+ assert.equal(groupedEnum,'7c9417f42616be4bf3d8d745f03c83c62b793e1a74f086ffff72bfd132954a5d');
+ assert.equal(currentEnum,'29210bb046fc720af9c86a196a1b5daa35ad821f1553f02a7cb68de39157438e');
+ const combinedPayload=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-payload-enum-replay.json',import.meta.url)));
+ assert.deepEqual(combinedPayload,{
+  ...joinedByte,sourceBase:'b8ecfe2a9db1126de4d39460cde0375de7dd12ad',otherParent:'d13da20f0cf85b9848e03781adca0436c0c67e9e',
+  previousSha256:groupedEnum,mainSha256:currentEnum,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(combinedMultiply.cases,multiply.cases);

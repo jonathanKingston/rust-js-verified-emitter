@@ -4,7 +4,7 @@
 use super::{mixed, removal_section, update_actions, vector_entries};
 use crate::aeneas_core as a;
 use crate::compilation::{
-    BoundarySpec, ExportSpec, Manifest, checked_manifest, close_program, payloads::result_roots,
+    BoundarySpec, ExportSpec, Manifest, close_program, partition_manifest, payloads::result_roots,
 };
 use core_ir::PointerWidth;
 use serde::Deserialize;
@@ -20,7 +20,7 @@ struct Section {
 }
 
 pub fn emit(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
-    let manifest = checked_manifest(spec)?;
+    let manifest = partition_manifest(spec)?;
     let names = result_roots(&manifest.roots)?;
     let source = manifest.source_artifacts.as_ref().ok_or(BAD)?;
     let parts: Vec<Section> =
@@ -78,6 +78,7 @@ pub fn emit(input: &[u8], spec: &[u8]) -> Result<(String, String), String> {
                 exports,
                 boundary: BoundarySpec::Scalars,
                 source_artifacts: None,
+                payload_views: vec![],
             };
             if doc.starts_with(br#"{"live_aeneas_remove_front":"#) {
                 let (unit, offsets) = removal_section(doc, selection, Some(source))?;

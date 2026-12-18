@@ -420,6 +420,7 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
   | byteLen i => intro w h; simpa [evalE] using h
   | null => intro w h; simpa [evalE] using h
   | undef => intro w h; simpa [evalE] using h
+  | str _ => intro w h; simpa [evalE] using h
   | byteAt i e ih =>
     intro w h
     simp only [evalE] at h ⊢

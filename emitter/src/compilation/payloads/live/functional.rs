@@ -19,7 +19,7 @@ const REFUSE: &str = "expected a read-only functional record decision tree";
 // No source text, guessed receiver mode or failed admission is reused.
 pub fn emit_mixed_products(input: &[u8], selection: &[u8]) -> Result<(String, String)> {
     use crate::compilation::{BoundarySpec, ExportSpec, Manifest};
-    let manifest = checked_manifest(selection)?;
+    let manifest = crate::compilation::partition_manifest(selection)?;
     let bad = "expected one ordered scalar export per mixed product root";
     let mut names = BTreeSet::new();
     if !matches!(manifest.boundary, BoundarySpec::Scalars)
@@ -51,6 +51,7 @@ pub fn emit_mixed_products(input: &[u8], selection: &[u8]) -> Result<(String, St
         boundary: BoundarySpec::Scalars,
         // The input has already been authenticated before partitioning.
         source_artifacts: None,
+        payload_views: vec![],
     };
     let reads = arithmetic::bound(
         parts.reads,

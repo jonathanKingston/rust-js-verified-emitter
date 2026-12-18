@@ -670,6 +670,53 @@ returned record (`objFields`), the checker accepts that shape for `Ok(s)` and
 `Err(s)` (`okPacked`, `errPacked`), and `Returns` states it for `resOk` and
 `resErr`. An extra edit renames the `ok` key.
 
+`tools/try_from_enum.rs` gives `classify`, which matches the
+`Result<Mode, ()>` from `Mode::try_from` and then the field-less enum inside
+it. Result arms may also carry a field-less enum or unit: the exporter admits
+those payloads, the emitter lowers them as Core `Enum` and `Unit` result
+payloads (the enum is its discriminant, unit is `void 0`), and the checker
+needs nothing new. A function whose whole body is an `assert!` now exports as
+a branch to `assertFail`.
+
+`remapped` in the same fixture has a `try_from` that calls a second helper
+(`check_rejection`, an `assert!`) before it returns. An inlined callee may
+call another inlined callee (`chkLeafB`'s call checker `sub`, below). Inlined callees may also end in `panic` or a failed `assert!`. The
+edit for this module changes the rejected code.
+
+Payload enums (`enum Shape { Circle(u32), Rect { w: u32, h: u32 }, Empty }`)
+are read with `--scalar-enum-match` inside a unit, as a record: field `tag`
+holds the variant index and each variant field gets its own slot
+(`Circle_0`, `Rect_0`, `Rect_1`); unused slots hold 0 or `false`. A
+constructor is a record literal and a `match` is a chain of `tag ===` tests
+whose arms read the variant's slots. The certificate encodes the enum by
+constructor, decodes it exactly (`decodePayloadN_sound`), and splits source
+values by constructor (`scalar_payload_finish`). Payload enum fields may be
+u32, u8 or bool. A payload enum parameter at the export boundary, a record
+holding one at the boundary, a payload enum in a loop, or one inside an
+option, vector or result is refused for now. Parameters may now hold
+records: `penv` is a list of `Ent`, `readNode` reads a field of a record
+parameter or local (also a field of a field), and call arguments are read
+with `readR`, so a helper can take a record (`size(&t.shape)` in
+`tagged_size`). The edits for this module read another slot and change a tag.
+
+A root may return a payload enum. It is shown as the default emitter's
+`{ $tag: "Variant", field: value }` (`{ $tag: "Circle", _0: r }`,
+`{ $tag: "Rect", w, h }`, `{ $tag: "Empty" }`). The unit JSON has no Rust
+field names, so the manifest carries `payload_views`: for the returned record,
+its variants in declaration order with their field names. Variant `V`'s field
+`i` reads the record slot named `V_i`. `certify_aeneas_units.py` makes the
+views from the LLBC's enum declaration; the emitter (`with_payload_views`)
+and the driver read the same views, and the certificate's `tab.views` holds
+them. The emitter prints a chain of `record[0] === k` tests, each returning
+the object for variant `k`, the last with no test. The symbolic executor
+decides `r[0] === k` when the tag is a literal on that path, and the checker
+then takes the matching Aeneas arm (`litC`, in `chkT` and `chkLeafB`).
+`retOk` accepts the object when its `$tag` names the variant the literal tag
+selects and its fields read that variant's slots; `Returns` says so with
+`PayAt`. The names are the claim's spec, as export names are: a wrong view is
+proved, not caught. The edits for `shape` rename the variant or a field, move
+a field's slot and change the tag tested.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 For a flat record with two `u32` fields, `--only Fields` checks the
