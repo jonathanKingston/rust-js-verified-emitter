@@ -393,6 +393,7 @@ enum Helper {
     U32Ops,
     Shift,
     U8,
+    U8Add,
     Range,
     RangeInclusive,
     RangeBack,
@@ -452,6 +453,15 @@ impl Helper {
   } else {
     throw new RangeError("Expected a Rust u8");
   }
+  return value;
+}"#
+            }
+            // `+=` and a range test, the forms `proof/JsCoreSym.lean` reads.
+            Self::U8Add => {
+                r#"function $u8_add(left, right) {
+  let value = left;
+  value += right;
+  if (value > 255) throw new Error("Rust panic");
   return value;
 }"#
             }
@@ -1705,6 +1715,26 @@ impl<'a> FunctionEmitter<'a> {
                 let right = self.operand(right)?;
                 self.emission.helpers.insert(Helper::U32Ops);
                 Ok(format!("{helper}({left}, {right})"))
+            }
+            // Checked `u8` `+` and `-`. On bytes, `u32` subtraction panics exactly when
+            // the `u8` one does, so `-` reuses the runtime's checked `$sub`.
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Add(Overflow::Panic) | BinaryOp::Sub(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U8") && left.ty().unsigned("U8") && right.ty().unsigned("U8") => {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                Ok(if matches!(op, BinaryOp::Add(_)) {
+                    self.emission.helpers.insert(Helper::U8Add);
+                    format!("$u8_add({left}, {right})")
+                } else {
+                    self.emission.helpers.insert(Helper::Scalar);
+                    format!("$sub({left}, {right})")
+                })
             }
             Rvalue::BinaryOp(op, left, right)
                 if (left.ty().i32() && right.ty().i32())
