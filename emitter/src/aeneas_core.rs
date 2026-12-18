@@ -6,6 +6,18 @@ use serde_json::Value;
 mod text_values;
 pub(crate) use text_values::lower as lower_text_values;
 mod fresh_vectors;
+pub(crate) mod front_removal;
+pub(crate) mod live_index;
+pub(crate) mod option_results;
+mod option_values;
+pub(crate) mod result_inputs;
+mod signed_casts;
+mod signed_signature;
+pub(crate) mod text_results;
+pub(crate) use option_values::lower as lower_option_values;
+pub(crate) use signed_casts::lower as lower_signed_casts;
+pub(crate) mod live_updates;
+pub(crate) mod record_updates;
 pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
 mod host_calls;
 pub(crate) mod products;
@@ -17,11 +29,26 @@ pub(crate) use source_provenance::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, String>;
+
+pub(crate) enum LiveReceiver {
+    Direct,
+    Field(String),
+    Optional(c::word_vectors::Absent),
+}
+
+pub(crate) struct LiveVector {
+    pub element: c::word_vectors::Element,
+    pub action: c::word_vectors::Action,
+    pub receiver: LiveReceiver,
+}
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum Primitive {
     #[serde(skip)]
     I32,
+    #[serde(skip)]
+    F64,
     Unit,
     U32,
     U8,
@@ -39,6 +66,7 @@ impl Primitive {
         match self {
             Self::Unit => c::Type::Unit,
             Self::I32 => c::Type::I32,
+            Self::F64 => c::Type::F64,
             Self::U32 => c::Type::UInt(c::UInt::U32),
             Self::U8 => c::Type::UInt(c::UInt::U8),
             Self::Usize => c::Type::UInt(c::UInt::Usize),
@@ -53,6 +81,10 @@ impl Primitive {
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum ElementPrimitive {
+    #[serde(skip)]
+    I32,
+    #[serde(skip)]
+    F64,
     U32,
     U8,
     Bool,
@@ -67,6 +99,8 @@ enum Element {
 impl Element {
     fn core(self) -> c::VectorElement {
         match self {
+            Self::Named(ElementPrimitive::I32) => c::VectorElement::I32,
+            Self::Named(ElementPrimitive::F64) => c::VectorElement::F64,
             Self::Named(ElementPrimitive::U32) => c::VectorElement::UInt(c::UInt::U32),
             Self::Named(ElementPrimitive::U8) => c::VectorElement::UInt(c::UInt::U8),
             Self::Named(ElementPrimitive::Bool) => c::VectorElement::Bool,
@@ -79,6 +113,10 @@ impl Element {
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 enum OptionPayload {
+    #[serde(skip)]
+    I32,
+    #[serde(skip)]
+    String,
     U32,
     U8,
     Bool,
@@ -86,6 +124,8 @@ enum OptionPayload {
 impl OptionPayload {
     fn core(self) -> c::OptionPayload {
         match self {
+            Self::I32 => c::OptionPayload::I32,
+            Self::String => c::OptionPayload::String,
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
             Self::Bool => c::OptionPayload::Bool,
@@ -177,19 +217,19 @@ struct Enumeration {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Declaration<T = Scalar> {
+struct Declaration<T = Scalar, P = Scalar> {
     name: String,
-    parameters: Vec<Scalar>,
+    parameters: Vec<P>,
     result: T,
     body: Value,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
+struct Document<D = Declaration, R = Record> {
     version: u32,
-    functions: Vec<Declaration>,
-    #[serde(default)]
-    records: Vec<Record>,
+    functions: Vec<D>,
+    #[serde(default = "Vec::new")]
+    records: Vec<R>,
     #[serde(default)]
     enums: Vec<Enumeration>,
     #[serde(default)]
@@ -248,7 +288,12 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 #[derive(Clone, Copy)]
 enum Features<'a> {
     Scalar,
+    BoundScalar,
     FreshVectors,
+    LiveReads,
+    SignedCasts,
+    OptionValues,
+    LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
     #[cfg(test)]
@@ -257,8 +302,24 @@ enum Features<'a> {
 }
 
 impl Features<'_> {
+    fn is_scalar(self) -> bool {
+        matches!(
+            self,
+            Self::Scalar | Self::BoundScalar | Self::SignedCasts | Self::OptionValues
+        )
+    }
+
     fn hosted(self) -> bool {
-        !matches!(self, Self::Scalar | Self::FreshVectors)
+        !matches!(
+            self,
+            Self::Scalar
+                | Self::BoundScalar
+                | Self::FreshVectors
+                | Self::LiveReads
+                | Self::SignedCasts
+                | Self::OptionValues
+                | Self::LiveUpdates
+        )
     }
 }
 
@@ -471,6 +532,14 @@ impl Lower<'_> {
                     _ => return Err("unsupported fixed unsigned cast target".into()),
                 };
                 let (value, source) = self.expression(value, frame, out)?;
+                if matches!(self.features, Features::SignedCasts)
+                    && source == c::Type::I32
+                    && target == c::UInt::U32
+                {
+                    let target = c::Type::UInt(target);
+                    let op = c::Numeric::Cast { value, target };
+                    return Ok((self.push(out, c::Operation::Numeric(op)), target));
+                }
                 if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
                     return Err("Aeneas usize cast admission requires a u32 source".into());
                 }
@@ -560,18 +629,27 @@ impl Lower<'_> {
                 };
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
             }
-            ("none", [payload]) if matches!(self.features, Features::Scalar) => {
-                let payload: OptionPayload = serde_json::from_value(payload.clone())
-                    .map_err(|_| "unsupported option payload")?;
-                let payload = payload.core();
+            ("none", [payload]) if self.features.is_scalar() => {
+                let payload = match (self.features, payload.as_str()) {
+                    (Features::OptionValues, Some("string")) => OptionPayload::String,
+                    (Features::OptionValues, Some("i32")) => OptionPayload::I32,
+                    _ => serde_json::from_value(payload.clone())
+                        .map_err(|_| "unsupported option payload")?,
+                }
+                .core();
                 Ok((
                     self.push(out, c::Operation::OptionNone(payload)),
                     c::Type::Option(payload),
                 ))
             }
-            ("some", [value]) if matches!(self.features, Features::Scalar) => {
+            ("some", [value]) if self.features.is_scalar() => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
+                    c::Type::I32 | c::Type::String
+                        if matches!(self.features, Features::OptionValues) =>
+                    {
+                        c::OptionPayload::of(ty).ok_or("unsupported option payload")?
+                    }
                     c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
                         c::OptionPayload::of(ty).ok_or("unsupported option payload")?
                     }
@@ -910,6 +988,45 @@ impl Lower<'_> {
     ) -> Result<()> {
         let mut out = vec![];
         let terminator = match parts(t)? {
+            ("word_array_get", [items, subscript])
+                if matches!(self.features, Features::BoundScalar) =>
+            {
+                let exit = mode.value()?;
+                let items = items
+                    .as_array()
+                    .filter(|xs| (1..=256).contains(&xs.len()))
+                    .ok_or("expected 1 to 256 private u32 array elements")?;
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    if !matches!(parts(item)?, ("literal" | "param" | "local", [_])) {
+                        return Err("expected a literal, parameter or local array element".into());
+                    }
+                    let (value, ty) = self.expression(item, &frame, &mut out)?;
+                    if ty != c::Type::UInt(c::UInt::U32) {
+                        return Err("fixed array element must be u32".into());
+                    }
+                    values.push(value);
+                }
+                let array = self.push(
+                    &mut out,
+                    c::Operation::Array {
+                        element: c::UInt::U32,
+                        values,
+                    },
+                );
+                let (subscript, ty) = self.expression(subscript, &frame, &mut out)?;
+                if ty != c::Type::UInt(c::UInt::Usize) {
+                    return Err("fixed array index must be usize".into());
+                }
+                let value = self.push(
+                    &mut out,
+                    c::Operation::ArrayGet {
+                        array,
+                        index: subscript,
+                    },
+                );
+                self.finish_value(index, value, &frame, exit)
+            }
             ("byte_slice_get", [slice, subscript]) => {
                 let exit = mode.value()?;
                 let (slice, slice_type) = self.expression(slice, &frame, &mut out)?;
@@ -929,17 +1046,23 @@ impl Lower<'_> {
             ("vector_append", [element, vector, item])
                 if matches!(
                     self.features,
-                    Features::RenderReplay | Features::FreshVectors
+                    Features::RenderReplay | Features::FreshVectors | Features::LiveUpdates
                 ) =>
             {
                 let exit = mode.value()?;
-                let element = render_replay::parse_element(element)?;
+                let element = if matches!(self.features, Features::LiveUpdates) && element == "i32"
+                {
+                    c::VectorElement::I32
+                } else {
+                    render_replay::parse_element(element)?
+                };
                 let first_operand = out.len();
                 let (vector, vector_type) = self.expression(vector, &frame, &mut out)?;
                 let (value, value_type) = self.expression(item, &frame, &mut out)?;
                 if out[first_operand..]
                     .iter()
                     .any(|instruction| !match self.features {
+                        Features::LiveUpdates => false,
                         Features::FreshVectors => matches!(
                             instruction.operation,
                             c::Operation::VectorEmpty(_) | c::Operation::Record { .. }
@@ -960,8 +1083,14 @@ impl Lower<'_> {
             }
             ("vector_index", [element, vector, subscript]) => {
                 let exit = mode.value()?;
-                let element: Element = serde_json::from_value(element.clone())
-                    .map_err(|_| "unsupported vector index element type")?;
+                let element = if matches!(self.features, Features::LiveReads) && element == "i32" {
+                    Element::Named(ElementPrimitive::I32)
+                } else if matches!(self.features, Features::LiveReads) && element == "f64" {
+                    Element::Named(ElementPrimitive::F64)
+                } else {
+                    serde_json::from_value(element.clone())
+                        .map_err(|_| "unsupported vector index element type")?
+                };
                 let (vector, actual) = self.expression(vector, &frame, &mut out)?;
                 let (index_value, index_type) = self.expression(subscript, &frame, &mut out)?;
                 if index_type != c::Type::UInt(c::UInt::Usize) {
@@ -1150,7 +1279,7 @@ impl Lower<'_> {
                 }
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
-            ("match_option", [subject, no, yes]) if matches!(self.features, Features::Scalar) => {
+            ("match_option", [subject, no, yes]) if self.features.is_scalar() => {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Option(payload) = ty else {
                     return Err("option match requires an option subject".into());
@@ -1464,7 +1593,40 @@ pub fn lower_unit(bytes: &[u8], roots: &[String]) -> Result<Vec<c::Function>> {
 }
 
 pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::compilation::Program> {
-    let doc = document(bytes)?;
+    lower_scalars(bytes, roots, Features::Scalar)
+}
+
+/// Only whole-unit compilation with validated source artifacts may create
+/// a private, pointer-indexed array. Keep standalone value readers closed.
+pub(crate) fn lower_with_profile(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::compilation::Program, c::PointerWidth)> {
+    let features = if artifacts.is_some() {
+        Features::BoundScalar
+    } else {
+        Features::Scalar
+    };
+    Ok((
+        lower_scalars(bytes, roots, features)?,
+        source_profile(bytes, artifacts)?,
+    ))
+}
+
+fn lower_scalars(
+    bytes: &[u8],
+    roots: &[String],
+    features: Features<'_>,
+) -> Result<crate::compilation::Program> {
+    lower_scalar_document(document(bytes)?, roots, features)
+}
+
+fn lower_scalar_document(
+    doc: Document,
+    roots: &[String],
+    features: Features<'_>,
+) -> Result<crate::compilation::Program> {
     if !doc.hosts.is_empty() {
         return Err("functional hosts require explicit authorization".into());
     }
@@ -1485,7 +1647,7 @@ pub(crate) fn lower_program(bytes: &[u8], roots: &[String]) -> Result<crate::com
         &doc,
         roots,
         &mut host_calls::Linked::default(),
-        Features::Scalar,
+        features,
         None,
     )
     .map(|(program, _)| program)
@@ -1774,6 +1936,7 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
+            ("word_array_get", [_, _]) if matches!(features, Features::BoundScalar) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
                 name.as_str()
                     .ok_or("expected functional callee name")?
@@ -1796,13 +1959,16 @@ fn lower_document(
                 dependencies(value, remaining - 1, found, features)?;
                 dependencies(body, remaining - 1, found, features)?;
             }
-            ("vector_append", [_, vector, value]) if matches!(features, Features::RenderReplay) => {
+            ("vector_append", [_, vector, value])
+                if matches!(features, Features::RenderReplay | Features::LiveUpdates) =>
+            {
                 render_replay::check_operand(vector, remaining)?;
                 render_replay::check_operand(value, remaining)?;
             }
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
-            ("match_option" | "match_result", [_, none, some])
-                if matches!(features, Features::Scalar) =>
+            (tag @ ("match_option" | "match_result"), [_, none, some])
+                if matches!(features, Features::Scalar)
+                    || (tag == "match_option" && features.is_scalar()) =>
             {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;

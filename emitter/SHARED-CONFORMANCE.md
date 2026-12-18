@@ -190,6 +190,422 @@ The linked tests cover the three string programs in their own fixture.
 Extraction of the larger `returned_views.rs` with replacement operations
 still stops at the upstream Rust Pattern interface.
 
+### Aeneas live vector reads
+
+The opt-in mode accepts a Boolean or u32 vector and a u32 selector,
+optionally followed by checked addition or subtraction of a literal u32.
+Only the successful result widens to the 64-bit source usize. Constant
+indices must be below u32::MAX, as for LLBC. They can select a vector
+element directly or through a record with one vector field. A pair of
+explicit constant u32 reads may feed a checked addition or subtraction.
+Every selected declaration must be exported exactly once. The mode
+rejects calls, extra declarations, private proof envelopes, writes and
+returned aliases.
+
+Each index operation observes a fresh length. A record field is read
+again after validation and its result stays selected through the lookup.
+Aeneas can coalesce identical subscripts. In the extracted `twice` example
+one binding supplies both operands of the addition. That representation
+does not tell us whether Rust read once or twice. The live exporter refuses
+this case because each getter can return a different value or throw.
+
+Use the [exporter](../proof/ExportAeneasScalar.lean) with
+`--closed-calls --source-target64 HEADER SOURCE.llbc MODULE.lean --live-vector-reads`.
+Check its source, callee and exact document obligations with Lean before
+using `scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs --live-vector-reads`.
+The manifest must supply the original source artifacts and the
+`checked_rust_scalars` boundary. The compiler checks the target width
+and both artifact hashes. LLBC supplies source provenance only. The
+[functional reader](src/aeneas_core/live_index.rs) checks the selected
+dataflow and builds the same live Core read schedule used by LLBC. The
+ordinary and private commands keep their prior admission rules.
+
+The [source replay](../tools/aeneas_live_index.mjs) checks the pure
+vector term. [LiveWordVectors](../proof/LiveWordVectors.lean) models the
+additional guard, arithmetic and read order. Agreement with a snapshot
+requires stable observations. The JS guard reads the array before checking
+the selector. The lookup reads the current length only after arithmetic
+succeeds. A malformed value supplied by a later getter throws on the shared
+paths even if the earlier compiler would return it. The
+[comparison](../tools/aeneas_live_index_compare.mjs) checks both shared
+outputs against the frozen compiler, including reentry through the same
+proxy. The generator, the source of arbitrary input documents and JS
+execution remain outside these model proofs.
+
+### Direct f64 vector reads
+
+Select `--live-f64-reads` on both commands in place of `--live-vector-reads`.
+This profile admits a direct constant subscript or a widened u32 argument
+on a single vector. It requires the original 64-bit source artifacts.
+The pinned Lean extraction generalizes `F64` to an implicit type. The
+exporter specializes that actual unfolding equation to `UInt64` for opaque
+payload transport. The [consumer](src/compilation/word_vectors.rs) also
+checks each concrete Rust root, f64 element and selector against Charon.
+A generic Lean type alone cannot establish the JavaScript representation.
+
+The source proof concerns indexing. It gives no floating arithmetic or
+IEEE representation theorem. The JS ABI returns a Number. The
+[Node and Chromium checks](../tools/aeneas_real_vector_checks.mjs) use
+`Object.is` for signed zero, infinities, subnormals and NaN. They also cover
+changing lengths, reentry, the largest u32 selector and exceptions.
+There is no promise to preserve a particular NaN payload.
+
+### Optional vector inputs
+
+The same live reader also accepts a single `Option<Vec<u32>>` or
+`Option<Vec<bool>>` input. The None branch must return a literal of
+the element type. The Some branch must index the bound vector once
+with a constant below u32::MAX. Both the exporter and the consumer check
+the subject, first binder, branch order, element type and index.
+The [decoder](../proof/AeneasPrivateDecoders.lean) distinguishes
+a well-formed None from a malformed payload.
+
+Null returns the fallback. The public guard validates a present wrapper,
+then the borrow reads its value again. Length and the selected element
+come from that second array. If it is too short, the result is a Rust
+panic. The [model](../proof/LiveWordVectors.lean) reduces this case to
+the same field-read schedule as a record. The [browser replay](../tools/aeneas_optional_vector_checks.mjs)
+checks changing getters, same-array aliases, reentry, a length of
+2^32 and exceptions at each step. It tracks late invalid elements separately.
+
+### Aeneas live vector transfers and pushes
+
+Select `--live-vector-updates` in place of `--live-vector-reads` on both
+commands above. This opt-in path accepts a top-level transfer of a Boolean
+or u32 vector, one owned push, or a linear chain of borrowed pushes. Every
+scalar argument must be used. Repeated uses and reordered arguments are
+checked against the original sequence. The enclosed document has a
+separate `live_aeneas_update` tag.
+
+The [functional reader](src/aeneas_core/live_updates.rs) reconstructs the
+operand order, including the vector version consumed at each step. Aeneas
+can represent `fn put(v: &mut Vec<bool>, b: bool)` and
+`fn pack(mut v: Vec<bool>, b: bool) -> Vec<bool>` with identical state
+results. The [Rust ownership check](src/compilation/word_vectors.rs)
+therefore requires the original Charon declaration, its moves or borrows
+and the same ordered pushes. The JavaScript result is respectively
+`undefined` or the original array. Neither frontend copies the array.
+Each push observes the current method on the original receiver. Earlier
+writes survive a later exception. No public admission is inferred from a
+private proof or a functional state result alone.
+
+For stable values the transfer equation is unconditional. The source
+equation for a chain of `n` pushes requires `length + n ≤ 4294967295`.
+[The dense limit theorem](../proof/AeneasVectorAppend.lean) shows why
+dropping this premise would be unsound on the selected 64-bit target.
+The callee and exact document proofs have no such premise. The proofs
+do not establish a live JavaScript heap simulation. The
+[differential tests](../tools/aeneas_live_update_checks.mjs) exercise
+alias identity, exceptions at observable steps, reentry and partial
+writes in Node and Chromium against the frozen emitter.
+
+### Removing the first element through Aeneas
+
+Use `--live-front-removal` on both commands. This accepts a single public
+root with a mutable vector and a literal zero index. It handles a single
+u32 push followed by removal from that updated vector, or direct removal
+of a flat, nominal row with Boolean and u32 fields. Other indices,
+additional operations and other element types remain outside this mode.
+
+The [linker](../tools/aeneas_front_removal.mjs) retains the original
+extraction and replaces the pinned external declaration with the existing
+[owned model](../proof/AeneasVectorRemove.lean). The exporter checks the
+selected module, definition, allocator and literal. Source, callee and
+exact document checks target the linked module. Trust in the external
+model and the extraction remains a separate obligation. The
+[stable vector equations](../proof/AeneasFrontRemoval.lean) preserve the
+removed item and the ordered remainder, including panic on direct empty
+removal. The push case requires the initial length to be below 2^32 − 1.
+
+The [functional reader](src/aeneas_core/front_removal.rs) checks the
+product and vector version. The [LLBC witness](src/compilation/word_vectors.rs)
+independently supplies the mutable borrow, nominal field layout and call
+order before emitting a live update. JavaScript returns the removed item
+and mutates the original receiver. The [Node and Chromium comparisons](../tools/aeneas_front_removal_checks.mjs)
+check method receivers, duplicate row identity, reentry, changing lengths
+and exception prefixes. Those are runtime observations. The stable
+equations make no claim about arbitrary JavaScript effects.
+
+### Fixed array lookups through Aeneas
+
+A whole scalar unit exported with `--closed-calls --source-target64
+HEADER SOURCE.llbc MODULE.lean` can select an element of a private fixed
+u32 array. Use that document with the ordinary opt-in
+`scalar-unit-emit aeneas INPUT MANIFEST OUTPUT.mjs` command. The manifest
+must bind the original LLBC and Lean bytes to the same 64-bit target.
+No public array, reference or usize parameter is added.
+
+The [reader](../proof/ExportAeneasScalar.lean) checks the elaborated
+`Array.index_usize` and `Array.make` declarations, a matching literal
+extent of 1 to 256, and a complete list of u32 values. Elements may be
+literals, parameters or computed locals. Checked element arithmetic,
+index arithmetic and any preceding lookup stay in their original
+sequence. The [compiler](src/aeneas_core.rs) uses Core’s immutable
+`Array` and `ArrayGet`. It preserves the full usize until the bounds check.
+
+[The lookup lemma](../proof/AeneasCalls.lean) relates the extracted
+operation to the model, including out-of-bounds failure. The
+[unchanged five-function fixture](../tools/llbc_temp_arrays.rs) exercises
+repeated values, checked arithmetic, and two reads followed by addition.
+Its generated source, callee and document claims are checked with Lean.
+A change to one parameter is tested with coherent replacement bytes
+as well as a stale document. The scalar-only JsCore reader continues to
+decline the new operation. The claims do not cover Oxc printing or JS
+execution.
+
+The [comparison](../tools/aeneas_live_index_compare.mjs) checks the
+JavaScript hashes for the two frontend schedules separately. The
+frontend schedules order private construction and the widening cast
+differently. Their TypeScript declarations must match byte for byte.
+[Runtime checks](../tools/aeneas_fixed_array_checks.mjs) compare the
+frozen emitter, LLBC and Aeneas, including invalid scalars, signed zero,
+and Rust panics.
+
+### Signed elements on the live vector paths
+
+The two explicitly selected live modes also accept `Vec<i32>` at a
+top-level argument. The [signature reader](src/aeneas_core/signed_signature.rs)
+keeps this type local to these modes. A read takes a constant or a checked
+u32 index and returns i32. An update transfers the input or appends one i32.
+The ownership check and capacity premise above apply to these operations too.
+Signed record vectors, signed arithmetic on two reads, multi-push chains
+over signed elements, removal and floating elements remain outside this path.
+
+The [unmodified numeric vector fixture](../tools/cli_equivalence/numeric_vectors.rs)
+provides five signed roots. Its native rows supply the original values
+before and after removal. Only the read, first element, push, owned push
+and transfer comparisons count. The [runtime checks](../tools/aeneas_signed_vector_checks.mjs)
+exercise signed endpoints, a changing element, negative zero, exact receiver
+identity and throws at each observed step. The source mutation chooses a
+declaration by its full identity because a borrowed and an owned push share
+the same functional body.
+
+### Signed word conversion through Aeneas
+
+Use `--closed-calls --signed-casts` on the exporter and
+`--signed-casts` on `scalar-unit-emit aeneas`. Each public root must
+take one i32 and return its direct conversion to u32. The checked scalar
+boundary rejects negative zero and non-integer values before the cast.
+The [functional model](../proof/AeneasScalar.lean) uses the pinned
+`IScalar.hcast` and proves reduction modulo 2³², so an input of −1
+produces 4,294,967,295. The [reader](src/aeneas_core/signed_casts.rs)
+checks the argument, width, result, complete function list and operation.
+Lowering reuses Core’s signed numeric cast and Oxc.
+
+The [fixture](../tools/aeneas_live_product_fixture.rs) still refuses a
+cast as a signed field projection. The explicit cast mode has separate
+source, callee, exact document, forged argument and invalid selection
+checks. The proof concerns the functional model. JavaScript and its
+public guard have separate differential checks.
+
+### Scalar Option returns through Aeneas
+
+The `--closed-calls --option-values` exporter and the
+`--option-values` compiler flag select direct and conditional moves into
+`Some`. A Boolean argument may select either arm. Signed payloads use
+`checked_rust_options`. Owned String payloads use `checked_rust_text`
+with the Rust String guard. They require separate units because these
+boundaries admit different inputs. The result is either `null` or a
+fresh object with a `value` field. Empty strings and signed zero-valued
+integers are present payloads.
+
+The [reader](src/aeneas_core/option_values.rs) checks the guard slot,
+payload slot, branch polarity, missing-value tag and result type.
+[The fixture](../tools/aeneas_option_values_fixture.rs) includes the
+unchanged optional text file and covers both payload kinds.
+The [verification](../tools/aeneas_option_values.mjs) checks both
+source documents, including changed payloads with coherent replacement
+bytes. The browser exercises invalid argument order, malformed Unicode,
+scalar bounds and object identity. This mode excludes input options,
+record fields, callback effects and mutable writeback.
+
+### Option fields in fresh records
+
+With `--closed-calls --option-values`, the exporter also recognizes
+flat record results over u32 and Boolean inputs. Both branches must
+construct the same record. An optional field is present on exactly
+one branch. Every plain field must move the same argument on both.
+Record inputs, arbitrary Option parameters and stateful updates stay
+outside this mode.
+
+The existing scalar consumer reads this document with
+`checked_rust_scalars` and no extra emitter flag. The outer object
+and every present wrapper are fresh, including for zero and false.
+The [same Rust fixture as the LLBC CLI](../tools/cli_equivalence/option_fields.rs)
+runs through both Core interpreters and both Oxc emitters.
+[Validation](../tools/aeneas_option_fields.mjs) includes a forged
+Boolean selector with coherent bytes, stale bytes, ordinary export
+refusal and native results. The [browser checks](../tools/aeneas_option_field_checks.mjs)
+mutate individual results and verify argument failure order. The
+[allocation model](../proof/OptionalRecordBoundary.lean) describes
+the returned values and fresh identities independently of JS printing.
+
+### Scalar Option inputs returning Rust Result data
+
+Select `--option-results` on the closed Aeneas exporter with its 64-bit
+source target and on `scalar-unit-emit aeneas` under `checked_rust_options`.
+The admitted shape is one direct match on the first parameter, a scalar
+Option, with direct Ok or Err constructors carrying a u32 or bool literal,
+payload or scalar argument. Rust Err is a successful evaluation carrying
+data. The ordinary mode still refuses these inputs.
+
+The functional branch values determine the new Core body. Its live receiver
+also needs the matching Charon declaration. In particular, Some(_) does
+not read the payload after validation. Bound Some(x) reads it again after
+the other arguments have been validated. Both the Rust control flow and
+the typed operands have to match before emission. Invalid late payloads
+can be rejected more strictly than in the original emitter.
+
+The option_results.rs comparison checks native Rust, the original emitter,
+packaged LLBC and Aeneas outputs, separate repeat bytes, declarations,
+reentrant getters and exact exception prefixes. The LLBC branch may carry
+extra unused parameters. Lean checks the extracted pure source, callees
+and exact interchange bytes. These claims exclude arbitrary JavaScript
+getters and do not prove the Charon or Oxc lowering.
+
+### Match Rust Result inputs through Aeneas
+
+Select `--result-inputs` on the closed exporter with the 64-bit source
+target and on `scalar-unit-emit aeneas` under `checked_rust_scalars`.
+The first argument must be a Rust Result with u32, i32, bool or flat record payloads.
+A branch can return a scalar or construct a Result with u32 or bool
+payloads. Its operand is a checked literal, the arm's payload or a scalar
+argument. Signed literals carry their i32 bounds in Lean. The reader checks
+the signed range before constructing a Core constant. The outer Aeneas
+evaluation can still fail. The
+[decoder](../proof/AeneasPrivateDecoders.lean) checks only the active
+payload and has round-trip and soundness lemmas.
+
+The [reader](src/aeneas_core/result_inputs.rs) builds independent Core
+blocks and checks their binding, constructor and operand against the
+original Charon branches. This comparison matters for JavaScript callers.
+A getter can change which property exists during validation. Dispatch
+observes the current tag. A wildcard can skip a late read that a bound
+payload requires. A changed tag, projection or branch in the document
+must agree with the source witness before any output is written.
+
+The `result_inputs.rs`, `returned_results.rs` and `signed_results.rs` tests
+cover both Rust arms, reentrancy, getter exceptions, strict declarations and repeated
+emission. Source, callee and exact document claims cover the extracted
+pure program. The live observation checks and browser replay are separate
+evidence. Arbitrary branch computations and effectful calls are outside
+this mode.
+
+For a flat record, the branch must return a single scalar field of the
+bound payload. The checker links the top-level nominal declaration, ordered
+public fields and types to the Rust source. The live adapter observes the
+selected row once after testing the current tag. Validation can have seen
+different rows. The `result_records.rs` tests change the tag, replace the
+row, reenter from a field getter and throw at each observation. Lean checks
+both per-record codecs in addition to the source and document claims.
+
+### Borrowed text returning a Rust Result
+
+Pass `--borrowed-text --text-results` after the closed 64-bit source target.
+The scalar unit uses `--text-results`, `checked_rust_text` and both original
+LLBC and bound Lean source bytes. A boolean selects either an owned copy
+of the borrowed string or a u32 error from a literal or argument. The
+[reader](src/aeneas_core/text_results.rs) checks the argument positions,
+branch order, single successful transfer and error value. Charon still
+authorizes the borrow, standard conversion, release and unwind schedule.
+Moved String inputs remain outside this mode.
+
+The [test](../tools/aeneas_option_results.mjs) keeps the pristine extraction
+and binds the exact standard conversion declaration to the existing
+[UTF-8 model](../proof/AeneasBorrowedText.lean). Conversion failure is an
+outer evaluation failure, separate from the Rust error returned as data.
+Lean checks the bound callees, source equations and exact document bytes.
+Native, browser and strict declaration tests exercise the eight existing
+[text cases](../tools/cli_equivalence/text_result_flow.rs), including
+guard order and negative zero. These tests do not establish correctness
+of the standard library binding, extraction or JavaScript printing.
+
+### Live record updates through Aeneas with a Charon witness
+
+Use the existing closed-call exporter with the checked 64-bit source
+target. Select `--live-record-updates` on the Aeneas scalar-unit CLI
+with a scalar boundary and the exact original LLBC and Lean bytes.
+The [reader](src/aeneas_core/record_updates.rs) admits two shapes over
+public records of u32 fields. Both return unit to JavaScript.
+
+* A nested replacement follows the original child projections after
+  validation. Unchanged siblings in the functional result add no live
+  reads. The last write reaches the observed child object.
+* A sibling replacement reads one field, assigns that value to a
+  different field and replaces the first field with the argument.
+  Both setters run in Rust order. A throwing second setter leaves the
+  first write visible.
+
+An extracted record result alone cannot authorize either operation.
+The Rust witness checks the mutable place and ordered operations.
+The [model](../proof/LiveRecordUpdates.lean) assumes that schedule and
+proves stable pair and path results plus failure and state propagation.
+The [fixture](../tools/aeneas_record_updates.mjs) also checks the
+actual four source and callee equations, exact document, forgeries,
+native results and strict declarations. The [browser checks](../tools/aeneas_record_update_checks.mjs)
+exercise changing child identity, setter reentry and exceptions.
+A sibling getter returning a malformed word after validation can still
+write that value in the older emitter. Both shared paths reject it
+before writing. General mutation, alias and JavaScript preservation
+remain open. Production selection stays unchanged.
+
+For a direct replacement of the sole field of an i32 record, add
+`--signed-stores` after the source target arguments to the exporter.
+The same `--live-record-updates` consumer requires a mutable borrow,
+one signed assignment from the value parameter and a unit return.
+A separately checked owned function with the same functional result
+fails this check. Signed writes do not enable signed fields in other
+record documents or authorize a sibling copy. The signed fixture checks
+the two complete source documents, a changed-field forgery, strict
+signed bounds including negative zero, reentry and setter failures.
+
+For a direct `&str` replacement of a single owned String field, use
+`--text-stores` after the source target arguments and select
+`--live-record-updates` with the checked text boundary. The fixture
+preserves the unlinked module and its refusal, then binds only the
+pinned standard conversion to the existing checked text model. The
+header binds the resulting Lean module and the original Charon bytes.
+The live path validates the borrow, conversion, destination, destructor
+and unwind edges. It reuses the LLBC lowering for one copy and one write.
+
+Rust can assign the local unit return immediately after the write or
+after retiring the moved temporary. The order of the external write and
+all cleanup steps stays fixed. The Lean model shows that moving a silent
+unit assignment across retirement preserves the modeled outcome. It
+assumes the checked schedule and does not model allocation or prove the
+full Rust destructor implementation. Browser controls cover Unicode,
+receiver identity, reentry, and an exception after the setter commits.
+
+### Live writes with a structural pair on success
+
+Select `--live-pair-updates` at both the closed Aeneas exporter
+(after `--source-target64` and its three inputs) and `scalar-unit-emit`.
+The new envelope describes one root over a single-field u32 record.
+It carries the same functional body as the private product. Neither
+ordinary mode nor the existing field-update mode can consume it.
+
+* A transfer copies the other argument's word into the first receiver
+  and writes a constant into the second. If two JavaScript arguments
+  alias, the reset is the last visible write.
+* Two checked increments of the same field perform three live reads.
+  The final getter supplies the return value. Overflow at the second
+  increment leaves the earlier write visible.
+
+The [pair decoder](src/aeneas_core/record_updates/pair.rs) checks the
+record identities, product fields, operand order and local indices.
+The [Charon witness](src/llbc_unit/external/word_fields.rs) independently
+checks the writable formals, load and store order, arithmetic policy
+and operands. The emitter uses that schedule directly. Aeneas alone
+would lose the visible prefix on failure.
+
+The [model](../proof/LiveRecordUpdates.lean) gives stable-input
+agreement and separate live ordering results. The [test](../tools/aeneas_pair_updates.mjs)
+regenerates both envelopes and checks their exact functional document
+bytes. It also checks mutations, native outputs and strict declarations.
+The [browser controls](../tools/aeneas_pair_checks.mjs) exercise changing
+getters, write prefixes and exception identity. These checks do not
+prove general heap or JavaScript printer correctness.
+
 
 ## Mutable storage and failure-state findings
 

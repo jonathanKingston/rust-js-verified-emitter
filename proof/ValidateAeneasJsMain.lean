@@ -24,7 +24,10 @@ is accepted only where a comparison the code has just made bounds the left
 operand below `u32::MAX` and the right one is `1`, so overflow is still claimed
 to throw everywhere.
 
-usage: ValidateAeneasJsMain.lean [--lax] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json
+With `--direct-kernel` the closed execution and translation goals use the
+same decidable proof term, without a second evaluation for diagnostics.
+
+usage: ValidateAeneasJsMain.lean [--lax] [--direct-kernel] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json
          MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+ -/
 
 open Lean
@@ -193,7 +196,8 @@ def ident (index : Nat) (exported : String) : String :=
   s!"e{index}_{exported}".map fun c => if c.isAlphanum then c else '_'
 
 def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported callee : String) (index : Nat)
-    (params : List Param) (enc : String) : String :=
+    (params : List Param) (enc : String) (direct : Bool) : String :=
+  let decision := if direct then "decide_closed_kernel" else "decide +kernel"
   let e := reprStr entry
   let x := reprStr exported
   let id := ident index exported
@@ -248,10 +252,11 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   s!"/-- The tree the symbolic executor reads from the export `{exported}`. -/\n" ++
   s!"def {id}_tree : Tree := ((symExport 1000 program {e} {x} [{tys}]).map Tree.canon).getD Tree.panic\n\n" ++
   s!"theorem {id}_computes :\n    (symExport 1000 program {e} {x} [{tys}]).map Tree.canon = some {id}_tree.canon := by\n" ++
-  "  decide +kernel\n\n" ++
+  s!"  {decision}\n\n" ++
   s!"/-- The checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
-  s!"theorem {id}_checks : {checked} {program} {id}_tree = true :=\n" ++
-  "  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n" ++
+  s!"theorem {id}_checks : {checked} {program} {id}_tree = true :=" ++
+  (if direct then s!" by\n  {decision}\n\n"
+   else "\n  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n") ++
   s!"/-- Calling `{exported}` returns what `{callee}` returns, and throws where it panics. -/\n" ++
   s!"theorem {id}_agrees {binders} :\n" ++
   s!"    (∀ r, {model} = .ok r →\n" ++
@@ -305,8 +310,10 @@ def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) (hasCallOk
 def main (args : List String) : IO UInt32 := do
   let lax := args.head? == some "--lax"
   let args := if lax then args.drop 1 else args
+  let direct := args.head? == some "--direct-kernel"
+  let args := if direct then args.drop 1 else args
   let ns :: output :: artModule :: artFile :: unitFile :: manifestFile :: entry :: rest := args
-    | throw (IO.userError "usage: ValidateAeneasJsMain.lean [--lax] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+")
+    | throw (IO.userError "usage: ValidateAeneasJsMain.lean [--lax] [--direct-kernel] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+")
   let some modules := triples rest
     | throw (IO.userError "modules are given as SPECIFIER FILE INCLUDE_PATH triples")
   let artText ← IO.FS.readFile artFile
@@ -385,7 +392,7 @@ def main (args : List String) : IO UInt32 := do
       if !treeOk tree then
         skipped := skipped ++ [s!"{exported}: the tree uses something the checker does not cover yet"]
       else
-        body := body ++ certificateFor art multi depth entry exported callee index params enc
+        body := body ++ certificateFor art multi depth entry exported callee index params enc direct
         certified := certified ++ [exported]
         let id := ident index exported
         axioms := axioms ++ [s!"{id}_agrees"] ++
@@ -408,6 +415,7 @@ def main (args : List String) : IO UInt32 := do
   let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax views defaults
   let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees (fun i => (artText.splitOn s!"theorem call_ok{i} ").length > 1) else ""
   let certificate :=
+    (if direct then "import JsCoreDecide\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 100000\n" ++
