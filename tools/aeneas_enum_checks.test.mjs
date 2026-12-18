@@ -648,7 +648,7 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   previousSha256:structSha,mainSha256:byteSha,
   exporterSha256:'3b8932c6e05bd0e611c087c2a41af02a32f1cc70a485af91f83c396188a3fa0b',
  });
- const payloadMain=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ const payloadMain=new URL('./fixtures/pre-discriminant-checker-text-values-enum-replay.json',import.meta.url);
  assert.equal(hash(payloadMain),'06cf81a458a497cf48bd52d7cdfbb28dc798410cc692b21abd8e20c898249908');
  assert.deepEqual(JSON.parse(fs.readFileSync(payloadMain)),{
   ...fieldless,exporterSha256:'c34c4cb2798f3fb60e4540ef23e0cefcb617587dde8c8771b763985ed0a7cb9a',
@@ -669,6 +669,28 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(combinedPayload,{
   ...joinedByte,sourceBase:'b8ecfe2a9db1126de4d39460cde0375de7dd12ad',otherParent:'d13da20f0cf85b9848e03781adca0436c0c67e9e',
   previousSha256:groupedEnum,mainSha256:currentEnum,
+  exporterSha256:'e214393a744af7bc6bba7a97c895a52ace230aff2fad885b1e390fa372d2b66d',
+ });
+ const discriminantMain=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ assert.equal(hash(discriminantMain),'877d79a414fd9117d84eb45b267c0fdd7ea1280c11ed06080df0b0c3a1f49255');
+ assert.deepEqual(JSON.parse(fs.readFileSync(discriminantMain)),{
+  ...fieldless,exporterSha256:'2b93fe56b03b981745328beea276e41827fbe19671aa0920f62a9c44e7531b20',
+ });
+ const payloadParent=hash(new URL('./fixtures/payload-checker-enum-replay.json',import.meta.url));
+ assert.equal(payloadParent,'29210bb046fc720af9c86a196a1b5daa35ad821f1553f02a7cb68de39157438e');
+ const extended=JSON.parse(fs.readFileSync(new URL('./fixtures/discriminant-checker-enum-replay.json',import.meta.url)));
+ assert.deepEqual(extended,{
+  ...payloadChecker,previousSha256:payloadParent,mainSha256:hash(discriminantMain),
+  sourceBase:'d13da20f0cf85b9848e03781adca0436c0c67e9e',otherParent:'97c38ff617a0d930fd348026a594f1938a33b67b',
+  exporterSha256:'b999394e47f24ea6a182017e07129225de6af35ace146b6a9641269d5403f013',
+ });
+ const groupedSource=hash(new URL('./fixtures/combined-payload-enum-replay.json',import.meta.url));
+ const checkerSource=hash(new URL('./fixtures/discriminant-checker-enum-replay.json',import.meta.url));
+ assert.equal(groupedSource,'03ae2105f4b4a467fa9f6bf9f19705d3a78f482da69d315eb0f419e113772a1b');
+ assert.equal(checkerSource,'50292b00c3aed81808bb325bc8a4c945be2bc9550581a6468862866abec686b6');
+ const joinedDiscriminant=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-discriminant-enum-replay.json',import.meta.url)));
+ assert.deepEqual(joinedDiscriminant,{
+  ...combinedPayload,sourceBase:'4df96985c3060cdeec9c5efbc10845f843135b0b',otherParent:'df77b3af3723d3133bf255f2ff50844850e9e143',previousSha256:groupedSource,mainSha256:checkerSource,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(combinedMultiply.cases,multiply.cases);

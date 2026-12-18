@@ -36,6 +36,14 @@ class AeneasUnitTests(unittest.TestCase):
             self.assertIn("chosen arms swapped", edits)
             self.assertTrue(all(edit != source.replace(": v6", ": v7") for edit in edits.values()))
 
+    def test_dispatch_requires_both_the_equivalent_and_active_edits(self):
+        text = "const $slot = 0xffffffff;"
+        self.assertEqual(units.equivalent_dispatch_edit(text), "const $slot = 0xfffffffe;")
+        self.assertEqual(re.sub(*units.DISPATCH_ACTIVE, text), "const $slot = 0x8;")
+        for other in ("", text + text, "const $first = 0x7;" + text):
+            with self.assertRaisesRegex(AssertionError, "one Completed discriminant"):
+                units.equivalent_dispatch_edit(other)
+
     def test_generic_field_and_sum_mutations_preserve_distinct_formals(self):
         for value, other in (("$a", "$b"), ("$b", "$a")):
             text = "function $x_block($a, $b) {\n  return " + value + ";\n}"

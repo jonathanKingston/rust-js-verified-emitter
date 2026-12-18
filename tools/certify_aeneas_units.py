@@ -67,9 +67,10 @@ FIXTURES = [
       "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
     ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
      ["pair", "choose"]),
-    # Field-less enum matches are exported only on request (--scalar-enum-match).
+    # Field-less enum matches are exported only on request (--scalar-enum-match), as are
+    # `e as u32` and helpers taking an enum (`OwnedAction::discriminant`, `borrowed`).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
-     ["dispatch"], ["--scalar-enum-match"]),
+     ["dispatch", "code", "owned_method", "owned_free", "borrowed_owned"], ["--scalar-enum-match"]),
     ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
      ["direct", "captured", "chained", "picked"]),
     ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
@@ -158,6 +159,8 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    # `OwnedAction::End` / `Filter::Completed` is `u32::MAX`.
+    "enum discriminant changed": (r"(const \$\w+ = )0xffffffff;", r"\g<1>0xfffffffe;"),
     # The nested helper's assert!: `99` is the rejected code.
     "assert code": (r"= 99;", "= 98;"),
     "result arm flipped": (r"\[true, ", "[false, "),
@@ -218,6 +221,8 @@ EQUIVALENT = {
     # The unit returned by `check_rejection` is discarded by its caller.
     ("TryFrom", "remapped", "unit made a number"),
     ("TryFrom", "remapped", "result payload slot"),
+    # `dispatch` sends `Completed` to its last arm, which any value but 0 and 8 also reaches.
+    ("EnumMatches", "dispatch", "enum discriminant changed"),
     # The first payload read is the unused Err payload before the panic.
     ("Unwrap", "parse_expect", "result payload slot"),
     # A wrapping shift masks its count to five bits, so its `>= 32` guard never
@@ -640,6 +645,35 @@ def refuted(root, env, out, label, fn, js, text, mutated, extra=(), *, literal=F
     print(f"  {fn}: {label}: refused", flush=True)
 
 
+# All and Completed both return 23. Only Active (8) returns 71.
+DISPATCH_ACTIVE = (MUTATIONS["enum discriminant changed"][0], r"\g<1>0x8;")
+
+
+def equivalent_dispatch_edit(text):
+    """Require both historical edits to produce the same control in the Filter fixture."""
+    pattern, replacement = MUTATIONS["enum discriminant changed"]
+    same, count = re.subn(pattern, replacement, text)
+    previous = re.sub(*MUTATIONS["hex constant changed"], text, count=1)
+    if count != 1 or previous != same or same == text:
+        raise AssertionError("dispatch: expected one Completed discriminant as the first hex constant")
+    return same
+
+
+def certify_dispatch_control(root, env, out, js, text):
+    same = equivalent_dispatch_edit(text)
+    with tempfile.TemporaryDirectory(dir=out) as scratch:
+        edited = Path(scratch) / js.name
+        edited.write_text(same)
+        certificate = driver(root, env, out, "dispatch", edited)
+        checked = kernel(env, edited.parent, certificate)
+        if (checked.returncode != 0 or checked.stderr or "sorryAx" in checked.stdout or any(
+                f"'Gdispatch.e0_dispatch_{claim}' depends on axioms:" not in checked.stdout
+                for claim in ("agrees", "rejects"))):
+            raise AssertionError(f"dispatch equivalent tag failed (exit {checked.returncode})\n"
+                                 f"{checked.stdout}{checked.stderr}")
+    print("  dispatch: equivalent low-bit edit preserved both claims", flush=True)
+
+
 def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, rust_env, fixture):
     name, source, crate, namespace, exports, *flags = fixture
     certified, refused = [], []
@@ -670,6 +704,9 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
                 mutations = TEXT_MUTATIONS
             if field:
                 mutations = record_edits(source, fn)
+            if (name, fn) == ("EnumMatches", "dispatch"):
+                certify_dispatch_control(root, env, out, js, text)
+                mutations = {**mutations, "hex constant changed": DISPATCH_ACTIVE}
             for label, (pattern, replacement) in mutations.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0:

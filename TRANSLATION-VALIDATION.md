@@ -569,6 +569,24 @@ arm whose tag is the discriminant, and an unmatched tag is `undef`, which is not
 claimed, so the untested last arm needs no exhaustiveness argument. The edit
 for this module changes an arm's result.
 
+`code`, `owned_method`, `owned_free` and `borrowed_owned` (same flag) read an
+enum's discriminant (`e as u32`, `enum_tag`) or pass an enum to a helper. The
+checker reads `enum_tag` as its operand, since `Enc` already makes the enum its
+discriminant. An inlined helper may now match on an enum (`chkLeafArms`, the
+`chkArms` chain with the caller's rest after each arm, or the arm the
+JavaScript already took when the subject is known). A helper taking an enum
+decodes its argument with the private enum decoder, so the exporter proves its
+`call_ok` (every argument list fails or runs the helper's tree) as it does for
+payload enums. The edits change the `u32::MAX` discriminant and drop a join
+`break`. Enum parameters at the export boundary (`accepts_filter`) are still
+refused by the emitter.
+
+A refuted check made the elaborator re-run the whole checker to word its error,
+which could exhaust memory before the kernel's refusal was printed.
+Certificates now claim `kernelOnly (chkT ..) = true`: `kernelOnly` is the
+identity, irreducible to the elaborator but unfolded by the kernel, so a false
+claim fails at once with "failed to reduce".
+
 `tools/aeneas_unsigned_fixture.rs` needs nothing new: its `u8` identity,
 constants, widening and narrowing casts, comparisons, a call and a record
 with a `u8` field certify with the `u8` and `%` support above. Its
