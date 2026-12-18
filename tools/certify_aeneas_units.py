@@ -55,9 +55,10 @@ FIXTURES = [
       "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
     ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
      ["pair", "choose"]),
-    # Field-less enum matches are exported only on request (--scalar-enum-match).
+    # Field-less enum matches are exported only on request (--scalar-enum-match), as are
+    # `e as u32` and helpers taking an enum (`OwnedAction::discriminant`, `borrowed`).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
-     ["dispatch"], ["--scalar-enum-match"]),
+     ["dispatch", "code", "owned_method", "owned_free", "borrowed_owned"], ["--scalar-enum-match"]),
     ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
      ["direct", "captured", "chained", "picked"]),
     ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
@@ -122,7 +123,9 @@ PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
-    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)", re.S)
+    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)"
+    # A refuted check stops the elaborator at `kernelOnly` (see AeneasJsCoreCheck.kernelOnly).
+    r"|failed to reduce\s+@decide\s*\(AeneasJsCoreCheck\.kernelOnly\s*\(AeneasJsCoreCheck\.chkT", re.S)
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -143,6 +146,8 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    # `OwnedAction::End` / `Filter::Completed` is `u32::MAX`.
+    "enum discriminant changed": (r"(const \$\w+ = )0xffffffff;", r"\g<1>0xfffffffe;"),
     # The nested helper's assert!: `99` is the rejected code.
     "assert code": (r"= 99;", "= 98;"),
     "result arm flipped": (r"\[true, ", "[false, "),
@@ -195,6 +200,8 @@ EQUIVALENT = {
     # The unit returned by `check_rejection` is discarded by its caller.
     ("TryFrom", "remapped", "unit made a number"),
     ("TryFrom", "remapped", "result payload slot"),
+    # `dispatch` sends `Completed` to its last arm, which any value but 0 and 8 also reaches.
+    ("EnumMatches", "dispatch", "enum discriminant changed"),
     # The first payload read is the unused Err payload before the panic.
     ("Unwrap", "parse_expect", "result payload slot"),
     # A wrapping shift masks its count to five bits, so its `>= 32` guard never

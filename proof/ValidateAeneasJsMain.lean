@@ -45,7 +45,7 @@ partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
   | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] | .arr #[.str "unit"] => true
   | .arr #[.str "enum_literal", _, _] => true
-  | .arr #[.str "not", a] | .arr #[.str "bit_not", a] => exprOk a
+  | .arr #[.str "not", a] | .arr #[.str "bit_not", a] | .arr #[.str "enum_tag", _, a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
   | .arr #[.str "field", _, _, b] => placeOk b
@@ -180,8 +180,8 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   "  decide +kernel\n\n" ++
   s!"/-- The checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
   s!"theorem {id}_checks : AeneasJsCoreCheck.chkTop tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
-  s!"    (AeneasJsCoreCheck.params {params.length}) {program} {id}_tree = true := by\n" ++
-  "  decide +kernel\n\n" ++
+  s!"    (AeneasJsCoreCheck.params {params.length}) {program} {id}_tree = true :=\n" ++
+  "  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n" ++
   s!"/-- Calling `{exported}` returns what `{callee}` returns, and throws where it panics. -/\n" ++
   s!"theorem {id}_agrees {binders} :\n" ++
   s!"    (∀ r, {model} = .ok r →\n" ++
