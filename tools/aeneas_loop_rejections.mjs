@@ -20,10 +20,11 @@ const resultValues=JSON.parse(readFileSync(new URL('./fixtures/option-results-lo
 const realReads=JSON.parse(readFileSync(new URL('./fixtures/f64-reads-loop-replay.json',import.meta.url)));
 const scalarResults=JSON.parse(readFileSync(new URL('./fixtures/result-values-loop-result-adapter-refusals.json',import.meta.url)));
 const sharedResults=JSON.parse(readFileSync(new URL('./fixtures/combined-value-loop-replay.json',import.meta.url)));
+const u64Values=JSON.parse(readFileSync(new URL('./fixtures/u64-values-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 export function requireLoopAdapterRejection(result,kind,file,mutatedSource) {
  assert(Object.hasOwn(receipt.cases,kind),'unknown loop adapter mutation');
- const candidates=[receipt,byteVariant,current,vectorCurrent,enumCurrent,textCurrent,appendCurrent,optionalU32,optionCurrent,actionResult,combinedOption,signed,resultValues,realReads,scalarResults,sharedResults]
+ const candidates=[receipt,byteVariant,current,vectorCurrent,enumCurrent,textCurrent,appendCurrent,optionalU32,optionCurrent,actionResult,combinedOption,signed,resultValues,realReads,scalarResults,sharedResults,u64Values]
   .flatMap(capture=>{
    const cases=capture.stateReplay?.cases??{};
    return [capture.cases[kind],cases[kind]].filter(row=>row?.mutatedSource===mutatedSource);

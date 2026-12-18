@@ -30,6 +30,7 @@ inductive Scalar where
   | i32 | f64
   /-- Rust `Result<T, E>` with scalar payloads. -/
   | result (ok err : Scalar)
+  | u64
   deriving Repr, Inhabited, BEq
 
 inductive Value where
@@ -56,6 +57,7 @@ inductive Value where
   -- An Err payload is an ordinary Rust value inside a successful evaluation.
   | resOk (value : Value)
   | resErr (value : Value)
+  | long (value : U64)
 
 def encodeOptionalRecord (id : Nat) (encode : α → Value) : Option α → Value
   | none => .optionalRecord id none
@@ -131,6 +133,36 @@ def ByteOp.tag : ByteOp → String
   | .div => "u8_div"
   | .rem => "u8_rem"
 
+/-- Checked `u64` `+` and `-`. -/
+inductive LongOp where
+  | add | sub
+  deriving DecidableEq, Repr
+
+def LongOp.apply : LongOp → U64 → U64 → Result U64
+  | .add, x, y => x + y
+  | .sub, x, y => x - y
+
+/-- `u64` comparisons. -/
+inductive LongCmp where
+  | lt | gt | le | ge
+  deriving DecidableEq, Repr
+
+def LongCmp.apply : LongCmp → U64 → U64 → Bool
+  | .lt, x, y => decide (x < y)
+  | .gt, x, y => decide (x > y)
+  | .le, x, y => decide (x ≤ y)
+  | .ge, x, y => decide (x ≥ y)
+
+def LongCmp.tag : LongCmp → String
+  | .lt => "u64_less"
+  | .gt => "u64_greater"
+  | .le => "u64_less_equal"
+  | .ge => "u64_greater_equal"
+
+def LongOp.tag : LongOp → String
+  | .add => "u64_add"
+  | .sub => "u64_sub"
+
 def ShiftOp.tag : ShiftOp → String
   | .left => "shl"
   | .right => "shr"
@@ -181,6 +213,10 @@ inductive ScalarExpr where
   | wrap (op : WrapOp) (left right : ScalarExpr)
   /-- `!value` on a `u32`. -/
   | complement (value : ScalarExpr)
+  /-- A `u64` literal. -/
+  | longLiteral (value : Fin 18446744073709551616)
+  /-- A comparison of two `u64` operands. -/
+  | longCmp (op : LongCmp) (left right : ScalarExpr)
   deriving Repr
 inductive Condition where
   | atom (value : ScalarExpr)
@@ -232,6 +268,7 @@ inductive Tree where
   /-- Checked `u32` multiplication: overflow fails. -/
   | mul (left right : ScalarExpr)
   | byteArith (op : ByteOp) (left right : ScalarExpr)
+  | longArith (op : LongOp) (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -248,6 +285,7 @@ def equalValues : Value → Value → Option Bool
   | .unit _, .unit _ => some true
   | .uint x, .uint y => some (x == y)
   | .byte x, .byte y => some (x == y)
+  | .long x, .long y => some (x == y)
   | .usize x, .usize y => some (x == y)
   | .boolean x, .boolean y => some (x == y)
   | _, _ => none
@@ -352,6 +390,10 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .local i => locals[i]?
   | .literal v => some (.uint (U32.ofNatCore v.val v.isLt))
   | .byteLiteral v => some (.byte (U8.ofNatCore v.val v.isLt))
+  | .longLiteral v => some (.long (U64.ofNatCore v.val v.isLt))
+  | .longCmp op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.long x), some (.long y) => some (.boolean (op.apply x y))
+      | _, _ => none
   | .cast target value => do castValue target (← evalExpr params locals value)
   | .byteSliceLength slice => match evalExpr params locals slice with
       | some (.bytes value) => some (.usize (Slice.len value)) | _ => none
@@ -586,6 +628,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some (.uint x), some (.uint y) => do return .uint (← x * y) | _, _ => .fail .undef
   | .byteArith op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.byte x), some (.byte y) => do return .byte (← op.apply x y) | _, _ => .fail .undef
+  | .longArith op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.long x), some (.long y) => do return .long (← op.apply x y) | _, _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -628,6 +672,7 @@ def encodeScalar : Scalar → String
   | .enumResult id => "{\"enum_result\":" ++ toString id ++ "}"
   | .option payload => "{\"option\":" ++ encodeScalar payload ++ "}"
   | .result ok err => "{\"result\":[" ++ encodeScalar ok ++ "," ++ encodeScalar err ++ "]}"
+  | .u64 => "\"u64\""
 
 -- Source values of `Option T`, given the value codec of the payload.
 def encodeOption {α : Type} (payload : α → Value) : Option α → Value
@@ -709,6 +754,8 @@ def encodeExprRuntime : ScalarExpr → String
   | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .wrap op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
   | .complement a => "[\"bit_not\"," ++ encodeExprRuntime a ++ "]"
+  | .longLiteral v => "[\"u64_literal\"," ++ toString v.val ++ "]"
+  | .longCmp op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
 
 -- Use the nested kernel recursor explicitly. Well-founded encoding through
 -- List.map changes definitional reduction and breaks existing rfl byte witnesses.
@@ -752,6 +799,8 @@ def encodeExpr : ScalarExpr → String :=
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     (fun _ a => "[\"bit_not\"," ++ a ++ "]")
+    (fun v => "[\"u64_literal\"," ++ toString v.val ++ "]")
+    (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
     [] (fun _ _ value rest => value :: rest)
 
 def encodeCondition : Condition → String
@@ -806,6 +855,7 @@ def encode : Tree → String
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .mul a b => "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .byteArith op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .longArith op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
