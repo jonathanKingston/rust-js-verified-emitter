@@ -118,7 +118,7 @@ Don't derive `Debug` or other formatting traits. Charon extracts the derived
   boundaries and overflow. The quickstart checks fixed expectations only. Run
   `node_modules/typescript/bin/tsc --noEmit` on a consumer if types matter.
 - When you report results, be exact about verification. Lean proves properties of
-  the scalar expression language described in `EMISSION-PROOF.md`. The repository's
+  the scalar expression language described in [the emission proof](../../../docs/emission-proof.md). The repository's
   counter builds and scanner carry kernel-checked certificates. **A user's own crate gets no proof
   or certificate** unless it was compiled with `compile_crate.sh --certify`, and then only
   the exports that run prints as `certified` (also in `OUTPUT.certified/report.json`).

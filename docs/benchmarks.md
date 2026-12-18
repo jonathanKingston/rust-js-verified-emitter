@@ -16,7 +16,7 @@ the default emitter and TodoMVC's add and toggle steps are as fast or faster.
 Startup and route changes stay about 10–15% slower. TodoMVC is still 1.32×
 larger after minifying and gzip. The production
 default stays on the default emitter until the size gap closes. See
-[ROADMAP.md](ROADMAP.md).
+[roadmap.md](roadmap.md).
 
 ## Results
 
@@ -33,7 +33,7 @@ with the machine.
   `tools/verify_revised_app.mjs`, `dist/counter-shared-llbc.mjs` and the
   checked scanner `scanner-unit-llbc.mjs`.
 - **compact**: the same sources and roots, built by `scalar-unit-emit` with
-  `--features backend-js/compact-control` ([COMPACT-CONTROL.md](crates/backend-js/COMPACT-CONTROL.md)).
+  `--features backend-js/compact-control` ([COMPACT-CONTROL.md](../crates/backend-js/COMPACT-CONTROL.md)).
   Its TodoMVC passed `browser/todo/test.html`, the ABI differential
   `abi/test.html` and the isolated renderer comparison locally. CI does not
   run those checks for this profile yet.
@@ -108,7 +108,7 @@ TodoMVC profile, garbage collection takes 382 ms in the shared build against
 Compact-control now structures every reducible function. Loop headers become
 labelled `while (true)` loops, joins become labelled blocks left by `break`,
 and carried values live in `let` slots (see
-[COMPACT-CONTROL.md](crates/backend-js/COMPACT-CONTROL.md)). Before this,
+[COMPACT-CONTROL.md](../crates/backend-js/COMPACT-CONTROL.md)). Before this,
 nested loops such as `json::encode_number` stayed state machines with
 forwarding-only states, and joins and payload matches called separate
 block functions. In the earlier profile, the shared build spent 2.7 s of

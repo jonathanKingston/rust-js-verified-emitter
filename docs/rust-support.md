@@ -1,7 +1,7 @@
 # Rust support
 
-Start with the [quickstart](QUICKSTART.md). Support varies by compiler profile:
-see [the roadmap](ROADMAP.md) and [shared-backend conformance](emitter/SHARED-CONFORMANCE.md).
+Start with the [quickstart](quickstart.md). Support varies by compiler profile:
+see [the roadmap](roadmap.md) and [shared-backend conformance](../emitter/SHARED-CONFORMANCE.md).
 
 ## What compiles
 
@@ -49,7 +49,7 @@ and `for x in &v` / `v.iter()`. That subset refuses trait implementations other
 than enum `TryFrom`/`Clone`, `.unwrap()` on `Result`, and `&mut String`
 parameters.
 
-For [byte vectors](examples/byte-vectors), `Vec<u8>` crosses as an ordinary
+For [byte vectors](../examples/byte-vectors), `Vec<u8>` crosses as an ordinary
 array of integers from 0 through 255. A borrowed `&[u8]` still takes a
 `Uint8Array`. Run the example with the same bundle as the quickstart.
 
@@ -78,9 +78,9 @@ most likely to hit:
 
 Rust type and borrow errors come from `rustc` during the Charon step, as usual.
 On `LLBC emission failed:`, the runtime and LLBC may already exist.
-[ROADMAP.md](ROADMAP.md) tracks the full subset and what comes next.
+[roadmap.md](roadmap.md) tracks the full subset and what comes next.
 
 **What you get for your own crate.** Lean proves properties of the
-[scalar expression language](EMISSION-PROOF.md). The quickstart checks
+[scalar expression language](emission-proof.md). The quickstart checks
 fixed expectations in Node. It does not run native Rust or certify the
 generated module. Compare your own module with native Rust on the same inputs.
