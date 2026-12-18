@@ -181,6 +181,36 @@ class AeneasUnitTests(unittest.TestCase):
             self.assertEqual(list(out.iterdir()), [js])
             self.assertEqual(js.read_text(), text)
 
+    def test_record_guard_refutation_can_wrap_before_sym_export(self):
+        # A dropped field guard can refute both claims. Lean wraps the
+        # symbolic export after Tree.canon for the longer record type.
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Gdifference.lean"
+            cert.write_text("theorem e0_difference_computes :\n"
+                            "    stmt := by\n  decide_closed_kernel\n"
+                            "theorem e0_difference_checks : AeneasJsCoreCheck.chkTop tab\n"
+                            "    args = true := by\n  decide_closed_kernel\n")
+            prefix = ("2: error: (kernel) application type mismatch\n"
+                      "  id (Eq.refl true)\nargument has type\n  true = true\n"
+                      "but function has type\n  decide\n        (")
+            computes = (f"{cert}:3:{prefix}Option.map Tree.canon\n"
+                        '            (symExport 1000 program "difference.mjs" "difference" '
+                        '[Ty.obj [("w", FTy.u32), ("h", FTy.u32)]]) = some e0_difference_tree.canon) = true\n')
+            checks = f"{cert}:6:{prefix}AeneasJsCoreCheck.chkTop tab args = true) = true\n"
+
+            def check(text):
+                result = subprocess.CompletedProcess([], 1, text, "")
+                units.require_kernel_refusal(result, cert, "argument guard dropped")
+
+            check(computes + checks)
+            check(computes.replace("canon\n            ", "canon "))
+            for bad in (computes.replace("symExport", "symExportOther"),
+                        computes.replace("Tree.canon", "Tree.other"),
+                        computes.replace("canon\n", "canon\nunexpected\n"),
+                        computes.replace(":3:2:", ":6:2:"), computes + "out of memory\n"):
+                with self.subTest(message=bad), self.assertRaises(AssertionError):
+                    check(bad + checks)
+
     def test_only_translation_failures_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             cert = Path(tmp) / "Gflip.lean"

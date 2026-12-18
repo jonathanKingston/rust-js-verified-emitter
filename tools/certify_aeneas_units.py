@@ -128,7 +128,7 @@ PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 KERNEL_REJECTION = re.compile(
     r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
     r"argument has type\s+true = true\s+but function has type\s+"
-    r"decide\s*\((Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkTop)\b")
+    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTop)\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
