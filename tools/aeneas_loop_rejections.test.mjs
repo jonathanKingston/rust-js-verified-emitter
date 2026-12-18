@@ -25,6 +25,7 @@ const replayText=readFileSync(new URL('./fixtures/large-encoding-loop-replay.jso
 const replay=JSON.parse(replayText);
 const signed=JSON.parse(readFileSync(new URL('./fixtures/signed-fields-loop-replay.json',import.meta.url)));
 const resultValues=JSON.parse(readFileSync(new URL('./fixtures/result-values-loop-result-adapter-refusals.json',import.meta.url)));
+const u64Values=JSON.parse(readFileSync(new URL('./fixtures/u64-values-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -38,7 +39,7 @@ for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop 
 });
 test('captured adapter mutations match the actual current test-only source',()=>{
  const cases=[['swap','AeneasLoopStateTests.lean','.cont [n1, b, a]','.cont [n1, a, b]'],['unused-effect','AeneasLoopStateTests.lean','let _unused ← value + 1#u32','let _unused := value'],['result','AeneasLoopResultTests.lean','.done (.uint a)','.done (.uint b)'],['decoder','AeneasLoopResultTests.lean','| .uint value => some value','| .uint value => some 0#u32']];
- for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(resultValues.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
+ for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(u64Values.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
 });
 
 function checkReplayCapture(capture, kinds, requiredLedgers) {
@@ -89,9 +90,9 @@ test('combined Option captures bind current model and positive source bytes',()=
  for(const k of ['kernelFlags','receiptSha256','actualSourceSha256','positiveSourceSha256','positives','refusals'])
   assert.deepEqual(text[k],signed[k],k);
  for(const [model,row] of Object.entries(replay.models)){
-  // Result<T, E> values changed AeneasScalar and AeneasEncoding; the loop
-  // decoder refusals were captured again against them.
-  const pinned=resultValues.models[model]??text.models[model];
+  // Result<T, E> and then u64 values changed AeneasScalar and AeneasEncoding;
+  // the loop decoder refusals were captured again against them.
+  const pinned=u64Values.models[model]??text.models[model];
   assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),pinned.sourceSha256,model);
   if(model!=='AeneasScalar'&&model!=='AeneasEncoding')assert.equal(pinned.sourceSha256,text.models[model].sourceSha256,model);
   if(model!=='AeneasBorrowedText')assert.equal(text.models[model].sourceSha256,signed.models[model].sourceSha256,model);
@@ -110,8 +111,10 @@ test('combined Option captures bind current model and positive source bytes',()=
   }
  }
  const resultSource=readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8');
- assert.equal(hash(resultSource),resultValues.positiveSourceSha256);
- const source=resultSource.replace('  | resOk _ | resErr _ => cases decoded\n','');
+ assert.equal(hash(resultSource),u64Values.positiveSourceSha256);
+ const resultOnly=resultSource.replace('  | long _ => cases decoded\n','');
+ assert.equal(hash(resultOnly),resultValues.positiveSourceSha256);
+ const source=resultOnly.replace('  | resOk _ | resErr _ => cases decoded\n','');
  assert.equal(hash(source),signed.positiveSourceSha256);
  assert.equal(hash(source.replace('  | signed _ => cases decoded\n','')),current.positiveSourceSha256);
  assert.deepEqual(Object.keys(signed.refusals).sort(),Object.keys(replay.refusals).sort());
@@ -131,6 +134,7 @@ test('combined Option captures bind current model and positive source bytes',()=
  }
  checkResultCapture(signed);
  checkResultCapture(current);
+ checkResultCapture(u64Values);
 });
 
 test('current state-adapter replays retain both exact source-bound failures',()=>{
