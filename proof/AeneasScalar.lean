@@ -7,7 +7,7 @@ open Aeneas Aeneas.Std
 -- Only existing fixed scalar and nominal-record element contracts are admitted.
 -- Pointer-width-dependent, nested-vector and reference elements remain refused.
 inductive VectorElement where
-  | u32 | u8 | bool | string | record (id : Nat)
+  | u32 | u8 | bool | string | record (id : Nat) | i32 | f64
   deriving Repr, Inhabited, BEq, DecidableEq
 -- This schema is part of private optional-record evidence. Nominal fields
 -- include the nested layout, and vector membership checks every row in order.
@@ -27,11 +27,12 @@ inductive Scalar where
   | optionalRecord (id : Nat)
   | enumResult (id : Nat)
   | option (payload : Scalar)
-  | i32
+  | i32 | f64
   /-- Rust `Result<T, E>` with scalar payloads. -/
   | result (ok err : Scalar)
   | u64
   deriving Repr, Inhabited, BEq
+
 inductive Value where
   | unit (value : Unit)
   | uint (value : U32)
@@ -51,6 +52,9 @@ inductive Value where
   | optNone
   | optSome (value : Value)
   | signed (value : I32)
+  -- Transport bits only. No floating arithmetic or comparison.
+  | floatBits (value : UInt64)
+  -- An Err payload is an ordinary Rust value inside a successful evaluation.
   | resOk (value : Value)
   | resErr (value : Value)
   | long (value : U64)
@@ -199,6 +203,7 @@ inductive ScalarExpr where
   | enumTag (id : Nat) (value : ScalarExpr)
   | none (payload : Scalar)
   | some (value : ScalarExpr)
+  | signedLiteral (value : Int) (bounds : -2147483648 ≤ value ∧ value < 2147483648)
   -- `Ok(value)` and `Err(value)`; each names the type of the other arm.
   | resultOk (err : Scalar) (value : ScalarExpr)
   | resultErr (ok : Scalar) (value : ScalarExpr)
@@ -246,7 +251,9 @@ inductive Tree where
   | assertFail
   | call (callee : String) (arguments : List ScalarExpr)
   | byteSliceGet (slice index : ScalarExpr)
+  | wordArrayGet (values : List ScalarExpr) (index : ScalarExpr)
   | vectorIndex (element : VectorElement) (vector index : ScalarExpr)
+  | vectorRemoveFront (element : VectorElement) (productId : Nat) (vector : ScalarExpr)
   | vectorAppend (element : VectorElement) (vector value : ScalarExpr)
   | text (op : TextOp) (operand : ScalarExpr)
   | loop (result : Scalar) (states : List Scalar) (initial : List ScalarExpr) (body : LoopStep)
@@ -287,10 +294,17 @@ def castValue : Scalar → Value → Option Value
   | .usize, .uint x => some (.usize (UScalar.cast .Usize x))
   | .u8, .byte x => some (.byte (UScalar.cast .U8 x))
   | .u8, .uint x => some (.byte (UScalar.cast .U8 x))
+  | .u32, .signed x => some (.uint (IScalar.hcast .U32 x))
   | .u32, .byte x => some (.uint (UScalar.cast .U32 x))
   | .u32, .uint x => some (.uint (UScalar.cast .U32 x))
   | _, _ => none
 
+
+-- Signed-to-unsigned conversion reduces modulo 2^32, including negative inputs.
+theorem signedWordCast (x : I32) :
+    castValue .u32 (.signed x) = some (.uint (IScalar.hcast .U32 x)) ∧
+    (IScalar.hcast .U32 x).val = (x.val % 4294967296).toNat :=
+  ⟨rfl, IScalar.hcast_val_eq .U32 x⟩
 
 def evalVectorLength (element : VectorElement) : Value → Option Value
   | .vector actual items =>
@@ -425,6 +439,14 @@ def evalExpr (params locals : List Value) : ScalarExpr → Option Value
   | .complement a => match evalExpr params locals a with
       | some (.uint x) => some (.uint (~~~x))
       | _ => none
+  | .signedLiteral n h => some (.signed (I32.ofIntCore n h))
+
+theorem signedLiteral_eval (params locals : List Value) (n : Int)
+    (h : -2147483648 ≤ n ∧ n < 2147483648) :
+    evalExpr params locals (.signedLiteral n h) = some (.signed (I32.ofIntCore n h)) := by
+  simp [evalExpr]
+
+#print axioms signedLiteral_eval
 
 def evalCondition (params locals : List Value) : Condition → Option Bool
   | .atom a => match evalExpr params locals a with | some (.boolean b) => some b | _ => none
@@ -441,6 +463,16 @@ def evalArguments (params locals : List Value) : List ScalarExpr → Option (Lis
   | [] => some []
   | value :: rest => do return (← evalExpr params locals value) :: (← evalArguments params locals rest)
 
+-- The pure result contains the removed element and the ordered remainder.
+-- The public mutable borrow and the actual JS splice require the live witness.
+def evalVectorRemoveFront (element : VectorElement) (productId : Nat) : Option Value → Result Value
+  | some (.vector actual values) =>
+    if actual ≠ element then .fail .undef
+    else match values with
+      | [] => .fail .panic
+      | first :: rest => .ok (.record productId [first, .vector element rest])
+  | _ => .fail .undef
+
 -- The candidate dense-vector contract permits a result of at most U32.max
 -- elements. The source certificate proves that admitted Rust paths agree with
 -- this cap, even when the pinned Aeneas source models a wider usize.
@@ -449,6 +481,18 @@ def evalVectorAppend (element : VectorElement) : Option Value → Option Value �
     if actual ≠ element then .fail .undef
     else if values.length < U32.max then .ok (.vector element (values ++ [value]))
     else .fail .maximumSizeExceeded
+  | _, _ => .fail .undef
+
+-- The size is the number of private elements. The index is the entire
+-- source usize and the failing path retains the original bounds error.
+def readWordArray (values : List Value) (index : Usize) : Result U32 :=
+  match values[index.val]? with
+  | none => .fail .arrayOutOfBounds
+  | some (.uint word) => .ok word
+  | _ => .fail .undef
+
+def evalArrayIndex : Option (List Value) → Option Value → Result Value
+  | some values, some (.usize index) => do return .uint (← readWordArray values index)
   | _, _ => .fail .undef
 
 -- Use the pinned Aeneas lookup on the encoded values. The usize is preserved
@@ -551,8 +595,12 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .panic => .fail .panic
   | .assertFail => .fail .assertionFailure
   | .call _ _ => .fail .undef
+  | .wordArrayGet values index =>
+    evalArrayIndex (evalArguments params locals values) (evalExpr params locals index)
   | .vectorIndex element vector index =>
     evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
+  | .vectorRemoveFront element productId vector =>
+    evalVectorRemoveFront element productId (evalExpr params locals vector)
   | .vectorAppend element vector value =>
     evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
@@ -608,10 +656,11 @@ end
 noncomputable def eval (tree : Tree) (params : List Value) : Result Value := evalWith params [] tree
 
 def encodeVectorElement : VectorElement → String
+  | .i32 => "\"i32\"" | .f64 => "\"f64\""
   | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .record id => "{\"record\":" ++ toString id ++ "}"
 def encodeScalar : Scalar → String
-  | .i32 => "\"i32\""
+  | .i32 => "\"i32\"" | .f64 => "\"f64\""
   | .unit => "\"unit\"" | .u8 => "\"u8\"" | .u32 => "\"u32\"" | .usize => "\"usize\""
   | .bytes => "\"byte_slice\"" | .bool => "\"bool\"" | .string => "\"string\""
   | .str => "\"str\""
@@ -699,6 +748,7 @@ def encodeExprRuntime : ScalarExpr → String
   | .enumTag id value => "[\"enum_tag\"," ++ toString id ++ "," ++ encodeExprRuntime value ++ "]"
   | .none payload => "[\"none\"," ++ encodeScalar payload ++ "]"
   | .some value => "[\"some\"," ++ encodeExprRuntime value ++ "]"
+  | .signedLiteral n _ => "[\"signed_literal\"," ++ toString n ++ "]"
   | .resultOk err value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExprRuntime value ++ "]"
   | .resultErr ok value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ encodeExprRuntime value ++ "]"
   | .word op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExprRuntime a ++ "," ++ encodeExprRuntime b ++ "]"
@@ -743,6 +793,7 @@ def encodeExpr : ScalarExpr → String :=
     (fun id _ value => "[\"enum_tag\"," ++ toString id ++ "," ++ value ++ "]")
     (fun payload => "[\"none\"," ++ encodeScalar payload ++ "]")
     (fun _ value => "[\"some\"," ++ value ++ "]")
+    (fun n _ => "[\"signed_literal\"," ++ toString n ++ "]")
     (fun err _ value => "[\"result_ok\"," ++ encodeScalar err ++ "," ++ value ++ "]")
     (fun ok _ value => "[\"result_err\"," ++ encodeScalar ok ++ "," ++ value ++ "]")
     (fun op _ _ a b => "[\"" ++ op.tag ++ "\"," ++ a ++ "," ++ b ++ "]")
@@ -783,8 +834,13 @@ def encode : Tree → String
   | .panic => "[\"panic\"]"
   | .assertFail => "[\"assert_fail\"]"
   | .call callee arguments => "[\"call\",\"" ++ callee ++ "\",[" ++ String.intercalate "," (arguments.map encodeExpr) ++ "]]"
+  | .wordArrayGet values index => "[\"word_array_get\",[" ++
+      String.intercalate "," (values.map encodeExpr) ++ "]," ++ encodeExpr index ++ "]"
   | .vectorIndex element vector index => "[\"vector_index\"," ++ encodeVectorElement element ++
     "," ++ encodeExpr vector ++ "," ++ encodeExpr index ++ "]"
+  | .vectorRemoveFront element productId vector =>
+    "[\"vector_remove_front\"," ++ encodeVectorElement element ++ "," ++ toString productId ++
+      "," ++ encodeExpr vector ++ "]"
   | .vectorAppend element vector value => "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]"
   | .text op operand => "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]"
@@ -918,3 +974,4 @@ end AeneasScalar
 #print axioms AeneasScalar.match_encoded_result
 
 #print axioms AeneasScalar.empty_tag_injective
+#print axioms AeneasScalar.signedWordCast

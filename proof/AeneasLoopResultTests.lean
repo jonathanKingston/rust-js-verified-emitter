@@ -37,6 +37,7 @@ theorem codec_sound (value : Value) (source : U32)
   | optNone => cases decoded
   | optSome _ => cases decoded
   | signed _ => cases decoded
+  | floatBits _ => cases decoded
   | resOk _ | resErr _ => cases decoded
   | long _ => cases decoded
 

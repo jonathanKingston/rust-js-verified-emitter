@@ -1,0 +1,212 @@
+//! The functional body supplies the transfer or ordered pushes. Aeneas
+//! erases the difference between returning a vector and writing back a
+//! mutable borrow, so the Rust ownership witness is mandatory.
+use super::*;
+use core_ir::word_vectors::{Action, Element as Item, PushSeries};
+use serde_json::json;
+
+const BODY: &str = "expected closed live vector transfers or push chains";
+const ABI: &str = "functional vector update does not match its Rust ownership or push schedule";
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Update {
+    item: Item,
+    arity: usize,
+    order: Vec<usize>,
+}
+
+impl Update {
+    // Manufacture the schedule from the functional operands and verify it
+    // against the original moves, loan ends, copies and failure exits.
+    pub(crate) fn authorize(self, item: Item, witness: &Action) -> Result<Action> {
+        if self.item != item {
+            return Err(ABI.into());
+        }
+        let action = match self.order.as_slice() {
+            [] if self.arity == 0 => Action::ReturnOwned,
+            [0] if self.arity == 1 => match witness {
+                Action::PushOwned => Action::PushOwned,
+                Action::PushBorrowed => Action::PushBorrowed,
+                _ => return Err(ABI.into()),
+            },
+            _ => Action::PushSeries(PushSeries::new(self.arity, self.order).ok_or(ABI)?),
+        };
+        if action != *witness {
+            return Err(ABI.into());
+        }
+        Ok(action)
+    }
+}
+
+fn schedule(decl: &Declaration) -> Result<Update> {
+    let [vector, scalars @ ..] = decl.parameters.as_slice() else {
+        return Err(BODY.into());
+    };
+    let ty = vector.core();
+    let (item, tag, scalar) = match ty {
+        c::Type::Vector(c::VectorElement::UInt(c::UInt::U32)) => {
+            (Item::U32, "u32", c::Type::UInt(c::UInt::U32))
+        }
+        c::Type::Vector(c::VectorElement::I32) => (Item::I32, "i32", c::Type::I32),
+        c::Type::Vector(c::VectorElement::Bool) => (Item::Bool, "bool", c::Type::Bool),
+        _ => return Err(BODY.into()),
+    };
+    if decl.result.core() != ty || scalars.iter().any(|t| t.core() != scalar) {
+        return Err(BODY.into());
+    }
+    let mut order = vec![];
+    let mut cursor = &decl.body;
+    let mut base = json!(["param", 0]);
+    if scalars.is_empty() {
+        if *cursor != json!(["ret", base]) {
+            return Err(BODY.into());
+        }
+    } else {
+        loop {
+            let (step, next) = match parts(cursor)? {
+                ("bind", [bound, step, next]) if *bound == json!({"vector": tag}) => {
+                    (step, Some(next))
+                }
+                _ => (cursor, None),
+            };
+            let ("vector_append", [element, previous, arg]) = parts(step)? else {
+                return Err(BODY.into());
+            };
+            let ("param", [index]) = parts(arg)? else {
+                return Err(BODY.into());
+            };
+            let slot = index
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+                .ok_or(BODY)?;
+            if element != tag || *previous != base || slot >= scalars.len() {
+                return Err(BODY.into());
+            }
+            base = json!(["local", order.len()]);
+            order.push(slot);
+            let Some(next) = next else { break };
+            cursor = next;
+        }
+        if (item == Item::I32 && order.len() != 1)
+            || !(0..scalars.len()).all(|slot| order.contains(&slot))
+        {
+            return Err(BODY.into());
+        }
+    }
+    Ok(Update {
+        item,
+        arity: scalars.len(),
+        order,
+    })
+}
+
+pub(crate) fn lower(
+    input: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+) -> Result<(crate::llbc::Source, Vec<Update>)> {
+    let inner = input
+        .strip_prefix(br#"{"live_aeneas_update":"#)
+        .and_then(|body| body.strip_suffix(b"}"))
+        .ok_or(BODY)?;
+    let doc = signed_signature::read(inner)?;
+    if roots.is_empty()
+        || roots.len() > 256
+        || !doc.records.is_empty()
+        || !doc.enums.is_empty()
+        || !doc.hosts.is_empty()
+        || doc.functions.iter().map(|d| &d.name).ne(roots)
+    {
+        return Err(BODY.into());
+    }
+    let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    let updates = doc.functions.iter().map(schedule).collect::<Result<_>>()?;
+    let program = lower_scalar_document(doc, roots, Features::LiveUpdates)?;
+    for function in program.functions {
+        function
+            .validate(c::PointerWidth::Bits64)
+            .map_err(|e| format!("functional vector update: {e}"))?;
+    }
+    Ok((source, updates))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declaration(parameters: Value, body: Value) -> Declaration {
+        serde_json::from_value(json!({
+            "name": "Source.apply",
+            "parameters": parameters,
+            "result": {"vector": "bool"},
+            "body": body
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_the_matching_ownership_witness_selects_the_public_result() {
+        let vector = json!({"vector": "bool"});
+        let move_only = declaration(json!([vector]), json!(["ret", ["param", 0]]));
+        let push = declaration(
+            json!([vector, "bool"]),
+            json!(["vector_append", "bool", ["param", 0], ["param", 1]]),
+        );
+        let moved = |a| schedule(&move_only).unwrap().authorize(Item::Bool, a);
+        assert_eq!(moved(&Action::ReturnOwned).unwrap(), Action::ReturnOwned);
+        assert!(moved(&Action::PushOwned).is_err());
+        for action in [Action::PushOwned, Action::PushBorrowed] {
+            assert_eq!(
+                schedule(&push)
+                    .unwrap()
+                    .authorize(Item::Bool, &action)
+                    .unwrap(),
+                action
+            );
+        }
+        assert!(
+            schedule(&push)
+                .unwrap()
+                .authorize(Item::Bool, &Action::ReturnOwned)
+                .is_err()
+        );
+        assert!(
+            schedule(&push)
+                .unwrap()
+                .authorize(Item::U32, &Action::PushBorrowed)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn check_each_vector_version_element_and_argument_in_order() {
+        let vector = json!({"vector": "bool"});
+        let args = json!([vector, "bool", "bool"]);
+        let body = json!([
+            "bind",
+            vector,
+            ["vector_append", "bool", ["param", 0], ["param", 2]],
+            ["vector_append", "bool", ["local", 0], ["param", 1]]
+        ]);
+        let update = || schedule(&declaration(args.clone(), body.clone())).unwrap();
+        let series = |order| Action::PushSeries(PushSeries::new(2, order).unwrap());
+        let valid = series(vec![1, 0]);
+        assert_eq!(update().authorize(Item::Bool, &valid).unwrap(), valid);
+        assert!(update().authorize(Item::Bool, &series(vec![0, 1])).is_err());
+        for (part, value) in [
+            (1, json!("u32")),
+            (2, json!(["param", 0])),
+            (2, json!(["local", 1])),
+            (3, json!(["param", 2])),
+            (3, json!(["param", 0])),
+            (3, json!(["param", 3])),
+            (3, json!(["local", 0])),
+        ] {
+            let mut wrong = body.clone();
+            wrong[3][part] = value;
+            assert!(schedule(&declaration(args.clone(), wrong)).is_err());
+        }
+        assert!(schedule(&declaration(json!([vector, "bool", "u32"]), body)).is_err());
+    }
+}

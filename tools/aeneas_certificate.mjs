@@ -1,6 +1,8 @@
 // Test-only mutations of generated certificates. Keep every byte witness in sync
 // so a source-forgery test cannot pass because an incidental encoding chunk broke.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {requireKernelFalseClaim} from './lean_rejection.mjs';
 export function mutateCertificate(certificate, termFrom, termTo, jsonFrom, jsonTo) {
   assert(typeof termFrom==='string'&&termFrom.length>0&&termFrom!==termTo,'Noop IR mutation');
   assert(typeof jsonFrom==='string'&&jsonFrom.length>0&&jsonFrom!==jsonTo,'Noop byte mutation');
@@ -64,4 +66,15 @@ export function mutateProgramCertificate(certificate,index,termFrom,termTo,jsonF
   for(let i=sections.length-1;i>=0;i--)result=result.slice(0,sections[i].start)+mutated[i]+result.slice(sections[i].end);
   assert.notEqual(result,certificate,'Program certificate was not changed');
   return result;
+}
+
+export function falseClaim(outcome,label,path,obligation) {
+ const diagnostic=requireKernelFalseClaim(outcome,label);
+ const errors=[...diagnostic.matchAll(/^(.+?\.lean):(\d+):\d+: error(?:\([^)]*\))?: /gm)];
+ assert.equal(errors.length,1,label);
+ const [,source,line]=errors[0];
+ assert.equal(source,path);
+ const preceding=readFileSync(path,'utf8').split('\n').slice(0,Number(line)).join('\n');
+ const claims=[...preceding.matchAll(/^theorem (\w+)\b/gm)];
+ assert.equal(claims.at(-1)[1],obligation,label);
 }

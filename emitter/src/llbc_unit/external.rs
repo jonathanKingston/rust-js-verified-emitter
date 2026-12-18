@@ -247,6 +247,99 @@ fn params(start: usize, types: &[c::Type]) -> Vec<(c::ValueId, c::Type)> {
         .collect()
 }
 
+fn lower_text_replacement(
+    plan: &replacement::Store,
+    root: c::RecordId,
+    effects: &mut Effects<'_>,
+) -> c::Function {
+    let receiver = external_core::drain_root_type(root);
+    let parameters = vec![receiver, c::Type::Str];
+    let cap = effects.add(
+        "replace",
+        c::ExternalEffect::WriteDataField {
+            record: root,
+            field: plan.field,
+        },
+        &[receiver, c::Type::String],
+        c::Type::Unit,
+    );
+    c::Function {
+        parameters: parameters.clone(),
+        result: c::Type::Unit,
+        blocks: vec![c::Block {
+            parameters: params(0, &parameters),
+            instructions: vec![
+                instruction(2, c::Operation::StringFromStr(c::ValueId(1))),
+                host(3, cap, &[0, 2]),
+            ],
+            terminator: c::Terminator::Return(c::ValueId(3)),
+        }],
+    }
+}
+
+// The pure Aeneas term is necessary but insufficient. Match the exact
+// borrowed place and ordering against the original assignment witness,
+// then use the shared Core effect constructors for that schedule.
+pub(crate) fn witness_record_update(
+    source: &l::Source,
+    d: &l::Declaration,
+    root: c::RecordId,
+    records: &[c::RecordLayout],
+    update: crate::aeneas_core::record_updates::Update,
+    text_context: Option<&RecordContext<'_>>,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    use crate::aeneas_core::record_updates::Update;
+    match update {
+        Update::Transfer(reset) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_transfer(reset) {
+                return Err("transfer disagrees with the Rust load, store or reset".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+        Update::CheckedWrites(a, b) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_checked_writes(a, b) {
+                return Err(
+                    "state pair disagrees with the Rust checked writes or final load".into(),
+                );
+            }
+            Ok(plan.lower(root, effects))
+        }
+        Update::TextReplacement => {
+            let context =
+                text_context.ok_or("a text store requires its original string operations")?;
+            let plan = replacement::check(source, d, context)?;
+            if plan.field != 0 {
+                return Err("text replacement disagrees with the Rust field".into());
+            }
+            Ok(lower_text_replacement(&plan, root, effects))
+        }
+        Update::SignedReplacement => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_signed_replacement() {
+                return Err("signed replacement disagrees with the Rust store".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+        Update::Nested(path) => {
+            let plan = nested_store::check(source, d)?;
+            if plan.path != path {
+                return Err("nested record update disagrees with the Rust place".into());
+            }
+            nested_store::lower(&plan, root, records, effects)
+        }
+        Update::CopyThenSet { from, to } => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_copy_then_set(from, to) {
+                return Err("sibling update disagrees with the Rust write order".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+    }
+}
+
 fn root_record(witness: &WritableRoot, records: &RecordContext<'_>) -> Result<c::RecordId> {
     records
         .ids
@@ -300,33 +393,11 @@ pub(super) fn lower(
         }
         WritableRoot::Text(plan) => {
             effects.abi.roots.push(id);
-            let receiver = external_core::drain_root_type(root);
-            let parameters = vec![receiver, c::Type::Str];
-            let cap = effects.add(
-                "replace",
-                c::ExternalEffect::WriteDataField {
-                    record: root,
-                    field: plan.field,
-                },
-                &[receiver, c::Type::String],
-                c::Type::Unit,
-            );
-            return Ok(c::Function {
-                parameters: parameters.clone(),
-                result: c::Type::Unit,
-                blocks: vec![c::Block {
-                    parameters: params(0, &parameters),
-                    instructions: vec![
-                        instruction(2, c::Operation::StringFromStr(c::ValueId(1))),
-                        host(3, cap, &[0, 2]),
-                    ],
-                    terminator: c::Terminator::Return(c::ValueId(3)),
-                }],
-            });
+            return Ok(lower_text_replacement(plan, root, &mut effects));
         }
         WritableRoot::Nested(plan) => {
             effects.abi.roots.push(id);
-            return nested_store::lower(plan, root, records, &mut effects);
+            return nested_store::lower(plan, root, &records.layouts, &mut effects);
         }
         WritableRoot::Writes(plan) => {
             effects.abi.roots.push(id);
