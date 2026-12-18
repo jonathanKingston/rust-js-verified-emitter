@@ -1303,6 +1303,12 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
   if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
+    if (← isDefEq a[0]! (mkConst ``Aeneas.Std.U8)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U8)) then
+      let left ← expression ctx fuel a[4]! (some .u8)
+      let right ← expression ctx fuel a[5]! (some .u8)
+      unless (← operandType ctx left) == .u8 && (← operandType ctx right) == .u8 do
+        throwError "checked u8 arithmetic operand type mismatch"
+      return .byteArith (if head e ``HAdd.hAdd 6 then .add else .sub) left right
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
       throwError "checked arithmetic is currently limited to u32"
     let left ← expression ctx fuel a[4]!
@@ -1509,6 +1515,7 @@ private def term : Tree → String
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
   | .matchResult subject ok err => s!"(.matchResult {termExpr subject} {term ok} {term err})"
   | .shift op a b => s!"(.shift .{match op with | .left => "left" | .right => "right"} {termExpr a} {termExpr b})"
+  | .byteArith op a b => s!"(.byteArith .{match op with | .add => "add" | .sub => "sub"} {termExpr a} {termExpr b})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -2363,6 +2370,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
     | .matchResult subject ok err => pure ("encode_matchResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .byteArith _ a b => pure ("encode_byteArith_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
