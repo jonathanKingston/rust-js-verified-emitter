@@ -7,7 +7,8 @@ see [the roadmap](roadmap.md) and [shared-backend conformance](../emitter/SHARED
 
 This describes the default profile and gives representative examples, not an
 exhaustive compatibility matrix. In the default profile, exported functions take and return `u32`, `u8`, `i32`, `f64` or `bool`
-(a `u8` argument outside 0 through 255 throws `RangeError`).
+(a `u8` argument outside 0 through 255 throws `RangeError`). Checked `u8` `+` and `-` panic
+like Rust.
 They can also return local records and `Result`. Inside the crate you can use:
 
 - Boolean logic including `!`, ordering comparisons on `u8`/`u32`/`usize`,

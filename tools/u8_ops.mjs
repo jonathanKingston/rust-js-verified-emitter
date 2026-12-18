@@ -8,8 +8,11 @@ const bytes = [0, 1, 2, 3, 7, 8, 9, 15, 16, 100, 127, 128, 200, 254, 255];
 const words = [0, 1, 7, 8, 31, 32, 255, 256, 257, 300, 0x7fffffff, 0x80000000, 0xffffffff];
 const cases = [];
 
-for (const name of ["less_u8", "at_most_u8", "same_u8", "larger_u8"]) {
+for (const name of ["less_u8", "at_most_u8", "same_u8", "larger_u8", "add_u8", "sub_u8"]) {
   for (const left of bytes) for (const right of bytes) cases.push([name, left, right]);
+}
+for (const low of bytes) for (const high of bytes) for (const step of [0, 1, 100, 255]) {
+  cases.push(["spread_u8", low, high, step]);
 }
 for (const value of bytes) {
   cases.push(["id_u8", value], ["widen_u8", value]);
@@ -36,4 +39,4 @@ for (const [index, [name, ...args]] of cases.entries()) {
 for (const bad of [256, -1, 1.5, "1", NaN]) {
   assert.throws(() => js.id_u8(bad), /Expected a Rust u8/);
 }
-console.log(`Rust and JavaScript agree on ${cases.length} u8 boundary, comparison and cast cases.`);
+console.log(`Rust and JavaScript agree on ${cases.length} u8 boundary, comparison, arithmetic and cast cases.`);
