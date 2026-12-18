@@ -1,5 +1,5 @@
 {
-  "certified_percent": 46.9,
+  "certified_percent": 48.4,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -106,9 +106,7 @@
       "perimeter",
       "reshape",
       "score",
-      "shape",
-      "tag",
-      "tagged_size"
+      "tag"
     ],
     "tools/ranges.rs": [
       "count_inclusive",
@@ -156,10 +154,6 @@
       "sub_i32",
       "u32_to_f64",
       "u32_to_i32"
-    ],
-    "tools/try_from_enum.rs": [
-      "classify",
-      "remapped"
     ],
     "tools/unwrap.rs": [
       "check_unwrap",

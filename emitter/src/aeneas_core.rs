@@ -141,9 +141,38 @@ enum Scalar {
     OptionalRecord { optional_record: usize },
     Enumeration { r#enum: usize },
     Option { option: OptionPayload },
-    Result { result: [OptionPayload; 2] },
+    Result { result: [ResultSide; 2] },
 }
-fn result_layout([ok, err]: [OptionPayload; 2]) -> c::ResultType {
+/// A payload of one arm of a `Result`: a scalar, unit or a field-less enum.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+enum ResultSide {
+    Named(ResultPrimitive),
+    Enumeration {
+        #[serde(rename = "enum")]
+        r#enum: usize,
+    },
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ResultPrimitive {
+    U32,
+    U8,
+    Bool,
+    Unit,
+}
+impl ResultSide {
+    fn core(self) -> c::OptionPayload {
+        match self {
+            Self::Named(ResultPrimitive::U32) => c::OptionPayload::UInt(c::UInt::U32),
+            Self::Named(ResultPrimitive::U8) => c::OptionPayload::UInt(c::UInt::U8),
+            Self::Named(ResultPrimitive::Bool) => c::OptionPayload::Bool,
+            Self::Named(ResultPrimitive::Unit) => c::OptionPayload::Unit,
+            Self::Enumeration { r#enum } => c::OptionPayload::Enum(c::EnumId(r#enum)),
+        }
+    }
+}
+fn result_layout([ok, err]: [ResultSide; 2]) -> c::ResultType {
     c::ResultType::new(
         c::ResultPayload::Value(ok.core()),
         c::ResultPayload::Value(err.core()),
@@ -634,13 +663,15 @@ impl Lower<'_> {
             (tag @ ("result_ok" | "result_err"), [other, value])
                 if matches!(self.features, Features::Scalar) =>
             {
-                let other: OptionPayload = serde_json::from_value(other.clone())
+                let other: ResultSide = serde_json::from_value(other.clone())
                     .map_err(|_| "unsupported result payload")?;
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
                     c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
                         c::OptionPayload::of(ty).ok_or("unsupported result payload")?
                     }
+                    c::Type::Unit => c::OptionPayload::Unit,
+                    c::Type::Enum(id) => c::OptionPayload::Enum(id),
                     _ => return Err("unsupported result payload".into()),
                 };
                 let (arm, ok, err) = if tag == "result_ok" {
