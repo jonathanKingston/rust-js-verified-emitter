@@ -55,14 +55,22 @@ FIXTURES = [
       "byte_less_equal", "byte_greater", "byte_greater_equal", "call_narrow", "snapshot"]),
     ("Nested", "tools/aeneas_nested_record_fixture.rs", "aeneas_nested_record_fixture", "NestedSource",
      ["pair", "choose"]),
-    # Field-less enum matches are exported only on request (--scalar-enum-match).
+    # Field-less enum matches are exported only on request (--scalar-enum-match), as are
+    # `e as u32` and helpers taking an enum (`OwnedAction::discriminant`, `borrowed`).
     ("EnumMatches", "tools/llbc_fieldless_enum_fixture.rs", "fieldless_enum_fixture", "EnumSource",
-     ["dispatch"], ["--scalar-enum-match"]),
+     ["dispatch", "code", "owned_method", "owned_free", "borrowed_owned"], ["--scalar-enum-match"]),
     ("Closures", "tools/aeneas_closure_fixture.rs", "aeneas_closure_fixture", "ClosureSource",
      ["direct", "captured", "chained", "picked"]),
     ("Iterators", "tools/iterators.rs", "iterators", "IteratorsSource", ["classify", "halves", "parity_code"]),
     ("Results", "tools/aeneas_result_fixture.rs", "aeneas_result_fixture", "ResultSource",
      ["or_zero", "code", "either"]),
+    # `TryFrom<u32>` for a field-less enum: a `Result<Enum, ()>` matched in the caller.
+    ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
+     ["classify", "remapped"], ["--scalar-enum-match"]),
+    # Payload enums inside a function, lowered to tagged records (`tag` + one slot per field),
+    # and returned at the boundary as the default emitter's `{ $tag: "Variant", field: value }`.
+    ("PayloadEnum", "tools/payload_enum.rs", "payload_enum", "PayloadSource",
+     ["tagged_size", "shape"], ["--scalar-enum-match"]),
     ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
      ["sum_or", "sum_code", "is_zero"]),
     ("Unwrap", "tools/unwrap.rs", "unwrap", "UnwrapSource",
@@ -115,7 +123,9 @@ PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 
 KERNEL_REJECTION = re.compile(
     r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
-    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)", re.S)
+    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)"
+    # A refuted check stops the elaborator at `kernelOnly` (see AeneasJsCoreCheck.kernelOnly).
+    r"|failed to reduce\s+@decide\s*\(AeneasJsCoreCheck\.kernelOnly\s*\(AeneasJsCoreCheck\.chkT", re.S)
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -136,9 +146,22 @@ MUTATIONS = {
     "nested field renamed": (r'\["before"\]:', '["first"]:'),
     "nested fields swapped": (r"(\$\w+_record)\[0\]\),\n", r"\1[1]),\n"),
     "enum arm result": (r"= 71;", "= 72;"),
+    # `OwnedAction::End` / `Filter::Completed` is `u32::MAX`.
+    "enum discriminant changed": (r"(const \$\w+ = )0xffffffff;", r"\g<1>0xfffffffe;"),
+    # The nested helper's assert!: `99` is the rejected code.
+    "assert code": (r"= 99;", "= 98;"),
     "result arm flipped": (r"\[true, ", "[false, "),
     "result test inverted": (r"if \((!?)(\$\w+)\[0\]\)", lambda m: f"if ({'' if m.group(1) else '!'}{m.group(2)}[0])"),
     "result payload slot": (r"(\$\w+)\[1\];", r"\1[0];"),
+    # `Rect { w, h }` reads slots 2 and 3; read the `Circle` slot instead of `w`.
+    "payload slot moved": (r"(\$\w+_argument)\[2\];(\s*const \$\w+ = \$\w+_argument\[3\];)", r"\1[1];\2"),
+    # The `Empty` arm compares the tag with 1 (`Rect`) before falling through.
+    "payload tag changed": (r"(const \$\w+ = )1;(\s*const \$\w+ = \$\w+ === \$\w+;)", r"\g<1>2;\2"),
+    # At the boundary: the variant name, a field name, the slot a field shows and the tag tested.
+    "boundary variant renamed": (r'\["\$tag"\]: "Rect"', '["$tag"]: "Rectangle"'),
+    "boundary field renamed": (r'\["w"\]:', '["width"]:'),
+    "boundary slot moved": (r'(\["w"\]: \$\w+)\[2\]', r"\1[3]"),
+    "boundary tag test": (r"(\$\w+_record\[0\] === )1\)", r"\g<1>2)"),
     "packed key renamed": (r'\["ok"\]:', '["okay"]:'),
     "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
     "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
@@ -172,6 +195,13 @@ EQUIVALENT = {
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
     ("Results", "either", "result payload slot"),
+    # `classify` and `remapped` never read the `Err` payload (a unit), so which slot it copies changes nothing.
+    ("TryFrom", "classify", "result payload slot"),
+    # The unit returned by `check_rejection` is discarded by its caller.
+    ("TryFrom", "remapped", "unit made a number"),
+    ("TryFrom", "remapped", "result payload slot"),
+    # `dispatch` sends `Completed` to its last arm, which any value but 0 and 8 also reaches.
+    ("EnumMatches", "dispatch", "enum discriminant changed"),
     # The first payload read is the unused Err payload before the panic.
     ("Unwrap", "parse_expect", "result payload slot"),
     # A wrapping shift masks its count to five bits, so its `>= 32` guard never
@@ -212,6 +242,29 @@ DEFAULT_MUTATIONS = {
     "u8 subtraction made addition": (r"\$sub\(", "$add("),
     "u8 product bound widened": (r"if \(product > 255\) throw new Error", "if (product > 256) throw new Error"),
 }
+
+
+def payload_views(llbc, unit):
+    """The payload enum a unit's root returns, shown as the Rust enum the LLBC declares:
+    variants in declaration order with their field names (`_0`, … when positional)."""
+    enums = {}
+    for decl in json.loads(llbc.read_text())["translated"]["type_decls"]:
+        if decl and isinstance(decl.get("kind"), dict) and "Enum" in decl["kind"]:
+            short = decl["item_meta"]["name"][-1]["Ident"][0]
+            enums[short] = [[v["name"], [f.get("name") or f"_{i}" for i, f in enumerate(v["fields"])]]
+                            for v in decl["kind"]["Enum"]]
+    views = []
+    document = json.loads(unit.read_text())
+    # Only a root that returns the enum shows it at the boundary.
+    shown = document["functions"][0]["result"]
+    for index, record in enumerate(document.get("records", [])):
+        if shown != {"record": index}:
+            continue
+        variants = enums.get(record["name"].split(".")[-1])
+        slots = [f"{v}_{i}" for v, keys in variants or [] for i in range(len(keys))]
+        if variants and [f["name"] for f in record["fields"]] == ["tag", *slots]:
+            views.append({"record": index, "variants": variants})
+    return views
 
 
 def run(cmd, env=None, check=True):
@@ -257,9 +310,12 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
              f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags], env)
         run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
              "-o", out / f"{fn}Artifact.olean", artifact], env)
-        (out / f"{fn}.manifest.json").write_text(json.dumps({
-            "roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
-            "boundary": "checked_rust_scalars"}))
+        manifest = {"roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
+                    "boundary": "checked_rust_scalars"}
+        views = payload_views(llbc, unit)
+        if views:
+            manifest["payload_views"] = views
+        (out / f"{fn}.manifest.json").write_text(json.dumps(manifest))
     return llbc, env
 
 

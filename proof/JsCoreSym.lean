@@ -129,6 +129,8 @@ inductive SVal where
   | havoc
   /-- JavaScript `null`, as the emitters print for Rust's `None`. -/
   | null
+  /-- A string literal (only stored in returned objects). -/
+  | str (s : String)
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -208,6 +210,8 @@ def litBool : SExpr → Option Bool
   -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
   -- whose count was masked to five bits just before.
   | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
+  -- `r[0] === k` on a payload record whose tag is known on this path.
+  | .equal (.lit x) (.lit y) => if (x : Int) ≤ u32Max ∧ (y : Int) ≤ u32Max then some (x == y) else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
@@ -223,13 +227,11 @@ instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => lookupS env x
-  -- A string is never read as a scalar: it may stand for anything (such as a
-  -- panic message the emitter stores before a throw).
-  | .lit (.str _) => some .havoc
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
   | .null => some .null
+  | .lit (.str s) => some (.str s)
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
@@ -433,7 +435,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef => true
+  | .null | .undef | .str _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -717,6 +719,7 @@ def initialSlots : Nat → List Name → List Ty → SEnv
 def scalarFields : SRecord → Option (List (Name × SExpr))
   | [] => some []
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
+  | (k, .str t) :: rest => do return (k, .str t) :: (← scalarFields rest)
   | _ => none
 
 /-- A record's fields as returned values: scalars, or records of such. The
@@ -727,6 +730,7 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
   -- `None` in a returned record (Core's packed `Result` slots) is `null`.
   | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
+  | d + 1, (k, .str t) :: rest => do return .cons k (.val (.str t)) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none

@@ -66,6 +66,7 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
   | byteLen i => intro v h; simpa [evalE] using h
   | null => intro v h; simpa [evalE] using h
   | undef => intro v h; simpa [evalE] using h
+  | str _ => intro v h; simpa [evalE] using h
   | byteAt i a iha =>
     intro v h
     simp only [evalE] at h ⊢
@@ -210,6 +211,7 @@ def SVal.Den (lv : List Value) : SVal → Value → Prop
   | .bytes i, v => BytesArg ps base i v
   | .havoc, _ => True
   | .null, v => v = .null
+  | .str s, v => v = .str s
 
 def SlotDen (lv : List Value) (s : Slot) (b : Binding) : Prop :=
   s.name = b.name ∧ (b.constant = true → s.constant = true) ∧ SVal.Den ps base lv s.value b.value
@@ -973,6 +975,7 @@ theorem den_append {lv : List Value} (more : List Value) :
   | .bytes _, _, h => h
   | .havoc, _, h => h
   | .null, _, h => h
+  | .str _, _, h => h
 
 theorem envDen_append {lv : List Value} (more : List Value) {env : SEnv} {ls : Locals}
     (h : EnvDen ps base lv env ls) : EnvDen ps base (lv ++ more) env ls :=
@@ -1005,6 +1008,7 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .byteLen _, _ => rfl
   | .null, _ => rfl
   | .undef, _ => rfl
+  | .str _, _ => rfl
   | .byteAt _ a, h => by
     simp only [SExpr.below] at h
     simp only [evalE, evalE_below L M a h]
@@ -1266,6 +1270,14 @@ theorem litBool_eval {s : SExpr} {b : Bool} (h : litBool s = some b) {ps} {lv : 
   · split at h
     · cases h; exact masked_eval (by assumption) hv
     · cases h
+  · rename_i x y
+    split at h
+    · rename_i hr
+      cases h
+      simp only [evalE, hr.1, hr.2, ↓reduceIte, equalValues, Int.ofNat_inj, Option.some.injEq] at hv
+      subst hv
+      by_cases e : x = y <;> simp [e]
+    · cases h
   · cases h
 
 theorem den_i32 {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base lv (.scalar s .i32) w) :
@@ -1343,9 +1355,9 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
       · simp [evalE, Int.toNat_of_nonneg hn.1, hn.2]
       · simpa [hasTy] using hn
     · cases hv
-  | .lit (.str s), v, hv => by
+  | .lit (.str t), v, hv => by
     simp only [pureE, Option.some.injEq] at hv; subst hv
-    exact ⟨.str s, trivial, 1, by simp [evalExpr, Lit.value]⟩
+    exact ⟨.str t, rfl, 1, by simp [evalExpr, Lit.value]⟩
   | .bool b, v, hv => by
     simp only [pureE, Option.some.injEq] at hv; subst hv
     exact ⟨.bool b, ⟨by simp [evalE], by simp [hasTy]⟩, 1, by simp [evalExpr]⟩
@@ -1705,6 +1717,7 @@ theorem den_fix {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) {v : SV
   | bytes _ => exact h1
   | havoc => trivial
   | null => exact h1
+  | str _ => exact h1
 
 theorem fieldsDen_fix {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) :
     ∀ {r : SRecord} {fs0 fs1 : List (Name × Value)},
@@ -1789,7 +1802,7 @@ theorem gen_count (as pin : List Name) : ∀ (n : Nat) (env : SEnv),
         simp only [stateCount, isState, hc, Bool.not_false, Bool.true_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
           Nat.zero_add]
         exact gen_count as pin n rest
-      | ref _ | bytes _ | havoc | null =>
+      | ref _ | bytes _ | havoc | null | str _ =>
         simp only [stateCount, isState, hc, hv, Bool.not_false, Bool.true_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
           Nat.zero_add]
         exact gen_count as pin n rest
@@ -1886,7 +1899,7 @@ theorem gen_sound (as pin : List Name) {lv : List Value} : ∀ (env : SEnv) (ls 
         · simpa [HeadOK, hst] using hok
         · obtain ⟨h1, h2⟩ := hX X ext hx
           exact ⟨.cons ⟨hn, hc, trivial⟩ h1, .cons (fun _ => trivial) h2⟩
-      | ref _ | bytes _ | havoc | null =>
+      | ref _ | bytes _ | havoc | null | str _ =>
         obtain ⟨hok, vs, hvs, hX⟩ := gen_sound as pin rest ls n hrest
         have hst : isState pin b = false := by simp [isState, hb]
         refine ⟨?_, vs, hvs, fun X ext hx => ?_⟩
@@ -2724,7 +2737,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       | none => simp [ho] at hs
       | some v0 =>
         cases v0 with
-        | scalar _ _ | undef | bytes _ | havoc | null => simp [ho] at hs
+        | scalar _ _ | undef | bytes _ | havoc | null | str _ => simp [ho] at hs
         | ref a =>
         cases hr : st.heap[a]? with
         | none => simp [ho, hr] at hs
@@ -3490,7 +3503,7 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | shl a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | shr a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
-  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
+  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef | str _ => rfl
 
 theorem checked_cases (op : Op) (x y : Option Value) :
     (∃ v, checked op x y = .ok v) ∨ checked op x y = .panic ∨ checked op x y = .stuck := by
@@ -3569,7 +3582,7 @@ theorem unbind_eval (ps : Ctx) (L R : List Value) (x : Value) (n i : Nat) (hn : 
   | «not» a iha => simp only [SExpr.unbind, evalE, iha]
   | toU32 a iha => simp only [SExpr.unbind, evalE, iha]
   | byteAt p a iha => simp only [SExpr.unbind, evalE, iha]
-  | param _ | lit _ | boolean _ | byteLen _ | null | undef => rfl
+  | param _ | lit _ | boolean _ | byteLen _ | null | undef | str _ => rfl
 
 theorem unbind_evalT (ps : Ctx) (L : List Value) (x : Value) (n i : Nat) (hn : L.length = n)
     (hx : L[i]? = some x) : ∀ (t t' : Tree) (R : List Value), t.unbind n i = some t' →
@@ -4021,6 +4034,14 @@ theorem scalarFields_eval {ps : Ctx} {base : Nat} {lv : List Value} :
       | some sfs' =>
         simp only [hr', pure, Option.some.injEq] at h; subst h
         simp [evalFieldsE, hv.1, scalarFields_eval hr hr', bind, Option.bind, pure]
+    | str t =>
+      simp only [scalarFields, bind, Option.bind] at h
+      cases hr' : scalarFields r with
+      | none => simp [hr'] at h
+      | some sfs' =>
+        simp only [hr', pure, Option.some.injEq] at h; subst h
+        simp only [SVal.Den] at hv; subst hv
+        simp [evalFieldsE, evalE, scalarFields_eval hr hr', bind, Option.bind, pure]
     | _ => simp [scalarFields] at h
 
 mutual
@@ -4085,6 +4106,16 @@ theorem objFields_eval {ps : Ctx} {base : Nat} {lv : List Value} {sh : SHeap} {h
         simp only [h1, pure, Option.some.injEq] at hr; subst hr
         obtain ⟨rv, e1, a1⟩ := objFields_eval hh d hrest h1
         refine ⟨.cons k (.val .null) rv, ?_, .null, fs, rfl, rfl, a1⟩
+        simp [evalRF, evalRE, evalE, e1, bind, Option.bind, pure]
+    | str t =>
+      simp only [SVal.Den] at hv; subst hv
+      simp only [objFields, bind, Option.bind] at hr
+      cases h1 : objFields sh d r with
+      | none => simp [h1] at hr
+      | some rf' =>
+        simp only [h1, pure, Option.some.injEq] at hr; subst hr
+        obtain ⟨rv, e1, a1⟩ := objFields_eval hh d hrest h1
+        refine ⟨.cons k (.val (.str t)) rv, ?_, _, fs, rfl, rfl, a1⟩
         simp [evalRF, evalRE, evalE, e1, bind, Option.bind, pure]
     | _ => simp [objFields] at hr
 

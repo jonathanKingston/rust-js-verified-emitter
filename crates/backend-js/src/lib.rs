@@ -1886,6 +1886,28 @@ fn unit_section(
         .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
+        if let Some(view) = unit.payload_view(core_ir::RecordId(index)) {
+            // A payload enum: `{ $tag: "Variant", key: slot, … }` for the
+            // variant field 0 names. The last variant needs no test.
+            let mut chain: Vec<Stmt> = vec![];
+            for (k, (variant, keys)) in view.variants.iter().enumerate().rev() {
+                let mut fields = vec![("$tag".to_owned(), Expr::string(variant.clone()))];
+                for (key, slot) in keys {
+                    let read = Expr::record_field(Expr::local(&argument), *slot)?;
+                    fields.push((key.clone(), read));
+                }
+                let ret = vec![Stmt::return_(Expr::object(fields)?)];
+                chain = if chain.is_empty() {
+                    ret
+                } else {
+                    let tag = Expr::record_field(Expr::local(&argument), 0)?;
+                    let test = Expr::binary(Binary::Equal, tag, Expr::number(k as u64)?);
+                    vec![Stmt::if_else(test, ret, chain)]
+                };
+            }
+            decls.push(Stmt::function(&conversions[index], vec![argument], chain));
+            continue;
+        }
         let fields = layout
             .fields
             .iter()
