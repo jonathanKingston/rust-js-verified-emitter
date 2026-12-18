@@ -13,7 +13,6 @@ mod render_frame;
 
 const PLAYER_RADIUS:f32 = 0.17;
 const CABINET_CLEARANCE:f32 = 0.26;
-const START: (f32,f32) = (3.5,4.35);
 const CHASE: u32 = 0;
 const MELEE: u32 = 1;
 const THROW: u32 = 2;
@@ -50,13 +49,13 @@ impl MaybePoint {
 }
 #[derive(Clone,Copy)]
 struct Creature {
- active:bool,x:f32,y:f32,state:u32,timer:f32,cooldown:f32,aim:(f32,f32),
+ active:bool,x:f32,y:f32,state:u32,timer:f32,cooldown:f32,aim_x:f32,aim_y:f32,
  waypoint:MaybePoint, route_in:f32,
 }
 impl Creature {
  const fn empty()->Self {
    Self{active:false,x:0.0,y:0.0,state:CHASE,timer:0.0,cooldown:0.0,
-        aim:(0.0,0.0),waypoint:MaybePoint::absent(),route_in:0.0}
+        aim_x:0.0,aim_y:0.0,waypoint:MaybePoint::absent(),route_in:0.0}
  }
  fn spawn(&mut self, px:f32,py:f32) {
    if dsq(px,py,11.5,13.5)>=36.0 {
@@ -84,7 +83,7 @@ impl Creature {
        }
        THROW=>{
          self.cooldown=2.4;
-         let direction=unit(self.aim.0-self.x,self.aim.1-self.y);
+         let direction=unit(self.aim_x-self.x,self.aim_y-self.y);
          if direction.present {
            *algae=Algae{x:self.x,y:self.y,dx:direction.x*3.9,dy:direction.y*3.9,left:1.25};
          }
@@ -102,7 +101,7 @@ impl Creature {
      if distance>=1.42*1.42 && algae.left<=0.0 {
        self.state=THROW;
        self.timer=0.62;
-       self.aim=(px,py);
+       self.aim_x=px;self.aim_y=py;
        return 0;
      }
    }
@@ -142,7 +141,8 @@ fn magnitude(x:f32,y:f32)->f32 {
  let b=x.abs().min(y.abs())/a;
  let sq=1.0+b*b;
  let mut z=1.0;
- for _ in 0..4 {z=(z+sq/z)*0.5;}
+ let mut i=0u32;
+ while i<4 {z=(z+sq/z)*0.5;i+=1;}
  a*z
 }
 fn unit(x:f32,y:f32)->MaybePoint {
@@ -164,15 +164,27 @@ fn blocked_ray(x:f32,y:f32)->bool {
 }
 fn line_clear(x:f32,y:f32,tx:f32,ty:f32)->bool {
  let count=((tx-x).abs().max((ty-y).abs())/0.035) as u32+1;
- (1..=count).all(|i|{let f=i as f32/count as f32; !blocked_ray(x+(tx-x)*f,y+(ty-y)*f)})
+ let mut i=1;
+ while i<=count {
+   let f=i as f32/count as f32;
+   if blocked_ray(x+(tx-x)*f,y+(ty-y)*f) {return false;}
+   if i==count {break;}
+   i+=1;
+ }
+ true
 }
 fn path_clear(x:f32,y:f32,tx:f32,ty:f32,wet_only:bool)->bool {
  let count=((tx-x).abs().max((ty-y).abs())/0.12) as u32+1;
- (1..=count).all(|i|{
+ let mut i=1;
+ while i<=count {
    let f=i as f32/count as f32;
-   let (a,b)=(x+(tx-x)*f,y+(ty-y)*f);
-   if wet_only {creature_clear(a,b)} else {clear(a,b)}
- })
+   let a=x+(tx-x)*f;let b=y+(ty-y)*f;
+   let valid=if wet_only {creature_clear(a,b)} else {clear(a,b)};
+   if !valid {return false;}
+   if i==count {break;}
+   i+=1;
+ }
+ true
 }
 fn center(cell:usize)->(f32,f32) { ((cell%17) as f32+0.5,(cell/17) as f32+0.5) }
 fn next_waypoint(x:f32,y:f32,px:f32,py:f32)->MaybePoint {
@@ -210,10 +222,10 @@ fn next_waypoint(x:f32,y:f32,px:f32,py:f32)->MaybePoint {
 pub struct Run { x:f32,y:f32,mask:u32,seconds:f32,air:f32,done:bool,failed:bool, repaired:u32,wrench_in:f32,
  creature:Creature,algae:Algae,hits:u32,hit_kind:u32 }
 impl Run {
- pub const fn start()->Self { Self{x:START.0,y:START.1,mask:0,seconds:0.0,air:1.0,done:false,failed:false,repaired:0,wrench_in:0.0,
+ pub const fn start()->Self { Self{x:3.5,y:4.35,mask:0,seconds:0.0,air:1.0,done:false,failed:false,repaired:0,wrench_in:0.0,
  creature:Creature::empty(),algae:Algae::empty(),hits:0,hit_kind:0} }
  pub fn walk(&mut self, dx:f32,dy:f32,dt:f32) {
-   if self.done || self.failed || !dt.is_finite() || !(0.0..=0.12).contains(&dt) {return;}
+   if self.done || self.failed || !dt.is_finite() || dt<0.0 || dt>0.12 {return;}
    if dt==0.0{return;}
    self.seconds+=dt;
    self.wrench_in=(self.wrench_in-dt).max(0.0);
@@ -248,7 +260,7 @@ impl Run {
  pub fn wrench(&mut self,dx:f32,dy:f32)->u32 {
    if self.done || self.failed {return 0;}
    let id=self.nearby();
-   if (1..=3).contains(&id) {
+   if id>=1 && id<=3 {
      let bit=1<<(id-1);
      if self.repaired&bit==0 {
        self.repaired|=bit;
@@ -259,7 +271,7 @@ impl Run {
    if self.wrench_in>0.0 {return 3;}
    self.wrench_in=0.32;
    if !self.creature.active {return 0;}
-   let (cx,cy)=(self.creature.x,self.creature.y);
+   let cx=self.creature.x;let cy=self.creature.y;
    if dsq(self.x,self.y,cx,cy)>1.28*1.28 || !line_clear(self.x,self.y,cx,cy) {return 0;}
    let facing=unit(dx,dy);
    let target=unit(cx-self.x,cy-self.y);
@@ -532,11 +544,11 @@ mod test{
    for i in 0..20 {
      first.walk(1.0,0.0,0.01);
      second.walk(0.0,1.0,0.02);
-     assert_eq!(first.camera_y().to_bits(),START.1.to_bits());
-     if i == 0 { assert_eq!(second.camera_x().to_bits(),START.0.to_bits()); }
+     assert_eq!(first.camera_y().to_bits(),4.35_f32.to_bits());
+     if i == 0 { assert_eq!(second.camera_x().to_bits(),3.5_f32.to_bits()); }
    }
-   assert!(first.camera_x()>START.0);
-   assert!(second.camera_y()>START.1);
+   assert!(first.camera_x()>3.5);
+   assert!(second.camera_y()>4.35);
    assert!(second.elapsed()>first.elapsed());
    let untouched=(second.camera_x().to_bits(),second.camera_y().to_bits(),second.elapsed().to_bits());
    first=Run::start();

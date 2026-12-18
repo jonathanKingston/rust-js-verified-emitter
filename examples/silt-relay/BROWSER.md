@@ -20,8 +20,12 @@ The comparison adapter uses Rust 2024-compatible export attributes and is
 excluded on native extraction targets. The earlier pinned Charon probe
 confirmed a separate emitter limit: the unmodified preview failed at
 `dsq: copies of non-scalar places are outside the subset` for an `f32` copy.
-Caller-owned state does not itself add `f32` or aggregate lowering, or
-produce the gameplay JavaScript.
+The scalar map lookup runs as emitted JavaScript and matched the comparison
+Wasm on 3,362 checks. An experimental emitter also runs a scalar read of
+`Run::start()`. The full simulation is still blocked: the emitter must lower
+the floating-point casts and references used by gameplay, and the compiler
+changes need production proof coverage. See [the comparison render probe](render/render-frame.md)
+for the independently checked Rust/Wasm floor and water path.
 
 Before publication, build and select the Vetch-emitted JavaScript game by
 default (no handwritten production JS). Keep direct Wasm as a separately
