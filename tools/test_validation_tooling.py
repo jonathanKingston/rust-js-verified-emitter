@@ -328,9 +328,14 @@ class GuardMutationTests(unittest.TestCase):
 
 
 class CounterSchedulingTests(unittest.TestCase):
-    def test_core_mutations_run_once_in_order_with_original_files(self):
-        labels = [*counter.BUILDS["core"]["changes"], "trailing", "duplicate"]
-        self.assertEqual(len(labels), 13)
+    def test_serial_mutations_run_once_in_order_with_original_files(self):
+        for build, count in (("core", 13), ("llbc", 16)):
+            with self.subTest(build=build):
+                self.check_serial_mutations(build, count)
+
+    def check_serial_mutations(self, build, count):
+        labels = [*counter.BUILDS[build]["changes"], "trailing", "duplicate"]
+        self.assertEqual(len(labels), count)
         mutations = {name: object() for name in labels}
         seen = []
 
@@ -340,8 +345,14 @@ class CounterSchedulingTests(unittest.TestCase):
             return "parser" if name == "duplicate" else "kernel"
 
         with patch.object(counter, "ThreadPoolExecutor", wraps=counter.ThreadPoolExecutor) as pool:
-            with redirect_stdout(io.StringIO()):
-                outcomes = counter.run_mutations("core", mutations, check)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                outcomes = counter.run_mutations(build, mutations, check)
+        lines = [line for label in labels for line in (
+            f"{build} mutation {label}: start",
+            f"{build} mutation {label}: rejected by {outcomes[label]}",
+        )]
+        self.assertEqual(log.getvalue().splitlines(), lines)
         pool.assert_called_once_with(max_workers=1)
         self.assertEqual(seen, labels)
         self.assertEqual(list(outcomes), labels)
@@ -355,14 +366,14 @@ class CounterSchedulingTests(unittest.TestCase):
             def interrupted(name, files):
                 raise error
 
-            log = io.StringIO()
-            with self.subTest(error=error), redirect_stdout(log), self.assertRaises(type(error)):
-                counter.run_mutations("core", {"bound": {}}, interrupted)
-            self.assertIn("bound: start", log.getvalue())
-            self.assertNotIn("rejected", log.getvalue())
+            for build in ("core", "llbc"):
+                log = io.StringIO()
+                with self.subTest(build=build, error=error), redirect_stdout(log), self.assertRaises(type(error)):
+                    counter.run_mutations(build, {"bound": {}}, interrupted)
+                self.assertEqual(log.getvalue(), f"{build} mutation bound: start\n")
 
     def test_other_builds_keep_their_worker_limits(self):
-        for build, workers in (("llbc", 3), ("aeneas", 3), ("scanner", 1), ("shared-llbc", 1)):
+        for build, workers in (("aeneas", 3), ("scanner", 1), ("shared-llbc", 1)):
             with self.subTest(build=build), patch.object(
                     counter, "ThreadPoolExecutor", wraps=counter.ThreadPoolExecutor) as pool:
                 self.assertEqual(counter.run_mutations(build, {"a": 1, "b": 2},
