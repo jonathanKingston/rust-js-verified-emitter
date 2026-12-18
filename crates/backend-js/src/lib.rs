@@ -2117,6 +2117,43 @@ fn unit_section(
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
                 }
+                // A plain record of `u32`/`bool` fields crosses the boundary as an
+                // object of its named fields (the compact checker's ABI, proved in
+                // `AeneasJsCoreCheck.export_sound_rec`): each field is guarded as
+                // `checkU32(argument["w"])`, then copied into the private record.
+                Type::Record(id)
+                    if COMPACT_CONTROL
+                        && unit.boundary() == core_ir::Boundary::CheckedRustScalars
+                        && unit.payload_view(*id).is_none() =>
+                {
+                    let layout = &unit.records()[id.0];
+                    let mut names = std::collections::BTreeSet::new();
+                    if layout.fields.is_empty()
+                        || !layout
+                            .fields
+                            .iter()
+                            .all(|field| names.insert(field.name.as_str()))
+                    {
+                        return Err(LoweringError::UnsupportedSignature);
+                    }
+                    let mut copies = vec![];
+                    for field in &layout.fields {
+                        let guard = match field.ty {
+                            core_ir::Type::UInt(UInt::U32) => &check_u32,
+                            core_ir::Type::Bool => &check_bool,
+                            _ => return Err(LoweringError::UnsupportedSignature),
+                        };
+                        let key = m.admit_schema_field(field.name.clone());
+                        body.push(Stmt::expression(Expr::call(
+                            Expr::local(guard),
+                            vec![Expr::schema_field_read(&p, &key)],
+                        )));
+                        copies.push(Expr::schema_field_read(&p, &key));
+                    }
+                    arguments.push(Expr::record(copies));
+                    params.push(p);
+                    continue;
+                }
                 Type::Str if external.is_some_and(|abi| abi.roots.contains(&export.function)) => {
                     // An external text argument uses the same guard and diagnostic
                     // as borrowed text in the receiver's structural schema.
