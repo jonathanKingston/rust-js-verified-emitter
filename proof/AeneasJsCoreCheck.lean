@@ -954,6 +954,9 @@ structure Tab where
   /-- For a record that stands for a payload enum (field 0 the variant's tag):
   each variant's name and its JavaScript fields with the record slot each reads. -/
   views : Nat → Option (List (Name × List (Name × Nat))) := fun _ => none
+  /-- For such a record: what each slot holds when the variant does not use it
+  (`0` or `false`), as the exporter encodes it. -/
+  defaults : Nat → Option (List SExpr) := fun _ => none
 
 /-- The JavaScript locals `base, …, base + k - 1`. -/
 def stateVars (base k : Nat) : List SExpr := (List.range k).map fun i => .local (base + i)

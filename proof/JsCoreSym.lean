@@ -115,6 +115,12 @@ def indexGuard? : Expr → Option (Name × Int)
     | none => none
   | _ => none
 
+/-- A payload enum argument's tag test, as the emitter prints it:
+`q["$tag"] === "Variant"`. -/
+def tagTest? : Expr → Option (Name × String)
+  | .bin .strictEq (.field (.var q) "$tag") (.lit (.str name)) => some (q, name)
+  | _ => none
+
 /-! ## Symbolic state -/
 
 inductive SVal where
@@ -134,6 +140,9 @@ inductive SVal where
   /-- The object passed as argument `param`, with these field types. It is
   only read, never written. -/
   | pobj (param : Nat) (fields : List (Name × FTy))
+  /-- The payload enum object passed as argument `param`: its `$tag` names one of
+  these variants, and it has that variant's fields. A tag test refines it. -/
+  | ppay (param : Nat) (variants : List (Name × List (Name × FTy)))
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -189,6 +198,21 @@ def STree.graft {α β : Type} : STree α → (α → Option (STree β)) → Opt
   | .loop i b a, k => do return .loop i b (← a.graft k)
 
 def lookupS (env : SEnv) (x : Name) : Option SVal := (env.find? (·.name == x)).map (·.value)
+
+/-- Replace the value of the slot `lookupS` reads (a refinement, not an assignment). -/
+def refineS : SEnv → Name → SVal → SEnv
+  | [], _, _ => []
+  | b :: rest, x, v => if b.name == x then { b with value := v } :: rest else b :: refineS rest x v
+
+/-- A payload enum argument where its tag is `name`: an object of that variant's fields. -/
+def tagYes (i : Nat) (vars : List (Name × List (Name × FTy))) (name : String) : SVal :=
+  match vars.lookup name with
+  | some fs => .pobj i fs
+  | none => .ppay i []
+
+/-- A payload enum argument where its tag is not `name`. -/
+def tagNo (i : Nat) (vars : List (Name × List (Name × FTy))) (name : String) : SVal :=
+  .ppay i (vars.filter (·.1 ≠ name))
 
 /-- Assign a declared, non-`const` local. -/
 def storeS : SEnv → Name → SVal → Option SEnv
@@ -638,7 +662,17 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
         match no with
         | some no => symStmt k p path st no
         | none => some (.leaf (.next st))
-      | none, none => do
+      | none, none => match tagTest? c with
+      | some (q, name) => do
+        -- A payload enum argument: the yes side has the variant's fields, the
+        -- no side one variant fewer (none left: unreachable for typed arguments).
+        let .ppay i vars ← lookupS st.env q | none
+        let y ← symStmt k p path ⟨refineS st.env q (tagYes i vars name), st.heap, st.n⟩ yes
+        let n ← match no with
+          | some no => symStmt k p path ⟨refineS st.env q (tagNo i vars name), st.heap, st.n⟩ no
+          | none => some (.leaf (.next ⟨refineS st.env q (tagNo i vars name), st.heap, st.n⟩))
+        return .branch (.tagIs i name) y n
+      | none => do
         let .scalar s .bool ← pureE st.env st.heap c | none
         match litBool s with
         | some true => symStmt k p path st yes
@@ -712,6 +746,8 @@ def checkGuards (p : Program) (path : String) (seen : List Name) :
   | [], [], rest => some rest
   | q :: qs, .obj fs :: ts, rest => do
     checkGuards p path seen qs ts (← fieldGuards p path q fs rest)
+  -- A payload enum argument is checked where the body tests its tag.
+  | _ :: qs, .pay _ :: ts, rest => checkGuards p path seen qs ts rest
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
     | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
@@ -733,6 +769,7 @@ def initialSlots : Nat → List Name → List Ty → SEnv
   -- A `u8` is a number in `u32` range.
   | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, .obj fs :: ts => ⟨q, false, .pobj i fs⟩ :: initialSlots (i + 1) qs ts
+  | i, q :: qs, .pay vs :: ts => ⟨q, false, .ppay i vs⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
