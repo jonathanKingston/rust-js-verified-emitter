@@ -108,18 +108,24 @@ def ShiftOp.apply : ShiftOp → U32 → U32 → Result U32
   | .left, x, y => x <<< y
   | .right, x, y => x >>> y
 
-/-- Checked `u8` `+` and `-`. -/
+/-- Checked `u8` `+`, `-`, `*`, `/` and `%`. -/
 inductive ByteOp where
-  | add | sub
+  | add | sub | mul | div | rem
   deriving DecidableEq, Repr
 
 def ByteOp.apply : ByteOp → U8 → U8 → Result U8
   | .add, x, y => x + y
   | .sub, x, y => x - y
+  | .mul, x, y => x * y
+  | .div, x, y => x / y
+  | .rem, x, y => x % y
 
 def ByteOp.tag : ByteOp → String
   | .add => "u8_add"
   | .sub => "u8_sub"
+  | .mul => "u8_mul"
+  | .div => "u8_div"
+  | .rem => "u8_rem"
 
 def ShiftOp.tag : ShiftOp → String
   | .left => "shl"
