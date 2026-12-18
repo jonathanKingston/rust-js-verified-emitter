@@ -4596,16 +4596,81 @@ def defOk : SExpr → AValue → Prop
   | .boolean b, .boolean b' => b' = b
   | _, _ => False
 
-/-- A payload enum value as the exporter lowers it: slot 0 holds the index `x` of
-its variant `nm`, the slots the variant uses hold `u32`/Boolean fields of their
-slot's type, and the other slots their defaults. -/
-def GoodP (tab : Tab) (id : Nat) (vs : List AValue) : Prop :=
+/-- What `GoodP` gives, in the form the proofs use. -/
+def GoodPParts (tab : Tab) (id : Nat) (vs : List AValue) : Prop :=
   ∃ vars ds, ∃ x : U32, ∃ nm keys, tab.views id = some vars ∧ tab.defaults id = some ds ∧
     vs.length = ds.length ∧ vs[0]? = some (.uint x) ∧
     vars.findIdx? (·.1 == nm) = some x.val ∧ vars[x.val]? = some (nm, keys) ∧
     (keys.map (·.1)).Nodup ∧ "$tag" ∉ keys.map (·.1) ∧
     (∀ kj ∈ keys, ∃ w, vs[kj.2]? = some w ∧ GoodF w ∧ ftyOf w = dty (ds.getD kj.2 (.lit 0))) ∧
     (∀ j w, vs[j]? = some w → j ≠ 0 → (∀ kj ∈ keys, kj.2 ≠ j) → defOk (ds.getD j (.lit 0)) w)
+
+/-- Slots `j, j + 1, …` of a lowered payload enum value, with their defaults:
+a slot a key reads holds a field of the slot's type, any other slot but the
+tag (slot 0) its default. -/
+def SlotsOk (keys : List (Name × Nat)) : Nat → List AValue → List SExpr → Prop
+  | _, [], [] => True
+  | j, w :: vs, d :: ds => (match keys.find? (·.2 == j) with
+      | some _ => j ≠ 0 ∧ GoodF w ∧ ftyOf w = dty d
+      | none => j = 0 ∨ defOk d w) ∧ SlotsOk keys (j + 1) vs ds
+  | _, _, _ => False
+
+/-- A payload enum value as the exporter lowers it: slot 0 holds the index `x` of
+its variant `nm`, the slots the variant uses hold `u32`/Boolean fields of their
+slot's type, and the other slots their defaults. -/
+def GoodP (tab : Tab) (id : Nat) (vs : List AValue) : Prop :=
+  ∃ vars ds, ∃ x : U32, ∃ nm keys, tab.views id = some vars ∧ tab.defaults id = some ds ∧
+    vs[0]? = some (.uint x) ∧ vars[x.val]? = some (nm, keys) ∧ vars.findIdx? (·.1 == nm) = some x.val ∧
+    (keys.map (·.1)).Nodup ∧ "$tag" ∉ keys.map (·.1) ∧ (keys.all fun kj => kj.2 < ds.length) = true ∧
+    SlotsOk keys 0 vs ds
+
+theorem slotsOk_length {keys : List (Name × Nat)} : ∀ (j : Nat) (vs : List AValue) (ds : List SExpr),
+    SlotsOk keys j vs ds → vs.length = ds.length
+  | _, [], [], _ => rfl
+  | j, _ :: vs, _ :: ds, h => by simp [slotsOk_length (j + 1) vs ds h.2]
+  | _, [], _ :: _, h => h.elim
+  | _, _ :: _, [], h => h.elim
+
+theorem slotsOk_get {keys : List (Name × Nat)} : ∀ (j : Nat) (vs : List AValue) (ds : List SExpr),
+    SlotsOk keys j vs ds → ∀ i w d, vs[i]? = some w → ds[i]? = some d →
+    (match keys.find? (·.2 == j + i) with
+      | some _ => j + i ≠ 0 ∧ GoodF w ∧ ftyOf w = dty d
+      | none => j + i = 0 ∨ defOk d w)
+  | _, [], _, _, _, _, _, hw, _ => by simp at hw
+  | _, _ :: _, [], h, _, _, _, _, _ => h.elim
+  | j, w0 :: vs, d0 :: ds, h, 0, w, d, hw, hd => by
+    simp at hw hd; subst hw hd; simpa using h.1
+  | j, _ :: vs, _ :: ds, h, i + 1, w, d, hw, hd => by
+    have := slotsOk_get (j + 1) vs ds h.2 i w d (by simpa using hw) (by simpa using hd)
+    rwa [show j + (i + 1) = j + 1 + i by omega]
+
+theorem GoodP.parts {tab : Tab} {id : Nat} {vs : List AValue} (g : GoodP tab id vs) : GoodPParts tab id vs := by
+  obtain ⟨vars, ds, x, nm, keys, hv, hd, h0, hk, hfind, hnd, htag, hlt, hs⟩ := g
+  have hlen := slotsOk_length 0 vs ds hs
+  refine ⟨vars, ds, x, nm, keys, hv, hd, hlen, h0, hfind, hk, hnd, htag, fun kj hkj => ?_, fun j w hw j0 hj => ?_⟩
+  · have hl : kj.2 < ds.length := by simpa using List.all_eq_true.1 hlt kj hkj
+    have hd' : ds[kj.2]? = some ds[kj.2] := List.getElem?_eq_getElem hl
+    have hw' : vs[kj.2]? = some vs[kj.2] := List.getElem?_eq_getElem (hlen ▸ hl)
+    have := slotsOk_get 0 vs ds hs kj.2 _ _ hw' hd'
+    simp only [Nat.zero_add] at this
+    cases hf : keys.find? (·.2 == kj.2) with
+    | none => exact absurd (List.find?_eq_none.1 hf kj hkj) (by simp)
+    | some _ =>
+      rw [hf] at this
+      exact ⟨_, hw', this.2.1, by rw [this.2.2, List.getD_eq_getElem?_getD, hd', Option.getD_some]⟩
+  · have hl : j < ds.length := hlen ▸ (List.getElem?_eq_some_iff.mp hw).1
+    have hd' : ds[j]? = some ds[j] := List.getElem?_eq_getElem hl
+    have := slotsOk_get 0 vs ds hs j w _ hw hd'
+    simp only [Nat.zero_add] at this
+    cases hf : keys.find? (·.2 == j) with
+    | some kj =>
+      have := List.find?_some hf
+      exact absurd (by simpa using this) (hj kj (List.mem_of_find?_eq_some hf))
+    | none =>
+      rw [hf] at this
+      rcases this with h | h
+      · exact absurd h j0
+      · rwa [List.getD_eq_getElem?_getD, hd', Option.getD_some]
 
 /-- The variant a lowered payload enum value holds. -/
 def payVar (tab : Tab) (id : Nat) (vs : List AValue) : Option (Name × List (Name × Nat)) :=
@@ -4778,12 +4843,12 @@ theorem alloc_argK (tab : Tab) (h : Heap) (o : PKind) (v : AValue) (g : GoodK ta
   | record id => exact alloc_arg tab h (some id) v g
   | pay id =>
     obtain ⟨vs, rfl, gp⟩ := g
-    obtain ⟨vars, ds, x, nm, keys, hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp
+    obtain ⟨vars, ds, x, nm, keys, hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp.parts
     have pv := payVar_of hv h0 hk
     have gf := payFields_good (vs := vs) (keys := keys) (fun kj hkj => by
       obtain ⟨w, hw, g, -⟩ := hused kj hkj; exact ⟨w, hw, g, trivial⟩)
     refine ⟨.ref h.length, [.record (("$tag", .str nm) :: (payFields vs keys).map fun p => (p.1, encF p.2))], ?_,
-      fun c hc => ⟨vs, h.length, nm, keys, rfl, ⟨vars, ds, x, nm, keys, hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩,
+      fun c hc => ⟨vs, h.length, nm, keys, rfl, gp,
         pv, rfl, hc _ _ (by simp)⟩⟩
     simp only [inputK, payInput, pv, allocate, allocateFields]
     rw [allocFields_map h _ gf]
@@ -4825,7 +4890,7 @@ theorem den_default (c : Ctx) (d : SExpr) (w : AValue) (h : defOk d w) : Den c [
 theorem payRel_of (tab : Tab) (c : Ctx) (i id : Nat) (v : AValue) (w : Value) (hw : c.args[i]? = some w)
     (a : ArgRelK tab c (.pay id) v w) : PayRel tab c i id (((tab.views id).getD []).map (·.1)) v := by
   obtain ⟨vs, ad, nm, keys, rfl, gp, pv, rfl, ha⟩ := a
-  obtain ⟨vars, ds, x, nm', keys', hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp
+  obtain ⟨vars, ds, x, nm', keys', hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp.parts
   rw [payVar_of hv h0 hk] at pv
   cases pv
   refine ⟨nm, ?_, by simp [fieldOf, hw, ha, List.lookup],
@@ -4869,7 +4934,7 @@ theorem okTy_pay (tab : Tab) (h : Heap) (id : Nat) (vs : List AValue) (a : Nat) 
     (gp : GoodP tab id vs) (pv : payVar tab id vs = some (nm, keys))
     (ha : h[a]? = some (.record (("$tag", .str nm) :: (payFields vs keys).map fun p => (p.1, encF p.2)))) :
     okTy h (.ref a) (payTy tab id) = true := by
-  obtain ⟨vars, ds, x, nm', keys', hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp
+  obtain ⟨vars, ds, x, nm', keys', hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp.parts
   rw [payVar_of hv h0 hk] at pv
   cases pv
   have hl := lookup_map_of_findIdx (fun nk => nk.2.map fun kj => (kj.1, dty (ds.getD kj.2 (.lit 0))))

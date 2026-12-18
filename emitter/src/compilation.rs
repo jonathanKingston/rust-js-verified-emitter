@@ -250,7 +250,13 @@ fn close_aeneas_results(
         BoundarySpec::Text => Boundary::CheckedRustText,
         BoundarySpec::Options => Boundary::CheckedRustOptions,
     };
-    validate_program(program, profile, boundary, exports, vec![], None)
+    let views = payload_views(&program, manifest.payload_views)?;
+    let unit = validate_program(program, profile, boundary, exports, vec![], None)?;
+    if views.is_empty() {
+        Ok(unit)
+    } else {
+        unit.with_payload_views(views)
+    }
 }
 
 pub(crate) use string_arguments::project_choice;
