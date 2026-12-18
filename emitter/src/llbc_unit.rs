@@ -8,6 +8,7 @@ pub(crate) mod aeneas_change_apply;
 mod aeneas_ordered;
 pub(crate) mod aeneas_restore;
 mod external;
+pub(crate) use external::witness_record_update;
 mod fixed_array;
 #[cfg(test)]
 mod revised_todo_leaves_fixture;

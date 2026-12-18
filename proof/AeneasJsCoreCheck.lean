@@ -413,6 +413,8 @@ theorem readNode_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env
   | .vectorLength .., _, hr, _, _ | .enumResultOk .., _, hr, _, _ | .enumResultErr .., _, hr, _, _
   | .strLiteral .., _, hr, _, _ | .optionalRecordNone .., _, hr, _, _ | .optionalRecordSome .., _, hr, _, _
   | .enumTag .., _, hr, _, _ | .none .., _, hr, _, _ | .some .., _, hr, _, _
+  | .signedLiteral .., _, hr, _, _
+  | .word .., _, hr, _, _ | .wrap .., _, hr, _, _ | .complement .., _, hr, _, _
   | .resultOk .., _, hr, _, _ | .resultErr .., _, hr, _, _ => by simp [readNode] at hr
 
 theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L) :
@@ -658,6 +660,9 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
       exact ⟨_, ewa, by simp [Enc]⟩
   | .none .., _, hs, _, _ => by simp [readE] at hs
   | .some .., _, hs, _, _ => by simp [readE] at hs
+  | .resultOk .., _, hs, _, _ => by simp [readE] at hs
+  | .resultErr .., _, hs, _, _ => by simp [readE] at hs
+  | .signedLiteral .., _, hs, _, _ => by simp [readE] at hs
 
 theorem readEs_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L) :
     ∀ (es : List AExpr) (ss : List SExpr), readEs penv env es = some ss → ∀ vs,
@@ -3229,6 +3234,7 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSoun
   | .matchOptionalU32 .., _, _, _, _, _, _, _, _, h
   | .matchOptionalRecord .., _, _, _, _, _, _, _, _, h | .call .., _, _, _, _, _, _, _, _, h
   | .byteSliceGet .., _, _, _, _, _, _, _, _, h | .vectorIndex .., _, _, _, _, _, _, _, _, h
+  | .wordArrayGet .., _, _, _, _, _, _, _, _, h | .vectorRemoveFront .., _, _, _, _, _, _, _, _, h
   | .vectorAppend .., _, _, _, _, _, _, _, _, h | .text .., _, _, _, _, _, _, _, _, h
   | .loop .., _, _, _, _, _, _, _, _, h | .matchOption .., _, _, _, _, _, _, _, _, h => by simp [chkLeafB] at h
 
@@ -3538,6 +3544,7 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List Ent) (env : List E
       fun e he c => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩⟩
   | .byteSliceGet .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorIndex .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
+  | .vectorRemoveFront .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorAppend .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .text .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .matchOption subj no yes, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
@@ -3917,6 +3924,7 @@ theorem chkB_sound {α : Type} {Q : α → Outcome → Prop} : ∀ (v : AeneasSc
     exact sim_seq (fun y hy => by simp [AeneasScalar.evalCalls] at hy)
       (fun e _ _ => ⟨0, fun f _ => by show evalT _ _ _ = _; rw [evalT.eq_5]⟩)
   | .vectorIndex .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
+  | .vectorRemoveFront .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .vectorAppend .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .text .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
   | .matchOption .., _, _, _, _, _, j, _, _, _, h, _, _, _, _ => by simp [chkB] at h
@@ -4254,9 +4262,11 @@ theorem evalWith_eq (P : List AValue) : ∀ (L : List AValue) (t : AeneasScalar.
     simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
     split <;> rfl
   | L, .byteSliceGet _ _ => by (simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]) <;> rfl
+  | L, .wordArrayGet _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .shift _ _ _ => by (simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]) <;> rfl
   | L, .byteArith _ _ _ => by (simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]) <;> rfl
   | L, .vectorIndex _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .vectorRemoveFront _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .vectorAppend _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .text _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .loop _ _ init body => by

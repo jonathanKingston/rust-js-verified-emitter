@@ -563,15 +563,23 @@ The Aeneas model has `Scalar.result`, `Value.resOk`/`resErr`, `resultOk` and
 `resultErr` expressions and a `matchResult` tree whose arms bind the payload
 as the next local; the exporter reads `Ok`, `Err` and two-armed `match`es on
 them, and the source certificate splits each `Result` the source binds
-(`scalar_result_finish`). Result parameters, record fields and loop states are
-refused. The emitter prints a private result as `[true, x]` or `[false, e]`,
+(`scalar_result_finish`). The ordinary scalar exporter refuses Result
+parameters, record fields and loop states. The emitter prints a private result as `[true, x]` or `[false, e]`,
 tests `r[0]` and reads the payload as `r[1]`. On each path the executor knows
 which array an inlined helper returned, so it reads `r[0]` as a literal and
 `!true`/`!false` as literals too (`litBool`), and runs only the taken arm. The
 checker knows whether a local is `Ok(s)` or `Err(s)` and checks `match` as the
 arm taken. The edits for these modules make an `Ok` an `Err`, invert the
-`r[0]` test, and read the tag where the payload is. Results do not cross the
-export boundary yet.
+`r[0]` test, and read the tag where the payload is. The generic checker
+certifies these internal helpers and their scalar exports.
+
+The opt-in `--option-results`, `--result-inputs` and `--text-results` modes
+reuse this Result model and byte encoding. They require their own source
+envelopes and boundary checks as described in
+[Shared conformance](emitter/SHARED-CONFORMANCE.md#scalar-option-inputs-returning-rust-result-data).
+For live inputs, the Charon body also identifies the actual reads. The
+Lean source, callee and document proofs for these modes do not establish
+equivalence for arbitrary JavaScript getters.
 
 The `Try` fixture (`tools/aeneas_try_fixture.rs`) certifies Rust's `?` on
 `Result<T, E>`. Aeneas writes `r?` as `branch r` matched on `Continue`/`Break`
@@ -715,22 +723,36 @@ constants, so this fixture is translated one export at a time
 (`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
 `*` and bit operators, which the checker does not read yet.
 
-The exporter also reads `Ord::min`, `max` and `clamp` on `u32`. `min` and
-`max` become a branch on `a <= b` (or `a >= b`) returning `a` or `b`, the
-shape the default emitter prints as `(a <= b ? a : b)`; Aeneas defines them as
-`if b < a then b else a`, so such sources are proved by `scalar_order_finish`, which splits both sides and closes
-each case by `omega` when plain simplification leaves the two tests apart.
-`clamp` becomes the assertion `low <= high` (a failed assertion, which the
-checker relates to the emitter's `throw`) followed by the two comparisons in
-the order of Aeneas's `UScalar.clamp` and the emitter's `$clamp` helper. The
-edits for these swap the chosen arms, return `high` for a value below `low`,
-and drop the `low > high` check.
+The Aeneas exporter reads `Ord::min`, `max` and `clamp` on `u32`.
+For `min` and `max`, the functional document compares the operands with
+`<=` or `>=` and chooses the first operand on equality. Aeneas defines
+`max` with a strict comparison and chooses the other operand on a tie.
+The `scalar_order_finish` tactic proves the operands equal in that case.
+The source proof for `clamp` retains the `low <= high` assertion and
+the two comparisons in the order of Aeneas's `UScalar.clamp`.
 
-Its edits are a loop bound or step changed, a checked add dropped, a negation
-dropped, a literal changed, a condition negated, a constant returned in place
-of the result, a checked subtract made an add and a `<` made a `>`. They are not run on `nested`: refuting a false claim about two
-nested loops makes the kernel exhaust memory, and the loop edits are covered
-by the single-loop exports.
+The default command still refuses these three foreign calls at this
+revision. The mutation rules for swapped choices, a changed lower bound
+and a missing guard are for JavaScript with those shapes. They do not
+establish JavaScript coverage for a refused export.
+
+The other default-emitter edits are a loop bound or step changed, a checked add dropped, a negation
+dropped, a literal changed, a condition negated, a constant returned in
+place of the result, a checked subtraction changed to addition, a comparison
+reversed, a division changed to remainder, or a divisor changed.
+The nested-loop fixture requires the loop bound, step, checked addition
+and condition mutations. A missing target for any of those edits fails
+the suite. All additional applicable edits must also be rejected.
+
+The unit suite asks the driver for `--direct-kernel` on both original and
+edited modules. For the closed execution and translation claims,
+[JsCoreDecide](proof/JsCoreDecide.lean) builds the same decidable proof as
+`decide +kernel` and submits it to Lean’s kernel. It reports a failed check
+directly. This avoids evaluating the rejected claim again in the elaborator
+to format the error. The proof statements, source bindings, byte checks and
+resource limits are unchanged. The harness requires a kernel mismatch at
+the intended claim. A process or resource failure invalidates the run even
+when the output also contains a mismatch.
 
 `tools/aeneas_closure_fixture.rs` holds closures called directly: one that
 captures nothing, one that captures a `u32`, two chained, and one that
@@ -784,11 +806,6 @@ A bound value may also be a branch of such steps, a panic or a failed
 `assert!`, and Aeneas's `if !e { A } else { B }` checks against JavaScript's
 `if (e) B else A`. This certifies `branching`'s `both` and `either`, whose
 right operand calls a function that asserts.
-
-Every certificate sets `maxHeartbeats`: when the kernel refutes a
-`decide +kernel` claim, Lean's elaborator reduces the claim again only to word
-its error, which can use all memory. With the cap it stops early and reports
-the kernel's error.
 
 ### The scanner build
 

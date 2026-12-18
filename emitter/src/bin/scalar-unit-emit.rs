@@ -4,13 +4,33 @@ mod unit_output;
 use std::{env, fs, path::Path};
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values";
+    let usage = "usage: scalar-unit-emit llbc|aeneas INPUT MANIFEST.json OUTPUT.mjs [--host-bindings BINDINGS.json [--wire-views [--external-views]]] or scalar-unit-emit llbc INPUT MANIFEST.json OUTPUT.mjs --owned-payloads or scalar-unit-emit aeneas INPUT MANIFEST.json OUTPUT.mjs --live-products|--fresh-vectors|--text-values|--live-vector-reads|--live-f64-reads|--live-front-removal|--live-vector-updates|--signed-casts|--option-values|--live-record-updates|--live-pair-updates|--option-results|--result-inputs|--text-results";
     let [frontend, input, manifest, output, options @ ..] = args.as_slice() else {
         return Err(usage.into());
     };
     let input = fs::read(input)?;
     let manifest = fs::read(manifest)?;
     use llbc_emit_js::compilation::{self, HostTargets};
+    if frontend == "aeneas"
+        && matches!(options,[flag] if flag == "--option-results" || flag=="--result-inputs" || flag=="--text-results")
+    {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let (js, types) = if options[0] == "--text-results" {
+            compilation::compile_aeneas_text_results(&input, &manifest)?.emit()?
+        } else if options[0] == "--result-inputs" {
+            compilation::payloads::result_inputs::compile_aeneas(&input, &manifest)?.emit()?
+        } else {
+            compilation::payloads::option_results::compile_aeneas(&input, &manifest)?.emit()?
+        };
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
     if let [flag, policy, mode] = options
         && frontend == "llbc"
         && flag == "--host-bindings"
@@ -30,18 +50,74 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if frontend == "aeneas"
         && let [flag] = options
-        && matches!(flag.as_str(), "--fresh-vectors" | "--text-values")
+        && matches!(
+            flag.as_str(),
+            "--fresh-vectors" | "--text-values" | "--signed-casts" | "--option-values"
+        )
     {
         let path = Path::new(output);
         if path.extension().is_none_or(|ext| ext != "mjs") {
             return Err("expected .mjs output".into());
         }
-        let unit = if flag == "--text-values" {
+        let unit = if flag == "--option-values" {
+            compilation::compile_option_values(&input, &manifest)?
+        } else if flag == "--signed-casts" {
+            compilation::compile_signed_casts(&input, &manifest)?
+        } else if flag == "--text-values" {
             compilation::compile_text_values(&input, &manifest)?
         } else {
             compilation::compile_fresh_aeneas(&input, &manifest)?
         };
         let (js, types) = unit_output::emit(unit, HostTargets::default(), false)?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
+    if frontend == "aeneas"
+        && let [flag] = options
+        && matches!(
+            flag.as_str(),
+            "--live-vector-reads"
+                | "--live-f64-reads"
+                | "--live-front-removal"
+                | "--live-vector-updates"
+        )
+    {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let unit = if flag == "--live-front-removal" {
+            compilation::word_vectors::compile_front_removal(&input, &manifest)?
+        } else if flag == "--live-f64-reads" {
+            compilation::word_vectors::compile_f64_reads(&input, &manifest)?
+        } else if flag == "--live-vector-reads" {
+            compilation::word_vectors::compile_live_aeneas(&input, &manifest)?
+        } else {
+            compilation::word_vectors::compile_live_updates(&input, &manifest)?
+        };
+        let (js, types) = unit.emit()?;
+        llbc_emit_js::publication::write_new(&[
+            (path.with_extension("d.mts"), types),
+            (path.to_owned(), js),
+        ])?;
+        return Ok(());
+    }
+    if frontend == "aeneas"
+        && matches!(options, [flag] if flag == "--live-record-updates" || flag == "--live-pair-updates")
+    {
+        let path = Path::new(output);
+        if path.extension().is_none_or(|ext| ext != "mjs") {
+            return Err("expected .mjs output".into());
+        }
+        let (unit, targets) = if options[0] == "--live-pair-updates" {
+            compilation::compile_pair_updates(&input, &manifest)?
+        } else {
+            compilation::compile_record_updates(&input, &manifest)?
+        };
+        let (js, types) = unit_output::emit(unit, targets, true)?;
         llbc_emit_js::publication::write_new(&[
             (path.with_extension("d.mts"), types),
             (path.to_owned(), js),

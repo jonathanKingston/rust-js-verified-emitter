@@ -28,7 +28,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from time import monotonic
+
+from test_validation import require_rejection
 
 # name, Rust source, crate, Aeneas namespace, exports that must certify[, extra exporter flags]
 FIXTURES = [
@@ -116,20 +119,16 @@ FIXTURES = [
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
                    "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops"}
 
-# Default-emitter exports whose edits are not run: refuting a false claim about
-# nested loops, or about two chained u8 steps, makes the kernel exhaust memory
-# (rotate and calls cover loop edits; add_u8 and sub_u8 cover the u8 steps).
-NO_MUTATIONS = {"nested", "spread_u8"}
-
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
 PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 
+# Both closed claims use the same kernel proof, with no elaborator retry.
+# Only a mismatch at the expected decidable proposition is a refusal.
 KERNEL_REJECTION = re.compile(
-    r"Tactic `decide` proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkT)"
-    r"|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkT)"
-    # A refuted check stops the elaborator at `kernelOnly` (see AeneasJsCoreCheck.kernelOnly).
-    r"|failed to reduce\s+@decide\s*\(AeneasJsCoreCheck\.kernelOnly\s*\(AeneasJsCoreCheck\.chkT", re.S)
+    r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
+    r"argument has type\s+true = true\s+but function has type\s+"
+    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTop)\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -194,7 +193,9 @@ MUTATIONS = {
                                 r"\4(\2);\n\3\1(\5);"),
     "returned field swapped": (r"(function \$\w+_block\((\$\w+), (\$\w+)\) \{\n\s*return )\$\w+;",
                                lambda m: m.group(1) + (m.group(2) if m.group(0).endswith(m.group(3) + ";") else m.group(3)) + ";"),
-    "sum operand repeated": (r"checkedAddU32\((\$\w+), (\$\w+)\)", r"checkedAddU32(\1, \1)"),
+    # Match the call, never the formal parameters. Both inputs can denote
+    # the same value (e.g. sides_total adds 4 and 4), so change the operand.
+    "sum operand changed": (r"(= \$\w+_checkedAddU32\(\$\w+, )\$\w+\)", r"\g<1>17)"),
 }
 
 
@@ -257,6 +258,35 @@ DEFAULT_MUTATIONS = {
 }
 
 
+def default_edits(name, fn, text):
+    edits = {}
+    for label, (pattern, replacement) in DEFAULT_MUTATIONS.items():
+        edited, count = re.subn(pattern, replacement, text, count=1)
+        if count and edited != text and (name, fn, label) not in EQUIVALENT:
+            edits[label] = edited
+    if (name, fn) == ("DefaultLoops", "nested"):
+        missing = {"loop bound", "step changed", "checked add dropped", "condition negated"} - edits.keys()
+        if missing:
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    if name == "U8Ops" and fn in {"add_u8", "sub_u8", "spread_u8"}:
+        required = set()
+        if fn != "sub_u8":
+            required.add("u8 add bound widened")
+        if fn != "add_u8":
+            required.add("u8 subtraction made addition")
+        if missing := required - edits.keys():
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    if name == "Iterators":
+        required = {"literal changed", "condition negated", "remainder made division", "divisor changed"}
+        if fn in {"classify", "halves"}:
+            required.add("division made remainder")
+        if fn == "halves":
+            required.add("returned a constant")
+        if missing := required - edits.keys():
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    return edits.items()
+
+
 def payload_views(llbc, unit):
     """The payload enum a unit's root returns, shown as the Rust enum the LLBC declares:
     variants in declaration order with their field names (`_0`, … when positional)."""
@@ -287,21 +317,74 @@ def run(cmd, env=None, check=True):
     return result
 
 
-def driver(root, env, out, fn, js, extra=()):
-    """Write the certificate for export `fn` of module `js`, which imports the modules in `extra`."""
-    certificate = out / f"G{fn}.lean"
+def invoke_driver(root, env, out, fn, js, extra=()):
+    """Run the certificate generator on a fresh path and retain both streams."""
+    certificate = js.with_name(f"G{fn}.lean")
+    if certificate.exists():
+        raise AssertionError(f"certificate already exists: {certificate}")
     modules = [js.name, js, js.name]
     for spec, file in extra:
         modules += [spec, file, file.name]
-    result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean", f"G{fn}",
+    result = run(["lean", "-DwarningAsError=true", "--run", root / "proof/ValidateAeneasJsMain.lean",
+                  "--direct-kernel", f"G{fn}",
                   certificate, f"{fn}Artifact", out / f"{fn}Artifact.lean", out / f"{fn}.json",
                   out / f"{fn}.manifest.json", js.name, *modules], env, check=False)
     return result, certificate
 
 
+def driver(root, env, out, fn, js, extra=()):
+    result, certificate = invoke_driver(root, env, out, fn, js, extra)
+    expected = f"Aeneas exports certified: 1 ({fn}); not certified: 0.\n"
+    if (result.returncode != 0 or result.stderr or result.stdout != expected
+            or not certificate.is_file()):
+        raise AssertionError(f"{fn} certificate generation failed (exit {result.returncode})\n"
+                             f"{result.stdout}{result.stderr}")
+    return certificate
+
+
+def reject_duplicate_formal(root, env, out, fn, js, text):
+    """Keep the original malformed helper as a parser control, outside the kernel inventory."""
+    bad, count = re.subn(r"(function \$\w+_checkedAddU32\()(\$\w+), \$\w+\)", r"\1\2, \2)", text)
+    if count != 1 or bad == text:
+        raise AssertionError(f"{fn}: expected one checked-add helper declaration")
+    reject_malformed(root, env, out, fn, js, bad, "duplicate formal")
+
+
+def reject_malformed(root, env, out, fn, js, bad, label, extra=()):
+    with tempfile.TemporaryDirectory(dir=out) as scratch:
+        edited = Path(scratch) / js.name
+        edited.write_text(bad)
+        result, certificate = invoke_driver(root, env, out, fn, edited, copy_imports(edited, extra))
+        diagnostic = "Aeneas translation validation rejected the JavaScript modules: they do not parse as JsCore."
+        require_rejection(result, f"{fn} {label}", diagnostic)
+        if result.stdout or result.stderr != diagnostic + "\n" or os.path.lexists(certificate):
+            raise AssertionError(f"{fn}: unexpected parser output or partial certificate")
+    print(f"  {fn}: {label} rejected by parser", flush=True)
+
+
 def kernel(env, out, certificate):
     return run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
                 certificate], env, check=False)
+
+
+def require_kernel_refusal(checked, certificate, label):
+    diagnostic = require_rejection(checked, label)
+    # Only the symbolic execution and checker claims may fail. In particular
+    # a parser, import or exact-byte error is not a refuted translation.
+    lines = certificate.read_text().splitlines()
+    failures = list(re.finditer(r"^(.+?\.lean):(\d+):\d+: error:", diagnostic, re.M))
+    if not failures or diagnostic.count("error:") != len(failures):
+        raise AssertionError(f"{label}: unexpected certificate errors\n{diagnostic}")
+    for i, failure in enumerate(failures):
+        number = int(failure[2])
+        end = failures[i + 1].start() if i + 1 < len(failures) else len(diagnostic)
+        if Path(failure[1]).resolve() != certificate.resolve() or not 3 <= number <= len(lines):
+            raise AssertionError(f"{label}: unexpected proof failure site\n{diagnostic}")
+        claim = re.fullmatch(r"theorem e0_\w+_(computes|checks) :.*", lines[number - 3])
+        mismatch = KERNEL_REJECTION.match(diagnostic[failure.end():end])
+        if (lines[number - 1].strip() != "decide_closed_kernel" or not claim or not mismatch
+                or (claim[1] == "computes") != mismatch[1].startswith("Option.map")):
+            raise AssertionError(f"{label}: expected a kernel refutation of the translation\n{diagnostic}")
 
 
 def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports, flags=(), start_from=None):
@@ -333,27 +416,35 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
 
 
 def certify(root, env, out, label, fn, js, extra=()):
-    result, certificate = driver(root, env, out, fn, js, extra)
-    if result.returncode != 0 or f"certified: 1 ({fn})" not in result.stdout:
-        raise AssertionError(f"{label} was not certified\n{result.stdout}\n{result.stderr}")
+    certificate = driver(root, env, out, fn, js, extra)
     checked = kernel(env, out, certificate)
     if checked.returncode != 0:
-        raise AssertionError(f"{label} certificate failed\n{checked.stdout[-3000:]}")
+        raise AssertionError(f"{label} certificate failed (exit {checked.returncode})\n"
+                             f"{checked.stdout}{checked.stderr}")
     print(f"{label}: certified", flush=True)
+
+
+def copy_imports(edited, extra):
+    imports = []
+    for spec, runtime in extra:
+        copy = edited.with_name(runtime.name)
+        copy.write_bytes(runtime.read_bytes())
+        imports.append((spec, copy))
+    return imports
 
 
 def refuted(root, env, out, label, fn, js, text, mutated, extra=()):
     """The kernel must refute the certificate of the edited module."""
-    js.write_text(mutated)
-    try:
-        result, certificate = driver(root, env, out, fn, js, extra)
-        if result.returncode == 0:
-            checked = kernel(env, out, certificate)
-            if checked.returncode == 0 or not KERNEL_REJECTION.search(checked.stdout + checked.stderr):
-                raise AssertionError(f"{fn} mutation {label} was not refused by the kernel\n"
-                                     f"{checked.stdout[-3000:]}")
-    finally:
-        js.write_text(text)
+    if mutated == text:
+        raise AssertionError(f"{fn} mutation {label} left the bytes unchanged")
+    # include_str resolves each module relative to the certificate. Give
+    # mutations their own complete byte set and leave positive files intact.
+    with tempfile.TemporaryDirectory(dir=out) as scratch:
+        edited = Path(scratch) / js.name
+        edited.write_text(mutated)
+        certificate = driver(root, env, out, fn, edited, copy_imports(edited, extra))
+        checked = kernel(env, edited.parent, certificate)
+        require_kernel_refusal(checked, certificate, f"{fn} mutation {label}")
     print(f"  {fn}: {label}: refused", flush=True)
 
 
@@ -369,6 +460,10 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             certify(root, env, out, f"{name}.{fn}", fn, js)
             certified.append(fn)
             text = js.read_text()
+            if "checkedAddU32(" in text:
+                reject_duplicate_formal(root, env, out, fn, js, text)
+                if not re.search(MUTATIONS["sum operand changed"][0], text):
+                    raise AssertionError(f"{fn}: missing checked-add call mutation")
             for label, (pattern, replacement) in MUTATIONS.items():
                 mutated, count = re.subn(pattern, replacement, text, count=1)
                 if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
@@ -399,10 +494,14 @@ def certify_fixture(root, bundle, out_root, emitter, default_emitter, scalar, ru
             certify(root, env, out, f"{name}.{fn} (default emitter)", fn, js, extra)
             certified.append(fn)
             text = js.read_text()
-            for label, (pattern, replacement) in ({} if fn in NO_MUTATIONS else DEFAULT_MUTATIONS).items():
-                mutated, count = re.subn(pattern, replacement, text, count=1)
-                if count == 0 or mutated == text or (name, fn, label) in EQUIVALENT:
-                    continue
+            if name == "Iterators":
+                # Retain the historical malformed module as a separate parser control.
+                declaration = "function $u32_div("
+                if text.count(declaration) != 1 or text.count("function $u32_rem(") != 1:
+                    raise AssertionError(f"{fn}: expected both unsigned helpers")
+                bad = text.replace(declaration, "function $u32_rem(")
+                reject_malformed(root, env, out, fn, js, bad, "duplicate helper", extra)
+            for label, mutated in default_edits(name, fn, text):
                 refuted(root, env, out, label, fn, js, text, mutated, extra)
                 refused.append([fn, label])
     return {"fixture": name, "exports": certified, "mutations": refused}

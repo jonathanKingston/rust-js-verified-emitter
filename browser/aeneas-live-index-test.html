@@ -1,0 +1,71 @@
+<!doctype html><meta charset="utf-8"><title>Indexed collection checks</title>
+<p id="result">Checking private arrays and live vectors…</p>
+<script type="module">
+import {liveChecks} from '../tools/aeneas_live_index_checks.mjs';
+import * as offsetsLegacy from '../target/browser-fixtures/aeneas-records/live-index/offsets/reference.mjs';
+import * as offsetsLLBC from '../target/browser-fixtures/aeneas-records/live-index/offsets/llbc.mjs';
+import * as offsetsAeneas from '../target/browser-fixtures/aeneas-records/live-index/offsets/aeneas.mjs';
+import * as directLegacy from '../target/browser-fixtures/aeneas-records/live-index/index/reference.mjs';
+import * as directLLBC from '../target/browser-fixtures/aeneas-records/live-index/index/llbc.mjs';
+import * as directAeneas from '../target/browser-fixtures/aeneas-records/live-index/index/aeneas.mjs';
+import * as pairedLegacy from '../target/browser-fixtures/aeneas-records/live-index/paired/reference.mjs';
+import * as pairedLLBC from '../target/browser-fixtures/aeneas-records/live-index/paired/llbc.mjs';
+import * as pairedAeneas from '../target/browser-fixtures/aeneas-records/live-index/paired/aeneas.mjs';
+import * as fieldLegacy from '../target/browser-fixtures/aeneas-records/live-index/field/reference.mjs';
+import * as fieldLLBC from '../target/browser-fixtures/aeneas-records/live-index/field/llbc.mjs';
+import * as fieldAeneas from '../target/browser-fixtures/aeneas-records/live-index/field/aeneas.mjs';
+import {updateChecks} from '../tools/aeneas_live_update_checks.mjs';
+import * as transfersLegacy from '../target/browser-fixtures/aeneas-records/live-index/transfers/reference.mjs';
+import * as transfersLLBC from '../target/browser-fixtures/aeneas-records/live-index/transfers/llbc.mjs';
+import * as transfersAeneas from '../target/browser-fixtures/aeneas-records/live-index/transfers/aeneas.mjs';
+import * as pushesLegacy from '../target/browser-fixtures/aeneas-records/live-index/pushes/reference.mjs';
+import * as pushesLLBC from '../target/browser-fixtures/aeneas-records/live-index/pushes/llbc.mjs';
+import * as pushesAeneas from '../target/browser-fixtures/aeneas-records/live-index/pushes/aeneas.mjs';
+import {arrayChecks} from '../tools/aeneas_fixed_array_checks.mjs';
+import * as fixedLegacy from '../target/browser-fixtures/aeneas-records/live-index/fixed/reference.mjs';
+import * as fixedLLBC from '../target/browser-fixtures/aeneas-records/live-index/fixed/llbc.mjs';
+import * as fixedAeneas from '../target/browser-fixtures/aeneas-records/live-index/fixed/aeneas.mjs';
+import {signedChecks} from '../tools/aeneas_signed_vector_checks.mjs';
+import * as signedReadLegacy from '../target/browser-fixtures/aeneas-records/live-index/signedReads/reference.mjs';
+import * as signedReadLLBC from '../target/browser-fixtures/aeneas-records/live-index/signedReads/llbc.mjs';
+import * as signedReadAeneas from '../target/browser-fixtures/aeneas-records/live-index/signedReads/aeneas.mjs';
+import * as signedWriteLegacy from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/reference.mjs';
+import * as signedWriteLLBC from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/llbc.mjs';
+import * as signedWriteAeneas from '../target/browser-fixtures/aeneas-records/live-index/signedWrites/aeneas.mjs';
+import {optionalChecks} from '../tools/aeneas_optional_vector_checks.mjs';
+import * as optionalWordsReference from '../target/browser-fixtures/aeneas-records/live-index/optionalWords/reference.mjs';
+import * as optionalWordsLlbc from '../target/browser-fixtures/aeneas-records/live-index/optionalWords/llbc.mjs';
+import * as optionalWordsAeneas from '../target/browser-fixtures/aeneas-records/live-index/optionalWords/aeneas.mjs';
+import * as optionalFlagsReference from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/reference.mjs';
+import * as optionalFlagsLlbc from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/llbc.mjs';
+import * as optionalFlagsAeneas from '../target/browser-fixtures/aeneas-records/live-index/optionalFlags/aeneas.mjs';
+import {removalChecks} from '../tools/aeneas_front_removal_checks.mjs';
+import * as rowFront_reference from '../target/browser-fixtures/aeneas-records/live-index/rowFront/reference.mjs';
+import * as rowFront_llbc from '../target/browser-fixtures/aeneas-records/live-index/rowFront/llbc.mjs';
+import * as rowFront_aeneas from '../target/browser-fixtures/aeneas-records/live-index/rowFront/aeneas.mjs';
+import * as pushFront_reference from '../target/browser-fixtures/aeneas-records/live-index/pushFront/reference.mjs';
+import * as pushFront_llbc from '../target/browser-fixtures/aeneas-records/live-index/pushFront/llbc.mjs';
+import * as pushFront_aeneas from '../target/browser-fixtures/aeneas-records/live-index/pushFront/aeneas.mjs';
+import {realChecks} from '../tools/aeneas_real_vector_checks.mjs';
+import * as realLegacy from '../target/browser-fixtures/aeneas-records/live-index/realReads/reference.mjs';
+import * as realLlbc from '../target/browser-fixtures/aeneas-records/live-index/realReads/llbc.mjs';
+import * as realAeneas from '../target/browser-fixtures/aeneas-records/live-index/realReads/aeneas.mjs';
+const target=document.querySelector('#result');
+try {
+  optionalChecks('optionalWords',optionalWordsReference,optionalWordsLlbc,optionalWordsAeneas);
+  optionalChecks('optionalFlags',optionalFlagsReference,optionalFlagsLlbc,optionalFlagsAeneas);
+  removalChecks('rowFront',rowFront_reference,rowFront_llbc,rowFront_aeneas);
+  removalChecks('pushFront',pushFront_reference,pushFront_llbc,pushFront_aeneas);
+  realChecks('realReads',realLegacy,realLlbc,realAeneas);
+  signedChecks('signedReads',signedReadLegacy,signedReadLLBC,signedReadAeneas);
+  signedChecks('signedWrites',signedWriteLegacy,signedWriteLLBC,signedWriteAeneas);
+  arrayChecks(fixedLegacy,fixedLLBC,fixedAeneas);
+  liveChecks('offsets',offsetsLegacy,offsetsLLBC,offsetsAeneas);
+  liveChecks('index',directLegacy,directLLBC,directAeneas);
+  liveChecks('paired',pairedLegacy,pairedLLBC,pairedAeneas);
+  liveChecks('field',fieldLegacy,fieldLLBC,fieldAeneas);
+  updateChecks('transfers',transfersLegacy,transfersLLBC,transfersAeneas);
+  updateChecks('pushes',pushesLegacy,pushesLLBC,pushesAeneas);
+  target.textContent='LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS';
+} catch(error) {target.textContent=String(error)}
+</script>
