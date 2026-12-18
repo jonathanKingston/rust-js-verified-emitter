@@ -28,6 +28,9 @@ mod payload_enum;
 #[path = "result.rs"]
 mod result;
 
+#[path = "text_map.rs"]
+mod text_map;
+
 #[path = "try_from.rs"]
 mod try_from;
 
@@ -410,6 +413,7 @@ enum Helper {
     Checked,
     FloatCast,
     Text,
+    TextMap,
     Push,
     Patterns,
 }
@@ -655,6 +659,7 @@ function $f64_to_u32(value) {
   return Math.trunc(Math.min(Math.max(value, 0), 0xffffffff)) >>> 0;
 }"#
             }
+            Self::TextMap => text_map::SOURCE,
             Self::Push => "function $push(array, item) {\n  array.push(item);\n}",
             // Rust inserts an empty pattern's replacement between characters,
             // not between UTF-16 code units.
@@ -1149,6 +1154,9 @@ impl Module {
         }
         if emission.helpers.contains(&Helper::Scalar) {
             emission.helpers.remove(&Helper::ScalarAddShared);
+        }
+        if emission.helpers.contains(&Helper::TextMap) {
+            declarations.insert(0, "declare const $mapKind: unique symbol;".into());
         }
         let code = emission
             .imports
@@ -3396,6 +3404,7 @@ impl<'a> FunctionEmitter<'a> {
         )];
         let typing = if export.is_some() || callback {
             let mut params = Vec::new();
+            let mut has_map_parameter = false;
             for (index, arg) in args.iter().enumerate() {
                 let local = lookup(&by_index, index + 1, "parameter")?;
                 if self.module.bindings.owned_collections
@@ -3403,6 +3412,13 @@ impl<'a> FunctionEmitter<'a> {
                     && !local.ty.get().borrowed_bytes()
                 {
                     let ty = self.module.owned_public_arg(local.ty.get())?;
+                    if matches!(ty, owned::OwnedType::TextMap) {
+                        if callback || has_map_parameter {
+                            return Err("only one borrowed opaque map is allowed on a public function; no maps in callbacks".into());
+                        }
+                        has_map_parameter = true;
+                        self.emission.helpers.insert(Helper::TextMap);
+                    }
                     if ty.uses_validation_helpers() {
                         self.emission.helpers.insert(Helper::Text);
                     }
@@ -3467,7 +3483,14 @@ impl<'a> FunctionEmitter<'a> {
             let ret = if let Some(ty) = ret.public_type() {
                 ty.to_owned()
             } else if self.module.bindings.owned_collections {
-                self.module.owned_type(ret)?.typescript()
+                let result = self.module.owned_type(ret)?;
+                if matches!(result, owned::OwnedType::TextMap) {
+                    if callback {
+                        return Err("opaque maps cannot cross a callback boundary".into());
+                    }
+                    self.emission.helpers.insert(Helper::TextMap);
+                }
+                result.typescript()
             } else if let Type::Adt(adt) = ret {
                 if self.module.is_payload_enum(adt) {
                     self.module.enum_typescript(adt)?
