@@ -121,6 +121,10 @@ FIXTURES = [
      ["sizes", "padded"]),
     ("BitOpsArith", "tools/bit_ops.rs", "bit_ops", "BitOpsArithSource", ["mul_u32", "div_u32", "rem_u32", "even"]),
     ("ClosureCalls", "tools/closures.rs", "closures", "ClosureCallsSource", ["direct", "captured"]),
+    # Record parameters cross the boundary as objects of their named fields; the
+    # emitter guards each field and copies it into the internal record.
+    ("RecordParams", "tools/record_params.rs", "record_params", "RecordParamsSource",
+     ["difference", "wider", "admitted", "grown", "borrowed"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
@@ -136,7 +140,7 @@ PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 KERNEL_REJECTION = re.compile(
     r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
     r"argument has type\s+true = true\s+but function has type\s+"
-    r"decide\s*\((Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkTop)\b")
+    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTop)\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -176,6 +180,11 @@ MUTATIONS = {
     "boundary slot moved": (r'(\["w"\]: \$\w+)\[2\]', r"\1[3]"),
     "boundary tag test": (r"(\$\w+_record\[0\] === )1\)", r"\g<1>2)"),
     "packed key renamed": (r'\["ok"\]:', '["okay"]:'),
+    # Record parameters: the fields copied in the wrong order, a field left unguarded,
+    # and a guard reading a property the record does not have.
+    "argument fields swapped": (r'\[(\$\w+)\["w"\], \1\["h"\]\]', r'[\1["h"], \1["w"]]'),
+    "argument guard dropped": (r'\$\w+_checkU32\(\$\w+\["h"\]\);\n\s*', ''),
+    "argument key renamed": (r'(_check\w+\(\$\w+)\["count"\]\)', r'\1["total"])'),
     "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
     "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
     "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
@@ -212,6 +221,10 @@ MUTATIONS = {
 
 # Edits that keep the module's meaning, so the kernel rightly accepts them.
 EQUIVALENT = {
+    # These return no record: the renamed `Size` result converter is never called.
+    ("RecordParams", "difference", "boundary field renamed"),
+    ("RecordParams", "wider", "boundary field renamed"),
+    ("RecordParams", "borrowed", "boundary field renamed"),
     # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.

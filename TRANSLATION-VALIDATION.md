@@ -735,6 +735,24 @@ selects and its fields read that variant's slots; `Returns` says so with
 proved, not caught. The edits for `shape` rename the variant or a field, move
 a field's slot and change the tag tested.
 
+A root may take a plain record of `u32` and `bool` fields (`tools/record_params.rs`).
+JavaScript passes it as an object of its named fields (`{ w: 3, h: 4 }`, the
+default emitter's record shape). The compact emitter guards each field in
+order (`checkU32(argument["w"])`, `checkBool(argument["open"])`) and passes
+`[argument["w"], argument["h"]]` as the private record. In JsCore the
+parameter has type `Ty.obj` of its fields. The executor accepts the guards
+(`fieldGuards`) and reads a property of the argument as `SExpr.pfield i k`,
+which evaluates to that property of the argument object. The checker's entry
+for the parameter is a record of those properties (`paramEnts`), so Aeneas
+`field id k (param i)` and the JavaScript read meet in the same `SExpr`.
+`export_agrees_rec` states the claim for arguments passed through `inputR`,
+an object keyed by the record's field names from `tab.names`. A record
+argument of the wrong shape is not yet claimed to throw (the certificate has
+no `_rejects` theorem for such exports), and objects with getters are outside
+the JsCore model: the emitter reads each property twice. The edits for this
+module swap the copied fields, drop a field guard and rename a guarded key.
+Payload enum parameters are still refused.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 For a flat record with two `u32` fields, `--only Fields` checks the
