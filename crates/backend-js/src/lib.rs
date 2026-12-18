@@ -2129,7 +2129,10 @@ fn unit_section(
                     let layout = &unit.records()[id.0];
                     let mut names = std::collections::BTreeSet::new();
                     if layout.fields.is_empty()
-                        || !layout.fields.iter().all(|field| names.insert(field.name.as_str()))
+                        || !layout
+                            .fields
+                            .iter()
+                            .all(|field| names.insert(field.name.as_str()))
                     {
                         return Err(LoweringError::UnsupportedSignature);
                     }
