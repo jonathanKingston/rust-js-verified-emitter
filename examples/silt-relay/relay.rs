@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-#![cfg_attr(target_arch = "wasm32", no_std)]
-#[cfg(target_arch = "wasm32")]
+#![cfg_attr(all(target_arch = "wasm32", not(feature = "linked-render")), no_std)]
+#[cfg(all(target_arch = "wasm32", not(feature = "linked-render")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! { core::arch::wasm32::unreachable() }
+
+#[cfg(target_arch = "wasm32")]
+mod wasm_abi;
+
+#[cfg(all(target_arch = "wasm32", feature = "linked-render"))]
+#[path = "render/render_frame.rs"]
+mod render_frame;
 
 const MAP: [&[u8; 17]; 15] = [
  b"#################",
@@ -52,15 +59,23 @@ impl Algae {
    false
  }
 }
+// No coordinates are consulted when `present` is false. Keep the same f32
+// calculations and represent optional pairs without an aggregate enum.
+#[derive(Clone,Copy)]
+struct MaybePoint { present:bool,x:f32,y:f32 }
+impl MaybePoint {
+ const fn absent()->Self { Self{present:false,x:0.0,y:0.0} }
+ fn at(x:f32,y:f32)->Self { Self{present:true,x,y} }
+}
 #[derive(Clone,Copy)]
 struct Creature {
  active:bool,x:f32,y:f32,state:u32,timer:f32,cooldown:f32,aim:(f32,f32),
- waypoint:Option<(f32,f32)>, route_in:f32,
+ waypoint:MaybePoint, route_in:f32,
 }
 impl Creature {
  const fn empty()->Self {
    Self{active:false,x:0.0,y:0.0,state:CHASE,timer:0.0,cooldown:0.0,
-        aim:(0.0,0.0),waypoint:None,route_in:0.0}
+        aim:(0.0,0.0),waypoint:MaybePoint::absent(),route_in:0.0}
  }
  fn spawn(&mut self, px:f32,py:f32) {
    (self.x,self.y)=if dsq(px,py,SPAWNS[0].0,SPAWNS[0].1)>=36.0 { SPAWNS[0] } else { SPAWNS[1] };
@@ -84,8 +99,9 @@ impl Creature {
        }
        THROW=>{
          self.cooldown=2.4;
-         if let Some((dx,dy))=unit(self.aim.0-self.x,self.aim.1-self.y) {
-           *algae=Algae{x:self.x,y:self.y,dx:dx*3.9,dy:dy*3.9,left:1.25};
+         let direction=unit(self.aim.0-self.x,self.aim.1-self.y);
+         if direction.present {
+           *algae=Algae{x:self.x,y:self.y,dx:direction.x*3.9,dy:direction.y*3.9,left:1.25};
          }
          return 0;
        }
@@ -107,29 +123,29 @@ impl Creature {
    }
    if exposed && visible && distance>0.60*0.60 && path_clear(self.x,self.y,px,py,true) {
      self.move_toward(px,py,dt);
-     self.waypoint=None;
+     self.waypoint=MaybePoint::absent();
      self.route_in=0.0;
    } else if !exposed || distance>0.60*0.60 {
      self.route_in=(self.route_in-dt).max(0.0);
-     if let Some((wx,wy))=self.waypoint {
-       if dsq(self.x,self.y,wx,wy)<0.045*0.045 {
-         self.waypoint=None;
-         self.route_in=0.0;
-       }
+     if self.waypoint.present &&
+       dsq(self.x,self.y,self.waypoint.x,self.waypoint.y)<0.045*0.045 {
+       self.waypoint=MaybePoint::absent();
+       self.route_in=0.0;
      }
-     if self.waypoint.is_none() && self.route_in==0.0 {
+     if !self.waypoint.present && self.route_in==0.0 {
        self.waypoint=next_waypoint(self.x,self.y,px,py);
        self.route_in=0.35;
      }
-     if let Some((wx,wy))=self.waypoint { self.move_toward(wx,wy,dt); }
+     if self.waypoint.present { self.move_toward(self.waypoint.x,self.waypoint.y,dt); }
    }
    0
  }
  fn move_toward(&mut self,x:f32,y:f32,dt:f32) {
    let ox=x-self.x;let oy=y-self.y;
-   if let Some((dx,dy))=unit(ox,oy) {
+   let direction=unit(ox,oy);
+   if direction.present {
      let d=(dt*1.12).min(magnitude(ox,oy));
-     let nx=self.x+dx*d;let ny=self.y+dy*d;
+     let nx=self.x+direction.x*d;let ny=self.y+direction.y*d;
      if clear(nx,ny) {(self.x,self.y)=(nx,ny);}
    }
  }
@@ -144,9 +160,9 @@ fn magnitude(x:f32,y:f32)->f32 {
  for _ in 0..4 {z=(z+sq/z)*0.5;}
  a*z
 }
-fn unit(x:f32,y:f32)->Option<(f32,f32)> {
+fn unit(x:f32,y:f32)->MaybePoint {
  let d=magnitude(x,y);
- (d>0.0001 && d.is_finite()).then(||(x/d,y/d))
+ if d>0.0001 && d.is_finite() { MaybePoint::at(x/d,y/d) } else { MaybePoint::absent() }
 }
 fn creature_clear(x:f32,y:f32)->bool {
  clear(x,y)&&!raised_at(x as i32,y as i32)
@@ -168,7 +184,7 @@ fn path_clear(x:f32,y:f32,tx:f32,ty:f32,wet_only:bool)->bool {
  })
 }
 fn center(cell:usize)->(f32,f32) { ((cell%17) as f32+0.5,(cell/17) as f32+0.5) }
-fn next_waypoint(x:f32,y:f32,px:f32,py:f32)->Option<(f32,f32)> {
+fn next_waypoint(x:f32,y:f32,px:f32,py:f32)->MaybePoint {
  // Search navigable cells, allowing transit over dry passages. Pick the wet cell closest to the player
  // so a raised platform or standing next to a cabinet never invalidates the route.
  let start=y as usize*17+x as usize;
@@ -192,19 +208,20 @@ fn next_waypoint(x:f32,y:f32,px:f32,py:f32)->Option<(f32,f32)> {
      queue[end]=n as u8;end+=1;
    }
  }
- if best==start{return None;}
+ if best==start{return MaybePoint::absent();}
  let next=center(first[best] as usize);
  // Align to the current cell center before a turn; do not clip corners.
- if path_clear(x,y,next.0,next.1,false) {Some(next)} else {Some(center(start))}
+ let (wx,wy)=if path_clear(x,y,next.0,next.1,false) {next} else {center(start)};
+ MaybePoint::at(wx,wy)
 }
 
 #[derive(Clone,Copy)]
-struct Run { x:f32,y:f32,mask:u32,seconds:f32,air:f32,done:bool,failed:bool, repaired:u32,wrench_in:f32,
+pub struct Run { x:f32,y:f32,mask:u32,seconds:f32,air:f32,done:bool,failed:bool, repaired:u32,wrench_in:f32,
  creature:Creature,algae:Algae,hits:u32,hit_kind:u32 }
 impl Run {
- const fn start()->Self { Self{x:START.0,y:START.1,mask:0,seconds:0.0,air:1.0,done:false,failed:false,repaired:0,wrench_in:0.0,
+ pub const fn start()->Self { Self{x:START.0,y:START.1,mask:0,seconds:0.0,air:1.0,done:false,failed:false,repaired:0,wrench_in:0.0,
  creature:Creature::empty(),algae:Algae::empty(),hits:0,hit_kind:0} }
- fn walk(&mut self, dx:f32,dy:f32,dt:f32) {
+ pub fn walk(&mut self, dx:f32,dy:f32,dt:f32) {
    if self.done || self.failed || !dt.is_finite() || !(0.0..=0.12).contains(&dt) {return;}
    if dt==0.0{return;}
    self.seconds+=dt;
@@ -237,7 +254,7 @@ impl Run {
      }
    }
  }
- fn wrench(&mut self,dx:f32,dy:f32)->u32 {
+ pub fn wrench(&mut self,dx:f32,dy:f32)->u32 {
    if self.done || self.failed {return 0;}
    let id=self.nearby();
    if (1..=3).contains(&id) {
@@ -253,8 +270,10 @@ impl Run {
    if !self.creature.active {return 0;}
    let (cx,cy)=(self.creature.x,self.creature.y);
    if dsq(self.x,self.y,cx,cy)>1.28*1.28 || !line_clear(self.x,self.y,cx,cy) {return 0;}
-   if let (Some(facing),Some(target))=(unit(dx,dy),unit(cx-self.x,cy-self.y)) {
-     if facing.0*target.0+facing.1*target.1>=0.67 {
+   let facing=unit(dx,dy);
+   let target=unit(cx-self.x,cy-self.y);
+   if facing.present && target.present {
+     if facing.x*target.x+facing.y*target.y>=0.67 {
        self.creature.state=STAGGERED;
        self.creature.timer=1.05;
        self.creature.cooldown=1.6;
@@ -264,13 +283,13 @@ impl Run {
    }
    0
  }
- fn nearby(&self)->u32 {
+ pub fn nearby(&self)->u32 {
    for (i,(x,y,_)) in CABINETS.into_iter().enumerate(){
      let dx=self.x-x;let dy=self.y-y;
      if dx*dx+dy*dy<0.83 {return (i+1) as u32;}
    } 0
  }
- fn interact(&mut self, id:u32, aligned:bool)->i32 {
+ pub fn interact(&mut self, id:u32, aligned:bool)->i32 {
    if self.done || self.failed || self.nearby()!=id {return 0;}
    match id {
     1..=3 => {
@@ -286,6 +305,33 @@ impl Run {
    }
  }
 }
+// The simulation owns no global state. Each caller keeps its own Run.
+impl Run {
+    pub fn camera_x(&self) -> f32 { self.x }
+    pub fn camera_y(&self) -> f32 { self.y }
+    pub fn relays(&self) -> u32 { self.mask }
+    pub fn elapsed(&self) -> f32 { self.seconds }
+    pub fn flood(&self) -> f32 { flood_at(self.seconds) }
+    pub fn depth(&self, x: i32, y: i32) -> f32 { water_depth(self.flood(), x, y) }
+    pub fn air(&self) -> f32 { self.air }
+    pub fn failed(&self) -> u32 { self.failed as u32 }
+    pub fn creature_active(&self) -> u32 { self.creature.active as u32 }
+    pub fn creature_x(&self) -> f32 { self.creature.x }
+    pub fn creature_y(&self) -> f32 { self.creature.y }
+    pub fn creature_state(&self) -> u32 { self.creature.state }
+    pub fn algae_active(&self) -> u32 { (self.algae.left > 0.0) as u32 }
+    pub fn algae_x(&self) -> f32 { self.algae.x }
+    pub fn algae_y(&self) -> f32 { self.algae.y }
+    pub fn creature_hits(&self) -> u32 { self.hits }
+    pub fn creature_hit_kind(&self) -> u32 { self.hit_kind }
+    pub fn repaired(&self) -> u32 { self.repaired }
+}
+pub fn tile(x: i32, y: i32) -> u32 { tile_at(x, y) as u32 }
+pub fn raised(x: i32, y: i32) -> u32 { raised_at(x, y) as u32 }
+pub fn cabinet_x(i: usize) -> f32 { CABINETS.get(i).map_or(0.0, |a| a.0) }
+pub fn cabinet_y(i: usize) -> f32 { CABINETS.get(i).map_or(0.0, |a| a.1) }
+pub fn cabinet_half(i: usize) -> f32 { CABINETS.get(i).map_or(0.0, |a| a.2) }
+
 fn tile_at(x:i32,y:i32)->u8 {if x<0||y<0||x>=17||y>=15 {b'#'} else {MAP[y as usize][x as usize]}}
 fn flood_at(seconds: f32) -> f32 {
     ((seconds - 90.0) / 75.0).clamp(0.0, 1.0)
@@ -308,39 +354,6 @@ fn clear(x:f32,y:f32)->bool {
        .into_iter().all(|(a,b)|tile_at(a as i32,b as i32)!=b'#')
        && CABINETS.into_iter().all(|(cx,cy,h)| (x-cx).abs()>=h+CABINET_CLEARANCE || (y-cy).abs()>=h+CABINET_CLEARANCE)
 }
-// Synchronous WebAssembly instance, with no shared memory, imports, or threads.
-static mut RUN: Run=Run::start();
-#[no_mangle] pub extern "C" fn tile(x:i32,y:i32)->u32 {tile_at(x,y) as u32}
-#[no_mangle] pub extern "C" fn reset(){unsafe{RUN=Run::start();}}
-#[no_mangle] pub extern "C" fn step(dx:f32,dy:f32,dt:f32){unsafe{(*core::ptr::addr_of_mut!(RUN)).walk(dx,dy,dt);}}
-#[no_mangle] pub extern "C" fn interact(id:u32,aligned:u32)->i32{unsafe{(*core::ptr::addr_of_mut!(RUN)).interact(id,aligned==1)}}
-#[no_mangle] pub extern "C" fn cabinet_x(i:usize)->f32{CABINETS.get(i).map_or(0.0,|a|a.0)}
-#[no_mangle] pub extern "C" fn cabinet_y(i:usize)->f32{CABINETS.get(i).map_or(0.0,|a|a.1)}
-#[no_mangle] pub extern "C" fn cabinet_half(i:usize)->f32{CABINETS.get(i).map_or(0.0,|a|a.2)}
-#[no_mangle] pub extern "C" fn vicinity()->u32{unsafe{(*core::ptr::addr_of!(RUN)).nearby()}}
-#[no_mangle] pub extern "C" fn camera_x()->f32{unsafe{RUN.x}}
-#[no_mangle] pub extern "C" fn camera_y()->f32{unsafe{RUN.y}}
-#[no_mangle] pub extern "C" fn relays()->u32{unsafe{RUN.mask}}
-#[no_mangle] pub extern "C" fn elapsed()->f32{unsafe{RUN.seconds}}
-
-#[no_mangle] pub extern "C" fn flood() -> f32 { unsafe { flood_at(RUN.seconds) } }
-#[no_mangle] pub extern "C" fn depth(x:i32,y:i32) -> f32 { water_depth(flood(), x, y) }
-#[no_mangle] pub extern "C" fn raised(x:i32,y:i32) -> u32 { raised_at(x,y) as u32 }
-#[no_mangle] pub extern "C" fn air() -> f32 { unsafe { RUN.air } }
-#[no_mangle] pub extern "C" fn failed() -> u32 { unsafe { RUN.failed as u32 } }
-
-#[no_mangle] pub extern "C" fn creature_active()->u32{unsafe{RUN.creature.active as u32}}
-#[no_mangle] pub extern "C" fn creature_x()->f32{unsafe{RUN.creature.x}}
-#[no_mangle] pub extern "C" fn creature_y()->f32{unsafe{RUN.creature.y}}
-#[no_mangle] pub extern "C" fn creature_state()->u32{unsafe{RUN.creature.state}}
-#[no_mangle] pub extern "C" fn algae_active()->u32{unsafe{(RUN.algae.left>0.0) as u32}}
-#[no_mangle] pub extern "C" fn algae_x()->f32{unsafe{RUN.algae.x}}
-#[no_mangle] pub extern "C" fn algae_y()->f32{unsafe{RUN.algae.y}}
-#[no_mangle] pub extern "C" fn creature_hits()->u32{unsafe{RUN.hits}}
-#[no_mangle] pub extern "C" fn creature_hit_kind()->u32{unsafe{RUN.hit_kind}}
-#[no_mangle] pub extern "C" fn repaired()->u32{unsafe{RUN.repaired}}
-#[no_mangle] pub extern "C" fn wrench(dx:f32,dy:f32)->u32{unsafe{(*core::ptr::addr_of_mut!(RUN)).wrench(dx,dy)}}
-
 #[cfg(test)]
 mod test{
  use super::*;
@@ -479,6 +492,41 @@ mod test{
     assert!(dsq(r.x,r.y,r.creature.x,r.creature.y)<initial*0.2,
             "creature at {}, {}",r.creature.x,r.creature.y);
     assert_eq!(r.air,1.0); assert_eq!(r.hits,0);
+ }
+
+ #[test]
+ fn independent_runs_can_be_interleaved_and_reset() {
+   let mut first=Run::start();
+   let mut second=Run::start();
+   for i in 0..20 {
+     first.walk(1.0,0.0,0.01);
+     second.walk(0.0,1.0,0.02);
+     assert_eq!(first.camera_y().to_bits(),START.1.to_bits());
+     if i == 0 { assert_eq!(second.camera_x().to_bits(),START.0.to_bits()); }
+   }
+   assert!(first.camera_x()>START.0);
+   assert!(second.camera_y()>START.1);
+   assert!(second.elapsed()>first.elapsed());
+   let untouched=(second.camera_x().to_bits(),second.camera_y().to_bits(),second.elapsed().to_bits());
+   first=Run::start();
+   assert_eq!(first.elapsed().to_bits(),0.0_f32.to_bits());
+   assert_eq!((second.camera_x().to_bits(),second.camera_y().to_bits(),second.elapsed().to_bits()),untouched);
+ }
+
+ #[test]
+ fn optional_direction_preserves_original_threshold_and_float_bits() {
+    for x in [-0.0,0.0,0.00001,0.0001,0.0002,-3.0,3.0,f32::MAX,f32::INFINITY,f32::NAN] {
+      for y in [-0.0,0.0,0.00001,0.0001,0.0002,-4.0,4.0,f32::MAX,f32::NEG_INFINITY,f32::NAN] {
+        let d=magnitude(x,y);
+        let old=(d>0.0001 && d.is_finite()).then(||(x/d,y/d));
+        let point=unit(x,y);
+        assert_eq!(point.present,old.is_some());
+        if let Some((ox,oy))=old {
+          if ox.is_nan() {assert!(point.x.is_nan());} else {assert_eq!(point.x.to_bits(),ox.to_bits());}
+          if oy.is_nan() {assert!(point.y.is_nan());} else {assert_eq!(point.y.to_bits(),oy.to_bits());}
+        }
+      }
+    }
  }
 
 }
