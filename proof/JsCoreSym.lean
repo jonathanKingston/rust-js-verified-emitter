@@ -70,6 +70,20 @@ def helper? (fn : Function) : Option Op :=
     else none
   | _, _ => none
 
+/-- A checked `u64` helper on BigInts:
+`const s = l op r; if (s out of range) throw ...; return s;` for `+` and `-`. -/
+def helper64? (fn : Function) : Option Op :=
+  match fn.params, fn.body with
+  | [l, r], [.decl true [(s, some (.bin bop (.var l') (.var r')))],
+      .branch (.bin cop (.var s1) (.lit (.big bound))) yes no, .ret (some (.var s2))] =>
+    if l' = l ∧ r' = r ∧ s1 = s ∧ s2 = s ∧ l ≠ r ∧ s ≠ l ∧ s ≠ r ∧ isThrow yes = true ∧
+        isEmptyElse no = true then
+      if bop = .add ∧ cop = .gt ∧ bound = 18446744073709551615 then some .add
+      else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else none
+    else none
+  | _, _ => none
+
 /-- An entry guard, in the shapes the emitters print. -/
 def guardTy? (fn : Function) : Option Ty :=
   match fn.params, fn.body with
@@ -547,10 +561,12 @@ def symCall : Nat → Program → String → SHeap → Nat → Name → List SVa
     match resolve p (p.length + 1) path g with
     | none => none
     | some (path', fn) =>
-      match helper? fn, args with
-      | some op, [.scalar a .u32, .scalar b .u32] =>
+      match helper? fn, helper64? fn, args with
+      | some op, _, [.scalar a .u32, .scalar b .u32] =>
         some (.bind op a b (.leaf (.scalar (.local n) .u32, sh, n + 1)))
-      | _, _ => match guardTy? fn, args with
+      | _, some op, [.scalar a .u64, .scalar b .u64] =>
+        some (.bind op a b (.leaf (.scalar (.local n) .u64, sh, n + 1)))
+      | _, _, _ => match guardTy? fn, args with
         | some t, [.scalar _ t'] => if t = t' then some (.leaf (.undef, sh, n)) else none
         | _, _ =>
           if fn.params.length = args.length then do

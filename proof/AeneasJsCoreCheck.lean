@@ -2202,6 +2202,11 @@ theorem evalT_tailBind (c : Ctx) (L : List Value) (j : Tree) :
           · exact .inl ⟨_, rfl⟩
           · exact .inr (.inl rfl)
         · exact .inr (.inr rfl)
+      · split
+        · split
+          · exact .inl ⟨_, rfl⟩
+          · exact .inr (.inl rfl)
+        · exact .inr (.inr rfl)
       · exact .inr (.inr rfl)
     rcases hc (evalE c L a) (evalE c L b) with ⟨v, hv⟩ | hv | hv <;> rw [hv] <;> simp [evalE]
   | _ => rfl

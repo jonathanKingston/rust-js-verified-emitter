@@ -286,6 +286,11 @@ def checked (op : Op) : Option Value → Option Value → Outcome
     if 0 ≤ x ∧ x ≤ u32Max ∧ 0 ≤ y ∧ y ≤ u32Max then
       if 0 ≤ op.apply x y ∧ op.apply x y ≤ u32Max then .ok (.num (op.apply x y)) else .panic
     else .stuck
+  -- Checked `u64` arithmetic on BigInts.
+  | some (.big x), some (.big y) =>
+    if 0 ≤ x ∧ x ≤ u64Max ∧ 0 ≤ y ∧ y ≤ u64Max then
+      if 0 ≤ op.apply x y ∧ op.apply x y ≤ u64Max then .ok (.big (op.apply x y)) else .panic
+    else .stuck
   | _, _ => .stuck
 
 def evalT (params : Ctx) : List Value → Tree → Outcome
