@@ -29,6 +29,7 @@ const resultValues=JSON.parse(readFileSync(new URL('./fixtures/option-results-lo
 const realReads=JSON.parse(readFileSync(new URL('./fixtures/f64-reads-loop-replay.json',import.meta.url)));
 const scalarResults=JSON.parse(readFileSync(new URL('./fixtures/pre-word-ops-result-values-loop-result-adapter-refusals.json',import.meta.url)));
 const sharedResults=JSON.parse(readFileSync(new URL('./fixtures/combined-value-loop-replay.json',import.meta.url)));
+const u64Values=JSON.parse(readFileSync(new URL('./fixtures/u64-values-loop-result-adapter-refusals.json',import.meta.url)));
 const hash=text=>createHash('sha256').update(text).digest('hex');
 for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop adapter case '+kind,()=>{
  const file='/fresh/'+row.argv.at(-1).split('/').at(-1);
@@ -42,7 +43,7 @@ for(const [kind,row] of Object.entries(receipt.cases))test('exact retained loop 
 });
 test('captured adapter mutations match the actual current test-only source',()=>{
  const cases=[['swap','AeneasLoopStateTests.lean','.cont [n1, b, a]','.cont [n1, a, b]'],['unused-effect','AeneasLoopStateTests.lean','let _unused ← value + 1#u32','let _unused := value'],['result','AeneasLoopResultTests.lean','.done (.uint a)','.done (.uint b)'],['decoder','AeneasLoopResultTests.lean','| .uint value => some value','| .uint value => some 0#u32']];
- for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(sharedResults.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
+ for(const [kind,file,from,to] of cases){const source=readFileSync(new URL('../proof/'+file,import.meta.url),'utf8');assert.equal(source.split(from).length,2);assert.equal(source.replace(from,to),(u64Values.cases[kind]??current.stateReplay.cases[kind]).mutatedSource)}
 });
 
 function checkReplayCapture(capture, kinds, requiredLedgers) {
@@ -431,14 +432,47 @@ test('combined Option captures bind current model and positive source bytes',()=
  });
  assert.deepEqual(Object.keys(joinedProduct.models).sort(),Object.keys(joinedByte.models).sort());
  assert.equal(joinedByte.models.AeneasScalar.sourceSha256,'e276631c36fdf529381b06cfc600d676442d90dc724bd1d31a5276e0d6ef469d');
+ const earlierProduct=hash(readCapture('combined-byte-product-loop-replay'));
+ const u64ValuesSha256=hash(readCapture('u64-values-loop-result-adapter-refusals'));
+ assert.equal(earlierProduct,'28c8612d68dd953256a4aa425e2c3b69b8373240842c2fa0ee8640a816c6aa5b');
+ assert.equal(u64ValuesSha256,'5c1cb3779cf331c45859938901dc047e166df0960334ac39507d7b43ed8f0125');
+ const joined64=JSON.parse(readCapture('combined-u64-loop-replay'));
+ // The extra impossible u64 arm changes result source locations. State
+ // positives and refusals still belong to the combined product replay.
+ const positives={...joinedProduct.positives},refusals={...joinedProduct.refusals};
+ assert.deepEqual(u64Values.kernelFlags,joinedProduct.kernelFlags);
+ for(const [kind,row] of Object.entries(u64Values.cases)){
+  const {compiledSha256,...positive}=row.positive;
+  assert.match(compiledSha256,/^[0-9a-f]{64}$/);
+  assert.deepEqual(positive,{sourceSha256:u64Values.positiveSourceSha256,requiredLedgers:4,
+   stdoutSha256:joinedProduct.positives.AeneasLoopResultTests.stdoutSha256});
+  positives.AeneasLoopResultTests={status:0,...positive};
+  refusals[kind]={inputSha256:hash(row.mutatedSource),status:row.status,
+   stdoutSha256:hash(row.rawStreams.stdout.replaceAll(row.argv.at(-1),'/fresh/Negative.lean')),
+   stderrSha256:hash(row.rawStreams.stderr)};
+ }
+ assert.deepEqual(joined64,{...joinedProduct,sourceBase:'74d93b337e776f0c165ac1f0ecc50608c838f167',otherParent:'84dc616ce89b8b9a089c5d693b736e510091b7ca',
+  previousSha256:earlierProduct,u64ValuesSha256,models:joined64.models,positives,refusals});
+ assert.deepEqual(Object.keys(joined64.models).sort(),Object.keys(joinedProduct.models).sort());
  for(const [model,row] of Object.entries(replay.models)){
+  const active=hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8'));
+  assert.equal(joined64.models[model].sourceSha256,active,model);
+  assert.match(joined64.models[model].compiledSha256,/^[0-9a-f]{64}$/);
+  const prior64=(u64Values.models[model]??byteProduct.models[model]).sourceSha256;
+  if(['AeneasScalar','AeneasEncoding'].includes(model)){
+   assert.notEqual(prior64,byteProduct.models[model].sourceSha256,model);
+   assert.notEqual(active,prior64,model);
+   assert.notEqual(active,joinedProduct.models[model].sourceSha256,model);
+  }else{
+   assert.equal(prior64,byteProduct.models[model].sourceSha256,model);
+   assert.equal(active,joinedProduct.models[model].sourceSha256,model);
+  }
   assert.match(checkedMultiply.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(checkedMultiply.models[model].sourceSha256,combinedClosure.models[model].sourceSha256,model);
   assert.match(replaceReplay.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(!['AeneasScalar','AeneasEncoding','AeneasBorrowedText'].includes(model))
    assert.equal(replaceReplay.models[model].sourceSha256,checkedMultiply.models[model].sourceSha256,model);
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),joinedProduct.models[model].sourceSha256,model);
   assert.match(joinedProduct.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(model!=='AeneasScalar')assert.equal(joinedProduct.models[model].sourceSha256,joinedByte.models[model].sourceSha256,model);
   assert.match(joinedByte.models[model].compiledSha256,/^[0-9a-f]{64}$/);
@@ -524,7 +558,19 @@ test('combined Option captures bind current model and positive source bytes',()=
    });
   }
  }
- const merged=readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8');
+ const live=readFileSync(new URL('../proof/AeneasLoopResultTests.lean',import.meta.url),'utf8');
+ const longArm='  | long _ => cases decoded\n';
+ assert.equal(hash(live),u64Values.positiveSourceSha256);
+ const merged=live.replace(longArm,'');
+ for(const [kind,row] of Object.entries(u64Values.cases)){
+  const prior=sharedResults.cases[kind];
+  assert.equal(row.mutatedSource.replace(longArm,''),prior.mutatedSource);
+  // The extra impossible arm shifts only the later result error by one line.
+  const diagnostic=prior.rawStreams.stdout.replaceAll(prior.argv.at(-1),row.argv.at(-1));
+  assert.equal(row.rawStreams.stdout,kind==='result'?diagnostic.replace(':60:2: error:',':61:2: error:'):diagnostic);
+  assert.equal(row.rawStreams.stderr,prior.rawStreams.stderr);
+ }
+ checkResultCapture(u64Values);
  const scalarArms='  | resOk _ | resErr _ => cases decoded\n';
  const floating='  | floatBits _ => cases decoded\n';
  assert.equal(hash(merged),sharedResults.positiveSourceSha256);

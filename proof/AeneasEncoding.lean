@@ -51,6 +51,12 @@ theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
 theorem encode_byteArith_bytes (op : ByteOp) (a b : ScalarExpr) :
     encode (.byteArith op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 
+theorem encode_longArith_bytes (op : LongOp) (a b : ScalarExpr) :
+    encode (.longArith op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+theorem encodeExpr_longCmp_bytes (op : LongCmp) (a b : ScalarExpr) :
+    encodeExpr (.longCmp op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
 theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List OptionalField) (value : ScalarExpr) :
@@ -294,6 +300,8 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_greater_bytes
 #print axioms encodeExpr_not_bytes
 #print axioms encode_byteArith_bytes
+#print axioms encode_longArith_bytes
+#print axioms encodeExpr_longCmp_bytes
 #print axioms encodeExpr_field_bytes
 #print axioms encodeExpr_record_bytes
 #print axioms encodeExpr_none_bytes

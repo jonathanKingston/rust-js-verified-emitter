@@ -89,6 +89,7 @@ function encode(v, depth = 8) {
     if (Number.isInteger(v) && !Number.isSafeInteger(v)) return { t: 'num', v: 'big:' + BigInt(v) };
     return Number.isInteger(v) && !Object.is(v, -0) ? { t: 'num', v } : { t: 'non-integer', v: String(v) };
   }
+  if (typeof v === 'bigint') return { t: 'bigint', v: String(v) };
   if (typeof v === 'boolean') return { t: 'bool', v };
   if (typeof v === 'string') return { t: 'str', v };
   if (v instanceof Uint8Array) return { t: 'bytes', v: [...v] };
@@ -490,7 +491,9 @@ const REJECTED = [
   ['fractional exponent', wrap('  return 1.5e3;')],
   ['exponent past 2^53', wrap('  return 1e16;')],
   ['legacy octal', wrap('  return 010;')],
-  ['BigInt', wrap('  return 1n;')],
+  ['hex BigInt', wrap('  return 0x1n;')],
+  ['BigInt with a leading zero', wrap('  return 01n;')],
+  ['BigInt fraction', wrap('  return 1.5n;')],
   ['inexact numeral', wrap('  return 9007199254740993;')],
   ['empty hex', wrap('  return 0x;')],
   ['string escape', wrap('  return "a\\n";')],
@@ -651,6 +654,7 @@ const dense = [
   'const r = { ["x"]: true, length: 1 }; return [Array.isArray(r), Array.isArray(a), Array.isArray([a]), Array.isArray(null), Array.isArray(1)];',
   'const b = [void 0, false]; return [Object.hasOwn(b, "0"), Object.hasOwn(b, "01"), Object.hasOwn(b, "1"), Object.hasOwn(b, "2"), Object.hasOwn(b, "length")];',
   'return [Object.hasOwn(a, "0"), Object.hasOwn(a, "1"), Object.hasOwn(a, "2"), Object.hasOwn(a, "-0"), Object.hasOwn(a, "00"), Object.hasOwn(a, "length")];',
+  'return [Object.hasOwn(0n, "valueOf"), Object.hasOwn(18446744073709551615n, "0"), Array.isArray(1n)];',
   'return [Object.hasOwn(1, "valueOf"), Object.hasOwn(false, "x"), Array.isArray(void 0), Array.isArray("text")];',
   'const b = [1]; return [b[0], Array.isArray(put(b)), b[0]];',
   'const b = [null]; return [Object.hasOwn(b, "0"), b[0] !== null && Object.hasOwn(b[0], "x")];',

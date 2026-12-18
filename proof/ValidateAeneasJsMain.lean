@@ -51,13 +51,15 @@ partial def placeOk : Json → Bool
 partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
   | .arr #[.str "boolean", _] | .arr #[.str "byte_literal", _] | .arr #[.str "unit"] => true
+  | .arr #[.str "u64_literal", _] => true
   | .arr #[.str "enum_literal", _, _] => true
   | .arr #[.str "not", a] | .arr #[.str "bit_not", a] | .arr #[.str "enum_tag", _, a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
   | .arr #[.str "field", _, _, b] => placeOk b
   | .arr #[.str t, a, b] =>
-    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub", "wrapping_shl", "wrapping_shr"].contains t &&
+    ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub", "wrapping_shl", "wrapping_shr",
+      "u64_less", "u64_greater", "u64_less_equal", "u64_greater_equal"].contains t &&
       exprOk a && exprOk b
   | _ => false
 
@@ -94,6 +96,7 @@ partial def boundOk : Json → Bool
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] | .arr #[.str "u8_mul", a, b]
   | .arr #[.str "u8_div", a, b] | .arr #[.str "u8_rem", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u64_add", a, b] | .arr #[.str "u64_sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "branch", c, y, n] => exprOk c && boundOk y && boundOk n
@@ -112,6 +115,7 @@ partial def treeOk : Json → Bool
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
   | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] | .arr #[.str "u8_mul", a, b]
   | .arr #[.str "u8_div", a, b] | .arr #[.str "u8_rem", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u64_add", a, b] | .arr #[.str "u64_sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
   | .arr #[.str "panic"] | .arr #[.str "assert_fail"] => true
@@ -136,6 +140,7 @@ def param? : Json → Option Param
   | .str "u32" => some ⟨".u32", "U32", "AeneasScalar.Value.uint", false, none⟩
   | .str "bool" => some ⟨".bool", "Bool", "AeneasScalar.Value.boolean", false, none⟩
   | .str "u8" => some ⟨".u8", "U8", "AeneasScalar.Value.byte", false, none⟩
+  | .str "u64" => some ⟨".u64", "U64", "AeneasScalar.Value.long", false, none⟩
   | .str "byte_slice" => some ⟨".bytes", "Slice U8", "AeneasScalar.Value.bytes", true, none⟩
   | _ => none
 
@@ -161,6 +166,7 @@ def scalarEnc? : String → Option String
   | "u32" => some "AeneasScalar.Value.uint"
   | "bool" => some "AeneasScalar.Value.boolean"
   | "u8" => some "AeneasScalar.Value.byte"
+  | "u64" => some "AeneasScalar.Value.long"
   | _ => none
 
 /-- How the artifact encodes a result, when the checker relates it. -/
@@ -168,6 +174,7 @@ def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "u32" => some "AeneasScalar.Value.uint"
   | .str "bool" => some "AeneasScalar.Value.boolean"
   | .str "u8" => some "AeneasScalar.Value.byte"
+  | .str "u64" => some "AeneasScalar.Value.long"
   | .str "unit" => some "AeneasScalar.Value.unit"
   | j => match j.getObjValAs? (Array String) "result" with
     | .ok #[ok, err] => match scalarEnc? ok, scalarEnc? err with
@@ -770,7 +777,7 @@ def main (args : List String) : IO UInt32 := do
       certified := certified ++ [exported]
       axioms := axioms ++ claims
     else if params.length != ps.size then
-      skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, bool, a byte slice or a record of u32 and bool fields"]
+      skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, u64, bool, a byte slice or a record of u32 and bool fields"]
     else if let some enc := encoder? art multi result then
       if !treeOk tree then
         skipped := skipped ++ [s!"{exported}: the tree uses something the checker does not cover yet"]
@@ -784,7 +791,7 @@ def main (args : List String) : IO UInt32 := do
           body := body ++ byteBoundsFor art multi entry exported id index n
           axioms := axioms ++ [s!"{id}_short"]
     else
-      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record, a field-less enum, an option of u32 or bool or a result of u32, u8 or bool"]
+      skipped := skipped ++ [s!"{exported}: the result is not u32, u8, u64, bool, unit, a record, a field-less enum, an option of u32 or bool or a result of u32, u8 or bool"]
   let mut sources := ""
   let mut keyed : List String := []
   let mut k := 0

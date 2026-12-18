@@ -697,6 +697,15 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   sourceBase:'df77b3af3723d3133bf255f2ff50844850e9e143',otherParent:'0e886361e780122010a54afd86ccd5945f869ce6',
   exporterSha256:'6903c4f31306d8d5bc3851b14a9aba17df5d9b1ada6e687ad9025a812f73580b',
  });
+ // u64 values changed the exporter again; the refusals are unchanged.
+ const productParent=hash(new URL('./fixtures/byte-product-enum-replay.json',import.meta.url));
+ assert.equal(productParent,'8802334547757946f781ccdfd06e383446c92d617ecd259f780883cc39f7b8ca');
+ const {mainSha256:_,...productRest}=product;
+ assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/u64-values-enum-replay.json',import.meta.url))),{
+  ...productRest,previousSha256:productParent,
+  sourceBase:'e4ca6973a44097746fdaac639ce47666c92a7c04',otherParent:'bc8a56a228c9278ca945cd0474cccab04e0d51a9',
+  exporterSha256:'ece155d1efd1b966cb25312c7601308fb0a64f8f430411f7475dacd52304872a',
+ });
  const groupedSource=hash(new URL('./fixtures/combined-payload-enum-replay.json',import.meta.url));
  const checkerSource=hash(new URL('./fixtures/discriminant-checker-enum-replay.json',import.meta.url));
  assert.equal(groupedSource,'03ae2105f4b4a467fa9f6bf9f19705d3a78f482da69d315eb0f419e113772a1b');
@@ -714,6 +723,15 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(latestProduct,{
   ...joinedDiscriminant,sourceBase:'0364697556003245926cd4a46538114f6d2dcde7',otherParent:'ed1f71eb33630292ce7ae97f593bfd13c1e6c14d',
   previousSha256:discriminantsHash,mainSha256:productHash,
+  exporterSha256:'58f313565b852b3cf2bc48a7984925a438a5d7583b84dfb4bc9eef20e3c54210',
+ });
+ const priorProduct=hash(new URL('./fixtures/combined-byte-product-enum-replay.json',import.meta.url));
+ const u64Parent=hash(new URL('./fixtures/u64-values-enum-replay.json',import.meta.url));
+ assert.equal(priorProduct,'c5b49f18453d5518a258e6e384afc991b186bd521b03582f4f0410b2af6d1ad7');
+ assert.equal(u64Parent,'9db46d8a305d1b43d6b85a8e8513a11e6bf246acc0c927fa4627610c592c2b6b');
+ assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/combined-u64-enum-replay.json',import.meta.url))),{
+  ...latestProduct,sourceBase:'74d93b337e776f0c165ac1f0ecc50608c838f167',otherParent:'84dc616ce89b8b9a089c5d693b736e510091b7ca',
+  previousSha256:priorProduct,mainSha256:u64Parent,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(latestProduct.cases,product.cases);

@@ -33,6 +33,8 @@ inductive Tok where
   | num (n : Nat)
   | str (s : String)
   | punct (s : String)
+  /-- A decimal BigInt literal such as `255n`. -/
+  | big (n : Nat)
   deriving DecidableEq, Repr
 
 structure Token where
@@ -99,6 +101,17 @@ def lexNumber (cs : List Char) : Option (Nat × List Char) := do
   | [] => pure ()
   if value > maxLiteral then none else pure (value, rest)
 
+/-- A decimal BigInt literal (`0n`, `255n`): canonical digits, then `n`, then
+no identifier character. -/
+def lexBigInt (cs : List Char) : Option (Nat × List Char) :=
+  let (ds, rest) := takeWhile' isDigit cs
+  if ds.isEmpty || (ds.length > 1 && ds.head? == some '0') then none else
+  match rest with
+  | 'n' :: rest' => match rest' with
+    | c :: _ => if identRest c || c == '.' then none else some (decimalValue ds, rest')
+    | [] => some (decimalValue ds, rest')
+  | _ => none
+
 private def lexWith {α : Type} (push : α → Token → α) : Nat → List Char → Bool → α → Option α
   | 0, _, _, _ => none
   | _ + 1, [], _, out => some out
@@ -112,9 +125,12 @@ private def lexWith {α : Type} (push : α → Token → α) : Nat → List Char
     else if identStart c then
       let (word, rest') := takeWhile' identRest (c :: rest)
       lexWith push fuel rest' false (push out ⟨.ident (String.ofList word), nl⟩)
-    else if isDigit c then do
-      let (n, rest') ← lexNumber (c :: rest)
-      lexWith push fuel rest' false (push out ⟨.num n, nl⟩)
+    else if isDigit c then
+      match lexBigInt (c :: rest) with
+      | some (n, rest') => lexWith push fuel rest' false (push out ⟨.big n, nl⟩)
+      | none => do
+        let (n, rest') ← lexNumber (c :: rest)
+        lexWith push fuel rest' false (push out ⟨.num n, nl⟩)
     else if c == '"' then
       let (body, rest') := takeWhile' (fun c => c != '"' && c != '\\' && c != '\n' && c != '\r') rest
       match rest' with
@@ -211,6 +227,7 @@ def ctor : String → Option Ctor
 def literal : Tokens → Option (Lit × Tokens)
   | ⟨.num n, _⟩ :: rest => some (.num n, rest)
   | ⟨.str s, _⟩ :: rest => some (.str s, rest)
+  | ⟨.big n, _⟩ :: rest => some (.big n, rest)
   | _ => none
 
 /-- A computed property may only spell a name we already accept as a plain key. -/
@@ -424,6 +441,7 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     match ts with
     | ⟨.num n, _⟩ :: rest => some (.lit (.num n), rest)
     | ⟨.str s, _⟩ :: rest => some (.lit (.str s), rest)
+    | ⟨.big n, _⟩ :: rest => some (.lit (.big n), rest)
     | ⟨.punct "(", _⟩ :: rest => do
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest

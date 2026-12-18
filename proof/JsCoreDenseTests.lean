@@ -101,6 +101,7 @@ example : (parse (chars! "return Object.hasOwn([], \"0\");")).bind result =
 example : arrayValue [.bytes [1]] (.ref 0) = false := by decide +kernel
 example : ownValue [.bytes [1]] (.ref 0) "length" = .ok false := by rfl
 example : ownValue [.bytes [1]] (.ref 0) "0" = .ok true := by rfl
+example (n : Int) (key : Name) : ownValue [] (.big n) key = .ok false := by rfl
 example : ownValue [] .null "x" = .error .thrown := by rfl
 example : (parse (chars! "const Array = {}; return Array.isArray([]);")).isNone := by decide +kernel
 example : (parse (chars! "const Object = {}; return Object.hasOwn({}, \"x\");")).isNone := by decide +kernel
