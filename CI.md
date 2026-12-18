@@ -14,14 +14,24 @@ through validated Core IR and restricted Oxc builders; default output is unchang
 
 ## CI tiers
 
+**Required verdict:** `Vetch merge gate` always evaluates classification and both
+verification jobs. A docs-only PR passes when classification succeeds and both
+tiers are intentionally skipped. Any other PR needs both tiers to succeed;
+failed or cancelled jobs and missing or unexpected results fail closed. Require
+this check from GitHub Actions on an up-to-date `main` PR, rather than requiring
+the skippable jobs individually.
+
+
 Both tiers run on every pull request whatever its base (stacked PRs and drafts
 included), every push to `main` and manual dispatch.
 
 | Job | What it checks |
 | --- | --- |
 | `Classify changes` | Decides whether anything other than docs changed (`tools/ci_classify.sh`) |
-| `Quick checks` (~7 min) | `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
-| `Pinned Linux verification` (~85 min) | Everything below |
+| `Quick checks` (~7 min) | The Lean proof-coverage ratchet (`tools/proof_coverage.py`, see below), `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
+| `Proof area (browser-proofs)` | Narrow PR-only path described below |
+| `Pinned Linux verification` | Everything below |
+| `Pinned Linux certificates` | Runs beside the full gate on a second runner: the build's prerequisites, then the certificate mutation tests and the fixture certificates (`certify_aeneas_units.py`), which `Pinned Linux verification` skips (`VETCH_BUILD_SHARD`) |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
   minutes and does not hold a runner for 85. If quick checks or classification
@@ -32,6 +42,68 @@ included), every push to `main` and manual dispatch.
   READMEs are compiled into rustdoc, so they run doctests). Pull requests are
   classified on their whole diff against the base, not the last push.
 - A newer push to the same branch or PR cancels the older run.
+- The full gate is split over two runners. `tools/build.sh` reads
+  `VETCH_BUILD_SHARD`: `main` skips the certificate mutation tests
+  (`test_counter_validation.py`, `test_aeneas_generic.py`,
+  `test_compact_scanner_certificate.py`, `test_scanner_overflow_claim.py`) and
+  `certify_aeneas_units.py`; `certs` runs those plus the prerequisites they
+  read and skips the other source-certificate checks and everything after the
+  build; `all` (the default, for local runs) runs both. The merge verdict
+  requires both jobs to pass.
+- The TodoMVC demo app's Aeneas proof and browser run (`verify.py --aeneas-todo`,
+  ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
+  It checks a demo, not the compiler, so a break surfaces one merge later.
+
+## Proof areas
+
+A pull request whose every non-documentation change belongs to the browser
+proof area can use its standalone checks instead of the full gate. The quick
+tier runs first and uses the pinned Lean parser to read the headers of all
+tracked Lean sources, including nested and generated files. An outside
+importer, an unowned or removed path, an unreadable dependency graph, or a
+mixed/compiler change selects full verification. The fast path does not
+apply to pushes or manual runs; their existing routing stays unchanged.
+
+The named merge verdict requires successful quick checks and the exact
+selected job to succeed. A failed, cancelled or unexpectedly skipped area
+cannot be counted as green. The area runs the same script used by the full
+gate, with its own prerequisite build.
+
+| Area | Files | Checks (standalone time) |
+| --- | --- | --- |
+| `browser-proofs` | `proof/BrowserRuntime*.lean`, `BrowserGuardsSound.lean`, `BrowserStorage.lean` and their Node differential tests and mutants | Lean proofs, guard/storage/runtime differential tests against the Lean models, 15 guard and 17 runtime mutants (~3 min after setup) |
+
+To add an area: move its checks from `tools/build.sh` into
+`tools/proof_areas/<name>.sh check`, add a `standalone` mode that builds only
+what those checks read, and list its files in `tools/ci_areas.py`. Run the
+area locally with `bash tools/proof_areas/<name>.sh standalone`.
+## Lean proof coverage
+
+New compiler features must ship with a Lean certificate, not only a native
+differential test. `tools/proof_coverage.py` enforces this in the quick tier.
+
+- A *feature function* is a top-level `pub fn` in a fixture that tests a compiler
+  feature: every `tools/NAME.rs` that `verify.py` emits with `emit_fixture`, every
+  `tools/NAME.rs` with a native differential test `tools/NAME_native.rs`, and every
+  fixture in `tools/certify_aeneas_units.py`.
+- It is *certified* when `certify_aeneas_units.py` lists it as an export. The full
+  gate then emits it (compact-control emitter today), and the generic Lean checker
+  must certify it, the kernel must accept the certificate and must refute every
+  mutation. Output of any emitter counts.
+- Every other feature function is listed in `tools/proof_coverage.json`
+  (`unproved`). On a pull request, the check fails if that list gains an entry
+  compared with the base commit, if the certified percentage drops, if an entry is
+  now certified or gone and was not removed, or if a js-dom `dom_*` host import has
+  no Lean-guarded call in `proof/BrowserBoundary.lean`.
+- After certifying a function or deleting one, run
+  `python3 tools/proof_coverage.py --write` and commit the ledger.
+- For a change that adds no behaviour (such as a rename), add a
+  `Proof-exempt: <reason>` trailer to a commit in the pull request. Ratchet
+  failures then print as warnings. Ledger consistency errors still fail.
+
+`python3 tools/proof_coverage.py` prints the current numbers. At introduction
+(15 December 2026) it was 15 of 209 feature functions (7.2%) certified, and 196
+of 196 js-dom host calls guarded.
 
 ## Pinned inputs
 
@@ -267,6 +339,12 @@ python3 tools/validate.py result_try --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py bit_ops --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py wrapping_checked --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py compare_not --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py const_items --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py ranges --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py iterators --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py closures --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py collections --aeneas-dir "$AENEAS_DIR"
+python3 tools/validate.py unwrap --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py generics --aeneas-dir "$AENEAS_DIR"
 python3 tools/validate.py scanner --aeneas-dir "$AENEAS_DIR"
 
@@ -277,7 +355,7 @@ python3 -m unittest discover -s tools -p test_validation_tooling.py -v
 ```
 
 `lean-models` compiles CoreScalar, CoreUnsignedValues, LlbcUnsigned, CoreInitialization, CoreRecords,
-CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps, ScalarWrapping and ScalarCompare in
+CoreRecordStorage, CoreStorageEffects, CoreArrays, CoreRecordPaths, CoreCalls, CoreControl, ScalarCallLinking, CoreAddJs, CoreScalarJs, ScalarBitOps, ScalarWrapping, ScalarCompare, ScalarRanges, ScalarIterators and ScalarUnwrap in
 order into a fresh temporary directory. It does not check Aeneas source/byte
 certificates, extraction or browsers. Each focused success explicitly identifies
 itself as not the full merge gate. Focused checks write only in their own checkout

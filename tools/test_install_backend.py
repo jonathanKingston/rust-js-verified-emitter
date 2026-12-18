@@ -1,7 +1,9 @@
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import subprocess
 import sys
@@ -214,6 +216,77 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             self.run_install(mode)
             self.assertEqual(js.stat().st_mode & 0o777, 0o640)
             self.assertEqual(other.read_text(), "checked elsewhere")
+
+    def cli_args(self, mode):
+        return [str(Path(__file__).with_name("install_backend.py")),
+                mode, self.app, self.stage, self.revised, *self.names]
+
+    def test_cli_serializes_publication_with_another_installer(self):
+        # Use the real directory lock in a second process. The probe proves
+        # that process hit a held lock before the parent checks the old package.
+        driver = """
+import fcntl, runpy, sys
+flock = fcntl.flock
+def signal_contention(fd, operation):
+    assert operation == fcntl.LOCK_EX
+    try:
+        flock(fd, operation | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print('contended', flush=True)
+        return flock(fd, operation)
+    raise AssertionError('the parent did not hold the install lock')
+fcntl.flock = signal_contention
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        self.run_install("default")
+        before = self.snapshot()
+        fd = os.open(self.app, os.O_RDONLY | os.O_DIRECTORY)
+        process = None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            process = subprocess.Popen(
+                [sys.executable, "-B", "-c", driver, *self.cli_args("shared")],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(timeout=10), "installer never attempted lock")
+                self.assertEqual(process.stdout.readline().strip(), "contended")
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(list(self.app.glob(".install-*")), [])
+        finally:
+            os.close(fd)
+            if process is not None:
+                try:
+                    _, stderr = process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+                    raise
+        self.assertEqual(process.returncode, 0, stderr)
+        dist = self.app / "dist"
+        self.assertEqual((dist / "counter.mjs").read_text(), "counter-shared-llbc.mjs")
+        self.assertEqual((dist / "counter.d.mts").read_text(), "counter-shared-llbc.d.mts")
+        self.assertEqual((dist / "default/counter.mjs").read_text(), "counter.mjs")
+        self.assertEqual(list(self.app.glob(".install-*")), [])
+
+        subprocess.run([sys.executable, "-B", *self.cli_args("default")],
+                       check=True, capture_output=True, timeout=10)
+        self.assertFalse((dist / "default").exists())
+        self.assertEqual(self.snapshot(), before)
+
+    def test_cli_rejects_revised_tree_without_touching_warm_package(self):
+        subprocess.run([sys.executable, "-B", *self.cli_args("shared")],
+                       check=True, capture_output=True, timeout=10)
+        before = self.snapshot()
+        (self.revised / "dist/todo-app.mjs").write_text("changed after building")
+        failure = subprocess.run([sys.executable, "-B", *self.cli_args("shared")],
+                                 capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn("Revised artifact changed: todo-app.mjs", failure.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(list(self.app.glob(".install-*")), [])
 
     def test_shared_then_default(self):
         self.run_install("shared")

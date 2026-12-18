@@ -57,7 +57,16 @@ def helper? (fn : Function) : Option Op :=
         isEmptyElse no = true then
       if bop = .add ∧ cop = .gt ∧ bound = 4294967295 then some .add
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else if bop = .mul ∧ cop = .gt ∧ bound = 4294967295 then some .mul
       else none
+    else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
     else none
   | _, _ => none
 
@@ -79,6 +88,33 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ isThrow t = true then some .bytes else none
   | _, _ => none
 
+/-- The `u8` guard the emitters print for a parameter, which returns its
+argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
+else throw; return v;`. -/
+def u8Guard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.branch (.isInteger (.var v1))
+      (.block [.branch (.bin .lt (.var v2) (.lit (.num 0))) t1 none,
+               .branch (.bin .gt (.var v3) (.lit (.num 255))) t2 none]) (some t3),
+      .ret (some (.var v4))] =>
+    v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ isThrow t1 = true ∧ isThrow t2 = true ∧ isThrow t3 = true
+  | _, _ => false
+
+/-- `typeof v === "bigint"`: false for every value JsCore models. -/
+def bigintTest? : Expr → Option Name
+  | .bin .strictEq (.typeOf (.var v)) (.lit (.str "bigint")) => some v
+  | _ => none
+
+/-- The index guard the compact emitter prints before a byte read:
+`!(typeof v === "bigint" || Number.isInteger(v)) || v < 0 || v >= b`. -/
+def indexGuard? : Expr → Option (Name × Int)
+  | .or (.or (.not (.or t (.isInteger (.var v2)))) (.bin .lt (.var v3) (.lit (.num 0))))
+      (.bin .ge (.var v4) (.lit (.num b))) =>
+    match bigintTest? t with
+    | some v => if v2 = v ∧ v3 = v ∧ v4 = v then some (v, b) else none
+    | none => none
+  | _ => none
+
 /-! ## Symbolic state -/
 
 inductive SVal where
@@ -91,6 +127,10 @@ inductive SVal where
   /-- A local whose value is not tracked (one not yet assigned on entry to a
   loop). Reading it is refused. -/
   | havoc
+  /-- JavaScript `null`, as the emitters print for Rust's `None`. -/
+  | null
+  /-- A string literal (only stored in returned objects). -/
+  | str (s : String)
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -161,13 +201,37 @@ def setFieldS : SRecord → Name → SVal → SRecord
 
 /-! ## Expressions without effects -/
 
+/-- A literal condition: its arm is the only one run (a `null` test whose
+answer is known on this path). -/
+def litBool : SExpr → Option Bool
+  | .boolean b => some b
+  -- `!r[0]` on a result whose arm is known on this path.
+  | .not (.boolean b) => some (!b)
+  -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
+  -- whose count was masked to five bits just before.
+  | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
+  -- `r[0] === k` on a payload record whose tag is known on this path.
+  | .equal (.lit x) (.lit y) => if (x : Int) ≤ u32Max ∧ (y : Int) ≤ u32Max then some (x == y) else none
+  | _ => none
+
+/-- Whether a value known to be `null` or an object is `null`. -/
+def nullTest : SVal → Option Bool
+  | .null => some true
+  | .ref _ => some false
+  | _ => none
+
+/-- A type whose values are 32-bit integers, signed or not. -/
+def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
+
+instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
+
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
-  | .var x => match lookupS env x with
-    | some .havoc => none
-    | v => v
+  | .var x => lookupS env x
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
+  | .null => some .null
+  | .lit (.str s) => some (.str s)
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
@@ -186,7 +250,28 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .gt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greater sa sb) .bool) else none
       | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
       | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
-      | _ => none
+      -- Only by a positive literal, so the remainder is defined.
+      | .rem => match sb with
+        | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
+        | _ => none
+      -- Bitwise operators on 32-bit operands give a signed 32-bit result.
+      | .band => if ta.word ∧ tb.word then some (.scalar (.bit .and sa sb) .i32) else none
+      | .bor => if ta.word ∧ tb.word then some (.scalar (.bit .or sa sb) .i32) else none
+      | .bxor => if ta.word ∧ tb.word then some (.scalar (.bit .xor sa sb) .i32) else none
+      -- `x >>> 0` reads an integer below `2^34` back as a u32; other counts shift a word.
+      | .ushr => match sb with
+        | .lit 0 => if (ta.word ∨ ta = .wide) ∧ tb = .u32 then some (.scalar (.toU32 sa) .u32) else none
+        | _ => if ta.word ∧ tb = .u32 then some (.scalar (.shr sa sb) .u32) else none
+      | .shl => if ta.word ∧ tb = .u32 then some (.scalar (.shl sa sb) .i32) else none
+      -- Exact sums and differences of 32-bit integers (wrapping arithmetic).
+      | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide) else none
+      | .sub => if ta.word ∧ tb.word then some (.scalar (.sum .sub sa sb) .wide) else none
+      | .mul => none
+    -- `x === null` where `x` is known to be `null` or an object.
+    | some x, some .null => match op, nullTest x with
+      | .strictEq, some b => some (.scalar (.boolean b) .bool)
+      | .strictNe, some b => some (.scalar (.boolean !b) .bool)
+      | _, _ => none
     | _, _ => none
   | _ => none
 
@@ -217,6 +302,11 @@ def closeScope (n : Nat) : Out → Out
   | .cont l st => .cont l { st with env := st.env.take n }
   | o => o
 
+/-- What a block labelled `l` hands on: `break l` ends it. -/
+def endLabel (l : Name) : Out → Out
+  | .brk (some l') st => if l' = l then .next st else .brk (some l') st
+  | o => o
+
 /-- What a `switch` hands on: an unlabelled `break` ends it. -/
 def endSwitch : Out → Out
   | .brk none st => .next st
@@ -236,44 +326,75 @@ def switchChain (run : Nat → Option (STree Out)) (s : SExpr) (dflt : Option (S
 
 /-! ## Loops -/
 
+mutual
+/-- The locals a statement may assign (a superset is fine: anything assigned
+that is not listed is caught when the iteration's end state is compared). -/
+def assignedIn : Stmt → List Name
+  | .assign (.var x) _ _ => [x]
+  | .block body => assignedList body
+  | .branch _ y none => assignedIn y
+  | .branch _ y (some n) => assignedIn y ++ assignedIn n
+  | .loop _ _ b => assignedIn b
+  | .labeled _ b => assignedIn b
+  | .switch _ cs => assignedClauses cs
+  | _ => []
+def assignedList : List Stmt → List Name
+  | [] => []
+  | s :: rest => assignedIn s ++ assignedList rest
+def assignedClauses : List (Option Lit × List Stmt) → List Name
+  | [] => []
+  | (_, ss) :: rest => assignedList ss ++ assignedClauses rest
+end
+
 /-- The state at the head of a loop: each mutable scalar local becomes a
 fresh tree local (numbered from `n`), and each mutable local still
-`undefined` may hold anything. Returns the new locals and the initial state. -/
-def generalizeEnv : Nat → SEnv → SEnv × List SExpr
+`undefined` may hold anything. A local in `pin` keeps its value: every
+iteration must end with it unchanged. Returns the new locals and the initial
+state. -/
+def generalizeEnv (as pin : List Name) : Nat → SEnv → SEnv × List SExpr
   | _, [] => ([], [])
   | n, b :: rest =>
     if b.constant then
-      let r := generalizeEnv n rest
+      let r := generalizeEnv as pin n rest
       (b :: r.1, r.2)
     else match b.value with
       | .scalar s t =>
-        let r := generalizeEnv (n + 1) rest
-        ({ b with value := .scalar (.local n) t } :: r.1, s :: r.2)
+        if as.contains b.name then
+          if pin.contains b.name then
+            let r := generalizeEnv as pin n rest
+            (b :: r.1, r.2)
+          else
+            let r := generalizeEnv as pin (n + 1) rest
+            ({ b with value := .scalar (.local n) t } :: r.1, s :: r.2)
+        else
+          -- Never assigned in the loop: it keeps its value, and is treated as constant.
+          let r := generalizeEnv as pin n rest
+          ({ b with constant := true } :: r.1, r.2)
       | .undef =>
-        let r := generalizeEnv n rest
+        let r := generalizeEnv as pin n rest
         ({ b with value := .havoc } :: r.1, r.2)
       | _ =>
-        let r := generalizeEnv n rest
+        let r := generalizeEnv as pin n rest
         (b :: r.1, r.2)
 
-/-- A slot of the loop state: mutable and scalar at the loop head. -/
-def isState (b : Slot) : Bool :=
-  !b.constant && match b.value with
+/-- A slot of the loop state: mutable, scalar at the loop head, and not pinned. -/
+def isState (pin : List Name) (b : Slot) : Bool :=
+  !b.constant && !pin.contains b.name && match b.value with
     | .scalar _ _ => true
     | _ => false
 
 /-- The new loop state at the end of an iteration: the head `env` and the
 locals `env'` there must agree except in state slots (same type) and
 untracked ones. -/
-def loopVals : SEnv → SEnv → Option (List SExpr)
+def loopVals (pin : List Name) : SEnv → SEnv → Option (List SExpr)
   | [], [] => some []
   | a :: as, b :: bs =>
     if a.name = b.name ∧ a.constant = b.constant then
-      if isState a then match a.value, b.value with
-        | .scalar _ t, .scalar s t' => if t = t' then (s :: ·) <$> loopVals as bs else none
+      if isState pin a then match a.value, b.value with
+        | .scalar _ t, .scalar s t' => if t = t' then (s :: ·) <$> loopVals pin as bs else none
         | _, _ => none
-      else if a.value = .havoc then loopVals as bs
-      else if a.value = b.value then loopVals as bs
+      else if a.value = .havoc then loopVals pin as bs
+      else if a.value = b.value then loopVals pin as bs
       else none
     else none
   | _, _ => none
@@ -282,12 +403,12 @@ def loopVars (n m : Nat) : List SExpr := (List.range m).map fun i => .local (n +
 
 /-- How an iteration of the loop labelled `label`, with head state `head`,
 ends. -/
-def loopLeaf (label : Option Name) (head : St) : Out → Option Tree
-  | .next st => if st.heap = head.heap then .next <$> loopVals head.env st.env else none
+def loopLeaf (pin : List Name) (label : Option Name) (head : St) : Out → Option Tree
+  | .next st => if st.heap = head.heap then .next <$> loopVals pin head.env st.env else none
   | .cont l st =>
-    if (l = none ∨ l = label) ∧ st.heap = head.heap then .next <$> loopVals head.env st.env else none
+    if (l = none ∨ l = label) ∧ st.heap = head.heap then .next <$> loopVals pin head.env st.env else none
   | .brk l st =>
-    if (l = none ∨ l = label) ∧ st.heap = head.heap then .exit <$> loopVals head.env st.env else none
+    if (l = none ∨ l = label) ∧ st.heap = head.heap then .exit <$> loopVals pin head.env st.env else none
   | .ret _ _ _ => none
 
 /-- Turn a symbolic tree into a `Tree`, ending each path as `leaf` says. -/
@@ -299,10 +420,121 @@ def finishWith (leaf : Out → Option Tree) : STree Out → Option Tree
   | .let_ e t => do return .let_ e (← finishWith leaf t)
   | .loop i b a => do return .loop i b (← finishWith leaf a)
 
-def finishLoop (label : Option Name) (head : St) : STree Out → Option Tree :=
-  finishWith (loopLeaf label head)
+def finishLoop (pin : List Name) (label : Option Name) (head : St) : STree Out → Option Tree :=
+  finishWith (loopLeaf pin label head)
+
+/-- Locals below `b` only. -/
+def SExpr.below (b : Nat) : SExpr → Bool
+  | .param _ => true
+  | .local i => decide (i < b)
+  | .lit _ => true
+  | .boolean _ => true
+  | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
+  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y =>
+    SExpr.below b x && SExpr.below b y
+  | .not x | .toU32 x => SExpr.below b x
+  | .byteLen _ => true
+  | .byteAt _ x => SExpr.below b x
+  | .null | .undef | .str _ => true
+
+def SVal.below (b : Nat) : SVal → Bool
+  | .scalar s _ => SExpr.below b s
+  | _ => true
+
+def SHeap.below (b : Nat) (sh : SHeap) : Bool :=
+  sh.all fun o => o.fields.all fun (_, v) => SVal.below b v
+
+/-- The first `return` a symbolic tree reaches, if any. -/
+def firstRet : STree Out → Option (SVal × SHeap)
+  | .leaf (.ret v sh _) => some (v, sh)
+  | .leaf _ => none
+  | .panic => none
+  | .branch _ y n => (firstRet y).or (firstRet n)
+  | .bind _ _ _ t | .let_ _ t | .loop _ _ t => firstRet t
+
+def isTrue : Expr → Bool
+  | .bool true => true
+  | _ => false
+
+/-- How an iteration of `while (true)` that is left only by `return v` ends.
+The returned value must depend only on the state at the head of the
+iteration (the tree locals from `n`, `m` of them), which is then the exit
+state. -/
+def retLeaf (pin : List Name) (label : Option Name) (head : St) (v : SVal) (sh : SHeap) (n m : Nat) :
+    Out → Option Tree
+  | .ret v' sh' _ => if v' = v ∧ sh' = sh then some (.exit (loopVars n m)) else none
+  | .brk _ _ => none
+  | o => loopLeaf pin label head o
+
+mutual
+/-- How a statement sets locals: `(x, some y)` when `x` is set to a copy of
+`y` (or declared `undefined`, written `(x, some x)`), `(x, none)` otherwise. -/
+def copiesIn : Stmt → List (Name × Option Name)
+  | .assign (.var x) .set (.var y) => [(x, some y)]
+  | .assign (.var x) _ _ => [(x, none)]
+  | .decl _ bs => bs.map fun
+    | (x, none) | (x, some .undef) => (x, some x)
+    | (x, some (.var y)) => (x, some y)
+    | (x, some _) => (x, none)
+  | .block body => copiesList body
+  | .branch _ y none => copiesIn y
+  | .branch _ y (some n) => copiesIn y ++ copiesIn n
+  | .loop _ _ b | .labeled _ b => copiesIn b
+  | .switch _ cs => copiesClauses cs
+  | _ => []
+def copiesList : List Stmt → List (Name × Option Name)
+  | [] => []
+  | s :: rest => copiesIn s ++ copiesList rest
+def copiesClauses : List (Option Lit × List Stmt) → List (Name × Option Name)
+  | [] => []
+  | (_, ss) :: rest => copiesList ss ++ copiesClauses rest
+end
+
+/-- Drop every name set from something other than itself or a kept name. -/
+def keepCopies (es : List (Name × Option Name)) : Nat → List Name → List Name
+  | 0, ps => ps
+  | k + 1, ps =>
+    let ps' := ps.filter fun x => es.all fun (x', src) => x' != x || match src with
+      | some y => y == x || ps.contains y
+      | none => false
+    if ps'.length == ps.length then ps else keepCopies es k ps'
+
+/-- Loop locals that are only ever set to copies of each other (often through
+a join): every iteration leaves them as it found them, so they need not be
+loop state. Any choice is sound: each iteration's end is checked. -/
+def pinned (body : Stmt) : List Name :=
+  let es := copiesIn body
+  keepCopies es (es.length + 1) (es.map (·.1))
+
+/-- A loop whose body `sym` reads, from state `st`, with the locals `pin` pinned. -/
+def symLoop (sym : St → Option (STree Out)) (st : St) (label : Option Name) (c : Expr) (as : List Name)
+    (pin : List Name) : Option (STree Out) := do
+  let g := generalizeEnv as pin st.n st.env
+  let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
+  let .scalar cs .bool ← pureE head.env head.heap c | none
+  let b ← sym head
+  match firstRet b with
+  | none =>
+    let bt ← finishLoop pin label head b
+    return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.next head))
+  | some (v, sh) =>
+    -- Only `while (true)`: the loop is left by `return` alone.
+    if isTrue c = true ∧ v.below head.n = true ∧ SHeap.below head.n sh = true then
+      let bt ← finishWith (retLeaf pin label head v sh st.n g.2.length) b
+      return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.ret v sh head.n))
+    else none
 
 /-! ## Statements -/
+
+/-- Arguments that may call functions, left to right, each read by `rhs`. -/
+def symArgs (rhs : St → Expr → Option (STree VOut)) (env : SEnv) :
+    SHeap → Nat → List Expr → Option (STree (List SVal × SHeap × Nat))
+  | sh, n, [] => some (.leaf ([], sh, n))
+  | sh, n, e :: rest => do
+    let t ← rhs ⟨env, sh, n⟩ e
+    t.graft fun (v, sh', n') => do
+      let r ← symArgs rhs env sh' n' rest
+      r.graft fun (vs, sh'', n'') => some (.leaf (v :: vs, sh'', n''))
 
 mutual
 def symCall : Nat → Program → String → SHeap → Nat → Name → List SVal → Option (STree VOut)
@@ -327,16 +559,28 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
   | 0, _, _, _, _ => none
   | k + 1, p, path, st, e =>
     match e with
-    | .call g args => do
-      let vs ← pureList st.env st.heap args
-      symCall k p path st.heap st.n g vs
-    | .object kind fields => do
-      let r ← pureFields st.env st.heap fields
-      return .leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n)
+    | .call g args =>
+      match pureList st.env st.heap args with
+      | some vs => symCall k p path st.heap st.n g vs
+      | none => do
+        let t ← symArgs (symRhs k p path) st.env st.heap st.n args
+        t.graft fun (vs, sh, n) => symCall k p path sh n g vs
+    | .object kind fields =>
+      match pureFields st.env st.heap fields with
+      | some r => some (.leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n))
+      | none => do
+        -- Fields that call functions (a nested record's conversion), left to right.
+        let t ← symArgs (symRhs k p path) st.env st.heap st.n (fields.map (·.2))
+        t.graft fun (vs, sh, n) =>
+          some (.leaf (.ref sh.length, sh ++ [⟨kind, (fields.map (·.1)).zip vs⟩], n))
     | .index o i => do
       let .bytes j ← pureE st.env st.heap o | none
       let .scalar s .u32 ← pureE st.env st.heap i | none
       return .let_ (.byteAt j s) (.leaf (.scalar (.local st.n) .u32, st.heap, st.n + 1))
+    -- `c ? y : n` with a Boolean `c`: each arm on its own path.
+    | .cond c y n => do
+      let .scalar s .bool ← pureE st.env st.heap c | none
+      return .branch s (← symRhs k p path st y) (← symRhs k p path st n)
     | e => do return .leaf (← pureE st.env st.heap e, st.heap, st.n)
 
 def symDecl : Nat → Program → String → Bool → St → List (Name × Option Expr) → Option (STree Out)
@@ -378,13 +622,31 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
     | .block body => do
       let t ← symList k p path st body
       t.graft fun o => some (.leaf (closeScope st.env.length o))
-    | .branch c yes no => do
-      let .scalar s .bool ← pureE st.env st.heap c | none
-      let y ← symStmt k p path st yes
-      let n ← match no with
+    | .branch c yes no =>
+      match indexGuard? c, bigintTest? c with
+      | some (v, b), _ => do
+        let .scalar s .u32 ← lookupS st.env v | none
+        if isThrow yes = true ∧ isEmptyElse no = true ∧ 0 ≤ b ∧ b ≤ u32Max then
+          return .branch (.greaterEq s (.lit b.toNat)) .panic (.leaf (.next st))
+        else none
+      | none, some v => do
+        let .scalar _ _ ← lookupS st.env v | none
+        match no with
         | some no => symStmt k p path st no
         | none => some (.leaf (.next st))
-      return .branch s y n
+      | none, none => do
+        let .scalar s .bool ← pureE st.env st.heap c | none
+        match litBool s with
+        | some true => symStmt k p path st yes
+        | some false => match no with
+          | some no => symStmt k p path st no
+          | none => some (.leaf (.next st))
+        | none => do
+          let y ← symStmt k p path st yes
+          let n ← match no with
+            | some no => symStmt k p path st no
+            | none => some (.leaf (.next st))
+          return .branch s y n
     | .ret none => some (.leaf (.ret .undef st.heap st.n))
     | .ret (some e) => do
       let t ← symRhs k p path st e
@@ -400,13 +662,18 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
         | none => some (.leaf (.next st))
       let t ← switchChain run s dflt 0 clauses
       t.graft fun o => some (.leaf (endSwitch (closeScope st.env.length o)))
-    | .loop label c body => do
-      let g := generalizeEnv st.n st.env
-      let head : St := ⟨g.1, st.heap, st.n + g.2.length⟩
-      let .scalar cs .bool ← pureE head.env head.heap c | none
-      let b ← symStmt k p path head body
-      let bt ← finishLoop label head b
-      return .loop g.2 (.branch (.atom cs) bt (.exit (loopVars st.n g.2.length))) (.leaf (.next head))
+    | .labeled l body => do
+      let t ← symStmt k p path st body
+      t.graft fun o => some (.leaf (endLabel l o))
+    | .loop label c body =>
+      -- First with the copied locals pinned, then with none. Locals the body
+      -- never assigns are pinned too (not made constant), so code after the
+      -- loop, such as an enclosing loop's next step, may still assign them.
+      let sym := fun st' => symStmt k p path st' body
+      let as := assignedIn body
+      let kept := (st.env.map (·.name)).filter fun x => !as.contains x
+      (symLoop sym st label c (as ++ kept) (pinned body ++ kept)).or
+        (symLoop sym st label c (as ++ kept) kept)
     | _ => none
 
 def symList : Nat → Program → String → St → List Stmt → Option (STree Out)
@@ -421,30 +688,64 @@ end
 
 /-! ## Entry -/
 
-/-- Every parameter is checked by its guard, in order. -/
-def checkGuards (p : Program) (path : String) : List Name → List Ty → List Stmt → Option (List Stmt)
+/-- Every parameter is checked by its guard, in order. `seen` holds the names
+already bound (the parameters, and locals the guards declared). -/
+def checkGuards (p : Program) (path : String) (seen : List Name) :
+    List Name → List Ty → List Stmt → Option (List Stmt)
   | [], [], rest => some rest
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
-    | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path qs ts rest else none
+    | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
     | none => none
+  -- `const x = checkU8(q)`: the guard returns `q`, so the rest reads `const x = q`.
+  | q :: qs, .u8 :: ts, .decl true [(x, some (.call g [.var q']))] :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ u8Guard? fn = true ∧ seen.contains x = false then
+        (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
+      else none
+    | none => none
+  | q :: qs, t :: ts, s :: rest =>
+    if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
   | _, _, _ => none
 
 def initialSlots : Nat → List Name → List Ty → SEnv
   | i, q :: qs, .bytes :: ts => ⟨q, false, .bytes i⟩ :: initialSlots (i + 1) qs ts
+  -- A `u8` is a number in `u32` range.
+  | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
 def scalarFields : SRecord → Option (List (Name × SExpr))
   | [] => some []
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
+  | (k, .str t) :: rest => do return (k, .str t) :: (← scalarFields rest)
   | _ => none
 
-/-- A finished body returns a scalar or a fresh record of scalars. -/
+/-- A record's fields as returned values: scalars, or records of such. The
+fuel `d` bounds the fields read. -/
+def objFields (sh : SHeap) : Nat → SRecord → Option RFields
+  | 0, _ => none
+  | _ + 1, [] => some .nil
+  | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  -- `None` in a returned record (Core's packed `Result` slots) is `null`.
+  | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
+  | d + 1, (k, .str t) :: rest => do return .cons k (.val (.str t)) (← objFields sh d rest)
+  | d + 1, (k, .ref b) :: rest => match sh[b]? with
+    | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
+    | _ => none
+  | _, _ => none
+
+/-- A finished body returns a scalar, `null` or a fresh record of scalars
+(or of records). -/
 def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
+  | .ret .null _ _ => some (.ret .null)
+  | .ret .undef _ _ => some (.ret .undef)
   | .ret (.ref a) sh _ => match sh[a]? with
-    | some ⟨.record, fs⟩ => .record <$> scalarFields fs
+    | some ⟨.record, fs⟩ => match scalarFields fs with
+      | some sf => some (.record sf)
+      | none => .obj <$> objFields sh 1000 fs
     | _ => none
   | _ => none
 
@@ -457,7 +758,7 @@ def symExport (k : Nat) (p : Program) (path : String) (exported : Name) (tys : L
   let (localName, _) ← m.exports.find? (·.2 == exported)
   let fn ← m.function? localName
   if fn.params.length = tys.length ∧ distinct fn.params = true then
-    let rest ← checkGuards p path fn.params tys fn.body
+    let rest ← checkGuards p path fn.params fn.params tys fn.body
     let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest
     finishTree t
   else none
@@ -469,10 +770,18 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .greaterEq a b => .lessEq b.canon a.canon
   | .less a b => .less a.canon b.canon
   | .lessEq a b => .lessEq a.canon b.canon
+  -- `a === false` is `!a`: both are stuck unless `a` is a Boolean.
+  | .equal a (.boolean false) => .not a.canon
   | .equal a b => .equal a.canon b.canon
   | .different a b => .different a.canon b.canon
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
+  | .rem a b => .rem a.canon b.canon
+  | .bit op a b => .bit op a.canon b.canon
+  | .toU32 a => .toU32 a.canon
+  | .sum op a b => .sum op a.canon b.canon
+  | .shl a b => .shl a.canon b.canon
+  | .shr a b => .shr a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 
@@ -491,6 +800,63 @@ def _root_.JsCore.Scalar.Tree.canonAt : Nat → Tree → Tree
   | n, .let_ e body => .let_ e.canon (canonAt (n + 1) body)
   | _, t => t
 
+/-- `e` with local `n` read as local `i` (an earlier local holding the same value)
+and the locals above `n` moved down one: local `n` is no longer bound. -/
+def _root_.JsCore.Scalar.SExpr.unbind (n i : Nat) : SExpr → SExpr
+  | .local k => if k = n then .local i else if n < k then .local (k - 1) else .local k
+  | .less a b => .less (a.unbind n i) (b.unbind n i)
+  | .greater a b => .greater (a.unbind n i) (b.unbind n i)
+  | .lessEq a b => .lessEq (a.unbind n i) (b.unbind n i)
+  | .greaterEq a b => .greaterEq (a.unbind n i) (b.unbind n i)
+  | .equal a b => .equal (a.unbind n i) (b.unbind n i)
+  | .different a b => .different (a.unbind n i) (b.unbind n i)
+  | .not a => .not (a.unbind n i)
+  | .plus a b => .plus (a.unbind n i) (b.unbind n i)
+  | .byteAt p a => .byteAt p (a.unbind n i)
+  | .rem a b => .rem (a.unbind n i) (b.unbind n i)
+  | .bit op a b => .bit op (a.unbind n i) (b.unbind n i)
+  | .toU32 a => .toU32 (a.unbind n i)
+  | .sum op a b => .sum op (a.unbind n i) (b.unbind n i)
+  | .shl a b => .shl (a.unbind n i) (b.unbind n i)
+  | .shr a b => .shr (a.unbind n i) (b.unbind n i)
+  | e => e
+
+/-- A tree with local `n` unbound (`SExpr.unbind`); none for loops and records. -/
+def _root_.JsCore.Scalar.Tree.unbind (n i : Nat) : Tree → Option Tree
+  | .ret e => some (.ret (e.unbind n i))
+  | .arith op a b => some (.arith op (a.unbind n i) (b.unbind n i))
+  | .branch c y f => match unbind n i y, unbind n i f with
+    | some y', some f' => some (.branch (.atom (c.expr.unbind n i)) y' f')
+    | _, _ => none
+  | .bind op a b body => (unbind n i body).map (.bind op (a.unbind n i) (b.unbind n i))
+  | .let_ e body => (unbind n i body).map (.let_ (e.unbind n i))
+  | .panic => some .panic
+  | _ => none
+
+/-- The local bound earlier by the same checked operation, if any. -/
+def _root_.JsCore.Scalar.Tree.cseFind (op : Op) (a b : SExpr) : List (Op × SExpr × SExpr × Nat) → Option Nat
+  | [] => none
+  | (o, x, y, i) :: rest => if o = op ∧ x = a ∧ y = b then some i else cseFind op a b rest
+
+/-- A checked operation repeated on the same operands (the emitter calls a pure
+helper twice where Aeneas binds its result once) reuses the earlier local: the
+first run succeeded, so the second has the same value. `av` lists the
+operations bound above, `n` the number of locals, `f` bounds the passes. -/
+def _root_.JsCore.Scalar.Tree.cseAt : Nat → Nat → List (Op × SExpr × SExpr × Nat) → Tree → Tree
+  | 0, _, _, t => t
+  | f + 1, n, av, .bind op a b body =>
+    match JsCore.Scalar.Tree.cseFind op a b av with
+    | some i => match body.unbind n i with
+      | some body' => cseAt f n av body'
+      | none => .bind op a b (cseAt f (n + 1) ((op, a, b, n) :: av) body)
+    | none => .bind op a b (cseAt f (n + 1) ((op, a, b, n) :: av) body)
+  | f + 1, n, av, .branch c y no => .branch c (cseAt f n av y) (cseAt f n av no)
+  | f + 1, n, av, .let_ e body => .let_ e (cseAt f (n + 1) av body)
+  | _ + 1, _, _, t => t
+
 def _root_.JsCore.Scalar.Tree.canon (t : Tree) : Tree := t.canonAt 0
+
+/-- Repeated checked operations reuse their first local (`cseAt`). -/
+def _root_.JsCore.Scalar.Tree.reuse (t : Tree) : Tree := t.cseAt 100000 0 []
 
 end JsCore.Sym
