@@ -619,6 +619,108 @@ impl Lower<'_> {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
             }
+            (tag @ ("bit_and" | "bit_or" | "bit_xor"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("bitwise operands must be u32".into());
+                }
+                let op = match tag {
+                    "bit_and" => c::WordOp::And,
+                    "bit_or" => c::WordOp::Or,
+                    _ => c::WordOp::Xor,
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
+            (tag @ ("wrapping_add" | "wrapping_sub"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("wrapping operands must be u32".into());
+                }
+                let op = if tag == "wrapping_add" {
+                    c::Arithmetic::Add
+                } else {
+                    c::Arithmetic::Sub
+                };
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Binary {
+                            ty: c::UInt::U32,
+                            op,
+                            overflow: c::Overflow::Wrapping,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
+            }
+            (tag @ ("wrapping_shl" | "wrapping_shr"), [a, b]) => {
+                // The count is taken modulo 32, as the default emitter does.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (count, count_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || count_type != u32 {
+                    return Err("wrapping shift operands must be u32".into());
+                }
+                let mask = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: 31u32.into(),
+                    }),
+                );
+                let right = self.push(
+                    out,
+                    c::Operation::Word32 {
+                        op: c::WordOp::And,
+                        left: count,
+                        right: mask,
+                    },
+                );
+                let op = if tag == "wrapping_shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
+            ("bit_not", [a]) => {
+                // !x is x ^ u32::MAX.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 {
+                    return Err("bitwise not operand must be u32".into());
+                }
+                let right = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u32::MAX.into(),
+                    }),
+                );
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Word32 {
+                            op: c::WordOp::Xor,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
+            }
             (
                 tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
                 [a, b],
@@ -969,6 +1071,22 @@ impl Lower<'_> {
                         right,
                     },
                 );
+                self.finish_value(index, result, &frame, exit)
+            }
+            (tag @ ("shl" | "shr"), [a, b]) => {
+                let exit = mode.value()?;
+                let (left, left_type) = self.expression(a, &frame, &mut out)?;
+                let (right, right_type) = self.expression(b, &frame, &mut out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("shift operands must be u32".into());
+                }
+                let op = if tag == "shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                let result = self.push(&mut out, c::Operation::Word32 { op, left, right });
                 self.finish_value(index, result, &frame, exit)
             }
             (
@@ -1694,7 +1812,7 @@ fn lower_document(
                 [_],
             )
             | ("continue", [_])
-            | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("add" | "sub" | "shl" | "shr" | "byte_slice_get", [_, _])
             | ("vector_index", [_, _, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),

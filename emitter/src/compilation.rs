@@ -185,7 +185,72 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         }
         _ => return Err("unknown scalar frontend".into()),
     };
+    if frontend == "aeneas" {
+        return close_aeneas_results(program, profile, manifest);
+    }
     close_program(program, profile, manifest, vec![], None)
+}
+
+/// A functional Aeneas export that returns a private `Result` is exported
+/// through Core's canonical packer (`{ ok, err }` option slots), as the LLBC
+/// payload path exports it.
+fn close_aeneas_results(
+    mut program: Program,
+    profile: core_ir::PointerWidth,
+    mut manifest: Manifest,
+) -> Result<CompilationUnit, String> {
+    if manifest
+        .exports
+        .iter()
+        .any(|e| e.function >= manifest.roots.len())
+    {
+        return Err("export must refer to a selected root".into());
+    }
+    let mut packers: Vec<(core_ir::ResultType, FunctionId, core_ir::RecordId)> = vec![];
+    let mut exports = vec![];
+    for e in std::mem::take(&mut manifest.exports) {
+        let root = FunctionId(e.function);
+        let Some(function) = program.functions.get(e.function) else {
+            return Err("export must refer to a selected root".into());
+        };
+        let core_ir::Type::Result(layout) = function.result else {
+            exports.push(Export {
+                name: e.name,
+                function: root,
+            });
+            continue;
+        };
+        let parameters = function.parameters.clone();
+        let (packer, record) = match packers.iter().find(|(l, _, _)| *l == layout) {
+            Some(&(_, packer, record)) => (packer, record),
+            None => {
+                let record = core_ir::RecordId(program.records.len());
+                program.records.push(core_ir::RecordLayout {
+                    fields: core_ir::result_packing::fields(layout)?,
+                });
+                let packer = FunctionId(program.functions.len());
+                program
+                    .functions
+                    .push(core_ir::result_packing::pack(layout, record)?);
+                packers.push((layout, packer, record));
+                (packer, record)
+            }
+        };
+        let wrapper = FunctionId(program.functions.len());
+        program.functions.push(core_ir::result_packing::wrapper(
+            parameters, root, packer, record,
+        ));
+        exports.push(Export {
+            name: e.name,
+            function: wrapper,
+        });
+    }
+    let boundary = match manifest.boundary {
+        BoundarySpec::Scalars => Boundary::CheckedRustScalars,
+        BoundarySpec::Text => Boundary::CheckedRustText,
+        BoundarySpec::Options => Boundary::CheckedRustOptions,
+    };
+    validate_program(program, profile, boundary, exports, vec![], None)
 }
 
 pub(crate) use string_arguments::project_choice;
