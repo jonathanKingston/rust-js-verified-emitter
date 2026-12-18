@@ -258,6 +258,15 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.deepEqual(product,{
   ...extended,previousSha256:discriminantParent,mainSha256:hash(byteProductMain),
   sourceBase:'df77b3af3723d3133bf255f2ff50844850e9e143',otherParent:'0e886361e780122010a54afd86ccd5945f869ce6',
+  exporterSha256:'6903c4f31306d8d5bc3851b14a9aba17df5d9b1ada6e687ad9025a812f73580b',
+ });
+ // u64 values changed the exporter again; the refusals are unchanged.
+ const productParent=hash(new URL('./fixtures/byte-product-enum-replay.json',import.meta.url));
+ assert.equal(productParent,'8802334547757946f781ccdfd06e383446c92d617ecd259f780883cc39f7b8ca');
+ const {mainSha256:_,...productRest}=product;
+ assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/u64-values-enum-replay.json',import.meta.url))),{
+  ...productRest,previousSha256:productParent,
+  sourceBase:'e4ca6973a44097746fdaac639ce47666c92a7c04',otherParent:'bc8a56a228c9278ca945cd0474cccab04e0d51a9',
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.equal(combined.generatedSourceSha256,frontRemovalProof.generatedSourceSha256);

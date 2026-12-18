@@ -93,6 +93,9 @@ FIXTURES = [
     ("U8Ops", "tools/u8_ops.rs", "u8_ops", "U8OpsSource",
      ["id_u8", "widen_u8", "narrow_u32", "less_u8", "at_most_u8", "same_u8", "larger_u8",
       "add_u8", "sub_u8", "spread_u8", "mul_u8", "div_u8", "rem_u8"]),
+    ("U64Ops", "tools/u64_ops.rs", "u64_ops", "U64OpsSource",
+     ["id_u64", "less_u64", "at_most_u64", "same_u64", "larger_u64", "add_u64", "sub_u64", "spread_u64",
+      "add_literal_u64"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
      ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
       "swapped_left", "swapped_flag", "tiles"],
@@ -117,7 +120,7 @@ FIXTURES = [
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops"}
+                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops", "U64Ops"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
@@ -255,6 +258,12 @@ DEFAULT_MUTATIONS = {
     "u8 add bound widened": (r"if \(value > 255\) throw new Error", "if (value > 256) throw new Error"),
     "u8 subtraction made addition": (r"\$sub\(", "$add("),
     "u8 product bound widened": (r"if \(product > 255\) throw new Error", "if (product > 256) throw new Error"),
+    "u64 guard widened": (r"value > 18446744073709551615n\)", "value > 18446744073709551616n)"),
+    "u64 sum bound widened": (r"if \(sum > 18446744073709551615n\)", "if (sum > 18446744073709551616n)"),
+    "u64 difference bound moved": (r"if \(difference < 0n\)", "if (difference < 1n)"),
+    "u64 sum made difference": (r"(?<!function )\$u64_add\(", "$u64_sub("),
+    "u64 relation flipped": (r"= \((v\d+) <(=?) (v\d+)\);", r"= (\1 >\2 \3);"),
+    "u64 literal changed": (r"(\$u64_\w+\(\w+, )(\d+)n\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1}n)"),
 }
 
 
