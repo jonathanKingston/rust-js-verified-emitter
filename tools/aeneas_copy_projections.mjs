@@ -5,7 +5,8 @@ import {copyFileSync, mkdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {functionalFixture} from './aeneas_functional_fixture.mjs';
 import {falseClaim, mutateProgramCertificate, withoutSourceProofs} from './aeneas_certificate.mjs';
-import {requireLeanRejection, requireLeanSuccess} from './lean_rejection.mjs';
+import {requireCheckerMismatch} from './aeneas_checker_mismatch.mjs';
+import {requireLeanSuccess} from './lean_rejection.mjs';
 import {requireClosedCompletion} from './aeneas_completion.mjs';
 import {absent, hash, load, matchPair, moduleAt, pair, read, refusal, root, save} from './cli_parity/checks.mjs';
 import {check, names} from './aeneas_copy_projections_cases.mjs';
@@ -84,11 +85,11 @@ matchPair(js, file('repeat.mjs'));
 
 // Ask the generic checker to interpret the emitted bytes. A coherent
 // replacement module must still fail at the changed export's checker claim.
-function certifyJavaScript(dir, index) {
-  const label = index === undefined ? 'js' : 'wrongJs' + index;
-  const certificate = join(dir, 'GPair.lean');
+function certifyJavaScript(dir, index, direct = true) {
+  const label = index === undefined ? (direct ? 'jsDirect' : 'js') : 'wrongJs' + index;
+  const certificate = join(dir, direct ? 'Direct.lean' : 'GPair.lean');
   const generated = f.run(label + 'Driver', 'lean', ['-j1', '-DwarningAsError=true', '--run',
-    join(root, 'proof/ValidateAeneasJsMain.lean'), 'GPair', certificate, 'PairProof',
+    join(root, 'proof/ValidateAeneasJsMain.lean'), ...(direct ? ['--direct-kernel'] : []), 'GPair', certificate, 'PairProof',
     file('PairProof.lean'), doc, manifest, 'aeneas.mjs', 'aeneas.mjs', join(dir, 'aeneas.mjs'), 'aeneas.mjs']);
   assert.equal(generated, 'Aeneas exports certified: 2 (' + names.join(', ') + '); not certified: 0.\n');
   const result = f.invoke(label, 'lean', ['-j1', '-M8192', '-DElab.async=false',
@@ -103,20 +104,12 @@ function certifyJavaScript(dir, index) {
     }), expected);
     return;
   }
-  const diagnostic = requireLeanRejection(result, label);
+  const diagnostic = requireCheckerMismatch(result, label, certificate, read(certificate), index, names[index]);
   const id = 'e' + index + '_' + names[index];
-  const lines = read(certificate).split('\n');
-  const theorem = lines.findIndex(s => s.startsWith('theorem ' + id + '_checks :'));
-  assert(theorem >= 0 && lines[theorem + 2].trim() === 'decide +kernel');
-  assert.deepEqual(diagnostic.split('\n').filter(s => s.includes('error:')), [
-    certificate + ':' + (theorem + 3) + ':2: error: Tactic `decide` proved that the proposition',
-  ]);
-  assert.match(diagnostic, /AeneasJsCoreCheck\.chkTop tab /);
-  assert(diagnostic.includes('AeneasCallsArtifact.program' + index + ' ' + id + '_tree ='));
-  assert.match(diagnostic, /^is false$/m);
   assert.deepEqual(diagnostic.split('\n').filter(line => line.includes('sorryAx')).map(line => line.split("'")[1]),
     ['GPair.' + id + '_agrees']);
 }
+certifyJavaScript(out, undefined, false);
 certifyJavaScript(out);
 const text = read(js);
 const blocks = [...text.matchAll(/(function [\w$]+_block\()([\w$]+), ([\w$]+)(\) \{\s+return )([\w$]+);/g)];
@@ -159,7 +152,7 @@ f.run('rustc', 'rustc', ['--edition=2024', '-Dwarnings', '-C', 'overflow-checks=
 const results = f.run('rows', native, []);
 f.receipt.result = check(await moduleAt(js), results);
 assert.deepEqual(check(await moduleAt(legacy), results), f.receipt.result);
-f.receipt.hashes = Object.fromEntries(['ordinary.json', 'ordinary.lean', 'unit.json', 'unit.lean', 'PairProof.lean', 'GPair.lean', 'Generics.llbc', 'Generics.lean',
+f.receipt.hashes = Object.fromEntries(['ordinary.json', 'ordinary.lean', 'unit.json', 'unit.lean', 'PairProof.lean', 'GPair.lean', 'Direct.lean', 'Generics.llbc', 'Generics.lean',
   'aeneas.mjs', 'aeneas.d.mts', 'legacy.mjs', 'legacy.d.mts', 'bindings.json', 'scalar.mjs', 'rows.stdout']
   .map(name => [name, hash(file(name))]));
 f.receipt.complete = true;

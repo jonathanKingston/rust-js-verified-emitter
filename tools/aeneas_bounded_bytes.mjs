@@ -79,10 +79,10 @@ function extract(f, out, bits, {source,names,module,crate,functions}) {
   return {llbc, unit, certificate, spec};
 }
 
-function certify(f, out, names, profile, js, index) {
+function certify(f, out, names, profile, js, index, direct=false) {
   const proof = join(out,index ? 'BoundedIndexArtifact.lean' : profile+'.lean');
   const driver = f.invoke(profile+'-driver','lean',[...f.kernel,'--run',join(root,'proof/ValidateAeneasJsMain.lean'),
-    'ValidateBytes',proof,'SourceUnit','SourceUnit.lean','unit.json','selection.json','unit.mjs','unit.mjs',js,js]);
+    ...(direct ? ['--direct-kernel'] : []),'ValidateBytes',proof,'SourceUnit','SourceUnit.lean','unit.json','selection.json','unit.mjs','unit.mjs',js,js]);
   requireLeanSuccess(driver,profile,'Aeneas exports certified: '+names.length+' ('+names.join(', ')+'); not certified: 0.');
   const claims = names.flatMap((name,i)=>['e'+i+'_'+name+'_agrees','e'+i+'_'+name+'_rejects']);
   const source = read(proof);
@@ -144,6 +144,7 @@ async function checkMixedUnit() {
   }
   f.kernel[f.kernel.indexOf('-M4096')] = '-M8192';
   mixed.proof = certify(f,out,names,'mixed','compact.mjs',false);
+  mixed.directProof = certify(f,out,names,'mixed-direct','compact.mjs',false,true);
   checkMixedExits(f,out);
   mixed.refusals = checkMixedBoundary(f,out,[join(bin,'scalar-unit-emit'),compact],unit,spec);
   assert.equal(mixed.refusals,8);
@@ -208,7 +209,10 @@ for (const bits of [32,64]) for (const index of [true,false]) {
           matchPair(file,shipped);
           assert.equal(row.sha,'76557141fccc32a938677bb50c83cd75707bfd522942f691908f95f9fdd27032');
           assert(row.bytes+statSync(join(out,'scalar-add.mjs')).size <= 2048);
-        } else if (bits === 32) checkEdits(f,out,name,label+'.mjs');
+        } else if (bits === 32) {
+          row.directProof = certify(f,out,[name],profile+'-direct',label+'.mjs',false,true);
+          checkEdits(f,out,name,label+'.mjs');
+        }
       }
       if (index) row.getters = checkByteIndex(fn,original,assert);
       else {

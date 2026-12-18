@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {requireCheckerMismatch} from './aeneas_checker_mismatch.mjs';
 import {createHash} from 'node:crypto';
 import {mkdirSync} from 'node:fs';
 import {join} from 'node:path';
@@ -118,12 +119,13 @@ export function checkEdits(f,out,name,js) {
     save(join(out,file),source.replace(old,value));
     const cert = join(out,'Edit'+i+'.lean');
     const driver = f.invoke('edit-driver-'+i,'lean',[...f.kernel,'--run',
-      join(root,'proof/ValidateAeneasJsMain.lean'),'Edit',cert,'SourceUnit','SourceUnit.lean',
+      join(root,'proof/ValidateAeneasJsMain.lean'),'--direct-kernel','Edit',cert,'SourceUnit','SourceUnit.lean',
       'unit.json','selection.json','unit.mjs','unit.mjs',file,file]);
     requireLeanSuccess(driver,file,'Aeneas exports certified: 1 ('+name+'); not certified: 0.');
     const result = f.invoke('edit-kernel-'+i,'lean',[...f.kernel,cert]);
-    const failure = requireLeanRejection(result,'altered '+file);
-    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+(Option\.map Tree\.canon \(symExport|AeneasJsCoreCheck\.chkTop\b)|\(kernel\) application type mismatch.*?decide\s*\((Option\.map Tree\.canon|AeneasJsCoreCheck\.chkTop\b)/s);
+    // A literal index in place of the running offset also fails symbolic execution.
+    const computation = name === 'read_byte' && i === 1 ? '[.bytes, .u32]' : undefined;
+    requireCheckerMismatch(result,'altered '+file,cert,read(cert),0,name,computation);
   }
 }
 
@@ -146,18 +148,11 @@ export function checkMixedExits(f,out) {
     const spec = save(join(out,label+'.json'),{...selection,exports:[target]});
     const cert = join(out,'Exit'+i+'.lean');
     const driver = f.invoke(label+'-driver','lean',[...f.kernel,'--run',
-      join(root,'proof/ValidateAeneasJsMain.lean'),'ExitCheck',cert,'SourceUnit','SourceUnit.lean',
+      join(root,'proof/ValidateAeneasJsMain.lean'),'--direct-kernel','ExitCheck',cert,'SourceUnit','SourceUnit.lean',
       'unit.json',spec,'unit.mjs','unit.mjs',file,file]);
     requireLeanSuccess(driver,file,'Aeneas exports certified: 1 ('+name+'); not certified: 0.');
     const result = f.invoke(label+'-kernel','lean',[...f.kernel,cert],undefined,out,300_000);
-    const failure = requireLeanRejection(result,'altered '+file);
-    const lines = read(cert).split('\n');
-    const first = lines.findIndex(s=>s.startsWith('theorem e'+i+'_'+name+'_checks :'));
-    assert(first>0);
-    assert.equal(lines[first+2],'  decide +kernel');
-    assert.equal(failure.split('error:').length,2);
-    assert(failure.includes(cert+':'+(first+3)+':2: error:'),failure.slice(0,512));
-    assert.match(failure,/Tactic \x60decide\x60 proved that the proposition\s+AeneasJsCoreCheck\.chkTop\b|\(kernel\) application type mismatch.*?decide\s*\(AeneasJsCoreCheck\.chkTop\b/s);
+    requireCheckerMismatch(result,'altered '+file,cert,read(cert),i,name);
   }
 }
 
