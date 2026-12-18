@@ -520,6 +520,18 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
         else throwError "functional enum tag out of range"
   -- Treat the generated direct observer as a candidate and check its exact
   -- meaning against the instance that provided the constructor tags.
+  -- The generic observer `@read_discriminant E U32 inst x` that newer Aeneas
+  -- prints, where `inst` is the instance the enum was admitted with.
+  if (← read).payloadEnums && head e ``Aeneas.Std.Discriminant.read_discriminant 4 then
+    let args := e.getAppArgs
+    let .enumeration id ← scalar args[0]! | throwError "functional enum observer requires a checked fieldless enum"
+    let info := (← getEnums)[id]!
+    unless args[1]! == mkConst ``Aeneas.Std.U32 && args[2]!.consumeMData == mkConst info.observer do
+      throwError "functional enum observer identity mismatch"
+    let operand ← expression ctx (fuel-1) args[3]! (some (.enumeration id))
+    unless (← operandType ctx operand) == .enumeration id && expected.all (· == .u32) do
+      throwError "functional enum discriminant operand or result type mismatch"
+    return .enumTag id operand
   if let .const observer [] := e.getAppFn then
     if e.getAppNumArgs == 1 && observer == .str observer.getPrefix "read_discriminant" then
       let .forallE _ domain range .default := (← getConstInfo observer).type
@@ -2571,7 +2583,7 @@ private def optionalRecordDecoderDefinitions (records : Array RecordInfo) (ids :
       s!"#print axioms {optional}_roundtrip\n#print axioms {optional}_sound\n"
   return code
 
-private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
+private def enumCodecDefinitions (enums : Array EnumInfo) (literalTags : Bool := false) : String := Id.run do
   let mut code := ""
   for id in [:enums.size] do
     let info := enums[id]!
@@ -2580,7 +2592,10 @@ private def enumCodecDefinitions (enums : Array EnumInfo) : String := Id.run do
       s!"(@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value)\n" ++
       s!"def readEnum{id} (value : EnumType{id}) : U32 := " ++
       s!"@Aeneas.Std.Discriminant.read_discriminant _root_.{info.declName} U32 _root_.{info.observer} value\n" ++
-      s!"theorem enum_tag{id} (value : EnumType{id}) : evalEnumTag {id} (encodeEnum{id} value) = some (Value.uint (readEnum{id} value)) := by simp [evalEnumTag, encodeEnum{id}, readEnum{id}]\n"
+      s!"theorem enum_tag{id} (value : EnumType{id}) : evalEnumTag {id} (encodeEnum{id} value) = some (Value.uint (readEnum{id} value)) := by simp [evalEnumTag, encodeEnum{id}, readEnum{id}]\n" ++
+      (if literalTags then
+        s!"theorem enum_tag_literal{id} (tag : U32) : evalEnumTag {id} (Value.enumeration {id} tag) = some (Value.uint tag) := by simp [evalEnumTag]\n"
+      else "")
     for index in [:info.constructors.size] do
       let (constructor,tag) := info.constructors[index]!
       code := code ++ s!"def enumSource{id}_{tag} : EnumType{id} := _root_.{constructor}\n" ++
@@ -3367,7 +3382,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     decodedEnums.flatMap (fun id => (enumDecoderName id ++ "_roundtrip") ::
       (List.range enums[id]!.constructors.size).map (enumLiteralDecoderName id)) ++
     decodedOptions.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
-  let codecs := enumCodecDefinitions enums ++
+  let codecs := enumCodecDefinitions enums scalarEnumMatch ++
     (if privateEnumResult then enumResultCodecDefinitions enums else "") ++
     (if privateEnumMatch then enumMatchDefinitions enums else "") ++ (← codecDefinitions records) ++
     (← optionalRecordCodecDefinitions records state.optionalRecords privateNestedOptionalRecord) ++
@@ -3412,7 +3427,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         | throw (IO.userError "missing checked resolver declaration")
       pure [s!"calls_lookup{index}", s!"callDecoder{index}"]
     let observationRules := (List.range enums.size).flatMap (fun id =>
-      [s!"enum_tag{id}", s!"readEnum{id}"])
+      [s!"enum_tag{id}"] ++ (if scalarEnumMatch then [s!"enum_tag_literal{id}"] else []) ++ [s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
     let ordered := textCalls.any ordNames.contains
     let textCalls := if textCalls.contains ``Aeneas.Std.core.cmp.impls.OrdU32.clamp
@@ -3504,9 +3519,11 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           "  cases p0 <;> scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
         else sourceProofTactic entry.tree program (room ++ simps) payloadCases ordered) ++
         "#print axioms source_eq" ++ toString i ++ "\n"
-      -- A callee that takes a payload enum decodes it exactly, so every
-      -- argument list either fails or runs the program (the checker's FnsOk).
-      let payloadParam := fun (plan : ParameterPlan) => plan.checks.any (·.decoder.startsWith "decodePayload")
+      -- A callee that takes a payload or private fieldless enum decodes it
+      -- exactly, so every argument list either fails or runs the program (the
+      -- checker's FnsOk).
+      let payloadParam := fun (plan : ParameterPlan) => plan.checks.any fun check =>
+        check.decoder.startsWith "decodePayload" || (scalarEnumMatch && check.decoder.startsWith "decodePrivateEnum")
       if parameters.any payloadParam && parameters.all (fun plan => payloadParam plan || plan.checks.isEmpty) &&
           entry.parameters.all (fun ty => match ty with | .record id => !records[id]!.variants.isEmpty | _ => true) then
         let binderNames := parameters.zipIdx.map fun (plan, j) => if payloadParam plan then s!"p{j}raw" else s!"p{j}"
@@ -3753,7 +3770,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
       (privateStrLiterals := privateStrLiterals) (privateOptionalRecord := privateOptionalRecord)
       (privateOptionalU32Match := privateOptionalU32Match)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls"] := args then
-    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums) (privateOptionalU32 := privateOptionalU32)
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (privateProductResults := privateProductResults) (privateVectors := privateVectors) (privateEnums := privateEnums || scalarEnumMatch) (privateOptionalU32 := privateOptionalU32)
       (privateVectorLength := privateVectorLength) (privateEnumResult := privateEnumResult)
       (privateEnumMatch := privateEnumMatch || scalarEnumMatch) (scalarEnumMatch := scalarEnumMatch)
       (inlineRecordCalls := inlineRecordCalls)

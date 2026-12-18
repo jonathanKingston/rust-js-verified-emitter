@@ -264,6 +264,8 @@ def readE (penv : List Ent) (env : List Ent) : AExpr → Option SExpr
   | .cast .usize a => readE penv env a
   | .cast .u32 a => readE penv env a
   | .cast .u8 a => return .rem (← readE penv env a) (.lit 256)
+  -- A field-less enum is its discriminant, so `e as u32` reads as `e`.
+  | .enumTag _ a => readE penv env a
   | .byteSliceLength (.param i) => match penv[i]? with
     | some (.scalar (.param j)) => some (.byteLen j)
     | _ => none
@@ -645,7 +647,17 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
   | .strLiteral .., _, hs, _, _ => by simp [readE] at hs
   | .optionalRecordNone .., _, hs, _, _ => by simp [readE] at hs
   | .optionalRecordSome .., _, hs, _, _ => by simp [readE] at hs
-  | .enumTag .., _, hs, _, _ => by simp [readE] at hs
+  | .enumTag id a, s, hs, v, hv => by
+    simp only [readE] at hs
+    simp only [AeneasScalar.evalExpr] at hv
+    cases hva : AeneasScalar.evalExpr P L a with
+    | none => simp [hva] at hv
+    | some va =>
+      obtain ⟨wa, ewa, enc⟩ := readE_sound hP hL a s hs va hva
+      cases va <;> simp [hva, AeneasScalar.evalEnumTag] at hv
+      obtain ⟨-, rfl⟩ := hv
+      simp [Enc] at enc; subst enc
+      exact ⟨_, ewa, by simp [Enc]⟩
   | .none .., _, hs, _, _ => by simp [readE] at hs
   | .some .., _, hs, _, _ => by simp [readE] at hs
   | .resultOk .., _, hs, _, _ => by simp [readE] at hs
@@ -1171,6 +1183,7 @@ against a literal after its constructor was inlined). -/
 def litC (penv : List Ent) (env : List Ent) (c : AeneasScalar.Condition) : Option Bool :=
   (readE penv env (AeneasJsCoreSound.condExpr c)).bind litBool
 
+mutual
 def chkLeafB (tab : Tab) (cal : Callee) (sub : SubChk) (penv : List Ent) (fs : List SExpr) (env : List Ent) (n : Nat) :
     AeneasScalar.Tree → Tree → (List Ent → Nat → Tree → Bool) → Bool
   | .ret e, j, K => match readR penv env e with
@@ -1238,7 +1251,28 @@ def chkLeafB (tab : Tab) (cal : Callee) (sub : SubChk) (penv : List Ent) (fs : L
     | some (.ok_ s) => chkLeafB tab cal sub penv fs (env ++ [.scalar s]) n ok j K
     | some (.err_ s) => chkLeafB tab cal sub penv fs (env ++ [.scalar s]) n err j K
     | _ => false
+  -- A match on a field-less enum: a chain of `===` tests, or the arm the
+  -- JavaScript already took when the subject is known on this path.
+  | .matchEnum _ subj arms, j, K => match readE penv env subj with
+    | some s => chkLeafArms tab cal sub penv fs env n s arms j K
+    | none => false
   | _, _, _ => false
+
+/-- `chkArms` for an inlined callee: each arm goes on as the caller's rest `K`. -/
+def chkLeafArms (tab : Tab) (cal : Callee) (sub : SubChk) (penv : List Ent) (fs : List SExpr) (env : List Ent)
+    (n : Nat) (s : SExpr) : List (Nat × AeneasScalar.Tree) → Tree → (List Ent → Nat → Tree → Bool) → Bool
+  | [(_, a)], j, K => chkLeafB tab cal sub penv fs env n a j K
+  | (t, a) :: rest, j, K =>
+    (match j with
+      | .branch c y no => decide ((t : Int) ≤ u32Max) && eqc (some (.equal s (.lit t))) c.expr &&
+          chkLeafB tab cal sub penv fs env n a y K && chkLeafArms tab cal sub penv fs env n s rest no K
+      | _ => false) ||
+    (match litBool (.equal s (.lit t)) with
+      | some true => chkLeafB tab cal sub penv fs env n a j K
+      | some false => chkLeafArms tab cal sub penv fs env n s rest j K
+      | none => false)
+  | _, _, _ => false
+end
 
 /-- Inlined leaf callees, at most `d` calls deep. -/
 def leafAt (tab : Tab) (cal : Callee) : Nat → SubChk
@@ -2800,11 +2834,12 @@ theorem cond_not {P L : List AValue} {e : AExpr} {b : Bool}
 theorem chkLeafB_chkB {cal' : Callee} {sub : SubChk} {penv : List Ent} {fs : List SExpr} {env : List Ent} {n : Nat} {t : AeneasScalar.Tree} {j : Tree}
     {K : List Ent → Nat → Tree → Bool} (hnb : ∀ c y no, t ≠ .branch c y no)
     (hnd : ∀ ty v b, t ≠ .bind ty v b) (hnm : ∀ s o e, t ≠ .matchResult s o e)
+    (hne : ∀ id e arms, t ≠ .matchEnum id e arms)
     (h : chkLeafB tab cal' sub penv fs env n t j K = true) :
     chkB tab cal penv fs env n t j K = true := by
   unfold chkLeafB at h
   split at h
-  all_goals first | exact absurd rfl (hnb _ _ _) | exact absurd rfl (hnd _ _ _) | exact absurd rfl (hnm _ _ _) | (simp only [chkB]; done) | (simpa only [chkB] using h) | simp at h
+  all_goals first | exact absurd rfl (hnb _ _ _) | exact absurd rfl (hnd _ _ _) | exact absurd rfl (hnm _ _ _) | exact absurd rfl (hne _ _ _) | (simp only [chkB]; done) | (simpa only [chkB] using h) | simp at h
 
 /-- `sub` is sound: when it accepts a call of `f`, running `f` on arguments the
 JavaScript expressions stand for, then `g`, agrees with the JavaScript. The
@@ -2845,6 +2880,7 @@ theorem afterCall_sound {α : Type} {Q : α → Outcome → Prop} {JL : List Val
   have hr : EntRel ctx (JL ++ X) r y := hl.2 L'.length y r (by simp) hidx
   exact hK (env ++ [r]) X j' y h (localsRel_push (localsRel_append X hL) hr)
 
+mutual
 theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSound ctx tab.lax calls cal) (sub : SubChk) (hsub : SubSound tab calls ctx sub)
     (penv : List Ent) (vs : List AValue) (K : List Ent → Nat → Tree → Bool)
     (g : AValue → Result α) (fs : List SExpr) :
@@ -2916,22 +2952,22 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSoun
           rw [evalT_branch_at f c' y' n' ev, e0]; try rfl
       · simp at h
   | .ret e, JL, env, L, j, hP, hF, hL, hK, h => by
-    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) h
+    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) (by simp) h
     exact chkB_ret_sound tab calls ctx _ _ penv env JL vs L j K g fs hb hP hL (fun env' X j' y => hK env' X j' L y)
   | .add a b, JL, env, L, j, hP, hF, hL, hK, h => by
-    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) h
+    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) (by simp) h
     exact chkB_add_sound tab calls ctx _ _ _ penv env JL vs L j K g fs hb hP hL hF (fun env' X j' y => hK env' X j' L y)
   | .sub a b, JL, env, L, j, hP, hF, hL, hK, h => by
-    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) h
+    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) (by simp) h
     exact chkB_sub_sound tab calls ctx _ _ _ penv env JL vs L j K g fs hb hP hL (fun env' X j' y => hK env' X j' L y)
   | .div a b, JL, env, L, j, hP, hF, hL, hK, h => by
-    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) h
+    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) (by simp) h
     exact chkB_divrem_sound tab calls ctx _ .div (.inl rfl) a b penv env JL vs L j K g fs hb hP hL (fun env' X j' y => hK env' X j' L y)
   | .rem a b, JL, env, L, j, hP, hF, hL, hK, h => by
-    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) h
+    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) (by simp) h
     exact chkB_divrem_sound tab calls ctx _ .rem (.inr (.inl rfl)) a b penv env JL vs L j K g fs hb hP hL (fun env' X j' y => hK env' X j' L y)
   | .mul a b, JL, env, L, j, hP, hF, hL, hK, h => by
-    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) h
+    have hb := chkLeafB_chkB tab (fun _ _ _ _ _ => none) (by simp) (by simp) (by simp) (by simp) h
     exact chkB_divrem_sound tab calls ctx _ .mul (.inr (.inr rfl)) a b penv env JL vs L j K g fs hb hP hL (fun env' X j' y => hK env' X j' L y)
   | .panic, JL, env, L, j, hP, hF, hL, hK, h => by
     cases j <;> simp [chkLeafB] at h
@@ -3021,13 +3057,116 @@ theorem chkLeafB_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSoun
       obtain ⟨x, rfl, hx⟩ := hr
       exact chkLeafB_sound hcal sub hsub penv vs K g fs err JL (env ++ [.scalar s]) (L ++ [x]) j hP hF
         (localsRel_push hL (show EntRel ctx JL (.scalar s) x from hx)) hK h
-  | .matchEnum .., _, _, _, _, _, _, _, _, h | .matchEnumResult .., _, _, _, _, _, _, _, _, h
+  | .matchEnum id subj arms, JL, env, L, j, hP, hF, hL, hK, h => by
+    simp only [chkLeafB] at h
+    cases hs : readE penv env subj with
+    | none => simp [hs] at h
+    | some s =>
+    simp only [hs] at h
+    simp only [AeneasScalar.evalCalls]
+    cases hv : AeneasScalar.evalExpr vs L subj with
+    | none => simp only [AeneasScalar.evalEnumMatch, bind_tc_fail]; exact sim_undef _ _ _
+    | some v =>
+    obtain ⟨w, hw, enc⟩ := readE_sound ctx vs JL penv env L hP hL subj s hs v hv
+    cases v <;> (try (simp only [AeneasScalar.evalEnumMatch, bind_tc_fail]; exact sim_undef _ _ _))
+    rename_i actual tag
+    simp only [AeneasScalar.evalEnumMatch]
+    by_cases ha : actual = id
+    · subst ha
+      simp only [bne_self_eq_false, Bool.false_eq_true, ite_false]
+      simp only [Enc] at enc; subst enc
+      exact chkLeafArms_sound hcal sub hsub penv vs K g fs arms JL env L j s tag.val hP hF hL hK h hw
+    · have : (actual != id) = true := by simp [ha]
+      simp only [this, ite_true, bind_tc_fail]; exact sim_undef _ _ _
+  | .matchEnumResult .., _, _, _, _, _, _, _, _, h
   | .matchOptionalU32 .., _, _, _, _, _, _, _, _, h
   | .matchOptionalRecord .., _, _, _, _, _, _, _, _, h | .call .., _, _, _, _, _, _, _, _, h
   | .byteSliceGet .., _, _, _, _, _, _, _, _, h | .vectorIndex .., _, _, _, _, _, _, _, _, h
   | .wordArrayGet .., _, _, _, _, _, _, _, _, h | .vectorRemoveFront .., _, _, _, _, _, _, _, _, h
   | .vectorAppend .., _, _, _, _, _, _, _, _, h | .text .., _, _, _, _, _, _, _, _, h
   | .loop .., _, _, _, _, _, _, _, _, h | .matchOption .., _, _, _, _, _, _, _, _, h => by simp [chkLeafB] at h
+
+theorem chkLeafArms_sound {α : Type} {Q : α → Outcome → Prop} (hcal : CalSound ctx tab.lax calls cal) (sub : SubChk) (hsub : SubSound tab calls ctx sub)
+    (penv : List Ent) (vs : List AValue) (K : List Ent → Nat → Tree → Bool)
+    (g : AValue → Result α) (fs : List SExpr) :
+    ∀ (arms : List (Nat × AeneasScalar.Tree)) (JL : List Value) (env : List Ent) (L : List AValue) (j : Tree)
+      (s : SExpr) (x : Nat),
+    ParamsRel ctx JL penv vs → Facts ctx JL fs → LocalsRel ctx JL env L →
+    (∀ env' X j' L' y, K env' (JL ++ X).length j' = true → LocalsRel ctx (JL ++ X) env' (L' ++ [y]) →
+      Sim tab.lax Q (g y) fun f => evalT { ctx with fuel := f } (JL ++ X) j') →
+    chkLeafArms tab cal sub penv fs env JL.length s arms j K = true → evalE ctx JL s = some (.num x) →
+    Sim tab.lax Q (do let y ← (match (AeneasScalar.evalEnumArmsCalls calls vs L arms).find? (fun arm => arm.1 == x) with
+        | some (_, arm) => arm ()
+        | none => .fail .undef); g y) fun f => evalT { ctx with fuel := f } JL j
+  | [], _, _, _, _, _, _, _, _, _, _, h, _ => by simp [chkLeafArms] at h
+  | [(t, a)], JL, env, L, j, s, x, hP, hF, hL, hK, h, hs => by
+    simp only [chkLeafArms] at h
+    simp only [AeneasScalar.evalEnumArmsCalls, List.find?_cons, List.find?_nil]
+    by_cases ht : t = x
+    · subst ht; simp only [beq_self_eq_true]
+      exact chkLeafB_sound hcal sub hsub penv vs K g fs a JL env L j hP hF hL hK h
+    · have : (t == x) = false := by simp [ht]
+      simp only [this, bind_tc_fail]; exact sim_undef _ _ _
+  | (t, a) :: b :: rest, JL, env, L, j, s, x, hP, hF, hL, hK, h, hs => by
+    simp only [chkLeafArms, Bool.or_eq_true] at h
+    rcases h with h | hlit
+    rotate_left
+    · cases hl : litBool (.equal s (.lit t)) with
+      | none => simp [hl] at hlit
+      | some bb =>
+        have ev : evalE ctx JL (.equal s (.lit t)) = some (.bool bb) := by
+          cases hev : evalE ctx JL (.equal s (.lit t)) with
+          | none =>
+            exfalso
+            revert hl hev
+            unfold litBool
+            split <;> intro hl hev <;> simp_all [evalE, equalValues]
+          | some v => rw [litBool_eval hl hev]
+        simp only [evalE, hs] at ev
+        split at ev
+        · rename_i hu
+          simp only [AeneasScalar.evalEnumArmsCalls, List.find?_cons]
+          by_cases ht : t = x
+          · subst ht
+            have hbb : bb = true := by simpa [equalValues] using ev.symm
+            subst hbb
+            simp only [hl] at hlit
+            simp only [beq_self_eq_true]
+            exact chkLeafB_sound hcal sub hsub penv vs K g fs a JL env L j hP hF hL hK hlit
+          · have hbb : bb = false := by
+              simp [equalValues] at ev; cases bb <;> simp_all
+            subst hbb
+            simp only [hl] at hlit
+            have : (t == x) = false := by simp [ht]
+            simp only [this]
+            have R := chkLeafArms_sound hcal sub hsub penv vs K g fs (b :: rest) JL env L j s x hP hF hL hK hlit hs
+            simpa only [AeneasScalar.evalEnumArmsCalls, List.find?_cons] using R
+        · simp [equalValues] at ev
+    cases j <;> try (simp at h; done)
+    rename_i c y no
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨⟨⟨hu, hc⟩, ha⟩, hr⟩ := h
+    simp only [decide_eq_true_eq] at hu
+    obtain ⟨s0, hs0, he⟩ := eqc_spec hc
+    simp only [Option.some.injEq] at hs0; subst hs0
+    have ev : evalE ctx JL c.expr = some (.bool (decide ((x : Int) = (t : Int)))) := by
+      rw [← he]; simp [evalE, hs, equalValues, hu]
+    simp only [AeneasScalar.evalEnumArmsCalls, List.find?_cons]
+    by_cases ht : t = x
+    · subst ht; simp only [beq_self_eq_true]
+      refine sim_congr_ev (chkLeafB_sound hcal sub hsub penv vs K g fs a JL env L y hP hF hL hK ha) ⟨0, fun f _ => ?_⟩
+      show evalT _ _ _ = _
+      rw [evalT_branch_at f c y no ev]; simp
+    · have : (t == x) = false := by simp [ht]
+      simp only [this]
+      have R := chkLeafArms_sound hcal sub hsub penv vs K g fs (b :: rest) JL env L no s x hP hF hL hK hr hs
+      simp only [AeneasScalar.evalEnumArmsCalls] at R
+      refine sim_congr_ev R ⟨0, fun f _ => ?_⟩
+      show evalT _ _ _ = _
+      rw [evalT_branch_at f c y no ev]
+      have : decide ((x : Int) = (t : Int)) = false := by simp; omega
+      rw [this]; rfl
+end
 
 end
 
@@ -4047,5 +4186,14 @@ theorem export_agrees_single {k : Nat} {prog : Program} {path : String} {exporte
       ∃ fuel, callExport fuel prog path exported (args.map input) = .error .thrown) :=
   export_agrees hc tab noCalls (noCalls_ok tab hnone) d hck args good htys enc
     (by rw [← evalWith_eq]; exact source)
+
+/-- `b`, hidden from the elaborator. Certificates claim `kernelOnly (chkT ..) = true`
+by `decide +kernel`: the kernel unfolds it as usual, but when the claim is false the
+elaborator's `whnf`, which rewords the error, stops here instead of re-running the
+whole checker (which can exhaust memory). -/
+@[irreducible] def kernelOnly (b : Bool) : Bool := b
+
+theorem of_kernelOnly {b : Bool} (h : kernelOnly b = true) : b = true := by
+  unfold kernelOnly at h; exact h
 
 end AeneasJsCoreCheck
