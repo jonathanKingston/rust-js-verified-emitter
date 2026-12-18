@@ -131,6 +131,9 @@ inductive SVal where
   | null
   /-- A string literal (only stored in returned objects). -/
   | str (s : String)
+  /-- The object passed as argument `param`, with these field types. It is
+  only read, never written. -/
+  | pobj (param : Nat) (fields : List (Name × FTy))
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -237,6 +240,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | some r => r.fields.lookup k
       | none => none
     | some (.bytes i) => if k = "length" then some (.scalar (.byteLen i) .u32) else none
+    | some (.pobj i fs) => (fs.lookup k).map fun t => .scalar (.pfield i k) t.slotTy
     | _ => none
   | .not a => match pureE env sh a with
     | some (.scalar s .bool) => some (.scalar (.not s) .bool)
@@ -435,7 +439,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef | .str _ => true
+  | .null | .undef | .str _ | .pfield _ _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -688,11 +692,26 @@ end
 
 /-! ## Entry -/
 
+/-- An object parameter `q` is checked field by field, in order:
+`checkU32(q["w"]); checkBool(q["flag"]);`. A field of another type, a missing
+field or a non-object makes the field's guard throw. -/
+def fieldGuards (p : Program) (path : String) (q : Name) :
+    List (Name × FTy) → List Stmt → Option (List Stmt)
+  | [], rest => some rest
+  | (k, t) :: fs, .eval (.call g [.field (.var q') k']) :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ k' = k ∧ t ≠ .u8 ∧ guardTy? fn = some t.ty then fieldGuards p path q fs rest else none
+    | none => none
+  | _, _ => none
+
 /-- Every parameter is checked by its guard, in order. `seen` holds the names
 already bound (the parameters, and locals the guards declared). -/
 def checkGuards (p : Program) (path : String) (seen : List Name) :
     List Name → List Ty → List Stmt → Option (List Stmt)
   | [], [], rest => some rest
+  | q :: qs, .obj fs :: ts, rest => do
+    checkGuards p path seen qs ts (← fieldGuards p path q fs rest)
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
     | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
@@ -713,6 +732,7 @@ def initialSlots : Nat → List Name → List Ty → SEnv
   | i, q :: qs, .bytes :: ts => ⟨q, false, .bytes i⟩ :: initialSlots (i + 1) qs ts
   -- A `u8` is a number in `u32` range.
   | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
+  | i, q :: qs, .obj fs :: ts => ⟨q, false, .pobj i fs⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
