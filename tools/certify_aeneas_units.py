@@ -95,7 +95,8 @@ FIXTURES = [
     ("Bytes", "tools/aeneas_literal_bytes.rs", "bytes", "ByteSource",
      ["bytes_head", "second", "large", "at_max", "table_const", "table_arg"]),
     ("U8Ops", "tools/u8_ops.rs", "u8_ops", "U8OpsSource",
-     ["id_u8", "widen_u8", "narrow_u32", "less_u8", "at_most_u8", "same_u8", "larger_u8"]),
+     ["id_u8", "widen_u8", "narrow_u32", "less_u8", "at_most_u8", "same_u8", "larger_u8",
+      "add_u8", "sub_u8", "spread_u8"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
      ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
       "swapped_left", "swapped_flag", "tiles"],
@@ -230,6 +231,8 @@ DEFAULT_MUTATIONS = {
     "divisor changed": (r"(\$u32_(?:div|rem)\(\w+, )(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1})"),
     "u8 guard widened": (r"> 255\)", "> 256)"),
     "u8 cast narrowed": (r"% 256\)", "% 255)"),
+    "u8 add bound widened": (r"if \(value > 255\) throw new Error", "if (value > 256) throw new Error"),
+    "u8 subtraction made addition": (r"\$sub\(", "$add("),
 }
 
 
@@ -242,6 +245,14 @@ def default_edits(name, fn, text):
     if (name, fn) == ("DefaultLoops", "nested"):
         missing = {"loop bound", "step changed", "checked add dropped", "condition negated"} - edits.keys()
         if missing:
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    if name == "U8Ops" and fn in {"add_u8", "sub_u8", "spread_u8"}:
+        required = set()
+        if fn != "sub_u8":
+            required.add("u8 add bound widened")
+        if fn != "add_u8":
+            required.add("u8 subtraction made addition")
+        if missing := required - edits.keys():
             raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
     if name == "Iterators":
         required = {"literal changed", "condition negated", "remainder made division", "divisor changed"}

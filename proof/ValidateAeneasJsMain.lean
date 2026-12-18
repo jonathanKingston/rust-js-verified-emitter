@@ -86,6 +86,7 @@ partial def boundOk : Json → Bool
     exprOk a && exprOk b
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "branch", c, y, n] => exprOk c && boundOk y && boundOk n
@@ -102,6 +103,7 @@ partial def treeOk : Json → Bool
   | .arr #[.str "mul", a, b] =>
     exprOk a && exprOk b
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
   | .arr #[.str "panic"] | .arr #[.str "assert_fail"] => true

@@ -27,3 +27,16 @@ pub fn same_u8(left: u8, right: u8) -> bool {
 pub fn larger_u8(left: u8, right: u8) -> u8 {
     if left > right { left } else { right }
 }
+
+pub fn add_u8(left: u8, right: u8) -> u8 {
+    left + right
+}
+
+pub fn sub_u8(left: u8, right: u8) -> u8 {
+    left - right
+}
+
+pub fn spread_u8(low: u8, high: u8, step: u8) -> u8 {
+    let span = high - low;
+    span + step
+}

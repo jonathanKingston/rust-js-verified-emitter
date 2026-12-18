@@ -60,6 +60,19 @@ class AeneasUnitTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, name):
                     units.default_edits("DefaultLoops", "nested", source.replace(before, ""))
 
+    def test_u8_arithmetic_requires_both_steps_in_compositions(self):
+        bound = "if (value > 255) throw new Error"
+        sub = "v4 = $sub(v2, v1);"
+        for fn, text in [("add_u8", bound), ("sub_u8", sub), ("spread_u8", bound + sub)]:
+            edits = dict(units.default_edits("U8Ops", fn, text))
+            for name, before, after in [("u8 add bound widened", bound, bound.replace("255", "256")),
+                                        ("u8 subtraction made addition", sub, sub.replace("$sub", "$add"))]:
+                if before in text:
+                    with self.subTest(fn=fn, name=name):
+                        self.assertEqual(edits[name], text.replace(before, after))
+                        with self.assertRaisesRegex(AssertionError, name):
+                            units.default_edits("U8Ops", fn, text.replace(before, ""))
+
     def test_iterator_mutations_change_calls_and_require_their_targets(self):
         helpers = ("function $u32_div(left, right) { return Math.floor(left / right); }\n"
                    "function $u32_rem(left, right) { return left % right; }\n")
