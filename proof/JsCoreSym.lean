@@ -323,6 +323,7 @@ def switchChain (run : Nat → Option (STree Out)) (s : SExpr) (dflt : Option (S
     else none
   | j, (none, _) :: rest => switchChain run s dflt (j + 1) rest
   | _, (some (.str _), _) :: _ => none
+  | _, (some (.big _), _) :: _ => none
 
 /-! ## Loops -/
 

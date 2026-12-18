@@ -946,17 +946,19 @@ theorem indexGuard?_spec {c : Expr} {v : Name} {b : Int} (h : indexGuard? c = so
       · cases h
   · cases h
 
+theorem hasTy_not_bigint {v : Value} {t : Ty} (h : hasTy v t) : typeName v ≠ "bigint" := by
+  cases v <;> cases t <;> simp_all [hasTy, typeName]
+
 theorem eval_bigint {p : Program} {path : String} {ls : Locals} {h : Heap} {v : Name} {x : Value}
-    (hl : lookup ls v = .ok x) (f : Nat) :
+    (hl : lookup ls v = .ok x) (this : typeName x ≠ "bigint") (f : Nat) :
     evalExpr (f + 3) p path ls h (bigintE v) = .ok (.bool false, h) := by
-  have : typeName x ≠ "bigint" := by cases x <;> simp [typeName]
   simp [bigintE, evalExpr.eq_16, evalExpr.eq_14, evalExpr.eq_6, evalExpr.eq_2, hl, binary, Lit.value, this,
     bind, Except.bind, pure, Except.pure]
 
 theorem eval_index_guard {p : Program} {path : String} {ls : Locals} {h : Heap} {v : Name} {x : Int}
     (hl : lookup ls v = .ok (.num x)) (hx : 0 ≤ x) (b : Int) (f : Nat) :
     evalExpr (f + 7) p path ls h (indexGuardE v b) = .ok (.bool (decide (x ≥ b)), h) := by
-  have hb := eval_bigint (p := p) (path := path) (h := h) hl f
+  have hb := eval_bigint (p := p) (path := path) (h := h) hl (by simp [typeName]) f
   have hx' : ¬ x < 0 := by omega
   simp only [indexGuardE] at *
   simp [evalExpr.eq_18, evalExpr.eq_15, evalExpr.eq_11, evalExpr.eq_16, evalExpr.eq_6, evalExpr.eq_2, hl, hb,
@@ -2123,12 +2125,12 @@ theorem index_guard_sim {p : Program} {path : String} {st : St} {ls : Locals} {h
 
 /-- `if (typeof v === "bigint") ...` never runs its first branch. -/
 theorem bigint_exec {p : Program} {path : String} {ls : Locals} {h : Heap} {v : Name} {x : Value}
-    (hl : lookup ls v = .ok x) (yes : Stmt) (no : Option Stmt) (F : Nat) :
+    (hl : lookup ls v = .ok x) (hx : typeName x ≠ "bigint") (yes : Stmt) (no : Option Stmt) (F : Nat) :
     execStmt (max 3 F + 1) p path ls h (.branch (bigintE v) yes no) =
       match no with
       | some no => execStmt (max 3 F) p path ls h no
       | none => .ok (.next, ls, h) := by
-  have hg := eval_bigint (p := p) (path := path) (h := h) hl 0
+  have hg := eval_bigint (p := p) (path := path) (h := h) hl hx 0
   rw [branch_step hg F]; rfl
 
 /-- What `callFunction` does with the flow its body ended in. -/
@@ -2835,21 +2837,22 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       cases hv : lookupS st.env v with
       | none => simp [hv] at hs
       | some sv =>
-      obtain ⟨w, hl, _⟩ := lookupS_sound he hv
+      obtain ⟨w, hl, hden⟩ := lookupS_sound he hv
       rcases sv with ⟨s, t⟩ | _ | _ | _ | _ <;> simp only [hv] at hs <;> try cases hs
+      have hx : typeName w ≠ "bigint" := hasTy_not_bigint hden.2
       cases no with
       | none =>
         simp only [Option.some.injEq] at hs; subst hs
         refine ⟨max 3 0 + 1, (.next, ls, h), ?_, rfl, he, hh, hn⟩
         show execStmt _ _ _ _ _ _ = _
-        rw [bigint_exec hl yes none 0]
+        rw [bigint_exec hl hx yes none 0]
       | some no' =>
         have hN := ih.2.2.2.1 path st no' T hs lv ls h ⟨he, hh, hn⟩
         refine sim_post hN ?_ ?_
         · intro f a lv' b' _ hb' hG
-          exact ⟨max 3 f + 1, b', by rw [bigint_exec hl yes (some no') f]; exact execStmt_lift hb' ok_ne_fuel (Nat.le_max_right _ _), hG⟩
+          exact ⟨max 3 f + 1, b', by rw [bigint_exec hl hx yes (some no') f]; exact execStmt_lift hb' ok_ne_fuel (Nat.le_max_right _ _), hG⟩
         · intro f hb'
-          exact ⟨max 3 f + 1, by rw [bigint_exec hl yes (some no') f]; exact execStmt_lift hb' thrown_ne_fuel (Nat.le_max_right _ _)⟩
+          exact ⟨max 3 f + 1, by rw [bigint_exec hl hx yes (some no') f]; exact execStmt_lift hb' thrown_ne_fuel (Nat.le_max_right _ _)⟩
     | none =>
     simp only [hig, hbt, bind, Option.bind] at hs
     cases hcs : pureE st.env st.heap c with

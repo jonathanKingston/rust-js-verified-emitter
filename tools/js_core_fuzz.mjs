@@ -89,6 +89,7 @@ function encode(v, depth = 8) {
     if (Number.isInteger(v) && !Number.isSafeInteger(v)) return { t: 'num', v: 'big:' + BigInt(v) };
     return Number.isInteger(v) && !Object.is(v, -0) ? { t: 'num', v } : { t: 'non-integer', v: String(v) };
   }
+  if (typeof v === 'bigint') return { t: 'bigint', v: String(v) };
   if (typeof v === 'boolean') return { t: 'bool', v };
   if (typeof v === 'string') return { t: 'str', v };
   if (v instanceof Uint8Array) return { t: 'bytes', v: [...v] };
@@ -488,7 +489,9 @@ const REJECTED = [
   ['fractional exponent', wrap('  return 1.5e3;')],
   ['exponent past 2^53', wrap('  return 1e16;')],
   ['legacy octal', wrap('  return 010;')],
-  ['BigInt', wrap('  return 1n;')],
+  ['hex BigInt', wrap('  return 0x1n;')],
+  ['BigInt with a leading zero', wrap('  return 01n;')],
+  ['BigInt fraction', wrap('  return 1.5n;')],
   ['inexact numeral', wrap('  return 9007199254740993;')],
   ['empty hex', wrap('  return 0x;')],
   ['string escape', wrap('  return "a\\n";')],

@@ -46,6 +46,7 @@ def encode (h : Heap) : Nat → Value → Json
   | _ + 1, .str s => tagged "str" (toJson s)
   | _ + 1, .undef => tagged "undef"
   | _ + 1, .null => tagged "null"
+  | _ + 1, .big n => tagged "bigint" (toJson (toString n))
   | d + 1, .ref a => match h[a]? with
     | some (.bytes cs) => tagged "bytes" (toJson cs)
     | some (.dense fields) =>
