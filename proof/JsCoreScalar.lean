@@ -42,6 +42,12 @@ def FTy.ty : FTy → Ty
   | .bool => .bool
   | .u8 => .u8
 
+/-- The type a field of an object argument is read at: a `u8` is a number in `u32` range. -/
+def FTy.slotTy : FTy → Ty
+  | .u32 => .u32
+  | .bool => .bool
+  | .u8 => .u32
+
 /-- The JavaScript bitwise operators on numbers. -/
 inductive BitOp where
   | and | or | xor
