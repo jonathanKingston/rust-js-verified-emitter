@@ -86,6 +86,9 @@ def guardTy? (fn : Function) : Option Ty :=
   | [v], [.branch (.or (.not (.isBytes (.var v1)))
       (.bin .gt (.field (.var v2) "length") (.lit (.num 4294967295)))) t none] =>
     if v1 = v ∧ v2 = v ∧ isThrow t = true then some .bytes else none
+  | [v], [.branch (.or (.or (.bin .strictNe (.typeOf (.var v1)) (.lit (.str "bigint")))
+      (.bin .lt (.var v2) (.lit (.big 0)))) (.bin .gt (.var v3) (.lit (.big 18446744073709551615)))) t none] =>
+    if v1 = v ∧ v2 = v ∧ v3 = v ∧ isThrow t = true then some .u64 else none
   | _, _ => none
 
 /-- The `u8` guard the emitters print for a parameter, which returns its
@@ -246,10 +249,10 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       match op with
       | .strictEq => if ta = tb then some (.scalar (.equal sa sb) .bool) else none
       | .strictNe => if ta = tb then some (.scalar (.different sa sb) .bool) else none
-      | .lt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.less sa sb) .bool) else none
-      | .gt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greater sa sb) .bool) else none
-      | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
-      | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
+      | .lt => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.less sa sb) .bool) else none
+      | .gt => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.greater sa sb) .bool) else none
+      | .le => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.lessEq sa sb) .bool) else none
+      | .ge => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.greaterEq sa sb) .bool) else none
       -- Only by a positive literal, so the remainder is defined.
       | .rem => match sb with
         | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
@@ -631,7 +634,8 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
           return .branch (.greaterEq s (.lit b.toNat)) .panic (.leaf (.next st))
         else none
       | none, some v => do
-        let .scalar _ _ ← lookupS st.env v | none
+        let .scalar _ t ← lookupS st.env v | none
+        if t = .u64 then none else
         match no with
         | some no => symStmt k p path st no
         | none => some (.leaf (.next st))

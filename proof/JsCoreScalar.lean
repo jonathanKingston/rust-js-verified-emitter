@@ -14,6 +14,7 @@ namespace JsCore.Scalar
 open JsCore
 
 def u32Max : Int := 4294967295
+def u64Max : Int := 18446744073709551615
 
 /-! ## Scalar trees -/
 
@@ -27,6 +28,8 @@ inductive Ty where
   | i32
   /-- An integer of magnitude below `2^34`: a sum or difference of 32-bit integers. -/
   | wide
+  /-- A BigInt from 0 to `2^64 - 1` (Rust's `u64`). -/
+  | u64
   deriving DecidableEq, Repr
 
 /-- The JavaScript bitwise operators on numbers. -/
@@ -151,6 +154,7 @@ def hasTy : Value → Ty → Prop
   | .num n, .u8 => 0 ≤ n ∧ n ≤ 255
   | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
   | .num n, .wide => -17179869184 < n ∧ n < 17179869184
+  | .big n, .u64 => 0 ≤ n ∧ n ≤ u64Max
   | _, _ => False
 
 /-- The contents of the byte array passed as argument `i`. -/
@@ -163,11 +167,13 @@ def bytesOf (c : Ctx) (i : Nat) : Option (List Nat) :=
 
 def compareNum (op : Int → Int → Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (op x y))
+  | some (.big x), some (.big y) => some (.bool (op x y))
   | _, _ => none
 
 def equalValues (same : Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.bool x), some (.bool y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
+  | some (.big x), some (.big y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some .undef, some .undef => some (.bool same)
   | _, _ => none
 
