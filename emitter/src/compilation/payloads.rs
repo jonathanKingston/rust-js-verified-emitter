@@ -21,6 +21,26 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Result<T> = std::result::Result<T, String>;
+
+pub(super) fn result_roots(roots: &[String]) -> Result<Vec<String>> {
+    const INVALID: &str = "expected a single top-level extraction namespace";
+    let mut namespace = None;
+    let mut names = Vec::with_capacity(roots.len());
+    for root in roots {
+        let (owner, name) = root.split_once('.').ok_or(INVALID)?;
+        if owner.is_empty()
+            || name.is_empty()
+            || name.contains('.')
+            || namespace.is_some_and(|prior| prior != owner)
+        {
+            return Err(INVALID.into());
+        }
+        namespace = Some(owner);
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
 const WORD: Type = Type::UInt(c::UInt::U32);
 
 /// The unit and its public layout are deliberately inseparable. Its private

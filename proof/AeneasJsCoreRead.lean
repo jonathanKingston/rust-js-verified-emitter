@@ -357,6 +357,9 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
   | .optionalRecordSome .., _, hs, _, _ => by simp [readE] at hs
   | .enumTag .., _, hs, _, _ => by simp [readE] at hs
   | .none .., _, hs, _, _ => by simp [readE] at hs
+  | .resultOk .., _, hs, _, _ => by simp [readE] at hs
+  | .resultErr .., _, hs, _, _ => by simp [readE] at hs
+  | .signedLiteral .., _, hs, _, _ => by simp [readE] at hs
   | .some .., _, hs, _, _ => by simp [readE] at hs
 
 end
@@ -399,6 +402,7 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
   | null => intro w h; simpa [evalE] using h
   | undef => intro w h; simpa [evalE] using h
   | str _ => intro w h; simpa [evalE] using h
+  | pfield _ _ => intro w h; simpa [evalE] using h
   | byteAt i e ih =>
     intro w h
     simp only [evalE] at h ⊢
@@ -755,7 +759,9 @@ theorem readT_sound (ctx : Ctx) (P : List AValue) (hP : ArgsRel ctx P) :
   | .assertFail .., _, _, _, _, h, _ => by simp [readT] at h
   | .call .., _, _, _, _, h, _ => by simp [readT] at h
   | .byteSliceGet .., _, _, _, _, h, _ => by simp [readT] at h
+  | .wordArrayGet .., _, _, _, _, h, _ => by simp [readT] at h
   | .vectorIndex .., _, _, _, _, h, _ => by simp [readT] at h
+  | .vectorRemoveFront .., _, _, _, _, h, _ => by simp [readT] at h
   | .vectorAppend .., _, _, _, _, h, _ => by simp [readT] at h
   | .text .., _, _, _, _, h, _ => by simp [readT] at h
   | .loop .., _, _, _, _, h, _ => by simp [readT] at h

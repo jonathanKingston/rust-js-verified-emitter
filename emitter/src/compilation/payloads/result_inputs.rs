@@ -13,6 +13,52 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
         return Ok(None);
     }
     let (source, profile) = checked_llbc(input, &manifest)?;
+    checked(source, profile, manifest, None)
+}
+
+pub fn compile_aeneas(input: &[u8], spec: &[u8]) -> Result<Inputs> {
+    const INVALID: &str = "expected ordered scalar Rust Result roots";
+    let mut manifest = checked_manifest(spec)?;
+    if !matches!(manifest.boundary, super::super::BoundarySpec::Scalars)
+        || manifest.roots.len() != manifest.exports.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err(INVALID.into());
+    }
+    let (source, layouts, plans) = crate::aeneas_core::result_inputs::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+    )?;
+    manifest.roots = super::result_roots(&manifest.roots)?;
+    let profile = c::PointerWidth::Bits64;
+    let Inputs(witnesses) = checked(source, profile, manifest, Some(&layouts))?.ok_or(INVALID)?;
+    if plans.len() != witnesses.len() {
+        return Err(INVALID.into());
+    }
+    let mut entries = Vec::with_capacity(plans.len());
+    for (plan, witness) in plans.into_iter().zip(witnesses) {
+        let name = witness.core().exports()[0].name.clone();
+        entries.push(Entry::with_records(
+            name,
+            plan.build(&witness)?,
+            profile,
+            &layouts.records,
+        )?);
+    }
+    Ok(Inputs(entries))
+}
+
+fn checked(
+    source: l::Source,
+    profile: c::PointerWidth,
+    manifest: super::super::Manifest,
+    layouts: Option<&crate::aeneas_core::result_inputs::Layouts>,
+) -> Result<Option<Inputs>> {
     let Some(standard) = l::result_schema::identify(&source)? else {
         return Ok(None);
     };
@@ -58,12 +104,34 @@ pub fn compile(input: &[u8], spec: &[u8]) -> Result<Option<Inputs>> {
     if ctx.nominal.len() != ctx.records.len() {
         return Err("Result inputs require closed scalar bodies".into());
     }
+    if let Some(typed) = layouts
+        && ctx.records != typed.records
+    {
+        return Err("Aeneas Result record layouts disagree with Rust".into());
+    }
     for (&id, layout) in &ctx.nominal {
         let d = t
             .type_decls
             .get(id)
             .and_then(Option::as_ref)
             .ok_or("missing Result record")?;
+        if let Some(typed) = layouts {
+            let local = local_name(ctx.source, &d.item_meta)?;
+            if d.item_meta.name.len() != 2
+                || typed.names.get(layout.0) != Some(&format!("{}.{local}", typed.namespace))
+                || t.type_decls
+                    .iter()
+                    .flatten()
+                    .filter(|ty| {
+                        ty.item_meta.name.len() == 2
+                            && local_name(ctx.source, &ty.item_meta).ok() == Some(local)
+                    })
+                    .count()
+                    != 1
+            {
+                return Err("Aeneas Result record identity disagrees with Rust".into());
+            }
+        }
         if !d.item_meta.attr_info.public
             || d.def_id != id
             || d.kind["Struct"].as_array().is_none_or(|fields| {

@@ -24,7 +24,10 @@ is accepted only where a comparison the code has just made bounds the left
 operand below `u32::MAX` and the right one is `1`, so overflow is still claimed
 to throw everywhere.
 
-usage: ValidateAeneasJsMain.lean [--lax] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json
+With `--direct-kernel` the closed execution and translation goals use the
+same decidable proof term, without a second evaluation for diagnostics.
+
+usage: ValidateAeneasJsMain.lean [--lax] [--direct-kernel] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json
          MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+ -/
 
 open Lean
@@ -119,13 +122,32 @@ structure Param where
   lean : String   -- Lean binder type
   value : String  -- AeneasScalar value constructor
   bytes : Bool := false
+  /-- A record parameter: its record id (passed as an object of its named fields). -/
+  record : Option Nat := none
 
 def param? : Json → Option Param
-  | .str "u32" => some ⟨".u32", "U32", "AeneasScalar.Value.uint", false⟩
-  | .str "bool" => some ⟨".bool", "Bool", "AeneasScalar.Value.boolean", false⟩
-  | .str "u8" => some ⟨".u8", "U8", "AeneasScalar.Value.byte", false⟩
-  | .str "byte_slice" => some ⟨".bytes", "Slice U8", "AeneasScalar.Value.bytes", true⟩
+  | .str "u32" => some ⟨".u32", "U32", "AeneasScalar.Value.uint", false, none⟩
+  | .str "bool" => some ⟨".bool", "Bool", "AeneasScalar.Value.boolean", false, none⟩
+  | .str "u8" => some ⟨".u8", "U8", "AeneasScalar.Value.byte", false, none⟩
+  | .str "byte_slice" => some ⟨".bytes", "Slice U8", "AeneasScalar.Value.bytes", true, none⟩
   | _ => none
+
+/-- A record parameter of `u32`/`bool` fields with distinct names (`records` holds
+each record's name and its fields' names and types). -/
+def recordParam? (art : String) (records : List (String × List (String × String))) : Json → Option Param
+  | j => match j.getObjValAs? Nat "record" with
+    | .ok id => match records[id]? with
+      | some (name, fields) =>
+        let fty : String → Option String
+          | "u32" => some ".u32"
+          | "bool" => some ".bool"
+          | _ => none
+        match fields.mapM fun (f, t) => (fty t).map fun t => s!"({reprStr f}, {t})" with
+        | some fs => if fields.isEmpty || (fields.map (·.1)).eraseDups.length != fields.length then none
+          else some ⟨s!".obj [{", ".intercalate fs}]", s!"_root_.{name}", s!"{art}.encodeRecord{id}", false, some id⟩
+        | none => none
+      | none => none
+    | .error _ => none
 
 /-- The codec of a scalar `Result` payload. -/
 def scalarEnc? : String → Option String
@@ -155,7 +177,8 @@ def ident (index : Nat) (exported : String) : String :=
   s!"e{index}_{exported}".map fun c => if c.isAlphanum then c else '_'
 
 def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported callee : String) (index : Nat)
-    (params : List Param) (enc : String) : String :=
+    (params : List Param) (enc : String) (direct : Bool) : String :=
+  let decision := if direct then "decide_closed_kernel" else "decide +kernel"
   let e := reprStr entry
   let x := reprStr exported
   let id := ident index exported
@@ -172,18 +195,45 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   let tys := ", ".intercalate (params.map (·.ty))
   let model := s!"_root_.{callee} " ++ " ".intercalate names
   let good := s!"(by simp [AeneasJsCoreRead.Good{if smalls.isEmpty then "" else ", " ++ smalls}])"
-  let agrees := if multi then
+  -- Record parameters: the claim passes each record as an object of its named
+  -- fields (`inputR`), and the checker sees its fields as the object's properties.
+  let records := params.any (·.record.isSome)
+  let ids := ", ".intercalate (params.map fun p => match p.record with
+    | some r => s!"some {r}"
+    | none => "none")
+  let args := if records then s!"([{values}].map (AeneasJsCoreCheck.inputR tab))" else args
+  let penv := if records then s!"(AeneasJsCoreCheck.paramEnts tab [{ids}])"
+    else s!"(AeneasJsCoreCheck.params {params.length})"
+  let goodR := String.join ((params.zip names).map fun (p, n) => match p.record with
+    | some _ => "(.cons ⟨_, _, rfl, rfl, rfl, by decide, by simp [AeneasJsCoreCheck.GoodF]⟩ "
+    | none => s!"(.cons (by simp [AeneasJsCoreCheck.GoodR, AeneasJsCoreRead.Good" ++
+        (if p.bytes then s!", small_{n}" else "") ++ "]) ") ++ ".nil" ++
+    String.join (params.map fun _ => ")")
+  let agrees := if records then
+      s!"  AeneasJsCoreCheck.export_agrees_rec {id}_computes tab {art}.calls fns_ok {depth} [{ids}] {id}_checks [{values}]\n"
+    else if multi then
       s!"  AeneasJsCoreCheck.export_agrees {id}_computes tab {art}.calls fns_ok {depth} {id}_checks [{values}]\n"
     else
       s!"  AeneasJsCoreCheck.export_agrees_single {id}_computes tab (fun _ => rfl) {depth} {id}_checks [{values}]\n"
+  let good := if records then goodR ++ "\n   " else good
+  let rejects := if records then
+      "/- Wrong record arguments are not claimed to be refused yet (the executor's refusal\n" ++
+      "theorem covers scalar and byte-slice parameters only). -/\n\n"
+    else
+      "/-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/\n" ++
+      s!"theorem {id}_rejects (inputs : List Input)\n" ++
+      s!"    (bad : allOk (allocateAll [] inputs).2 (pad {params.length} (allocateAll [] inputs).1) [{tys}] = false) :\n" ++
+      s!"    ∃ fuel, callExport fuel program {e} {x} inputs = .error .thrown :=\n" ++
+      s!"  rejects_of {id}_computes inputs bad\n\n"
   s!"/-- The tree the symbolic executor reads from the export `{exported}`. -/\n" ++
   s!"def {id}_tree : Tree := ((symExport 1000 program {e} {x} [{tys}]).map Tree.canon).getD Tree.panic\n\n" ++
   s!"theorem {id}_computes :\n    (symExport 1000 program {e} {x} [{tys}]).map Tree.canon = some {id}_tree.canon := by\n" ++
-  "  decide +kernel\n\n" ++
+  s!"  {decision}\n\n" ++
   s!"/-- The checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
   s!"theorem {id}_checks : AeneasJsCoreCheck.chkTop tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
-  s!"    (AeneasJsCoreCheck.params {params.length}) {program} {id}_tree = true :=\n" ++
-  "  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n" ++
+  s!"    {penv} {program} {id}_tree = true :=" ++
+  (if direct then s!" by\n  {decision}\n\n"
+   else "\n  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n") ++
   s!"/-- Calling `{exported}` returns what `{callee}` returns, and throws where it panics. -/\n" ++
   s!"theorem {id}_agrees {binders} :\n" ++
   s!"    (∀ r, {model} = .ok r →\n" ++
@@ -193,11 +243,7 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   s!"      ∃ fuel, callExport fuel program {e} {x} {args} = .error .thrown) :=\n" ++
   agrees ++
   s!"    {good} rfl {enc} ({source} " ++ " ".intercalate names ++ ")\n\n" ++
-  "/-- Any other arguments (wrong types, out of range, missing) are refused with a thrown error. -/\n" ++
-  s!"theorem {id}_rejects (inputs : List Input)\n" ++
-  s!"    (bad : allOk (allocateAll [] inputs).2 (pad {params.length} (allocateAll [] inputs).1) [{tys}] = false) :\n" ++
-  s!"    ∃ fuel, callExport fuel program {e} {x} inputs = .error .thrown :=\n" ++
-  s!"  rejects_of {id}_computes inputs bad\n\n"
+  rejects
 
 /-- The table of record field names, inlined callees and whether unchecked `+` is accepted. -/
 def tableFor (art : String) (multi : Bool) (records : List (List String)) (functions : List (String × Nat))
@@ -238,8 +284,10 @@ def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) (hasCallOk
 def main (args : List String) : IO UInt32 := do
   let lax := args.head? == some "--lax"
   let args := if lax then args.drop 1 else args
+  let direct := args.head? == some "--direct-kernel"
+  let args := if direct then args.drop 1 else args
   let ns :: output :: artModule :: artFile :: unitFile :: manifestFile :: entry :: rest := args
-    | throw (IO.userError "usage: ValidateAeneasJsMain.lean [--lax] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+")
+    | throw (IO.userError "usage: ValidateAeneasJsMain.lean [--lax] [--direct-kernel] NAMESPACE CERTIFICATE.lean ARTIFACT_MODULE ARTIFACT.lean UNIT.json MANIFEST.json ENTRY (SPECIFIER FILE INCLUDE_PATH)+")
   let some modules := triples rest
     | throw (IO.userError "modules are given as SPECIFIER FILE INCLUDE_PATH triples")
   let artText ← IO.FS.readFile artFile
@@ -249,11 +297,16 @@ def main (args : List String) : IO UInt32 := do
   let manifest ← IO.ofExcept (Json.parse (← IO.FS.readFile manifestFile))
   let functions ← IO.ofExcept (unit.getObjValAs? (Array Json) "functions")
   let exports ← IO.ofExcept (manifest.getObjValAs? (Array Json) "exports")
-  let records : List (List String) := match unit.getObjValAs? (Array Json) "records" with
-    | .ok rs => rs.toList.map fun r => match r.getObjValAs? (Array Json) "fields" with
-      | .ok fs => fs.toList.filterMap fun f => (f.getObjValAs? String "name").toOption
-      | .error _ => []
+  let typed : List (String × List (String × String)) := match unit.getObjValAs? (Array Json) "records" with
+    | .ok rs => rs.toList.map fun r =>
+      ((r.getObjValAs? String "name").toOption.getD "", match r.getObjValAs? (Array Json) "fields" with
+        | .ok fs => fs.toList.filterMap fun f => match f.getObjValAs? String "name", f.getObjValAs? String "ty" with
+          | .ok n, .ok t => some (n, t)
+          | .ok n, .error _ => some (n, "")
+          | _, _ => none
+        | .error _ => [])
     | .error _ => []
+  let records : List (List String) := typed.map fun (_, fs) => fs.map (·.1)
   -- Payload enum views from the manifest: variant `V`'s field `i` reads the
   -- record slot named `V_i`, as the emitter reads it.
   let viewSpecs := (manifest.getObjValAs? (Array Json) "payload_views").toOption.getD #[]
@@ -297,17 +350,18 @@ def main (args : List String) : IO UInt32 := do
     let ps ← IO.ofExcept (fn.getObjValAs? (Array Json) "parameters")
     let result ← IO.ofExcept (fn.getObjVal? "result")
     let tree ← IO.ofExcept (fn.getObjVal? "body")
-    let params := ps.toList.filterMap param?
+    let params := ps.toList.filterMap fun p => (param? p).or (if multi then recordParam? art typed p else none)
     if params.length != ps.size then
-      skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, bool or a byte slice"]
+      skipped := skipped ++ [s!"{exported}: a parameter is not u32, u8, bool, a byte slice or a record of u32 and bool fields"]
     else if let some enc := encoder? art multi result then
       if !treeOk tree then
         skipped := skipped ++ [s!"{exported}: the tree uses something the checker does not cover yet"]
       else
-        body := body ++ certificateFor art multi depth entry exported callee index params enc
+        body := body ++ certificateFor art multi depth entry exported callee index params enc direct
         certified := certified ++ [exported]
         let id := ident index exported
-        axioms := axioms ++ [s!"{id}_agrees", s!"{id}_rejects"]
+        axioms := axioms ++ [s!"{id}_agrees"] ++
+          (if params.any (·.record.isSome) then [] else [s!"{id}_rejects"])
     else
       skipped := skipped ++ [s!"{exported}: the result is not u32, u8, bool, unit, a record, a field-less enum, an option of u32 or bool or a result of u32, u8 or bool"]
   let mut sources := ""
@@ -326,6 +380,7 @@ def main (args : List String) : IO UInt32 := do
   let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax views
   let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees (fun i => (artText.splitOn s!"theorem call_ok{i} ").length > 1) else ""
   let certificate :=
+    (if direct then "import JsCoreDecide\n" else "") ++
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++
     "set_option maxRecDepth 100000\n" ++

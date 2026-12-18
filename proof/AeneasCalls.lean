@@ -40,8 +40,12 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .call callee arguments => match evalArguments params locals arguments with
       | some values => calls callee values
       | none => .fail .undef
+  | .wordArrayGet values index =>
+    evalArrayIndex (evalArguments params locals values) (evalExpr params locals index)
   | .vectorIndex element vector index =>
     evalVectorIndex element (evalExpr params locals vector) (evalExpr params locals index)
+  | .vectorRemoveFront element productId vector =>
+    evalVectorRemoveFront element productId (evalExpr params locals vector)
   | .vectorAppend element vector value =>
     evalVectorAppend element (evalExpr params locals vector) (evalExpr params locals value)
   | .text op operand => evalText op (evalExpr params locals operand)
@@ -109,6 +113,16 @@ theorem evalVectorLength_mapped {α : Type} (element : VectorElement)
     evalVectorLength element (.vector element (vector.val.map encode)) =
       some (.usize (alloc.vec.Vec.len vector)) :=
   evalVectorLength_encodeVector element encode vector
+
+-- Private fixed arrays have no intervening observable reads or writes.
+theorem wordArrayGet_make (n : Usize) (xs : List U32) (h : xs.length = n.val) (i : Usize) :
+    Aeneas.Std.Array.index_usize (Aeneas.Std.Array.make n xs h) i =
+      readWordArray (xs.map Value.uint) i := by
+  simp only [Aeneas.Std.Array.index_usize, Aeneas.Std.Array.getElem?_Usize_eq,
+    Aeneas.Std.Array.make_val, readWordArray, List.getElem?_map]
+  cases xs[i.val]? <;> rfl
+
+#print axioms wordArrayGet_make
 
 -- Match the result effect before encoding the selected element. In particular,
 -- failure carries the same bounds error and never runs a continuation.

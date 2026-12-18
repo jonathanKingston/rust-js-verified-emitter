@@ -18,6 +18,8 @@ mod returned_text;
 mod string_arguments;
 pub mod word_vectors;
 pub use returned_text::compile_returned_text;
+pub use string_arguments::results::compile_aeneas_text_results;
+pub(crate) use string_arguments::results::{ErrorInput as TextResultError, Plan as TextResultPlan};
 pub use string_arguments::{compile_string_arguments, results::compile_string_results};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,10 +169,11 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         return Err("checked Option inputs require LLBC".into());
     }
     let (program, profile) = match frontend {
-        "aeneas" => (
-            aeneas_core::lower_program(input, &manifest.roots)?,
-            aeneas_core::source_profile(input, manifest.source_artifacts.as_ref())?,
-        ),
+        "aeneas" => aeneas_core::lower_with_profile(
+            input,
+            &manifest.roots,
+            manifest.source_artifacts.as_ref(),
+        )?,
         "llbc" => {
             let (source, profile) = checked_llbc(input, &manifest)?;
             let source = crate::llbc_specialization::prepare(source, input, &manifest.roots)?;
@@ -254,6 +257,59 @@ fn close_aeneas_results(
 }
 
 pub(crate) use string_arguments::project_choice;
+
+/// Pure scalar Option results. The String guard differs from the scalar Option ABI.
+pub fn compile_option_values(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    let (text, boundary) = match manifest.boundary {
+        BoundarySpec::Options => (false, Boundary::CheckedRustOptions),
+        BoundarySpec::Text => (true, Boundary::CheckedRustStrings),
+        BoundarySpec::Scalars => return Err("expected checked options or checked text".into()),
+    };
+    if manifest.source_artifacts.is_some()
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, export)| export.function != i)
+    {
+        return Err("expected ordered scalar Option roots".into());
+    }
+    let program = aeneas_core::lower_option_values(input, &manifest.roots, text)?;
+    close_at_boundary(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+        boundary,
+    )
+}
+
+/// Closed fixed-width signed casts, with source and byte proofs checked separately.
+pub fn compile_signed_casts(input: &[u8], manifest: &[u8]) -> Result<CompilationUnit, String> {
+    let manifest = checked_manifest(manifest)?;
+    if manifest.source_artifacts.is_some()
+        || !matches!(manifest.boundary, BoundarySpec::Scalars)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, export)| export.function != i)
+    {
+        return Err("signed casts require ordered roots with a checked scalar boundary".into());
+    }
+    let program = aeneas_core::lower_signed_casts(input, &manifest.roots)?;
+    close_program(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        vec![],
+        None,
+    )
+}
 
 /// Functional text values with the original public string diagnostics.
 /// Source correspondence is checked separately by the Lean certificates.
@@ -445,6 +501,67 @@ fn compile_hosted(
         targets.external.clone(),
     )?;
     Ok((unit, targets))
+}
+
+/// The returned product is a pure state witness. Only an independently
+/// checked mutable Rust borrow can promote it to an external write.
+pub fn compile_record_updates(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    record_updates(input, spec, false)
+}
+
+pub fn compile_pair_updates(
+    input: &[u8],
+    spec: &[u8],
+) -> Result<(CompilationUnit, HostTargets), String> {
+    record_updates(input, spec, true)
+}
+
+fn record_updates(
+    input: &[u8],
+    spec: &[u8],
+    paired: bool,
+) -> Result<(CompilationUnit, HostTargets), String> {
+    let manifest = checked_manifest(spec)?;
+    let text = matches!(manifest.boundary, BoundarySpec::Text);
+    if matches!(manifest.boundary, BoundarySpec::Options)
+        || manifest.exports.len() != manifest.roots.len()
+        || manifest
+            .exports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.function != i)
+    {
+        return Err("expected one scalar-boundary export per mutable product root".into());
+    }
+    let (program, capabilities, abi) = aeneas_core::record_updates::lower(
+        input,
+        &manifest.roots,
+        manifest.source_artifacts.as_ref(),
+        text,
+        paired,
+    )?;
+    let unit = close_at_boundary(
+        program,
+        core_ir::PointerWidth::Bits64,
+        manifest,
+        capabilities,
+        Some(abi.clone()),
+        if text {
+            Boundary::CheckedRustStrings
+        } else {
+            Boundary::CheckedRustScalars
+        },
+    )?;
+    Ok((
+        unit,
+        HostTargets {
+            external: Some(abi),
+            ..HostTargets::default()
+        },
+    ))
 }
 
 fn checked_manifest(bytes: &[u8]) -> Result<Manifest, String> {
