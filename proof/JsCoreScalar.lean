@@ -18,6 +18,11 @@ def u64Max : Int := 18446744073709551615
 
 /-! ## Scalar trees -/
 
+/-- The scalar types an object argument's fields may have. -/
+inductive FTy where
+  | u32 | bool | u8
+  deriving DecidableEq, Repr
+
 inductive Ty where
   | u32 | bool
   /-- A `Uint8Array` of at most `u32Max` bytes. -/
@@ -28,9 +33,23 @@ inductive Ty where
   | i32
   /-- An integer of magnitude below `2^34`: a sum or difference of 32-bit integers. -/
   | wide
+  /-- A plain object (Rust struct) whose fields `key` hold values of these types. -/
+  | obj (fields : List (Name × FTy))
   /-- A BigInt from 0 to `2^64 - 1` (Rust's `u64`). -/
   | u64
   deriving DecidableEq, Repr
+
+/-- The type a field of an object argument has. -/
+def FTy.ty : FTy → Ty
+  | .u32 => .u32
+  | .bool => .bool
+  | .u8 => .u8
+
+/-- The type a field of an object argument is read at: a `u8` is a number in `u32` range. -/
+def FTy.slotTy : FTy → Ty
+  | .u32 => .u32
+  | .bool => .bool
+  | .u8 => .u32
 
 /-- The JavaScript bitwise operators on numbers. -/
 inductive BitOp where
@@ -99,6 +118,8 @@ inductive SExpr where
   | shr (left right : SExpr)
   /-- A string literal (a payload enum's `$tag` in a returned object). -/
   | str (value : String)
+  /-- Field `key` of the object passed as argument `param`. -/
+  | pfield (param : Nat) (key : Name)
   /-- A BigInt literal (a `u64` constant). -/
   | big (value : Nat)
   deriving DecidableEq, Repr
@@ -158,6 +179,14 @@ def hasTy : Value → Ty → Prop
   | .num n, .wide => -17179869184 < n ∧ n < 17179869184
   | .big n, .u64 => 0 ≤ n ∧ n ≤ u64Max
   | _, _ => False
+
+/-- Field `k` of the object passed as argument `i`. -/
+def fieldOf (c : Ctx) (i : Nat) (k : Name) : Option Value :=
+  match c.args[i]? with
+  | some (.ref a) => match c.heap[a]? with
+    | some (.record fs) => fs.lookup k
+    | _ => none
+  | _ => none
 
 /-- The contents of the byte array passed as argument `i`. -/
 def bytesOf (c : Ctx) (i : Nat) : Option (List Nat) :=
@@ -225,6 +254,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.num x), some (.num y) => some (.num (toUint32 x >>> (toUint32 y % 32)))
     | _, _ => none
   | .str s => some (.str s)
+  | .pfield i k => fieldOf params i k
   | .big n => some (.big n)
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
