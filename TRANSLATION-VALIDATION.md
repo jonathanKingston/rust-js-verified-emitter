@@ -288,6 +288,14 @@ The [two-root manifest](shared-llbc-counter.json) selects `update_count` and
 compares both JavaScript and declarations with the native differential replay.
 The earlier one-root alias fixture stays separate.
 
+All four counter certificates use [JsCoreDecide](proof/JsCoreDecide.lean)
+for the two closed `Computes` claims. It submits the same proof term as
+`decide +kernel` and reports the original kernel error directly. This keeps
+Lean from evaluating a rejected claim again while formatting the error.
+The parser, byte equalities and proof budgets are unchanged. The LLBC and
+Core mutation suites check one case at a time. A timeout, process failure
+or resource error invalidates the run.
+
 Each proves:
 
 - `bytes_match` and `parses`: the shared parser reads the exact shipped bytes
