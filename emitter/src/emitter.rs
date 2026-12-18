@@ -394,6 +394,7 @@ enum Helper {
     Shift,
     U8,
     U8Add,
+    U8Mul,
     Range,
     RangeInclusive,
     RangeBack,
@@ -463,6 +464,14 @@ impl Helper {
   value += right;
   if (value > 255) throw new Error("Rust panic");
   return value;
+}"#
+            }
+            // The checked `u32` product (never out of range on bytes) and a range test.
+            Self::U8Mul => {
+                r#"function $u8_mul(left, right) {
+  const product = $u32_mul(left, right);
+  if (product > 255) throw new Error("Rust panic");
+  return product;
 }"#
             }
             Self::I32 => {
@@ -1716,10 +1725,15 @@ impl<'a> FunctionEmitter<'a> {
                 self.emission.helpers.insert(Helper::U32Ops);
                 Ok(format!("{helper}({left}, {right})"))
             }
-            // Checked `u8` `+` and `-`. On bytes, `u32` subtraction panics exactly when
-            // the `u8` one does, so `-` reuses the runtime's checked `$sub`.
+            // Checked `u8` `+ - * / %`. On bytes, `u32` subtraction, division and
+            // remainder panic exactly when the `u8` ones do, so they reuse the
+            // checked `u32` helpers.
             Rvalue::BinaryOp(
-                op @ (BinaryOp::Add(Overflow::Panic) | BinaryOp::Sub(Overflow::Panic)),
+                op @ (BinaryOp::Add(Overflow::Panic)
+                | BinaryOp::Sub(Overflow::Panic)
+                | BinaryOp::Mul(Overflow::Panic)
+                | BinaryOp::Div(Overflow::Panic)
+                | BinaryOp::Rem(Overflow::Panic)),
                 left,
                 right,
             ) if target.unsigned("U8") && left.ty().unsigned("U8") && right.ty().unsigned("U8") => {
@@ -1728,12 +1742,28 @@ impl<'a> FunctionEmitter<'a> {
                 }
                 let left = self.operand(left)?;
                 let right = self.operand(right)?;
-                Ok(if matches!(op, BinaryOp::Add(_)) {
-                    self.emission.helpers.insert(Helper::U8Add);
-                    format!("$u8_add({left}, {right})")
-                } else {
-                    self.emission.helpers.insert(Helper::Scalar);
-                    format!("$sub({left}, {right})")
+                Ok(match op {
+                    BinaryOp::Add(_) => {
+                        self.emission.helpers.insert(Helper::U8Add);
+                        format!("$u8_add({left}, {right})")
+                    }
+                    BinaryOp::Sub(_) => {
+                        self.emission.helpers.insert(Helper::Scalar);
+                        format!("$sub({left}, {right})")
+                    }
+                    BinaryOp::Mul(_) => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        self.emission.helpers.insert(Helper::U8Mul);
+                        format!("$u8_mul({left}, {right})")
+                    }
+                    BinaryOp::Div(_) => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        format!("$u32_div({left}, {right})")
+                    }
+                    _ => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        format!("$u32_rem({left}, {right})")
+                    }
                 })
             }
             Rvalue::BinaryOp(op, left, right)

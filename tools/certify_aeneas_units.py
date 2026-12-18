@@ -89,7 +89,7 @@ FIXTURES = [
      ["le_u8", "lt_u8"]),
     ("U8Ops", "tools/u8_ops.rs", "u8_ops", "U8OpsSource",
      ["id_u8", "widen_u8", "narrow_u32", "less_u8", "at_most_u8", "same_u8", "larger_u8",
-      "add_u8", "sub_u8", "spread_u8"]),
+      "add_u8", "sub_u8", "spread_u8", "mul_u8", "div_u8", "rem_u8"]),
     ("Generics", "tools/generics.rs", "generics", "GenericsModel",
      ["pick_u32", "pick_bool", "sides_total", "square_total", "rect_total", "mixed", "scores", "chosen_total",
       "swapped_left", "swapped_flag", "tiles"],
@@ -240,6 +240,7 @@ DEFAULT_MUTATIONS = {
     "u8 cast narrowed": (r"% 256\)", "% 255)"),
     "u8 add bound widened": (r"if \(value > 255\) throw new Error", "if (value > 256) throw new Error"),
     "u8 subtraction made addition": (r"\$sub\(", "$add("),
+    "u8 product bound widened": (r"if \(product > 255\) throw new Error", "if (product > 256) throw new Error"),
 }
 
 
