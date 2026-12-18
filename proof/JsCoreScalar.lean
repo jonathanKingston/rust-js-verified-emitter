@@ -17,6 +17,11 @@ def u32Max : Int := 4294967295
 
 /-! ## Scalar trees -/
 
+/-- The scalar types an object argument's fields may have. -/
+inductive FTy where
+  | u32 | bool | u8
+  deriving DecidableEq, Repr
+
 inductive Ty where
   | u32 | bool
   /-- A `Uint8Array` of at most `u32Max` bytes. -/
@@ -27,7 +32,15 @@ inductive Ty where
   | i32
   /-- An integer of magnitude below `2^34`: a sum or difference of 32-bit integers. -/
   | wide
+  /-- A plain object (Rust struct) whose fields `key` hold values of these types. -/
+  | obj (fields : List (Name × FTy))
   deriving DecidableEq, Repr
+
+/-- The type a field of an object argument has. -/
+def FTy.ty : FTy → Ty
+  | .u32 => .u32
+  | .bool => .bool
+  | .u8 => .u8
 
 /-- The JavaScript bitwise operators on numbers. -/
 inductive BitOp where
@@ -96,6 +109,8 @@ inductive SExpr where
   | shr (left right : SExpr)
   /-- A string literal (a payload enum's `$tag` in a returned object). -/
   | str (value : String)
+  /-- Field `key` of the object passed as argument `param`. -/
+  | pfield (param : Nat) (key : Name)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -152,6 +167,14 @@ def hasTy : Value → Ty → Prop
   | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
   | .num n, .wide => -17179869184 < n ∧ n < 17179869184
   | _, _ => False
+
+/-- Field `k` of the object passed as argument `i`. -/
+def fieldOf (c : Ctx) (i : Nat) (k : Name) : Option Value :=
+  match c.args[i]? with
+  | some (.ref a) => match c.heap[a]? with
+    | some (.record fs) => fs.lookup k
+    | _ => none
+  | _ => none
 
 /-- The contents of the byte array passed as argument `i`. -/
 def bytesOf (c : Ctx) (i : Nat) : Option (List Nat) :=
@@ -217,6 +240,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.num x), some (.num y) => some (.num (toUint32 x >>> (toUint32 y % 32)))
     | _, _ => none
   | .str s => some (.str s)
+  | .pfield i k => fieldOf params i k
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []

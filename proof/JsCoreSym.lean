@@ -435,7 +435,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef | .str _ => true
+  | .null | .undef | .str _ | .pfield _ _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s

@@ -817,7 +817,7 @@ def below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => below b x
   | .byteLen _ => true
   | .byteAt _ x => below b x
-  | .null | .undef | .str _ => true
+  | .null | .undef | .str _ | .pfield _ _ => true
 
 def Ent.below (b : Nat) : Ent → Bool
   | .scalar s => AeneasJsCoreCheck.below b s
@@ -850,6 +850,7 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | null => intro _; rfl
   | undef => intro _; rfl
   | str _ => intro _; rfl
+  | pfield _ _ => intro _; rfl
   | byteAt i e ih => intro h; simp only [below] at h; simp only [evalE, ih h]
 
 section
