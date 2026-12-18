@@ -37,7 +37,9 @@ use core_ir::{
     OptionPayload, Overflow, RecordLayout, Terminator, Type, UInt, ValidatedFunction, Value,
     ValueId, VectorElement,
 };
-use js_tooling::{Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, Stmt, Symbol};
+use js_tooling::{
+    Binary, BuildError, Expr, GeneratedModule, ModuleBuilder, SchemaField, Stmt, Symbol,
+};
 use std::{collections::BTreeMap, fmt};
 
 /// The same closed ASCII module-export policy used by Oxc builders and declarations.
@@ -2210,6 +2212,8 @@ fn unit_section(
         let mut params = vec![];
         let mut body = vec![];
         let mut arguments = vec![];
+        // Payload enum parameters, dispatched on their `$tag` after the guards.
+        let mut dispatch: Vec<PayloadParam> = vec![];
         for ty in &ir.parameters {
             let p = m.symbol("argument")?;
             let guard = match ty {
@@ -2250,6 +2254,54 @@ fn unit_section(
                 }
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                // A payload enum crosses the boundary as the default emitter's
+                // `{ $tag: "Variant", key: value }` (proved in
+                // `AeneasJsCoreCheck.export_sound_k`): the export tests the tag
+                // against each variant, guards that variant's fields, and passes
+                // the private record whose unused slots hold their defaults.
+                Type::Record(id)
+                    if COMPACT_CONTROL
+                        && unit.boundary() == core_ir::Boundary::CheckedRustScalars
+                        && unit.payload_view(*id).is_some() =>
+                {
+                    let view = unit.payload_view(*id).expect("payload view");
+                    let layout = &unit.records()[id.0];
+                    let mut variants = vec![];
+                    for (variant, keys) in &view.variants {
+                        let mut names = std::collections::BTreeSet::new();
+                        let mut fields = vec![];
+                        for (key, slot) in keys {
+                            let guard = match layout.fields.get(*slot).map(|field| field.ty) {
+                                Some(core_ir::Type::UInt(UInt::U32)) => check_u32.clone(),
+                                Some(core_ir::Type::Bool) => check_bool.clone(),
+                                _ => return Err(LoweringError::UnsupportedSignature),
+                            };
+                            if key == "$tag" || *slot == 0 || !names.insert(key.as_str()) {
+                                return Err(LoweringError::UnsupportedSignature);
+                            }
+                            fields.push((m.admit_schema_field(key.clone()), *slot, guard));
+                        }
+                        variants.push((variant.clone(), fields));
+                    }
+                    let mut defaults = vec![Expr::number(0)?];
+                    for field in layout.fields.iter().skip(1) {
+                        defaults.push(match field.ty {
+                            core_ir::Type::UInt(UInt::U32) => Expr::number(0)?,
+                            core_ir::Type::Bool => Expr::boolean(false),
+                            _ => return Err(LoweringError::UnsupportedSignature),
+                        });
+                    }
+                    dispatch.push(PayloadParam {
+                        position: arguments.len(),
+                        argument: p.clone(),
+                        tag: m.admit_schema_field("$tag"),
+                        variants,
+                        defaults,
+                    });
+                    arguments.push(Expr::unit());
+                    params.push(p);
+                    continue;
                 }
                 // A plain record of `u32`/`bool` fields crosses the boundary as an
                 // object of its named fields (the compact checker's ABI, proved in
@@ -2366,19 +2418,22 @@ fn unit_section(
             arguments.push(Expr::local(&p));
             params.push(p);
         }
-        let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
-        let result = if vectors.contains_key(&export.function.0) {
-            result
-        } else {
-            return_expression(
-                ir.result,
-                result,
-                &conversions,
-                &vector_codecs,
-                &option_codecs,
-            )
+        let finish = |arguments: Vec<Expr>| {
+            let result = Expr::call(Expr::local(&entries[export.function.0]), arguments);
+            let result = if vectors.contains_key(&export.function.0) {
+                result
+            } else {
+                return_expression(
+                    ir.result,
+                    result,
+                    &conversions,
+                    &vector_codecs,
+                    &option_codecs,
+                )
+            };
+            vec![Stmt::return_(result)]
         };
-        body.push(Stmt::return_(result));
+        body.extend(payload_dispatch(&dispatch, arguments, &finish)?);
         decls.push(Stmt::function(&entry, params, body));
         exports.push((export.name.clone(), entry));
     }
@@ -2392,4 +2447,53 @@ fn unit_section(
         body,
         exports,
     })
+}
+
+/// A variant's field: its key, the record slot it fills and the field's guard.
+type PayloadField = (SchemaField, usize, Symbol);
+
+/// A payload enum parameter of an export: where its private record goes in the
+/// call, the variants' keys with their record slots and guards, and each slot's
+/// default.
+struct PayloadParam {
+    position: usize,
+    argument: Symbol,
+    tag: SchemaField,
+    variants: Vec<(String, Vec<PayloadField>)>,
+    defaults: Vec<Expr>,
+}
+
+/// `if (argument["$tag"] === "V") { guards; … } else if … else panic`, one
+/// parameter inside another's arms, with `finish` making the call.
+fn payload_dispatch(
+    params: &[PayloadParam],
+    arguments: Vec<Expr>,
+    finish: &dyn Fn(Vec<Expr>) -> Vec<Stmt>,
+) -> Result<Vec<Stmt>, BuildError> {
+    let Some((param, rest)) = params.split_first() else {
+        return Ok(finish(arguments));
+    };
+    let mut chain = vec![Stmt::rust_panic()];
+    for (index, (variant, fields)) in param.variants.iter().enumerate().rev() {
+        let mut arm = vec![];
+        let mut record = param.defaults.clone();
+        record[0] = Expr::number(index as u64)?;
+        for (key, slot, guard) in fields {
+            arm.push(Stmt::expression(Expr::call(
+                Expr::local(guard),
+                vec![Expr::schema_field_read(&param.argument, key)],
+            )));
+            record[*slot] = Expr::schema_field_read(&param.argument, key);
+        }
+        let mut arguments = arguments.clone();
+        arguments[param.position] = Expr::record(record);
+        arm.extend(payload_dispatch(rest, arguments, finish)?);
+        let test = Expr::binary(
+            Binary::Equal,
+            Expr::schema_field_read(&param.argument, &param.tag),
+            Expr::string(variant.clone()),
+        );
+        chain = vec![Stmt::if_else(test, arm, chain)];
+    }
+    Ok(chain)
 }

@@ -751,15 +751,35 @@ order (`checkU32(argument["w"])`, `checkBool(argument["open"])`) and passes
 parameter has type `Ty.obj` of its fields. The executor accepts the guards
 (`fieldGuards`) and reads a property of the argument as `SExpr.pfield i k`,
 which evaluates to that property of the argument object. The checker's entry
-for the parameter is a record of those properties (`paramEnts`), so Aeneas
+for the parameter is a record of those properties (`paramEntsK`), so Aeneas
 `field id k (param i)` and the JavaScript read meet in the same `SExpr`.
-`export_agrees_rec` states the claim for arguments passed through `inputR`,
-an object keyed by the record's field names from `tab.names`. A record
+`export_agrees_k` states the claim for arguments passed through `inputK`:
+a record is an object keyed by the record's field names from `tab.names`. A record
 argument of the wrong shape is not yet claimed to throw (the certificate has
 no `_rejects` theorem for such exports), and objects with getters are outside
 the JsCore model: the emitter reads each property twice. The edits for this
 module swap the copied fields, drop a field guard and rename a guarded key.
-Payload enum parameters are still refused.
+
+A root may also take a payload enum of `u32` and `bool` fields (`perimeter`
+and `reshape` in `tools/payload_enum.rs`), passed as the default emitter's
+`{ $tag: "Rect", w: 3, h: 4 }`. The compact emitter tests the tag against each
+variant in turn (`argument["$tag"] === "Rect"`), guards that variant's fields
+and passes the private record `[1, 0, argument["w"], argument["h"]]`, whose
+unused slots hold their defaults; an unknown tag throws. In JsCore the
+parameter has type `Ty.pay` of its variants. The executor reads each tag
+test as a branch on `SExpr.tagIs i name` and, in each arm, refines the
+argument to the variant's object (`refineS`, `tag_sim`). The checker peels
+those branches (`chkDisp`): in the arm for variant `n` the parameter's entry
+is `payEnt`, the record whose tag is `n`'s index, whose used slots are the
+argument's properties and whose other slots are `tab.defaults`. Arms for no
+remaining variant are unreachable. `GoodP` states what the exporter's
+`encodeRecord` gives (the tag in slot 0, fields of their slot's type,
+defaults elsewhere), and the certificate proves it per constructor. The edits
+rename a tested variant, pass another variant's tag and swap two copied
+fields. Wrong payload arguments are not yet claimed to throw, so dropping a
+field guard is not caught. A root with two payload enum arguments (`pair`)
+nests the dispatch and the certificate exhausts the kernel's memory for now;
+records holding payload enums and payload enums in loops are still refused.
 
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 

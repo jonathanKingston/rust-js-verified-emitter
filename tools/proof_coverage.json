@@ -1,5 +1,5 @@
 {
-  "certified_percent": 57.4,
+  "certified_percent": 58.0,
   "unproved": {
     "tools/aeneas_byte_matches_fixture.rs": [
       "unsupported_add",
@@ -99,8 +99,6 @@
     "tools/payload_enum.rs": [
       "event",
       "pair",
-      "perimeter",
-      "reshape",
       "score",
       "tag"
     ],

@@ -5452,14 +5452,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     | fuel+1, .result ok err => holdsPayload fuel ok || holdsPayload fuel err
     | _, _ => false
   unless payloadIds.isEmpty do
-    -- A root may return a payload enum itself: the emitter shows it as the
-    -- default emitter's `{ $tag, … }` object. Parameters and records holding
-    -- one are not admitted at the boundary yet.
+    -- A root may take or return a payload enum itself: the emitter shows it as
+    -- the default emitter's `{ $tag, … }` object. Records holding one are not
+    -- admitted at the boundary yet.
+    let directPayload : Scalar → Bool
+      | .record id => !records[id]!.variants.isEmpty
+      | _ => false
     for entry in entries.take roots.length do
-      let directPayload := match entry.result with
-        | .record id => !records[id]!.variants.isEmpty
-        | _ => false
-      if entry.parameters.any (holdsPayload 257) || (!directPayload && holdsPayload 257 entry.result) then
+      if entry.parameters.any (fun ty => !directPayload ty && holdsPayload 257 ty) ||
+          (!directPayload entry.result && holdsPayload 257 entry.result) then
         throw (IO.userError "payload enums at the export boundary are outside current admission")
     for entry in entries do
       if entry.loopInfo.isSome then

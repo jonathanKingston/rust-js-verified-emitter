@@ -80,9 +80,10 @@ FIXTURES = [
     ("TryFrom", "tools/try_from_enum.rs", "try_from_enum", "TryFromSource",
      ["classify", "remapped"], ["--scalar-enum-match"]),
     # Payload enums inside a function, lowered to tagged records (`tag` + one slot per field),
-    # and returned at the boundary as the default emitter's `{ $tag: "Variant", field: value }`.
+    # taken and returned at the boundary as the default emitter's `{ $tag: "Variant", field: value }`.
+    # `pair` (two payload arguments, nine dispatch arms) exhausts the kernel's memory for now.
     ("PayloadEnum", "tools/payload_enum.rs", "payload_enum", "PayloadSource",
-     ["tagged_size", "shape"], ["--scalar-enum-match"]),
+     ["tagged_size", "shape", "perimeter", "reshape"], ["--scalar-enum-match"]),
     ("Try", "tools/aeneas_try_fixture.rs", "aeneas_try_fixture", "TrySource",
      ["sum_or", "sum_code", "is_zero"]),
     ("Unwrap", "tools/unwrap.rs", "unwrap", "UnwrapSource",
@@ -143,7 +144,7 @@ PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 KERNEL_REJECTION = re.compile(
     r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
     r"argument has type\s+true = true\s+but function has type\s+"
-    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTop)\b")
+    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTopK?)\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -188,6 +189,11 @@ MUTATIONS = {
     "argument fields swapped": (r'\[(\$\w+)\["w"\], \1\["h"\]\]', r'[\1["h"], \1["w"]]'),
     "argument guard dropped": (r'\$\w+_checkU32\(\$\w+\["h"\]\);\n\s*', ''),
     "argument key renamed": (r'(_check\w+\(\$\w+)\["count"\]\)', r'\1["total"])'),
+    # Payload enum parameters: a variant tested under the wrong name, a variant
+    # passed with another variant's tag, and two fields copied into each other's slots.
+    "argument variant renamed": (r'(\["\$tag"\] === )"Rect"', r'\1"Rectangle"'),
+    "argument tag changed": (r'(return \$\w+_kernel\(\[\n\s*)1,', r'\g<1>2,'),
+    "argument slots swapped": (r'(\$\w+_argument)\["w"\],(\s*)(\$\w+_argument)\["h"\]', r'\3["h"],\2\1["w"]'),
     "exponent literal": (r"= (\d)e(\d+);", lambda m: f"= {m.group(1)}e{int(m.group(2)) + 1};"),
     "try residual made ok": (r"(const \$\w+ = )\[false, (\$\w+_argument)\];", r"\1[true, \2];"),
     "bitwise and made or": (r"& (\$\w+)\) >>> 0", r"| \1) >>> 0"),
@@ -228,6 +234,17 @@ EQUIVALENT = {
     ("RecordParams", "difference", "boundary field renamed"),
     ("RecordParams", "wider", "boundary field renamed"),
     ("RecordParams", "borrowed", "boundary field renamed"),
+    # These return a number: the edited `Shape` result converter is never called.
+    *((("PayloadEnum", fn, label) for fn in ("perimeter",) for label in
+       ("boundary variant renamed", "boundary field renamed", "boundary slot moved", "boundary tag test"))),
+    # `Rect { w, h }` is read as `w + h` (and reshaped to `Circle(w + h)`): swapping the fields changes nothing.
+    ("PayloadEnum", "perimeter", "argument slots swapped"),
+    ("PayloadEnum", "reshape", "argument slots swapped"),
+    # `reshape` returns `Rect { w: r, h: r }`: both slots hold the same value.
+    ("PayloadEnum", "reshape", "boundary slot moved"),
+    # Wrong payload enum arguments are not claimed to be refused (only scalar and
+    # byte-slice parameters have a refusal theorem), so a dropped field guard keeps every claim.
+    *((("PayloadEnum", fn, "argument guard dropped") for fn in ("perimeter", "reshape"))),
     # Both fields of `Snapshot` hold the argument, so swapping them changes nothing.
     ("Unsigned", "snapshot", "result order"),
     # `flag` returns Ok(true) or Err(false): each payload equals its tag.
@@ -466,8 +483,8 @@ TEXT_MUTATIONS = {
 
 
 def payload_views(llbc, unit):
-    """The payload enum a unit's root returns, shown as the Rust enum the LLBC declares:
-    variants in declaration order with their field names (`_0`, … when positional)."""
+    """The payload enums a unit's root takes or returns, shown as the Rust enum the LLBC
+    declares: variants in declaration order with their field names (`_0`, … when positional)."""
     enums = {}
     for decl in json.loads(llbc.read_text())["translated"]["type_decls"]:
         if decl and isinstance(decl.get("kind"), dict) and "Enum" in decl["kind"]:
@@ -476,10 +493,11 @@ def payload_views(llbc, unit):
                             for v in decl["kind"]["Enum"]]
     views = []
     document = json.loads(unit.read_text())
-    # Only a root that returns the enum shows it at the boundary.
-    shown = document["functions"][0]["result"]
+    # Only the root's parameters and result cross the boundary.
+    root = document["functions"][0]
+    shown = [root["result"], *root["parameters"]]
     for index, record in enumerate(document.get("records", [])):
-        if shown != {"record": index}:
+        if {"record": index} not in shown:
             continue
         variants = enums.get(record["name"].split(".")[-1])
         slots = [f"{v}_{i}" for v, keys in variants or [] for i in range(len(keys))]

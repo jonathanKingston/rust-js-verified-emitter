@@ -44,6 +44,34 @@ fn declarations(
     };
     let mut output = String::new();
     for (index, layout) in unit.records().iter().enumerate() {
+        // A payload enum is the default emitter's `{ $tag: "Variant", key: value }`.
+        if let Some(view) = unit.payload_view(core_ir::RecordId(index)) {
+            let variants = view
+                .variants
+                .iter()
+                .map(|(variant, keys)| {
+                    let mut fields = vec![format!(
+                        "\"$tag\": {}",
+                        serde_json::to_string(variant).map_err(|e| e.to_string())?
+                    )];
+                    for (key, slot) in keys {
+                        let field = layout
+                            .fields
+                            .get(*slot)
+                            .ok_or("payload slot out of range")?;
+                        fields.push(format!(
+                            "{}: {}",
+                            serde_json::to_string(key).map_err(|e| e.to_string())?,
+                            ty(field.ty)?
+                        ));
+                    }
+                    Ok(format!("{{ {} }}", fields.join("; ")))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+                .join(" | ");
+            output.push_str(&format!("type {} = {variants};\n", aliases[index]));
+            continue;
+        }
         let fields = layout
             .fields
             .iter()
@@ -89,12 +117,11 @@ fn declarations(
                 {
                     return Ok(format!("p{index}: {}", ty(*t)?));
                 }
-                // Plain record parameters cross as objects of their named fields
-                // (the compact checker's boundary; payload enums are not admitted).
-                if let Type::Record(record) = t
+                // Record parameters cross as objects of their named fields, and
+                // payload enums as `{ $tag, … }` (the compact checker's boundary).
+                if matches!(t, Type::Record(_))
                     && backend_js::COMPACT_CONTROL
                     && unit.boundary() == Boundary::CheckedRustScalars
-                    && unit.payload_view(*record).is_none()
                 {
                     return Ok(format!("p{index}: {}", ty(*t)?));
                 }

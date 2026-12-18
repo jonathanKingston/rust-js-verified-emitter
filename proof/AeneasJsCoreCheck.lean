@@ -868,7 +868,7 @@ def below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => below b x
   | .byteLen _ => true
   | .byteAt _ x => below b x
-  | .null | .undef | .str _ | .pfield _ _ | .big _ => true
+  | .null | .undef | .str _ | .pfield _ _ | .tagIs _ _ | .big _ => true
 
 def Ent.below (b : Nat) : Ent → Bool
   | .scalar s => AeneasJsCoreCheck.below b s
@@ -902,6 +902,7 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | undef => intro _; rfl
   | str _ => intro _; rfl
   | pfield _ _ => intro _; rfl
+  | tagIs _ _ => intro _; rfl
   | big _ => intro _; rfl
   | byteAt i e ih => intro h; simp only [below] at h; simp only [evalE, ih h]
 
@@ -1005,6 +1006,9 @@ structure Tab where
   /-- For a record that stands for a payload enum (field 0 the variant's tag):
   each variant's name and its JavaScript fields with the record slot each reads. -/
   views : Nat → Option (List (Name × List (Name × Nat))) := fun _ => none
+  /-- For such a record: what each slot holds when the variant does not use it
+  (`0` or `false`), as the exporter encodes it. -/
+  defaults : Nat → Option (List SExpr) := fun _ => none
 
 /-- The JavaScript locals `base, …, base + k - 1`. -/
 def stateVars (base k : Nat) : List SExpr := (List.range k).map fun i => .local (base + i)
@@ -4483,23 +4487,21 @@ theorem enc_bool {ctx : Ctx} {v : AValue} {w : Value} {b : Bool} (he : Enc ctx v
     w = .bool b := by subst hb; simpa [Enc] using he
 
 /-- The export theorem for a tree that evaluates as the executor's tree, given
-how the arguments are allocated and what the checker's parameter entries stand for. -/
-theorem export_core {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+how the arguments are allocated and that the checker relates the trees. -/
+theorem export_core_sim {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hcomp : ∃ t, symExport k prog path exported tys = some t ∧ ∀ ps, evalT ps [] t = evalT ps [] target)
-    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat)
-    {src : AeneasScalar.Tree} (penv : List Ent) (hck : chkT tab (calleeAt tab d) penv [] [] 0 src target = true)
+    (tab : Tab) (calls : AeneasScalar.CallResolver)
+    {src : AeneasScalar.Tree}
     (args : List AValue) (inp : List Input) (ws : List Value) (h' : Heap)
     (hal : allocateAll [] inp = (ws, [] ++ h'))
-    (hP : ParamsRel ⟨ws, [] ++ h', 0⟩ [] penv args)
+    (S : Sim tab.lax (VRel tab ⟨ws, [] ++ h', 0⟩) (AeneasScalar.evalCalls calls args [] src)
+      (fun f => evalT { (⟨ws, [] ++ h', 0⟩ : Ctx) with fuel := f } [] target))
     (typed : allOk ([] ++ h') (pad tys.length ws) tys = true) :
     (∀ v, AeneasScalar.evalCalls calls args [] src = .ok v →
       ∃ fuel w h, callExport fuel prog path exported inp = .ok (w, h) ∧ Returns tab v w h) ∧
     (∀ e, AeneasScalar.evalCalls calls args [] src = .fail e → Claim tab.lax e →
       ∃ fuel, callExport fuel prog path exported inp = .error .thrown) := by
   obtain ⟨t, hts, he⟩ := hcomp
-  let ctx : Ctx := ⟨ws, [] ++ h', 0⟩
-  have S := chkT_sound tab calls ctx (calleeAt tab d) (calleeAt_sound tab calls hf ctx d) hf src _ [] [] args []
-    target [] hck hP ⟨rfl, fun i v e hv _ => by simp at hv⟩ (facts_nil _ _)
   have hres : ∀ f, match evalT ⟨ws, [] ++ h', f⟩ [] target with
       | .ok v => ∃ f h, callExport f prog path (exported) inp = .ok (v, h)
       | .record fs => ∃ f h a, callExport f prog path exported inp = .ok (.ref a, h) ∧
@@ -4587,6 +4589,22 @@ theorem export_core {k : Nat} {prog : Program} {path : String} {exported : Name}
     have hx := hres f0
     rw [show evalT ⟨ws, [] ++ h', f0⟩ [] target = .panic from hf0 f0 (Nat.le_refl _)] at hx
     exact hx
+
+theorem export_core {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hcomp : ∃ t, symExport k prog path exported tys = some t ∧ ∀ ps, evalT ps [] t = evalT ps [] target)
+    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat)
+    {src : AeneasScalar.Tree} (penv : List Ent) (hck : chkT tab (calleeAt tab d) penv [] [] 0 src target = true)
+    (args : List AValue) (inp : List Input) (ws : List Value) (h' : Heap)
+    (hal : allocateAll [] inp = (ws, [] ++ h'))
+    (hP : ParamsRel ⟨ws, [] ++ h', 0⟩ [] penv args)
+    (typed : allOk ([] ++ h') (pad tys.length ws) tys = true) :
+    (∀ v, AeneasScalar.evalCalls calls args [] src = .ok v →
+      ∃ fuel w h, callExport fuel prog path exported inp = .ok (w, h) ∧ Returns tab v w h) ∧
+    (∀ e, AeneasScalar.evalCalls calls args [] src = .fail e → Claim tab.lax e →
+      ∃ fuel, callExport fuel prog path exported inp = .error .thrown) :=
+  export_core_sim hcomp tab calls args inp ws h' hal
+    (chkT_sound tab calls _ (calleeAt tab d) (calleeAt_sound tab calls hf _ d) hf src _ [] [] args []
+      target [] hck hP ⟨rfl, fun i v e hv _ => by simp at hv⟩ (facts_nil _ _)) typed
 
 /-- The export theorem for a tree that evaluates as the executor's tree. -/
 theorem export_sound_of {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
@@ -4865,21 +4883,6 @@ def entOf (tab : Tab) (i : Nat) : Option Nat → Ent
   | none => .scalar (.param i)
   | some id => .record id (((tab.names id).getD []).map (SExpr.pfield i))
 
-def paramEntsFrom (tab : Tab) : Nat → List (Option Nat) → List Ent
-  | _, [] => []
-  | i, o :: ids => entOf tab i o :: paramEntsFrom tab (i + 1) ids
-
-/-- The checker's parameter entries: `none` for a plain parameter, `some id` for a record. -/
-def paramEnts (tab : Tab) (ids : List (Option Nat)) : List Ent := paramEntsFrom tab 0 ids
-
-theorem paramEntsFrom_get (tab : Tab) : ∀ (j : Nat) (ids : List (Option Nat)) (i : Nat),
-    (paramEntsFrom tab j ids)[i]? = ids[i]?.map (entOf tab (j + i))
-  | _, [], _ => by simp [paramEntsFrom]
-  | j, o :: ids, 0 => by simp [paramEntsFrom]
-  | j, o :: ids, i + 1 => by
-    simp only [paramEntsFrom, List.getElem?_cons_succ, paramEntsFrom_get tab (j + 1) ids i]
-    rw [show j + 1 + i = j + (i + 1) by omega]
-
 theorem allocFields_good (h : Heap) : ∀ (ns : List Name) (vs : List AValue), (∀ x ∈ vs, GoodF x) →
     allocateFields h (ns.zip (vs.map input)) = (ns.zip (vs.map encF), h)
   | [], _, _ => by simp [allocateFields]
@@ -4914,26 +4917,6 @@ theorem alloc_arg (tab : Tab) (h : Heap) (o : Option Nat) (v : AValue) (g : Good
     refine ⟨.ref h.length, [.record (ns.zip (vs.map encF))], ?_,
       fun c hc => ⟨ns, vs, h.length, rfl, hn, hl, hd, gf, rfl, hc _ _ (by simp)⟩⟩
     simp [inputR, hn, allocate, allocFields_good h ns vs gf]
-
-theorem alloc_relR (tab : Tab) : ∀ (ids : List (Option Nat)) (args : List AValue) (h : Heap),
-    List.Forall₂ (GoodR tab) ids args →
-    ∃ ws h', allocateAll h (args.map (inputR tab)) = (ws, h ++ h') ∧ ws.length = args.length ∧
-      ∀ (i : Nat) o v, ids[i]? = some o → args[i]? = some v → ∃ w, ws[i]? = some w ∧
-        ∀ c : Ctx, (∀ (a : Nat) x, (h ++ h')[a]? = some x → c.heap[a]? = some x) → ArgRel tab c o v w
-  | _, _, h, .nil => ⟨[], [], by simp [allocateAll], rfl, fun i o v ho hv => by simp at hv⟩
-  | o :: ids, v :: args, h, .cons g rest => by
-    obtain ⟨w, h1, ha, hw⟩ := alloc_arg tab h o v g
-    obtain ⟨ws, h2, hal, hlen, hr⟩ := alloc_relR tab ids args (h ++ h1) rest
-    refine ⟨w :: ws, h1 ++ h2, by simp [allocateAll, ha, hal], by simp [hlen], ?_⟩
-    intro i o' v' ho hv
-    cases i with
-    | zero =>
-      simp at ho hv; subst ho hv
-      exact ⟨w, rfl, fun c hc => hw c (fun a x hx => hc a x (by
-        rw [← List.append_assoc, List.getElem?_append_left (List.getElem?_eq_some_iff.mp hx).1]; exact hx))⟩
-    | succ i =>
-      obtain ⟨w', hw', e⟩ := hr i o' v' (by simpa using ho) (by simpa using hv)
-      exact ⟨w', by simpa using hw', fun c hc => e c (fun a x hx => hc a x (by simpa using hx))⟩
 
 theorem fields_den (c : Ctx) (i : Nat) (L : List (Name × Value))
     (hf : ∀ k, evalE c [] (.pfield i k) = L.lookup k) :
@@ -4975,94 +4958,593 @@ theorem okFields_zip (L : List (Name × Value)) :
     have gv := g v (by simp)
     cases v <;> simp [GoodF] at gv <;> simp [okScalar, encF, ftyOf, u32_val_le]
 
-theorem allOk_ofR (tab : Tab) (c : Ctx) : ∀ (ids : List (Option Nat)) (args : List AValue) (ws : List Value),
-    List.Forall₂ (GoodR tab) ids args → ws.length = args.length →
-    (∀ (i : Nat) o v, ids[i]? = some o → args[i]? = some v → ∃ w, ws[i]? = some w ∧ ArgRel tab c o v w) →
-    allOk c.heap ws (args.map (tyOfR tab)) = true
+/-- The checker's entry for payload enum parameter `i` in the arm for variant `n`:
+the record whose tag is the variant's index, whose slots the variant uses are the
+argument's properties, and whose other slots hold their defaults. -/
+def payEnt (tab : Tab) (id i : Nat) (n : String) : Option Ent := do
+  let vars ← tab.views id
+  let k ← vars.findIdx? (·.1 == n)
+  let (_, keys) ← vars[k]?
+  let ds ← tab.defaults id
+  some (.record id ((List.range ds.length).map fun j =>
+    if j = 0 then .lit k else
+    match keys.find? (·.2 == j) with
+    | some (key, _) => .pfield i key
+    | none => ds.getD j (.lit 0)))
+
+/-- Payload enum argument `i` (record `id`), whose `$tag` is one of `names`. -/
+def PayRel (tab : Tab) (ctx : Ctx) (i id : Nat) (names : List String) (v : AValue) : Prop :=
+  ∃ n ∈ names, fieldOf ctx i "$tag" = some (.str n) ∧ ∃ e, payEnt tab id i n = some e ∧ EntRel ctx [] e v
+
+/-- Payload enum parameters: the JavaScript tests their `$tag`s; in the arm for
+variant `n` of parameter `i` the checker reads `i` as `payEnt`'s record. -/
+def chkDisp (tab : Tab) (cal : Callee) (src : AeneasScalar.Tree) :
+    List Ent → List (Nat × Nat × List String) → Tree → Bool
+  | penv, [], t => chkT tab cal penv [] [] 0 src t
+  | _, (_, _, []) :: _, _ => true
+  | penv, (i, id, names) :: rest, .branch (.atom (.tagIs i' n)) y no =>
+    i' == i && names.contains n &&
+    (match payEnt tab id i n with
+      | some e => chkDisp tab cal src (penv.set i e) rest y
+      | none => false) &&
+    chkDisp tab cal src penv ((i, id, names.erase n) :: rest) no
+  | _, _, _ => false
+
+section
+variable (tab : Tab) (calls : AeneasScalar.CallResolver) (ctx : Ctx) (cal : Callee)
+  (hcal : CalSound ctx tab.lax calls cal) (hfn : FnsOk tab calls)
+include hcal hfn
+
+set_option linter.unusedTactic false in
+theorem chkDisp_sound (src : AeneasScalar.Tree) : ∀ (t : Tree) (penv : List Ent)
+    (pays : List (Nat × Nat × List String)) (P : List AValue),
+    chkDisp tab cal src penv pays t = true →
+    (∀ j v e, P[j]? = some v → penv[j]? = some e → j ∉ pays.map (·.1) → EntRel ctx [] e v) →
+    (∀ x ∈ pays, ∃ v, P[x.1]? = some v ∧ PayRel tab ctx x.1 x.2.1 x.2.2 v) →
+    Sim tab.lax (VRel tab ctx) (AeneasScalar.evalCalls calls P [] src) (fun f => evalT { ctx with fuel := f } [] t) := by
+  intro t
+  induction t with
+  | branch c y no ihy ihn =>
+    intro penv pays P h hP hpay
+    rcases pays with _ | ⟨⟨i, id, _ | ⟨n0, ns⟩⟩, rest⟩
+    · exact chkT_sound tab calls ctx cal hcal hfn src penv [] [] P [] _ [] h
+        (fun j v e hv he => hP j v e hv he (by simp)) ⟨rfl, fun _ _ _ hv _ => by simp at hv⟩ (facts_nil _ _)
+    · obtain ⟨v, -, n, hn, -⟩ := hpay _ (List.mem_cons_self ..)
+      simp at hn
+    rcases c with ⟨e⟩ | _ | _ <;> try (simp [chkDisp] at h; done)
+    cases e <;> try (simp [chkDisp] at h; done)
+    rename_i i' n
+    simp only [chkDisp, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨rfl, hc⟩, hy⟩, hno⟩ := h
+    obtain ⟨v, hv, m, hm, htag, e0, he0, hrel⟩ := hpay _ (List.mem_cons_self ..)
+    have hev : ∀ f, evalE ({ ctx with fuel := f } : Ctx) [] (.tagIs i' n) = some (.bool (decide (m = n))) := by
+      intro f; simp only [fieldOf] at htag ⊢; simp [evalE, fieldOf, htag]
+    by_cases hmn : m = n
+    · subst hmn
+      cases hpe : payEnt tab id i' m <;> simp [hpe] at hy
+      rw [he0] at hpe; cases hpe
+      have := ihy (penv.set i' e0) rest P hy ?_ ?_
+      · refine sim_congr_ev this ⟨0, fun f _ => ?_⟩
+        simp [evalT, Cond.expr, hev]
+      · intro j w e hw he hj
+        by_cases hji : j = i'
+        · subst hji; rw [hv] at hw; cases hw
+          simp only [List.getElem?_set_self'] at he
+          cases hp : penv[j]? <;> simp [hp] at he; exact he ▸ hrel
+        · rw [List.getElem?_set_ne (Ne.symm hji)] at he
+          exact hP j w e hw he (by simp at hj ⊢; exact ⟨hji, hj⟩)
+      · intro x hx; exact hpay x (List.mem_cons_of_mem _ hx)
+    · have := ihn penv ((i', id, (n0 :: ns).erase n) :: rest) P hno ?_ ?_
+      · refine sim_congr_ev this ⟨0, fun f _ => ?_⟩
+        simp [evalT, Cond.expr, hev, hmn]
+      · intro j w e hw he hj; exact hP j w e hw he (by simpa using hj)
+      · intro x hx
+        rcases List.mem_cons.1 hx with rfl | hx
+        · exact ⟨v, hv, m, List.mem_erase_of_ne hmn |>.2 hm, htag, e0, he0, hrel⟩
+        · exact hpay x (List.mem_cons_of_mem _ hx)
+  | _ =>
+    intro penv pays P h hP hpay
+    rcases pays with _ | ⟨⟨i, id, _ | ⟨n0, ns⟩⟩, rest⟩
+    · exact chkT_sound tab calls ctx cal hcal hfn src penv [] [] P [] _ [] h
+        (fun j v e hv he => hP j v e hv he (by simp)) ⟨rfl, fun _ _ _ hv _ => by simp at hv⟩ (facts_nil _ _)
+    · obtain ⟨v, -, n, hn, -⟩ := hpay _ (List.mem_cons_self ..)
+      simp at hn
+    · simp [chkDisp] at h
+end
+
+/-! ### Payload enum parameters -/
+
+/-- How a parameter crosses the boundary: a plain value, a record `id` of
+`u32`/Boolean fields, or a payload enum lowered to record `id`. -/
+inductive PKind where
+  | plain
+  | record (id : Nat)
+  | pay (id : Nat)
+  deriving DecidableEq, Repr
+
+/-- The JavaScript type of a slot that holds `d` when unused. -/
+def dty : SExpr → FTy
+  | .boolean _ => .bool
+  | _ => .u32
+
+/-- An unused slot holds its default. -/
+def defOk : SExpr → AValue → Prop
+  | .lit n, .uint x => x.val = n
+  | .boolean b, .boolean b' => b' = b
+  | _, _ => False
+
+/-- What `GoodP` gives, in the form the proofs use. -/
+def GoodPParts (tab : Tab) (id : Nat) (vs : List AValue) : Prop :=
+  ∃ vars ds, ∃ x : U32, ∃ nm keys, tab.views id = some vars ∧ tab.defaults id = some ds ∧
+    vs.length = ds.length ∧ vs[0]? = some (.uint x) ∧
+    vars.findIdx? (·.1 == nm) = some x.val ∧ vars[x.val]? = some (nm, keys) ∧
+    (keys.map (·.1)).Nodup ∧ "$tag" ∉ keys.map (·.1) ∧
+    (∀ kj ∈ keys, ∃ w, vs[kj.2]? = some w ∧ GoodF w ∧ ftyOf w = dty (ds.getD kj.2 (.lit 0))) ∧
+    (∀ j w, vs[j]? = some w → j ≠ 0 → (∀ kj ∈ keys, kj.2 ≠ j) → defOk (ds.getD j (.lit 0)) w)
+
+/-- Slots `j, j + 1, …` of a lowered payload enum value, with their defaults:
+a slot a key reads holds a field of the slot's type, any other slot but the
+tag (slot 0) its default. -/
+def SlotsOk (keys : List (Name × Nat)) : Nat → List AValue → List SExpr → Prop
+  | _, [], [] => True
+  | j, w :: vs, d :: ds => (match keys.find? (·.2 == j) with
+      | some _ => j ≠ 0 ∧ GoodF w ∧ ftyOf w = dty d
+      | none => j = 0 ∨ defOk d w) ∧ SlotsOk keys (j + 1) vs ds
+  | _, _, _ => False
+
+/-- A payload enum value as the exporter lowers it: slot 0 holds the index `x` of
+its variant `nm`, the slots the variant uses hold `u32`/Boolean fields of their
+slot's type, and the other slots their defaults. -/
+def GoodP (tab : Tab) (id : Nat) (vs : List AValue) : Prop :=
+  ∃ vars ds, ∃ x : U32, ∃ nm keys, tab.views id = some vars ∧ tab.defaults id = some ds ∧
+    vs[0]? = some (.uint x) ∧ vars[x.val]? = some (nm, keys) ∧ vars.findIdx? (·.1 == nm) = some x.val ∧
+    (keys.map (·.1)).Nodup ∧ "$tag" ∉ keys.map (·.1) ∧ (keys.all fun kj => kj.2 < ds.length) = true ∧
+    SlotsOk keys 0 vs ds
+
+theorem slotsOk_length {keys : List (Name × Nat)} : ∀ (j : Nat) (vs : List AValue) (ds : List SExpr),
+    SlotsOk keys j vs ds → vs.length = ds.length
+  | _, [], [], _ => rfl
+  | j, _ :: vs, _ :: ds, h => by simp [slotsOk_length (j + 1) vs ds h.2]
+  | _, [], _ :: _, h => h.elim
+  | _, _ :: _, [], h => h.elim
+
+theorem slotsOk_get {keys : List (Name × Nat)} : ∀ (j : Nat) (vs : List AValue) (ds : List SExpr),
+    SlotsOk keys j vs ds → ∀ i w d, vs[i]? = some w → ds[i]? = some d →
+    (match keys.find? (·.2 == j + i) with
+      | some _ => j + i ≠ 0 ∧ GoodF w ∧ ftyOf w = dty d
+      | none => j + i = 0 ∨ defOk d w)
+  | _, [], _, _, _, _, _, hw, _ => by simp at hw
+  | _, _ :: _, [], h, _, _, _, _, _ => h.elim
+  | j, w0 :: vs, d0 :: ds, h, 0, w, d, hw, hd => by
+    simp at hw hd; subst hw hd; simpa using h.1
+  | j, _ :: vs, _ :: ds, h, i + 1, w, d, hw, hd => by
+    have := slotsOk_get (j + 1) vs ds h.2 i w d (by simpa using hw) (by simpa using hd)
+    rwa [show j + (i + 1) = j + 1 + i by omega]
+
+theorem GoodP.parts {tab : Tab} {id : Nat} {vs : List AValue} (g : GoodP tab id vs) : GoodPParts tab id vs := by
+  obtain ⟨vars, ds, x, nm, keys, hv, hd, h0, hk, hfind, hnd, htag, hlt, hs⟩ := g
+  have hlen := slotsOk_length 0 vs ds hs
+  refine ⟨vars, ds, x, nm, keys, hv, hd, hlen, h0, hfind, hk, hnd, htag, fun kj hkj => ?_, fun j w hw j0 hj => ?_⟩
+  · have hl : kj.2 < ds.length := by simpa using List.all_eq_true.1 hlt kj hkj
+    have hd' : ds[kj.2]? = some ds[kj.2] := List.getElem?_eq_getElem hl
+    have hw' : vs[kj.2]? = some vs[kj.2] := List.getElem?_eq_getElem (hlen ▸ hl)
+    have := slotsOk_get 0 vs ds hs kj.2 _ _ hw' hd'
+    simp only [Nat.zero_add] at this
+    cases hf : keys.find? (·.2 == kj.2) with
+    | none => exact absurd (List.find?_eq_none.1 hf kj hkj) (by simp)
+    | some _ =>
+      rw [hf] at this
+      exact ⟨_, hw', this.2.1, by rw [this.2.2, List.getD_eq_getElem?_getD, hd', Option.getD_some]⟩
+  · have hl : j < ds.length := hlen ▸ (List.getElem?_eq_some_iff.mp hw).1
+    have hd' : ds[j]? = some ds[j] := List.getElem?_eq_getElem hl
+    have := slotsOk_get 0 vs ds hs j w _ hw hd'
+    simp only [Nat.zero_add] at this
+    cases hf : keys.find? (·.2 == j) with
+    | some kj =>
+      have := List.find?_some hf
+      exact absurd (by simpa using this) (hj kj (List.mem_of_find?_eq_some hf))
+    | none =>
+      rw [hf] at this
+      rcases this with h | h
+      · exact absurd h j0
+      · rwa [List.getD_eq_getElem?_getD, hd', Option.getD_some]
+
+/-- The variant a lowered payload enum value holds. -/
+def payVar (tab : Tab) (id : Nat) (vs : List AValue) : Option (Name × List (Name × Nat)) :=
+  match (vs[0]? : Option AValue) with
+  | some (.uint x) => (tab.views id).bind (·[x.val]?)
+  | _ => none
+
+/-- The fields of the variant: each key with the value of its slot. -/
+def payFields (vs : List AValue) (keys : List (Name × Nat)) : List (Name × AValue) :=
+  keys.map fun kj => (kj.1, vs.getD kj.2 (.boolean false))
+
+/-- How a payload enum is passed: `{ $tag: nm, key: value, … }`. -/
+def payInput (tab : Tab) (id : Nat) (vs : List AValue) : Input :=
+  match payVar tab id vs with
+  | some (nm, keys) => .record (("$tag", .str nm) :: (payFields vs keys).map fun p => (p.1, AeneasJsCoreRead.input p.2))
+  | none => .undef
+
+def GoodK (tab : Tab) : PKind → AValue → Prop
+  | .plain, v => AeneasJsCoreRead.Good v
+  | .record id, v => GoodR tab (some id) v
+  | .pay id, v => ∃ vs, v = .record id vs ∧ GoodP tab id vs
+
+def inputK (tab : Tab) : PKind → AValue → Input
+  | .pay id, .record _ vs => payInput tab id vs
+  | _, v => inputR tab v
+
+/-- The JavaScript type of payload enum `id`: each variant's keys with their slot types. -/
+def payTy (tab : Tab) (id : Nat) : Ty :=
+  .pay (((tab.views id).getD []).map fun nk =>
+    (nk.1, nk.2.map fun kj => (kj.1, dty (((tab.defaults id).getD []).getD kj.2 (.lit 0)))))
+
+def tyOfK (tab : Tab) : PKind → AValue → Ty
+  | .pay id, _ => payTy tab id
+  | _, v => tyOfR tab v
+
+def entK (tab : Tab) (i : Nat) : PKind → Ent
+  | .plain => .scalar (.param i)
+  | .record id => entOf tab i (some id)
+  | .pay _ => .scalar (.param i)
+
+def paramEntsKFrom (tab : Tab) : Nat → List PKind → List Ent
+  | _, [] => []
+  | i, o :: ids => entK tab i o :: paramEntsKFrom tab (i + 1) ids
+
+def paramEntsK (tab : Tab) (ids : List PKind) : List Ent := paramEntsKFrom tab 0 ids
+
+def paysFrom (tab : Tab) : Nat → List PKind → List (Nat × Nat × List String)
+  | _, [] => []
+  | i, .pay id :: ids => (i, id, ((tab.views id).getD []).map (·.1)) :: paysFrom tab (i + 1) ids
+  | i, _ :: ids => paysFrom tab (i + 1) ids
+
+/-- The payload enum parameters: index, record, variant names. -/
+def paysOf (tab : Tab) (ids : List PKind) : List (Nat × Nat × List String) := paysFrom tab 0 ids
+
+theorem paramEntsKFrom_get (tab : Tab) : ∀ (j : Nat) (ids : List PKind) (i : Nat),
+    (paramEntsKFrom tab j ids)[i]? = ids[i]?.map (entK tab (j + i))
+  | _, [], _ => by simp [paramEntsKFrom]
+  | j, o :: ids, 0 => by simp [paramEntsKFrom]
+  | j, o :: ids, i + 1 => by
+    simp only [paramEntsKFrom, List.getElem?_cons_succ, paramEntsKFrom_get tab (j + 1) ids i]
+    rw [show j + 1 + i = j + (i + 1) by omega]
+
+theorem paysFrom_mem (tab : Tab) : ∀ (j : Nat) (ids : List PKind) x, x ∈ paysFrom tab j ids →
+    ∃ i, x.1 = j + i ∧ ids[i]? = some (.pay x.2.1) ∧ x.2.2 = ((tab.views x.2.1).getD []).map (·.1)
+  | _, [], _, h => by simp [paysFrom] at h
+  | j, o :: ids, x, h => by
+    cases o with
+    | pay id =>
+      simp only [paysFrom, List.mem_cons] at h
+      rcases h with rfl | h
+      · exact ⟨0, by simp, rfl, rfl⟩
+      · obtain ⟨i, h1, h2, h3⟩ := paysFrom_mem tab (j + 1) ids x h
+        exact ⟨i + 1, by omega, by simpa using h2, h3⟩
+    | _ =>
+      simp only [paysFrom] at h
+      obtain ⟨i, h1, h2, h3⟩ := paysFrom_mem tab (j + 1) ids x h
+      exact ⟨i + 1, by omega, by simpa using h2, h3⟩
+
+theorem paysFrom_pay (tab : Tab) : ∀ (j : Nat) (ids : List PKind) (i : Nat) id,
+    ids[i]? = some (.pay id) → j + i ∈ (paysFrom tab j ids).map (·.1)
+  | _, [], _, _, h => by simp at h
+  | j, o :: ids, 0, id, h => by simp at h; subst h; simp [paysFrom]
+  | j, o :: ids, i + 1, id, h => by
+    have := paysFrom_pay tab (j + 1) ids i id (by simpa using h)
+    rw [show j + (i + 1) = j + 1 + i by omega]
+    cases o <;> simp only [paysFrom, List.map_cons, List.mem_cons] <;> simp_all
+
+theorem paysFrom_not (tab : Tab) : ∀ (j : Nat) (ids : List PKind) (i : Nat),
+    j + i ∈ (paysFrom tab j ids).map (·.1) → ∃ id, ids[i]? = some (.pay id) := by
+  intro j ids i h
+  obtain ⟨x, hx, hx1⟩ := List.mem_map.1 h
+  obtain ⟨i', h1, h2, -⟩ := paysFrom_mem tab j ids x hx
+  have : i' = i := by omega
+  subst this; exact ⟨_, h2⟩
+
+theorem forall₂_of_get {α β : Type} {R : α → β → Prop} : ∀ (l1 : List α) (l2 : List β), l1.length = l2.length →
+    (∀ (i : Nat) a b, l1[i]? = some a → l2[i]? = some b → R a b) → List.Forall₂ R l1 l2
+  | [], [], _, _ => .nil
+  | [], _ :: _, h, _ => by simp at h
+  | _ :: _, [], h, _ => by simp at h
+  | a :: l1, b :: l2, h, hr => .cons (hr 0 a b rfl rfl)
+      (forall₂_of_get l1 l2 (by simpa using h) (fun i a b ha hb => hr (i + 1) a b (by simpa using ha) (by simpa using hb)))
+
+theorem lookup_map_of_mem {β γ : Type} (g : Name × β → γ) : ∀ (l : List (Name × β)) k b,
+    (l.map (·.1)).Nodup → (k, b) ∈ l → (l.map fun p => (p.1, g p)).lookup k = some (g (k, b))
+  | [], _, _, _, h => by simp at h
+  | (k', b') :: l, k, b, hd, h => by
+    simp only [List.map_cons, List.nodup_cons] at hd
+    rcases List.mem_cons.1 h with e | h
+    · cases e; simp
+    · have ne : k ≠ k' := fun e => hd.1 (e ▸ List.mem_map.2 ⟨_, h, rfl⟩)
+      simp [List.lookup, beq_eq_false_iff_ne.mpr ne, lookup_map_of_mem g l k b hd.2 h]
+
+theorem lookup_map_of_findIdx {β γ : Type} (g : Name × β → γ) : ∀ (l : List (Name × β)) (k : Nat) nm b,
+    l.findIdx? (·.1 == nm) = some k → l[k]? = some (nm, b) →
+    (l.map fun p => (p.1, g p)).lookup nm = some (g (nm, b))
+  | [], _, _, _, h, _ => by simp at h
+  | (n', b') :: l, k, nm, b, h, hk => by
+    rw [List.findIdx?_cons] at h
+    by_cases e : n' = nm
+    · subst e; simp at h; subst h; simp at hk; cases hk; simp
+    · simp [e] at h
+      obtain ⟨k', hk', rfl⟩ := h
+      have ne : nm ≠ n' := Ne.symm e
+      simp [List.lookup, beq_eq_false_iff_ne.mpr ne, lookup_map_of_findIdx g l k' nm b hk' (by simpa using hk)]
+
+theorem allocFields_map (h : Heap) : ∀ (fs : List (Name × AValue)), (∀ x ∈ fs, GoodF x.2) →
+    allocateFields h (fs.map fun p => (p.1, AeneasJsCoreRead.input p.2)) = (fs.map fun p => (p.1, encF p.2), h)
+  | [], _ => by simp [allocateFields]
+  | (k, v) :: fs, g => by
+    have gv := g (k, v) (by simp)
+    have ih := allocFields_map h fs (fun x hx => g x (by simp [hx]))
+    simp only [List.map_cons, allocateFields]
+    have e : ∀ h0, (allocate h0 (input v)).2 = h0 := by intro h0; cases v <;> simp [GoodF] at gv <;> rfl
+    rw [e, ih]
+    cases v <;> simp [GoodF] at gv <;> rfl
+
+theorem enc_encF (c : Ctx) (w : AValue) (g : GoodF w) : AeneasJsCoreRead.Enc c w (encF w) := by
+  cases w <;> simp [GoodF] at g <;> simp [Enc, encF]
+
+theorem okScalar_encF (w : AValue) (g : GoodF w) : okScalar (encF w) (ftyOf w) = true := by
+  cases w <;> simp [GoodF] at g <;> simp [okScalar, encF, ftyOf, u32_val_le]
+
+
+/-- An argument and the value the export receives for it. -/
+def ArgRelK (tab : Tab) (c : Ctx) : PKind → AValue → Value → Prop
+  | .plain, v, w => Enc c v w
+  | .record id, v, w => ArgRel tab c (some id) v w
+  | .pay id, v, w => ∃ vs a nm keys, v = .record id vs ∧ GoodP tab id vs ∧ payVar tab id vs = some (nm, keys) ∧
+      w = .ref a ∧ c.heap[a]? = some (.record (("$tag", .str nm) :: (payFields vs keys).map fun p => (p.1, encF p.2)))
+
+theorem payVar_of {tab : Tab} {id : Nat} {vs : List AValue} {vars : List (Name × List (Name × Nat))} {x : U32}
+    {nm : Name} {keys : List (Name × Nat)} (hv : tab.views id = some vars) (h0 : vs[0]? = some (.uint x))
+    (hk : vars[x.val]? = some (nm, keys)) : payVar tab id vs = some (nm, keys) := by
+  simp [payVar, h0, hv, hk]
+
+theorem payFields_good {vs : List AValue} {keys : List (Name × Nat)}
+    (h : ∀ kj ∈ keys, ∃ w, vs[kj.2]? = some w ∧ GoodF w ∧ True) : ∀ x ∈ payFields vs keys, GoodF x.2 := by
+  intro x hx
+  simp only [payFields, List.mem_map] at hx
+  obtain ⟨kj, hkj, rfl⟩ := hx
+  obtain ⟨w, hw, g, -⟩ := h kj hkj
+  simpa [List.getD_eq_getElem?_getD, hw] using g
+
+theorem alloc_argK (tab : Tab) (h : Heap) (o : PKind) (v : AValue) (g : GoodK tab o v) :
+    ∃ w h1, allocate h (inputK tab o v) = (w, h ++ h1) ∧
+      ∀ c : Ctx, (∀ (a : Nat) x, (h ++ h1)[a]? = some x → c.heap[a]? = some x) → ArgRelK tab c o v w := by
+  cases o with
+  | plain => exact alloc_arg tab h none v g
+  | record id => exact alloc_arg tab h (some id) v g
+  | pay id =>
+    obtain ⟨vs, rfl, gp⟩ := g
+    obtain ⟨vars, ds, x, nm, keys, hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp.parts
+    have pv := payVar_of hv h0 hk
+    have gf := payFields_good (vs := vs) (keys := keys) (fun kj hkj => by
+      obtain ⟨w, hw, g, -⟩ := hused kj hkj; exact ⟨w, hw, g, trivial⟩)
+    refine ⟨.ref h.length, [.record (("$tag", .str nm) :: (payFields vs keys).map fun p => (p.1, encF p.2))], ?_,
+      fun c hc => ⟨vs, h.length, nm, keys, rfl, gp,
+        pv, rfl, hc _ _ (by simp)⟩⟩
+    simp only [inputK, payInput, pv, allocate, allocateFields]
+    rw [allocFields_map h _ gf]
+
+theorem alloc_relK (tab : Tab) : ∀ (ids : List PKind) (args : List AValue) (h : Heap),
+    List.Forall₂ (GoodK tab) ids args →
+    ∃ ws h', allocateAll h (List.zipWith (inputK tab) ids args) = (ws, h ++ h') ∧ ws.length = args.length ∧
+      ∀ (i : Nat) o v, ids[i]? = some o → args[i]? = some v → ∃ w, ws[i]? = some w ∧
+        ∀ c : Ctx, (∀ (a : Nat) x, (h ++ h')[a]? = some x → c.heap[a]? = some x) → ArgRelK tab c o v w
+  | _, _, h, .nil => ⟨[], [], by simp [allocateAll], rfl, fun i o v ho hv => by simp at hv⟩
+  | o :: ids, v :: args, h, .cons g rest => by
+    obtain ⟨w, h1, ha, hw⟩ := alloc_argK tab h o v g
+    obtain ⟨ws, h2, hal, hlen, hr⟩ := alloc_relK tab ids args (h ++ h1) rest
+    refine ⟨w :: ws, h1 ++ h2, by simp [allocateAll, ha, hal], by simp [hlen], ?_⟩
+    intro i o' v' ho hv
+    cases i with
+    | zero =>
+      simp at ho hv; subst ho hv
+      exact ⟨w, rfl, fun c hc => hw c (fun a x hx => hc a x (by
+        rw [← List.append_assoc, List.getElem?_append_left (List.getElem?_eq_some_iff.mp hx).1]; exact hx))⟩
+    | succ i =>
+      obtain ⟨w', hw', e⟩ := hr i o' v' (by simpa using ho) (by simpa using hv)
+      exact ⟨w', by simpa using hw', fun c hc => e c (fun a x hx => hc a x (by simpa using hx))⟩
+
+theorem lookup_payFields {vs : List AValue} {keys : List (Name × Nat)} (hnd : (keys.map (·.1)).Nodup)
+    {key : Name} {j : Nat} (hm : (key, j) ∈ keys) :
+    ((payFields vs keys).map fun p => (p.1, encF p.2)).lookup key = some (encF (vs.getD j (.boolean false))) := by
+  simp only [payFields, List.map_map]
+  exact lookup_map_of_mem (fun kj => encF (vs.getD kj.2 (.boolean false))) keys key j hnd hm
+
+theorem den_lit (c : Ctx) (x : U32) : Den c [] (.lit x.val) (.uint x) :=
+  ⟨.num x.val, by simp [evalE, u32_val_le], rfl⟩
+
+theorem den_default (c : Ctx) (d : SExpr) (w : AValue) (h : defOk d w) : Den c [] d w := by
+  cases d <;> cases w <;> simp [defOk] at h
+  case lit.uint n x => subst h; exact den_lit c x
+  case boolean.boolean b b' => subst h; exact ⟨.bool b', by simp [evalE], rfl⟩
+
+theorem payRel_of (tab : Tab) (c : Ctx) (i id : Nat) (v : AValue) (w : Value) (hw : c.args[i]? = some w)
+    (a : ArgRelK tab c (.pay id) v w) : PayRel tab c i id (((tab.views id).getD []).map (·.1)) v := by
+  obtain ⟨vs, ad, nm, keys, rfl, gp, pv, rfl, ha⟩ := a
+  obtain ⟨vars, ds, x, nm', keys', hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp.parts
+  rw [payVar_of hv h0 hk] at pv
+  cases pv
+  refine ⟨nm, ?_, by simp [fieldOf, hw, ha, List.lookup],
+    .record id ((List.range ds.length).map fun j => if j = 0 then .lit x.val else
+      match keys.find? (·.2 == j) with
+      | some (key, _) => .pfield i key
+      | none => ds[j]?.getD (.lit 0)), by simp [payEnt, hv, hfind, hk, hd], vs, rfl, ?_⟩
+  · simp only [hv, Option.getD_some]
+    exact List.mem_map.2 ⟨(nm, keys), List.mem_of_getElem? hk, rfl⟩
+  refine forall₂_of_get _ _ (by simp [hlen]) (fun j s b hs hb => ?_)
+  simp only [List.getElem?_map] at hs
+  by_cases hj : j < ds.length
+  · rw [List.getElem?_range hj] at hs
+    simp only [Option.map_some, Option.some.injEq] at hs
+    subst hs
+    by_cases j0 : j = 0
+    · subst j0; rw [h0] at hb; cases hb; simp only [ite_true]; exact den_lit c x
+    · simp only [j0, ite_false]
+      cases hf : keys.find? (·.2 == j) with
+      | some kj =>
+        obtain ⟨key, j'⟩ := kj
+        have hm := List.mem_of_find?_eq_some hf
+        have hj' := List.find?_some hf
+        simp at hj'; subst hj'
+        obtain ⟨w', hw', g, -⟩ := hused _ hm
+        rw [hb] at hw'; cases hw'
+        have ne : key ≠ "$tag" := fun e => htag (e ▸ List.mem_map.2 ⟨_, hm, rfl⟩)
+        refine ⟨encF b, ?_, enc_encF c b g⟩
+        simp only [evalE, fieldOf, hw, ha, List.lookup, beq_eq_false_iff_ne.mpr ne]
+        rw [lookup_payFields hnd hm]
+        simp [List.getD_eq_getElem?_getD, hb]
+      | none =>
+        simp only
+        rw [← List.getD_eq_getElem?_getD]
+        refine den_default c _ b (hdef j b hb j0 (fun kj hkj e => ?_))
+        have := List.find?_eq_none.1 hf kj hkj
+        simp [e] at this
+  · simp [hj] at hs
+
+theorem okTy_pay (tab : Tab) (h : Heap) (id : Nat) (vs : List AValue) (a : Nat) (nm : Name) (keys : List (Name × Nat))
+    (gp : GoodP tab id vs) (pv : payVar tab id vs = some (nm, keys))
+    (ha : h[a]? = some (.record (("$tag", .str nm) :: (payFields vs keys).map fun p => (p.1, encF p.2)))) :
+    okTy h (.ref a) (payTy tab id) = true := by
+  obtain ⟨vars, ds, x, nm', keys', hv, hd, hlen, h0, hfind, hk, hnd, htag, hused, hdef⟩ := gp.parts
+  rw [payVar_of hv h0 hk] at pv
+  cases pv
+  have hl := lookup_map_of_findIdx (fun nk => nk.2.map fun kj => (kj.1, dty (ds.getD kj.2 (.lit 0))))
+    vars x.val nm keys hfind hk
+  simp only [payTy, hv, hd, Option.getD_some, okTy, ha, List.lookup, beq_self_eq_true]
+  rw [hl]
+  simp only [okFields, List.all_map, List.all_eq_true, Function.comp]
+  intro kj hkj
+  have ne : kj.1 ≠ "$tag" := fun e => htag (e ▸ List.mem_map.2 ⟨_, hkj, rfl⟩)
+  obtain ⟨w, hw, g, ht⟩ := hused kj hkj
+  simp only [List.lookup, beq_eq_false_iff_ne.mpr ne]
+  rw [lookup_payFields hnd (show (kj.1, kj.2) ∈ keys from hkj)]
+  simp only [List.getD_eq_getElem?_getD, hw, Option.getD_some]
+  rw [← List.getD_eq_getElem?_getD, ← ht]
+  exact okScalar_encF w g
+
+theorem allOk_ofK (tab : Tab) (c : Ctx) : ∀ (ids : List PKind) (args : List AValue) (ws : List Value),
+    List.Forall₂ (GoodK tab) ids args → ws.length = args.length →
+    (∀ (i : Nat) o v, ids[i]? = some o → args[i]? = some v → ∃ w, ws[i]? = some w ∧ ArgRelK tab c o v w) →
+    allOk c.heap ws (List.zipWith (tyOfK tab) ids args) = true
   | _, _, [], .nil, _, _ => rfl
   | _, _, _ :: _, .nil, hl, _ => by simp at hl
   | o :: ids, v :: args, [], .cons _ _, hl, _ => by simp at hl
   | o :: ids, v :: args, w :: ws, .cons g rest, hl, hr => by
     obtain ⟨w', hw, e⟩ := hr 0 o v rfl rfl
     simp at hw; subst hw
-    have ih := allOk_ofR tab c ids args ws rest (by simpa using hl)
+    have ih := allOk_ofK tab c ids args ws rest (by simpa using hl)
       (fun i o' v' ho hv => by simpa using hr (i + 1) o' v' (by simpa using ho) (by simpa using hv))
-    simp only [List.map_cons, allOk, ih, Bool.and_true]
+    simp only [List.zipWith_cons_cons, allOk, ih, Bool.and_true]
     cases o with
-    | none =>
-      simp only [GoodR] at g
-      have : tyOfR tab v = tyOf v := by cases v <;> simp [AeneasJsCoreRead.Good] at g <;> rfl
+    | plain =>
+      have : tyOfK tab .plain v = tyOf v := by cases v <;> simp [GoodK, AeneasJsCoreRead.Good] at g <;> rfl
       rw [this]; exact AeneasJsCoreRead.okTy_tyOf c v _ g e
-    | some id =>
+    | record id =>
       obtain ⟨ns, vs, a, rfl, hn, hl', hd, gf, rfl, ha⟩ := e
-      simp only [tyOfR, hn, Option.getD_some, okTy, ha]
+      simp only [tyOfK, tyOfR, hn, Option.getD_some, okTy, ha]
       exact okFields_zip _ ns vs hd hl' gf (fun _ _ => rfl)
+    | pay id =>
+      obtain ⟨vs, a, nm, keys, rfl, gp, pv, rfl, ha⟩ := e
+      exact okTy_pay tab c.heap id vs a nm keys gp pv ha
 
-/-- The export theorem for record arguments, for a tree that evaluates as the executor's tree. -/
-theorem export_sound_of_rec {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+/-- The export theorem for record and payload enum arguments, for a tree that
+evaluates as the executor's tree. -/
+theorem export_sound_of_k {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hcomp : ∃ t, symExport k prog path exported tys = some t ∧ ∀ ps, evalT ps [] t = evalT ps [] target)
-    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat) (ids : List (Option Nat))
-    {src : AeneasScalar.Tree} (hck : chkT tab (calleeAt tab d) (paramEnts tab ids) [] [] 0 src target = true)
-    (args : List AValue) (good : List.Forall₂ (GoodR tab) ids args) (htys : args.map (tyOfR tab) = tys) :
+    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat) (ids : List PKind)
+    {src : AeneasScalar.Tree}
+    (hck : chkDisp tab (calleeAt tab d) src (paramEntsK tab ids) (paysOf tab ids) target = true)
+    (args : List AValue) (good : List.Forall₂ (GoodK tab) ids args) (htys : List.zipWith (tyOfK tab) ids args = tys) :
     (∀ v, AeneasScalar.evalCalls calls args [] src = .ok v →
-      ∃ fuel w h, callExport fuel prog path exported (args.map (inputR tab)) = .ok (w, h) ∧ Returns tab v w h) ∧
+      ∃ fuel w h, callExport fuel prog path exported (List.zipWith (inputK tab) ids args) = .ok (w, h) ∧
+        Returns tab v w h) ∧
     (∀ e, AeneasScalar.evalCalls calls args [] src = .fail e → Claim tab.lax e →
-      ∃ fuel, callExport fuel prog path exported (args.map (inputR tab)) = .error .thrown) := by
+      ∃ fuel, callExport fuel prog path exported (List.zipWith (inputK tab) ids args) = .error .thrown) := by
   subst htys
-  obtain ⟨ws, h', hal, hlen, hr⟩ := alloc_relR tab ids args [] good
+  obtain ⟨ws, h', hal, hlen, hr⟩ := alloc_relK tab ids args [] good
   let ctx : Ctx := ⟨ws, [] ++ h', 0⟩
-  have hr' : ∀ (i : Nat) o v, ids[i]? = some o → args[i]? = some v → ∃ w, ws[i]? = some w ∧ ArgRel tab ctx o v w :=
+  have hr' : ∀ (i : Nat) o v, ids[i]? = some o → args[i]? = some v → ∃ w, ws[i]? = some w ∧ ArgRelK tab ctx o v w :=
     fun i o v ho hv => by
       obtain ⟨w, hw, e⟩ := hr i o v ho hv
       exact ⟨w, hw, e ctx (fun a x hx => hx)⟩
-  have hP : ParamsRel ctx [] (paramEnts tab ids) args := by
-    intro i v e hv he
-    simp only [paramEnts, paramEntsFrom_get, Nat.zero_add] at he
+  have hP : ∀ j v e, args[j]? = some v → (paramEntsK tab ids)[j]? = some e →
+      j ∉ (paysOf tab ids).map (·.1) → EntRel ctx [] e v := by
+    intro i v e hv he hnp
+    simp only [paramEntsK, paramEntsKFrom_get, Nat.zero_add] at he
     obtain ⟨o, ho, rfl⟩ := Option.map_eq_some_iff.mp he
     obtain ⟨w, hw, a⟩ := hr' i o v ho hv
     cases o with
-    | none => exact ⟨w, by simp [evalE, ctx, hw], a⟩
-    | some id =>
+    | plain => exact ⟨w, by simp [evalE, ctx, hw], a⟩
+    | record id =>
       obtain ⟨ns, vs, ad, rfl, hn, hl, hd, gf, rfl, ha⟩ := a
       refine ⟨vs, rfl, ?_⟩
       simp only [hn, Option.getD_some]
       exact fields_den ctx i _ (fun k => by simp only [ctx, List.nil_append] at ha; simp [evalE, fieldOf, ctx, hw, ha]) ns vs hd hl gf (fun _ _ => rfl)
-  have typed : allOk ([] ++ h') (pad (args.map (tyOfR tab)).length ws) (args.map (tyOfR tab)) = true := by
-    simp only [List.length_map]
+    | pay id =>
+      exact absurd (by simpa [paysOf] using paysFrom_pay tab 0 ids i id ho) hnp
+  have hpay : ∀ x ∈ paysOf tab ids, ∃ v, args[x.1]? = some v ∧ PayRel tab ctx x.1 x.2.1 x.2.2 v := by
+    intro x hx
+    obtain ⟨i, h1, h2, h3⟩ := paysFrom_mem tab 0 ids x hx
+    have hl := good.length_eq
+    have hi : i < args.length := by rw [← hl]; exact (List.getElem?_eq_some_iff.mp h2).1
+    obtain ⟨w, hw, a⟩ := hr' i _ args[i] h2 (List.getElem?_eq_getElem hi)
+    refine ⟨args[i], by rw [h1, Nat.zero_add]; exact List.getElem?_eq_getElem hi, ?_⟩
+    rw [h1, Nat.zero_add, h3]
+    exact payRel_of tab ctx i x.2.1 _ w hw a
+  have S := chkDisp_sound tab calls ctx (calleeAt tab d) (calleeAt_sound tab calls hf ctx d) hf src target
+    _ _ args hck hP hpay
+  have typed : allOk ([] ++ h') (pad (List.zipWith (tyOfK tab) ids args).length ws)
+      (List.zipWith (tyOfK tab) ids args) = true := by
+    have hl := good.length_eq
+    simp only [List.length_zipWith, hl, Nat.min_self]
     rw [← hlen, AeneasJsCoreSound.pad_length]
-    exact allOk_ofR tab ctx ids args ws good hlen hr'
-  exact export_core hcomp tab calls hf d _ hck args _ ws h' hal hP typed
+    exact allOk_ofK tab ctx ids args ws good hlen hr'
+  exact export_core_sim hcomp tab calls args _ ws h' hal S typed
 
-/-- **Generic export theorem with record arguments.** As `export_sound`, where an
-argument may also be a record of `u32`/Boolean fields, passed as an object of its
-named fields. -/
-theorem export_sound_rec {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+/-- The checker on an executor tree with payload enum dispatch, or on the tree
+with repeated checked operations reusing their first result. -/
+def chkTopK (tab : Tab) (cal : Callee) (ids : List PKind) (src : AeneasScalar.Tree) (target : Tree) : Bool :=
+  chkDisp tab cal src (paramEntsK tab ids) (paysOf tab ids) target ||
+  chkDisp tab cal src (paramEntsK tab ids) (paysOf tab ids) target.reuse
+
+/-- **Generic export theorem with record and payload enum arguments.** As
+`export_sound`, where an argument may also be a record of `u32`/Boolean fields,
+passed as an object of its named fields, or a payload enum, passed as
+`{ $tag: variant, key: field, … }`. -/
+theorem export_sound_k {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
-    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat) (ids : List (Option Nat))
-    {src : AeneasScalar.Tree} (hck : chkTop tab (calleeAt tab d) (paramEnts tab ids) src target = true)
-    (args : List AValue) (good : List.Forall₂ (GoodR tab) ids args) (htys : args.map (tyOfR tab) = tys) :
+    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat) (ids : List PKind)
+    {src : AeneasScalar.Tree} (hck : chkTopK tab (calleeAt tab d) ids src target = true)
+    (args : List AValue) (good : List.Forall₂ (GoodK tab) ids args) (htys : List.zipWith (tyOfK tab) ids args = tys) :
     (∀ v, AeneasScalar.evalCalls calls args [] src = .ok v →
-      ∃ fuel w h, callExport fuel prog path exported (args.map (inputR tab)) = .ok (w, h) ∧ Returns tab v w h) ∧
+      ∃ fuel w h, callExport fuel prog path exported (List.zipWith (inputK tab) ids args) = .ok (w, h) ∧
+        Returns tab v w h) ∧
     (∀ e, AeneasScalar.evalCalls calls args [] src = .fail e → Claim tab.lax e →
-      ∃ fuel, callExport fuel prog path exported (args.map (inputR tab)) = .error .thrown) := by
+      ∃ fuel, callExport fuel prog path exported (List.zipWith (inputK tab) ids args) = .error .thrown) := by
   obtain ⟨t, hts, he⟩ := AeneasJsCoreScalar.computes hc
   rcases Bool.or_eq_true_iff.mp hck with h | h
-  · exact export_sound_of_rec ⟨t, hts, he⟩ tab calls hf d ids h args good htys
-  · exact export_sound_of_rec ⟨t, hts, fun ps => by rw [he, reuse_evalT]⟩ tab calls hf d ids h args good htys
+  · exact export_sound_of_k ⟨t, hts, he⟩ tab calls hf d ids h args good htys
+  · exact export_sound_of_k ⟨t, hts, fun ps => by rw [he, reuse_evalT]⟩ tab calls hf d ids h args good htys
 
-theorem export_agrees_rec {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+theorem export_agrees_k {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
     {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
-    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat) (ids : List (Option Nat))
-    {src : AeneasScalar.Tree} (hck : chkTop tab (calleeAt tab d) (paramEnts tab ids) src target = true)
-    (args : List AValue) (good : List.Forall₂ (GoodR tab) ids args) (htys : args.map (tyOfR tab) = tys)
+    (tab : Tab) (calls : AeneasScalar.CallResolver) (hf : FnsOk tab calls) (d : Nat) (ids : List PKind)
+    {src : AeneasScalar.Tree} (hck : chkTopK tab (calleeAt tab d) ids src target = true)
+    (args : List AValue) (good : List.Forall₂ (GoodK tab) ids args) (htys : List.zipWith (tyOfK tab) ids args = tys)
     {β : Type} (enc : β → AValue) {model : Result β}
     (source : AeneasScalar.evalCalls calls args [] src = (do return enc (← model))) :
     (∀ r, model = .ok r →
-      ∃ fuel w h, callExport fuel prog path exported (args.map (inputR tab)) = .ok (w, h) ∧
+      ∃ fuel w h, callExport fuel prog path exported (List.zipWith (inputK tab) ids args) = .ok (w, h) ∧
         Returns tab (enc r) w h) ∧
     (∀ e, model = .fail e → Claim tab.lax e →
-      ∃ fuel, callExport fuel prog path exported (args.map (inputR tab)) = .error .thrown) := by
-  obtain ⟨hok, hfail⟩ := export_sound_rec hc tab calls hf d ids hck args good htys
+      ∃ fuel, callExport fuel prog path exported (List.zipWith (inputK tab) ids args) = .error .thrown) := by
+  obtain ⟨hok, hfail⟩ := export_sound_k hc tab calls hf d ids hck args good htys
   exact ⟨fun r hr => hok _ (by rw [source, hr]; simp [Functor.map]),
     fun e he c => hfail e (by rw [source, he]; simp [Functor.map]) c⟩
 

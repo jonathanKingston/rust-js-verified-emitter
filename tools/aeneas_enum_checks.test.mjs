@@ -701,7 +701,7 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const productParent=hash(new URL('./fixtures/byte-product-enum-replay.json',import.meta.url));
  assert.equal(productParent,'8802334547757946f781ccdfd06e383446c92d617ecd259f780883cc39f7b8ca');
  const {mainSha256:_,...productRest}=product;
- assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/u64-values-enum-replay.json',import.meta.url))),{
+ assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/pre-payload-input-u64-values-enum-replay.json',import.meta.url))),{
   ...productRest,previousSha256:productParent,
   sourceBase:'e4ca6973a44097746fdaac639ce47666c92a7c04',otherParent:'bc8a56a228c9278ca945cd0474cccab04e0d51a9',
   exporterSha256:'ece155d1efd1b966cb25312c7601308fb0a64f8f430411f7475dacd52304872a',
@@ -726,12 +726,27 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   exporterSha256:'58f313565b852b3cf2bc48a7984925a438a5d7583b84dfb4bc9eef20e3c54210',
  });
  const priorProduct=hash(new URL('./fixtures/combined-byte-product-enum-replay.json',import.meta.url));
- const u64Parent=hash(new URL('./fixtures/u64-values-enum-replay.json',import.meta.url));
+ const u64Parent=hash(new URL('./fixtures/pre-payload-input-u64-values-enum-replay.json',import.meta.url));
  assert.equal(priorProduct,'c5b49f18453d5518a258e6e384afc991b186bd521b03582f4f0410b2af6d1ad7');
  assert.equal(u64Parent,'9db46d8a305d1b43d6b85a8e8513a11e6bf246acc0c927fa4627610c592c2b6b');
- assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/combined-u64-enum-replay.json',import.meta.url))),{
+ const combinedU64=new URL('./fixtures/combined-u64-enum-replay.json',import.meta.url);
+ const u64Capture=JSON.parse(fs.readFileSync(combinedU64));
+ assert.deepEqual(u64Capture,{
   ...latestProduct,sourceBase:'74d93b337e776f0c165ac1f0ecc50608c838f167',otherParent:'84dc616ce89b8b9a089c5d693b736e510091b7ca',
   previousSha256:priorProduct,mainSha256:u64Parent,
+  exporterSha256:'8aea3d0770bbe01b9ff22f076e2f80d7fb3c42291666df94345ab73e817896b6',
+ });
+ // Direct payload inputs leave both constructor refusals unchanged.
+ const payloadInputs=new URL('./fixtures/u64-values-enum-replay.json',import.meta.url);
+ assert.deepEqual(JSON.parse(fs.readFileSync(payloadInputs)),{
+  ...JSON.parse(fs.readFileSync(new URL('./fixtures/pre-payload-input-u64-values-enum-replay.json',import.meta.url))),
+  exporterSha256:'3893432c0a28acf82a8e1128cba73f50a1397ea5507c03161d447f0164c1a589',
+ });
+ assert.equal(hash(payloadInputs),'5c19931813a2b3fbe3e6e23b8f7daedda86782f36f758262b0750d1989390489');
+ assert.equal(hash(combinedU64),'e1ffd08dfc561650ee5254342fa9965a6be578a682ad3df5c8bb3bf8c47156c8');
+ assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/combined-payload-input-enum-replay.json',import.meta.url))),{
+  ...u64Capture,sourceBase:'075673d96a188720294d13b199742bd4a6595126',otherParent:'5fb0bf9fd59bb9c0a2b0a192b34b51158e4b2ce1',
+  previousSha256:hash(combinedU64),mainSha256:hash(payloadInputs),
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(latestProduct.cases,product.cases);
