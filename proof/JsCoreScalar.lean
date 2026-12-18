@@ -34,6 +34,9 @@ inductive Ty where
   | wide
   /-- A plain object (Rust struct) whose fields `key` hold values of these types. -/
   | obj (fields : List (Name × FTy))
+  /-- An object for a payload enum: `$tag` names one of these variants, and the
+  object has that variant's fields. -/
+  | pay (variants : List (Name × List (Name × FTy)))
   deriving DecidableEq, Repr
 
 /-- The type a field of an object argument has. -/
@@ -117,6 +120,8 @@ inductive SExpr where
   | str (value : String)
   /-- Field `key` of the object passed as argument `param`. -/
   | pfield (param : Nat) (key : Name)
+  /-- Whether the `$tag` of the object passed as argument `param` is `name`. -/
+  | tagIs (param : Nat) (name : Name)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -247,6 +252,9 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | _, _ => none
   | .str s => some (.str s)
   | .pfield i k => fieldOf params i k
+  | .tagIs i n => match fieldOf params i "$tag" with
+    | some (.str s) => some (.bool (decide (s = n)))
+    | _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []

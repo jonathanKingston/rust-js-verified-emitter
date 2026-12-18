@@ -68,6 +68,7 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
   | undef => intro v h; simpa [evalE] using h
   | str _ => intro v h; simpa [evalE] using h
   | pfield _ _ => intro v h; simpa [evalE] using h
+  | tagIs _ _ => intro v h; simpa [evalE] using h
   | byteAt i a iha =>
     intro v h
     simp only [evalE] at h ⊢
@@ -1071,6 +1072,7 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .undef, _ => rfl
   | .str _, _ => rfl
   | .pfield _ _, _ => rfl
+  | .tagIs _ _, _ => rfl
   | .byteAt _ a, h => by
     simp only [SExpr.below] at h
     simp only [evalE, evalE_below L M a h]
@@ -1566,6 +1568,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
             obtain ⟨y, rfl, hy⟩ := den_wide hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
+          · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
         · cases hv
       · -- ne
         dsimp only at hv
@@ -1589,6 +1592,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx⟩ := den_wide hwa
             obtain ⟨y, rfl, hy⟩ := den_wide hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
         · cases hv
       · -- rem, by a positive literal
@@ -2503,6 +2507,7 @@ theorem call_good : ∀ path sh n g vs T, symCall (k + 1) p path sh n g vs = som
             | i32 => exact (okTy_iff _ _ (by decide)).2 ht'
             | wide => exact (okTy_iff _ _ (by decide)).2 ht'
             | obj _ => exact absurd ht' (by cases w <;> simp [hasTy])
+            | pay _ => exact absurd ht' (by cases w <;> simp [hasTy])
           have hok := hok' hw.2
           simp only [hok, ↓reduceIte] at hc
           exact ⟨30, _, hc, rfl, hh, hn⟩
@@ -3581,7 +3586,7 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | shl a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | shr a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
-  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ => rfl
+  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ | tagIs _ _ => rfl
 
 theorem checked_cases (op : Op) (x y : Option Value) :
     (∃ v, checked op x y = .ok v) ∨ checked op x y = .panic ∨ checked op x y = .stuck := by
@@ -3660,7 +3665,7 @@ theorem unbind_eval (ps : Ctx) (L R : List Value) (x : Value) (n i : Nat) (hn : 
   | «not» a iha => simp only [SExpr.unbind, evalE, iha]
   | toU32 a iha => simp only [SExpr.unbind, evalE, iha]
   | byteAt p a iha => simp only [SExpr.unbind, evalE, iha]
-  | param _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ => rfl
+  | param _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ | tagIs _ _ => rfl
 
 theorem unbind_evalT (ps : Ctx) (L : List Value) (x : Value) (n i : Nat) (hn : L.length = n)
     (hx : L[i]? = some x) : ∀ (t t' : Tree) (R : List Value), t.unbind n i = some t' →
@@ -4186,6 +4191,7 @@ theorem init_den (vs : List Value) (h0 : Heap) (fuel : Nat) : ∀ (qs : List Nam
               exact ⟨w, hw, okScalar_ty hok'⟩
             | _ => simp [okTy, ha] at hk
         | _ => simp [okTy] at hk
+      | pay _ => have hk := hok.1; cases v <;> simp [okTy] at hk
       | u32 => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
       | bool => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
       | u8 =>
