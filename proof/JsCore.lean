@@ -53,6 +53,8 @@ inductive Ctor where
 inductive Lit where
   | num (n : Int)
   | str (s : String)
+  /-- A BigInt literal such as `255n`. -/
+  | big (n : Int)
   deriving DecidableEq, Repr
 
 inductive BinOp where
@@ -158,6 +160,8 @@ inductive Value where
   | undef
   | null
   | ref (address : Nat)
+  /-- A BigInt. -/
+  | big (n : Int)
   deriving DecidableEq, Repr
 
 inductive Obj where
@@ -219,6 +223,7 @@ def roundDouble (n : Int) : Int :=
 def Lit.value : Lit → Value
   | .num n => .num n
   | .str s => .str s
+  | .big n => .big n
 
 def lookup (ls : Locals) (n : Name) : Except Fault Value :=
   match ls.find? (·.name == n) with
@@ -291,6 +296,7 @@ def typeName : Value → String
   | .undef => "undefined"
   | .null => "object"
   | .ref _ => "object"
+  | .big _ => "bigint"
 
 def isBytesValue (h : Heap) : Value → Bool
   | .ref a => match h[a]? with
@@ -334,6 +340,14 @@ def binary : BinOp → Value → Value → Except Fault Value
     if x.natAbs ≤ 2 ^ 53 ∧ y.natAbs ≤ 2 ^ 53 ∧ ¬ (x * y = 0 ∧ (x < 0 ∨ y < 0)) then
       .ok (.num (roundDouble (x * y)))
     else .error .stuck
+  -- BigInt arithmetic is exact; comparisons of two BigInts compare their values.
+  | .add, .big x, .big y => .ok (.big (x + y))
+  | .sub, .big x, .big y => .ok (.big (x - y))
+  | .mul, .big x, .big y => .ok (.big (x * y))
+  | .lt, .big x, .big y => .ok (.bool (decide (x < y)))
+  | .gt, .big x, .big y => .ok (.bool (decide (x > y)))
+  | .le, .big x, .big y => .ok (.bool (decide (x ≤ y)))
+  | .ge, .big x, .big y => .ok (.bool (decide (x ≥ y)))
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value
@@ -586,6 +600,8 @@ inductive Input where
   | null
   | bytes (contents : List Nat)
   | record (fields : List (Name × Input))
+  /-- A BigInt (a Rust `u64`). -/
+  | big (n : Int)
   deriving Repr
 
 mutual
@@ -596,6 +612,7 @@ def allocate : Heap → Input → Value × Heap
   | h, .undef => (.undef, h)
   | h, .null => (.null, h)
   | h, .bytes cs => (.ref h.length, h ++ [.bytes cs])
+  | h, .big n => (.big n, h)
   | h, .record fields =>
       let (vs, h) := allocateFields h fields
       (.ref h.length, h ++ [.record vs])

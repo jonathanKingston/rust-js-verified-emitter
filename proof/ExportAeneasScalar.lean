@@ -231,6 +231,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
+  if ← isDefEq e (mkConst ``Aeneas.Std.U64) then return .u64
   if ← isDefEq e (mkConst ``Bool) then return .bool
   if e == mkConst ``Aeneas.Std.Str && (← read).borrowedText then return .str
   if ← isDefEq e (mkConst ``String) then return .string
@@ -394,6 +395,8 @@ private def operandType (ctx : List (Option (ScalarExpr × Scalar))) (value : Sc
   | .literal _ => return .u32
   | .signedLiteral .. => return .i32
   | .byteLiteral _ => return .u8
+  | .longLiteral _ => return .u64
+  | .longCmp .. => return .bool
   | .cast target _ => return target
   | .byteSliceLength _ | .vectorLength _ _ => return .usize
   | .none payload => return .option payload
@@ -588,6 +591,11 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
     let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
     let .lit (.natVal n) := n | throwError "expected u8 literal"
     if h : n < 256 then return .byteLiteral ⟨n,h⟩ else throwError "u8 literal out of range"
+  if head e ``Aeneas.Std.U64.ofNat 2 then
+    let n := e.getAppArgs[0]!
+    let n := if head n ``OfNat.ofNat 3 then n.getAppArgs[1]! else n
+    let .lit (.natVal n) := n | throwError "expected u64 literal"
+    if h : n < 18446744073709551616 then return .longLiteral ⟨n,h⟩ else throwError "u64 literal out of range"
   if (← read).privateVectorLength && head e ``Aeneas.Std.alloc.vec.Vec.len 2 then
     let args := e.getAppArgs
     let vectorType ← scalar (mkApp (mkConst ``Aeneas.Std.alloc.vec.Vec [.zero]) args[0]!)
@@ -789,21 +797,33 @@ private partial def proposition (ctx : List (Option (ScalarExpr × Scalar))) (fu
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
     refuseCollectionComparison ctx left right
+    if (← operandType ctx left) == .u64 then
+      unless (← operandType ctx right) == .u64 do throwError "u64 comparison operand type mismatch"
+      return .longCmp .lt left right
     return .less left right
   if head e ``GT.gt 4 then
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
     refuseCollectionComparison ctx left right
+    if (← operandType ctx left) == .u64 then
+      unless (← operandType ctx right) == .u64 do throwError "u64 comparison operand type mismatch"
+      return .longCmp .gt left right
     return .greater left right
   if head e ``LE.le 4 then
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
     refuseCollectionComparison ctx left right
+    if (← operandType ctx left) == .u64 then
+      unless (← operandType ctx right) == .u64 do throwError "u64 comparison operand type mismatch"
+      return .longCmp .le left right
     return .lessEqual left right
   if head e ``GE.ge 4 then
     let left ← expression ctx (fuel-1) a[2]!
     let right ← expression ctx (fuel-1) a[3]!
     refuseCollectionComparison ctx left right
+    if (← operandType ctx left) == .u64 then
+      unless (← operandType ctx right) == .u64 do throwError "u64 comparison operand type mismatch"
+      return .longCmp .ge left right
     return .greaterEqual left right
   throwError "unsupported scalar proposition: {e}"
 end
@@ -816,11 +836,17 @@ private def condition (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) 
     let left ← expression ctx fuel a[2]!
     let right ← expression ctx fuel a[3]!
     refuseCollectionComparison ctx left right
+    if (← operandType ctx left) == .u64 then
+      unless (← operandType ctx right) == .u64 do throwError "u64 comparison operand type mismatch"
+      return .atom (.longCmp .lt left right)
     return .less left right
   if head e ``GT.gt 4 then
     let left ← expression ctx fuel a[2]!
     let right ← expression ctx fuel a[3]!
     refuseCollectionComparison ctx left right
+    if (← operandType ctx left) == .u64 then
+      unless (← operandType ctx right) == .u64 do throwError "u64 comparison operand type mismatch"
+      return .atom (.longCmp .gt left right)
     return .greater left right
   return .atom (← proposition ctx fuel e)
 -- Aeneas may combine conditional assertions into pure Boolean formulas. Keep
@@ -1440,6 +1466,14 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       unless (← operandType ctx left) == .u8 && (← operandType ctx right) == .u8 do
         throwError "checked u8 arithmetic operand type mismatch"
       return .byteArith op left right
+  -- Checked `u64` `+ -`.
+  if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
+    if (← isDefEq a[0]! (mkConst ``Aeneas.Std.U64)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U64)) then
+      let left ← expression ctx fuel a[4]! (some .u64)
+      let right ← expression ctx fuel a[5]! (some .u64)
+      unless (← operandType ctx left) == .u64 && (← operandType ctx right) == .u64 do
+        throwError "checked u64 arithmetic operand type mismatch"
+      return .longArith (if head e ``HAdd.hAdd 6 then .add else .sub) left right
   if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
       throwError "checked arithmetic is currently limited to u32"
@@ -1562,6 +1596,7 @@ private def typeTerm : Scalar → String
   | .enumResult id => s!"(.enumResult {id})"
   | .option payload => s!"(.option {typeTerm payload})"
   | .result ok err => s!"(.result {typeTerm ok} {typeTerm err})"
+  | .u64 => ".u64"
 
 private partial def optionalFieldTerm : OptionalField → String
   | .u32 => ".u32" | .u8 => ".u8" | .bool => ".bool" | .string => ".string"
@@ -1635,6 +1670,9 @@ private def termExpr : ScalarExpr → String
   | .word op a b => s!"(.word .{wordOpName op} {termExpr a} {termExpr b})"
   | .wrap op a b => s!"(.wrap .{match op with | .add => "add" | .sub => "sub" | .shl => "shl" | .shr => "shr"} {termExpr a} {termExpr b})"
   | .complement a => s!"(.complement {termExpr a})"
+  | .longLiteral v => s!"(.longLiteral ⟨{v.val}, by decide⟩)"
+  | .longCmp op a b =>
+    s!"(.longCmp .{match op with | .lt => "lt" | .gt => "gt" | .le => "le" | .ge => "ge"} {termExpr a} {termExpr b})"
 
 private def textOpTerm : TextOp → String
   | .isEmpty => ".isEmpty"
@@ -1686,6 +1724,8 @@ private def term : Tree → String
   | .shift op a b => s!"(.shift .{match op with | .left => "left" | .right => "right"} {termExpr a} {termExpr b})"
   | .byteArith op a b =>
     s!"(.byteArith .{match op with | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem"} {termExpr a} {termExpr b})"
+  | .longArith op a b =>
+    s!"(.longArith .{match op with | .add => "add" | .sub => "sub"} {termExpr a} {termExpr b})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -1715,6 +1755,7 @@ private partial def typeName (records : Array RecordInfo) : Scalar → String
     else "_root_." ++ record.declName.toString
   | .option payload => "(Option " ++ typeName records payload ++ ")"
   | .result ok err => "(Aeneas.Std.core.result.Result " ++ typeName records ok ++ " " ++ typeName records err ++ ")"
+  | .u64 => "U64"
 private def elementValueCtor : VectorElement → String
   | .i32 => "Value.signed" | .f64 => "Value.floatBits"
   | .u32 => "Value.uint" | .u8 => "Value.byte" | .bool => "Value.boolean" | .string => "Value.string"
@@ -1731,6 +1772,7 @@ private def valueCtor : Scalar → String
   | .enumResult id => s!"encodeEnumResult{id}"
   | .option payload => "(encodeOption " ++ valueCtor payload ++ ")"
   | .result ok err => "(encodeResult " ++ valueCtor ok ++ " " ++ valueCtor err ++ ")"
+  | .u64 => "Value.long"
 private partial def declaration (e t : Expr) (params : List Scalar := []) (calls := false) : ExportM (List Scalar × Scalar × Tree) := do
   match e.consumeMData, t.consumeMData with
   | .lam _ ty body .default, .forallE _ signatureTy rest .default =>
@@ -2808,6 +2850,7 @@ private partial def bytesExpr (e : ScalarExpr) : StateM EncodingState String := 
     | .word _ a b => pure ("encodeExpr_word_bytes", [← bytesExpr a, ← bytesExpr b])
     | .wrap _ a b => pure ("encodeExpr_wrap_bytes", [← bytesExpr a, ← bytesExpr b])
     | .complement a => pure ("encodeExpr_complement_bytes", [← bytesExpr a])
+    | .longCmp _ a b => pure ("encodeExpr_longCmp_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   let literalProof := match e with
     | .strLiteral text _ => if compactLiteral text then some (longStrLiteralProof text) else none
@@ -2851,6 +2894,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .matchResult subject ok err => pure ("encode_matchResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
     | .byteArith _ a b => pure ("encode_byteArith_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .longArith _ a b => pure ("encode_longArith_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
@@ -2927,6 +2971,10 @@ private partial def sourceOperand (records : Array RecordInfo) (params locals : 
   | .wrap op a b => "(Aeneas.Std.core.num.U32." ++ op.tag ++ " " ++ sourceOperand records params locals a ++ " " ++
       sourceOperand records params locals b ++ ")"
   | .complement a => "(~~~" ++ sourceOperand records params locals a ++ ")"
+  | .longLiteral n => s!"({n.val}#u64)"
+  | .longCmp op a b => "(decide (" ++ sourceOperand records params locals a ++
+      (match op with | .lt => " < " | .gt => " > " | .le => " ≤ " | .ge => " ≥ ") ++
+      sourceOperand records params locals b ++ "))"
   | .strLiteral text _ => "(Aeneas.Std.toStr " ++ strLiteralArguments text ++ ")"
 
 private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters : List Scalar)
@@ -3444,7 +3492,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
     let simps := [program] ++ callRules.flatten ++ inlinedRules ++
       (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++
-      (if state.substitutedOk then ["Aeneas.Std.bind_ok"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","AeneasScalar.ShiftOp.apply",
+      (if state.substitutedOk then ["Aeneas.Std.bind_ok"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","AeneasScalar.ShiftOp.apply","AeneasScalar.LongCmp.apply","AeneasScalar.LongOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -3810,7 +3858,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
   let source := "_root_." ++ rootText ++ " " ++ String.intercalate " " names
   let paramsTerm := "[" ++ String.intercalate "," (params.map typeTerm) ++ "]"
   let matcherCode := if matchers.isEmpty then "" else "scalar_expand_matchers _root_." ++ rootText ++ "\n  "
-  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, AeneasScalar.WrapOp.apply, AeneasScalar.ShiftOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
+  let simpCode := matcherCode ++ "scalar_finish [program, eval, evalWith, evalExpr, AeneasScalar.WordOp.apply, AeneasScalar.WrapOp.apply, AeneasScalar.ShiftOp.apply, AeneasScalar.LongCmp.apply, AeneasScalar.LongOp.apply, equalValues, evalCondition, massert, bne, Bool.beq_eq_decide_eq, _root_." ++ rootText ++ ", pure_tc_eq, bind_tc_eq, UScalar.eq_equiv_bv_eq, AeneasScalar.u32_cases, AeneasScalar.u8_cases" ++ "]"
   -- Keep the source and exact include_str claims unchanged. Simplify the
   -- tree into string fragments before asking the kernel to compare bytes.
   -- Whole-document rfl duplicates the reduction of nested branch encoders.

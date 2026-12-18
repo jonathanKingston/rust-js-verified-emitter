@@ -139,6 +139,8 @@ impl Type {
     fn public_type(&self) -> Option<&'static str> {
         if self.unsigned("U32") || self.unsigned("U8") || self.i32() || self.f64() {
             Some("number")
+        } else if self.unsigned("U64") {
+            Some("bigint")
         } else if self.boolean() {
             Some("boolean")
         } else if self.unit() {
@@ -161,6 +163,12 @@ fn constant(value: &Constant) -> Result<String> {
                 return Err(format!("integer outside u8 range: {value}"));
             }
             Ok(number.to_string())
+        }
+        ConstantKind::Integer(IntegerConstant::Unsigned(width, value)) if width == "U64" => {
+            let number = value
+                .parse::<u64>()
+                .map_err(|_| format!("integer outside u64 range: {value}"))?;
+            Ok(format!("{number}n"))
         }
         ConstantKind::Integer(IntegerConstant::Signed(width, value)) if width == "I32" => {
             let number = value
@@ -395,6 +403,9 @@ enum Helper {
     U8,
     U8Add,
     U8Mul,
+    U64,
+    U64Add,
+    U64Sub,
     Range,
     RangeInclusive,
     RangeBack,
@@ -472,6 +483,28 @@ impl Helper {
   const product = $u32_mul(left, right);
   if (product > 255) throw new Error("Rust panic");
   return product;
+}"#
+            }
+            // A `u64` is a BigInt, as wasm-bindgen passes it. The guard has the
+            // shape `proof/JsCoreSym.lean`'s `guardTy?` reads as `Ty.u64`.
+            Self::U64 => {
+                r#"function $u64(value) {
+  if (typeof value !== "bigint" || value < 0n || value > 18446744073709551615n) throw new RangeError("Expected a Rust u64");
+}"#
+            }
+            // Checked `u64` `+` and `-`, in the shape `helper64?` reads.
+            Self::U64Add => {
+                r#"function $u64_add(left, right) {
+  const sum = left + right;
+  if (sum > 18446744073709551615n) throw new Error("Rust panic");
+  return sum;
+}"#
+            }
+            Self::U64Sub => {
+                r#"function $u64_sub(left, right) {
+  const difference = left - right;
+  if (difference < 0n) throw new Error("Rust panic");
+  return difference;
 }"#
             }
             Self::I32 => {
@@ -1553,6 +1586,7 @@ impl<'a> FunctionEmitter<'a> {
                 if !(ty.unsigned("U32")
                     || ty.unsigned("Usize")
                     || ty.unsigned("U8")
+                    || ty.unsigned("U64")
                     || ty.i32()
                     || ty.f64()
                     || ty.boolean()
@@ -1594,15 +1628,22 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::BinaryOp(op @ (BinaryOp::Eq | BinaryOp::Ne), left, right) => {
                 let both_u32 = left.ty().word() && right.ty().word();
                 let both_u8 = left.ty().unsigned("U8") && right.ty().unsigned("U8");
+                let both_u64 = left.ty().unsigned("U64") && right.ty().unsigned("U64");
                 let both_bool = left.ty().boolean() && right.ty().boolean();
                 let both_i32 = left.ty().i32() && right.ty().i32();
                 let both_f64 = left.ty().f64() && right.ty().f64();
                 let both_char = left.ty().char_() && right.ty().char_();
                 if !target.boolean()
-                    || !(both_u32 || both_u8 || both_bool || both_i32 || both_f64 || both_char)
+                    || !(both_u32
+                        || both_u8
+                        || both_u64
+                        || both_bool
+                        || both_i32
+                        || both_f64
+                        || both_char)
                 {
                     return Err(
-                        "equality requires matching u8, u32, i32, f64 or bool operands and a bool result"
+                        "equality requires matching u8, u32, u64, i32, f64 or bool operands and a bool result"
                             .into(),
                     );
                 }
@@ -1634,7 +1675,7 @@ impl<'a> FunctionEmitter<'a> {
                 left,
                 right,
             ) if target.boolean()
-                && (["U8", "U32", "Usize"]
+                && (["U8", "U32", "U64", "Usize"]
                     .into_iter()
                     .any(|width| left.ty().unsigned(width) && right.ty().unsigned(width))
                     || left.ty().char_() && right.ty().char_())
@@ -1723,6 +1764,28 @@ impl<'a> FunctionEmitter<'a> {
                         self.emission.helpers.insert(Helper::U32Ops);
                         format!("$u32_rem({left}, {right})")
                     }
+                })
+            }
+            // Checked `u64` `+` and `-` on BigInts.
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Add(Overflow::Panic) | BinaryOp::Sub(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U64")
+                && left.ty().unsigned("U64")
+                && right.ty().unsigned("U64") =>
+            {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                Ok(if matches!(op, BinaryOp::Add(_)) {
+                    self.emission.helpers.insert(Helper::U64Add);
+                    format!("$u64_add({left}, {right})")
+                } else {
+                    self.emission.helpers.insert(Helper::U64Sub);
+                    format!("$u64_sub({left}, {right})")
                 })
             }
             Rvalue::BinaryOp(op, left, right)
@@ -3441,6 +3504,15 @@ impl<'a> FunctionEmitter<'a> {
                     continue;
                 }
                 let ty = local.ty.get();
+                if ty.unsigned("U64") {
+                    self.emission.helpers.insert(Helper::U64);
+                    lines.push(format!("  $u64({arg});"));
+                    params.push(format!(
+                        "{}: bigint",
+                        identifier(local.name.as_deref().unwrap_or(arg))?
+                    ));
+                    continue;
+                }
                 if ty.unsigned("U8") {
                     // The guard returns the byte; reads keep using the parameter.
                     self.emission.helpers.insert(Helper::U8);
