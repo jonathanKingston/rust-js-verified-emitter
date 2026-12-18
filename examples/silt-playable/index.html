@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Silt Relay • Vetch</title>
+<link rel="stylesheet" href="./style.css">
+<header><a href="../">Vetch</a><h1>Silt Relay</h1></header>
+<main>
+ <canvas id="stage" width="640" height="400" aria-label="Silt Relay flooded station"></canvas>
+ <p id="status" role="status"></p>
+ <div id="controls">
+  <button id="left" aria-label="Turn left">↶</button>
+  <button id="forward" aria-label="Walk forward">↑</button>
+  <button id="back" aria-label="Walk backward">↓</button>
+  <button id="right" aria-label="Turn right">↷</button>
+  <button id="tune">Use</button>
+  <button id="repair">Repair</button>
+  <button id="restart">Restart</button>
+ </div>
+ <p>Arrow keys or WASD to move and turn. E to use a station, F to repair.</p>
+</main>
+<script type="module" src="./stage-host.mjs"></script>
+</html>
