@@ -51,18 +51,23 @@ included), every push to `main` and manual dispatch.
   build; `all` (the default, for local runs) runs both. The merge verdict
   requires both jobs to pass.
 - The TodoMVC demo app's Aeneas proof and browser run (`verify.py --aeneas-todo`,
-  ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
+  ~18 min) run on full pushes to `main` and manual runs only, not on pull requests.
   It checks a demo, not the compiler, so a break surfaces one merge later.
 
 ## Proof areas
 
-A pull request whose every non-documentation change belongs to the browser
-proof area can use its standalone checks instead of the full gate. The quick
+A PR or a forward push to `main` whose every non-documentation change belongs
+to the browser proof area can run its standalone checks instead of the full gate. The quick
 tier runs first and uses the pinned Lean parser to read the headers of all
 tracked Lean sources, including nested and generated files. An outside
 importer, an unowned or removed path, an unreadable dependency graph, or a
-mixed/compiler change selects full verification. The fast path does not
-apply to pushes or manual runs; their existing routing stays unchanged.
+mixed/compiler change selects full verification. Pushes inspect the whole event
+before/after diff and require an ancestor before SHA, a matching checkout, and
+an unchanged area runner. Uncertain history and manual runs always use full
+verification. The main-only TodoMVC replays still run on full main pushes,
+including any change to their generated browser substrate, fixture pins, or
+verification tooling; area-owned files have no outside consumers (checked by
+the validation tooling tests).
 
 The named merge verdict requires successful quick checks and the exact
 selected job to succeed. A failed, cancelled or unexpectedly skipped area
