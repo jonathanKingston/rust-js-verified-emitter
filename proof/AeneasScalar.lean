@@ -142,18 +142,24 @@ def WordOp.applySigned : WordOp → I32 → I32 → I32
   | .or, x, y => x ||| y
   | .xor, x, y => x ^^^ y
 
-/-- Checked `u8` `+` and `-`. -/
+/-- Checked `u8` `+`, `-`, `*`, `/` and `%`. -/
 inductive ByteOp where
-  | add | sub
+  | add | sub | mul | div | rem
   deriving DecidableEq, Repr
 
 def ByteOp.apply : ByteOp → U8 → U8 → Result U8
   | .add, x, y => x + y
   | .sub, x, y => x - y
+  | .mul, x, y => x * y
+  | .div, x, y => x / y
+  | .rem, x, y => x % y
 
 def ByteOp.tag : ByteOp → String
   | .add => "u8_add"
   | .sub => "u8_sub"
+  | .mul => "u8_mul"
+  | .div => "u8_div"
+  | .rem => "u8_rem"
 
 def WordOp.tag : WordOp → String
   | .and => "bit_and"

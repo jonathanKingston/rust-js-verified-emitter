@@ -671,7 +671,7 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   previousSha256:groupedEnum,mainSha256:currentEnum,
   exporterSha256:'e214393a744af7bc6bba7a97c895a52ace230aff2fad885b1e390fa372d2b66d',
  });
- const discriminantMain=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ const discriminantMain=new URL('./fixtures/pre-byte-product-text-values-enum-replay.json',import.meta.url);
  assert.equal(hash(discriminantMain),'877d79a414fd9117d84eb45b267c0fdd7ea1280c11ed06080df0b0c3a1f49255');
  assert.deepEqual(JSON.parse(fs.readFileSync(discriminantMain)),{
   ...fieldless,exporterSha256:'2b93fe56b03b981745328beea276e41827fbe19671aa0920f62a9c44e7531b20',
@@ -684,6 +684,19 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
   sourceBase:'d13da20f0cf85b9848e03781adca0436c0c67e9e',otherParent:'97c38ff617a0d930fd348026a594f1938a33b67b',
   exporterSha256:'b999394e47f24ea6a182017e07129225de6af35ace146b6a9641269d5403f013',
  });
+ const byteProductMain=new URL('./fixtures/text-values-enum-replay.json',import.meta.url);
+ assert.equal(hash(byteProductMain),'bc3d5290d36ba156735c6e0778cb6d869e840676b343b93d5cba1c272ab80c0b');
+ assert.deepEqual(JSON.parse(fs.readFileSync(byteProductMain)),{
+  ...fieldless,exporterSha256:'93336e8da5470a30231ece3e90d6f037752ae47d12dfc6cd42bff9dad6fe7e13',
+ });
+ const discriminantParent=hash(new URL('./fixtures/discriminant-checker-enum-replay.json',import.meta.url));
+ assert.equal(discriminantParent,'50292b00c3aed81808bb325bc8a4c945be2bc9550581a6468862866abec686b6');
+ const product=JSON.parse(fs.readFileSync(new URL('./fixtures/byte-product-enum-replay.json',import.meta.url)));
+ assert.deepEqual(product,{
+  ...extended,previousSha256:discriminantParent,mainSha256:hash(byteProductMain),
+  sourceBase:'df77b3af3723d3133bf255f2ff50844850e9e143',otherParent:'0e886361e780122010a54afd86ccd5945f869ce6',
+  exporterSha256:'6903c4f31306d8d5bc3851b14a9aba17df5d9b1ada6e687ad9025a812f73580b',
+ });
  const groupedSource=hash(new URL('./fixtures/combined-payload-enum-replay.json',import.meta.url));
  const checkerSource=hash(new URL('./fixtures/discriminant-checker-enum-replay.json',import.meta.url));
  assert.equal(groupedSource,'03ae2105f4b4a467fa9f6bf9f19705d3a78f482da69d315eb0f419e113772a1b');
@@ -691,8 +704,20 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  const joinedDiscriminant=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-discriminant-enum-replay.json',import.meta.url)));
  assert.deepEqual(joinedDiscriminant,{
   ...combinedPayload,sourceBase:'4df96985c3060cdeec9c5efbc10845f843135b0b',otherParent:'df77b3af3723d3133bf255f2ff50844850e9e143',previousSha256:groupedSource,mainSha256:checkerSource,
+  exporterSha256:'5531f7de0a767fa16f2cf24c82202e6836757a0aacb19fa3b60fdef4081ad211',
+ });
+ const discriminantsHash=hash(new URL('./fixtures/combined-discriminant-enum-replay.json',import.meta.url));
+ const productHash=hash(new URL('./fixtures/byte-product-enum-replay.json',import.meta.url));
+ assert.equal(discriminantsHash,'a7c1e15f4c8570daeb63a438c47c9ac26bc5d716ca416b86cbaa0eee5ece147d');
+ assert.equal(productHash,'8802334547757946f781ccdfd06e383446c92d617ecd259f780883cc39f7b8ca');
+ const latestProduct=JSON.parse(fs.readFileSync(new URL('./fixtures/combined-byte-product-enum-replay.json',import.meta.url)));
+ assert.deepEqual(latestProduct,{
+  ...joinedDiscriminant,sourceBase:'0364697556003245926cd4a46538114f6d2dcde7',otherParent:'ed1f71eb33630292ce7ae97f593bfd13c1e6c14d',
+  previousSha256:discriminantsHash,mainSha256:productHash,
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
+ assert.deepEqual(latestProduct.cases,product.cases);
+ assert.equal(latestProduct.generatedSourceSha256,product.generatedSourceSha256);
  assert.deepEqual(combinedMultiply.cases,multiply.cases);
  assert.equal(combinedMultiply.generatedSourceSha256,multiply.generatedSourceSha256);
  assert.deepEqual(combinedClosure.cases,closure.cases);
