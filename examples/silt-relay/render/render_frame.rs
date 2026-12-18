@@ -135,11 +135,14 @@ impl Frame {
         self.step = screen.step();
         let rows: [&[Cell]; H] = core::array::from_fn(|y| &self.cells[y][..]);
         let level = Level { rows: &rows };
-        let cabinets: [Cabinet; 4] = core::array::from_fn(|i| Cabinet {
-            x: f64::from(relay::cabinet_x(i)),
-            y: f64::from(relay::cabinet_y(i)),
-            half_extent: f64::from(relay::cabinet_half(i)),
-            id: (i + 1) as u32,
+        let cabinets: [Cabinet; 4] = core::array::from_fn(|i| {
+            let i = i as u32; // The cabinet table has four entries.
+            Cabinet {
+                x: f64::from(relay::cabinet_x(i)),
+                y: f64::from(relay::cabinet_y(i)),
+                half_extent: f64::from(relay::cabinet_half(i)),
+                id: i + 1,
+            }
         });
         for x in (0..width).step_by(self.step as usize) {
             let Some(sample) = screen.sample(&camera, x) else {

@@ -53,17 +53,17 @@ pub extern "C" fn vicinity() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cabinet_x(i: usize) -> f32 {
+pub extern "C" fn cabinet_x(i: u32) -> f32 {
     super::cabinet_x(i)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cabinet_y(i: usize) -> f32 {
+pub extern "C" fn cabinet_y(i: u32) -> f32 {
     super::cabinet_y(i)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cabinet_half(i: usize) -> f32 {
+pub extern "C" fn cabinet_half(i: u32) -> f32 {
     super::cabinet_half(i)
 }
 

@@ -11,24 +11,6 @@ mod wasm_abi;
 #[path = "render/render_frame.rs"]
 mod render_frame;
 
-const MAP: [&[u8; 17]; 15] = [
- b"#################",
- b"#.....#.........#",
- b"#.a...#..###...E#",
- b"#.....#..#.#....#",
- b"#........#.#....#",
- b"###.######.###..#",
- b"#.......#.......#",
- b"#..###..#..###..#",
- b"#..#..b.#..#....#",
- b"#..#....#..#....#",
- b"#..###..#..#..c.#",
- b"#............#..#",
- b"###.######...#..#",
- b"#............#..#",
- b"#################",
-];
-const CABINETS: [(f32,f32,f32); 4] = [(2.5,2.5,0.27),(6.5,8.5,0.27),(14.5,10.5,0.27),(15.5,2.5,0.34)];
 const PLAYER_RADIUS:f32 = 0.17;
 const CABINET_CLEARANCE:f32 = 0.26;
 const START: (f32,f32) = (3.5,4.35);
@@ -36,7 +18,6 @@ const CHASE: u32 = 0;
 const MELEE: u32 = 1;
 const THROW: u32 = 2;
 const STAGGERED: u32 = 3;
-const SPAWNS: [(f32,f32); 2] = [(11.5,13.5),(15.5,5.5)];
 const GRID: usize = 17 * 15;
 
 #[derive(Clone,Copy)]
@@ -78,7 +59,11 @@ impl Creature {
         aim:(0.0,0.0),waypoint:MaybePoint::absent(),route_in:0.0}
  }
  fn spawn(&mut self, px:f32,py:f32) {
-   (self.x,self.y)=if dsq(px,py,SPAWNS[0].0,SPAWNS[0].1)>=36.0 { SPAWNS[0] } else { SPAWNS[1] };
+   if dsq(px,py,11.5,13.5)>=36.0 {
+     self.x=11.5; self.y=13.5;
+   } else {
+     self.x=15.5; self.y=5.5;
+   }
    self.active=true;
    self.cooldown=1.1;
  }
@@ -168,8 +153,14 @@ fn creature_clear(x:f32,y:f32)->bool {
  clear(x,y)&&!raised_at(x as i32,y as i32)
 }
 fn blocked_ray(x:f32,y:f32)->bool {
- tile_at(x as i32,y as i32)==b'#' ||
-   CABINETS.into_iter().any(|(cx,cy,h)| (x-cx).abs()<=h+0.04 && (y-cy).abs()<=h+0.04)
+ if tile_at(x as i32,y as i32)==b'#' {return true;}
+ let mut i=0;
+ while i<4 {
+   let h=cabinet_half(i)+0.04;
+   if (x-cabinet_x(i)).abs()<=h && (y-cabinet_y(i)).abs()<=h {return true;}
+   i+=1;
+ }
+ false
 }
 fn line_clear(x:f32,y:f32,tx:f32,ty:f32)->bool {
  let count=((tx-x).abs().max((ty-y).abs())/0.035) as u32+1;
@@ -284,10 +275,13 @@ impl Run {
    0
  }
  pub fn nearby(&self)->u32 {
-   for (i,(x,y,_)) in CABINETS.into_iter().enumerate(){
-     let dx=self.x-x;let dy=self.y-y;
-     if dx*dx+dy*dy<0.83 {return (i+1) as u32;}
-   } 0
+   let mut i=0;
+   while i<4 {
+     let dx=self.x-cabinet_x(i);let dy=self.y-cabinet_y(i);
+     if dx*dx+dy*dy<0.83 {return i+1;}
+     i+=1;
+   }
+   0
  }
  pub fn interact(&mut self, id:u32, aligned:bool)->i32 {
    if self.done || self.failed || self.nearby()!=id {return 0;}
@@ -328,11 +322,38 @@ impl Run {
 }
 pub fn tile(x: i32, y: i32) -> u32 { tile_at(x, y) as u32 }
 pub fn raised(x: i32, y: i32) -> u32 { raised_at(x, y) as u32 }
-pub fn cabinet_x(i: usize) -> f32 { CABINETS.get(i).map_or(0.0, |a| a.0) }
-pub fn cabinet_y(i: usize) -> f32 { CABINETS.get(i).map_or(0.0, |a| a.1) }
-pub fn cabinet_half(i: usize) -> f32 { CABINETS.get(i).map_or(0.0, |a| a.2) }
+pub fn cabinet_x(i: u32) -> f32 { match i { 0=>2.5, 1=>6.5, 2=>14.5, 3=>15.5, _=>0.0 } }
+pub fn cabinet_y(i: u32) -> f32 { match i { 0=>2.5, 1=>8.5, 2=>10.5, 3=>2.5, _=>0.0 } }
+pub fn cabinet_half(i: u32) -> f32 { if i<=2 {0.27} else if i==3 {0.34} else {0.0} }
 
-fn tile_at(x:i32,y:i32)->u8 {if x<0||y<0||x>=17||y>=15 {b'#'} else {MAP[y as usize][x as usize]}}
+fn tile_at(x:i32,y:i32)->u8 {
+    if x<0||y<0||x>=17||y>=15 {return b'#';}
+    // Least-significant bit is the left wall; a set bit marks a wall.
+    let wall_mask:u32=match y {
+        0 => 0x1ffff,
+        1 => 0x10041,
+        2 => 0x10e41,
+        3 => 0x10a41,
+        4 => 0x10a01,
+        5 => 0x13bf7,
+        6 => 0x10101,
+        7 => 0x13939,
+        8 => 0x10909,
+        9 => 0x10909,
+        10 => 0x10939,
+        11 => 0x12001,
+        12 => 0x123f7,
+        13 => 0x12001,
+        14 => 0x1ffff,
+        _ => return b'#',
+    };
+    if (wall_mask & (1_u32 << x as u32))!=0 {return b'#';}
+    if x==2 && y==2 { return b'a'; }
+    if x==15 && y==2 { return b'E'; }
+    if x==6 && y==8 { return b'b'; }
+    if x==14 && y==10 { return b'c'; }
+    b'.'
+}
 fn flood_at(seconds: f32) -> f32 {
     ((seconds - 90.0) / 75.0).clamp(0.0, 1.0)
 }
@@ -350,15 +371,25 @@ fn water_depth(flood: f32, x: i32, y: i32) -> f32 {
 }
 fn clear(x:f32,y:f32)->bool {
     let r=PLAYER_RADIUS;
-    [(x-r,y-r),(x+r,y-r),(x-r,y+r),(x+r,y+r)]
-       .into_iter().all(|(a,b)|tile_at(a as i32,b as i32)!=b'#')
-       && CABINETS.into_iter().all(|(cx,cy,h)| (x-cx).abs()>=h+CABINET_CLEARANCE || (y-cy).abs()>=h+CABINET_CLEARANCE)
+    if tile_at((x-r) as i32,(y-r) as i32)==b'#'
+       || tile_at((x+r) as i32,(y-r) as i32)==b'#'
+       || tile_at((x-r) as i32,(y+r) as i32)==b'#'
+       || tile_at((x+r) as i32,(y+r) as i32)==b'#' {return false;}
+    let mut i=0;
+    while i<4 {
+      let h=cabinet_half(i)+CABINET_CLEARANCE;
+      if !((x-cabinet_x(i)).abs()>=h || (y-cabinet_y(i)).abs()>=h) {return false;}
+      i+=1;
+    }
+    true
 }
+
 #[cfg(test)]
 mod test{
  use super::*;
  #[test]fn cabinets_stop_walk_without_blocking_tuning(){
-   for (i,(cx,cy,h)) in CABINETS.into_iter().enumerate(){
+   for i in 0..4 {
+     let (cx,cy,h)=(cabinet_x(i),cabinet_y(i),cabinet_half(i));
      assert!(!clear(cx,cy));
      let mut approaches=0;
      for (dx,dy) in [(1.0,0.0),(-1.0,0.0),(0.0,1.0),(0.0,-1.0)]{
@@ -444,7 +475,7 @@ mod test{
     r.walk(0.0,0.0,0.12);assert!(r.creature.active);
     assert!(dsq(r.x,r.y,r.creature.x,r.creature.y)>=36.0);
     let mut other=Creature::empty();other.spawn(11.5,13.5);
-    assert_eq!((other.x,other.y),SPAWNS[1]);
+    assert_eq!((other.x,other.y),(15.5,5.5));
  }
  fn encounter(x:f32,y:f32,cx:f32,cy:f32)->Run {
     let mut r=Run::start();r.seconds=165.0;
@@ -526,6 +557,37 @@ mod test{
           if oy.is_nan() {assert!(point.y.is_nan());} else {assert_eq!(point.y.to_bits(),oy.to_bits());}
         }
       }
+    }
+ }
+
+ #[test]
+ fn compressed_tile_query_matches_the_full_preview_map() {
+    let original = [
+        b"#################",
+        b"#.....#.........#",
+        b"#.a...#..###...E#",
+        b"#.....#..#.#....#",
+        b"#........#.#....#",
+        b"###.######.###..#",
+        b"#.......#.......#",
+        b"#..###..#..###..#",
+        b"#..#..b.#..#....#",
+        b"#..#....#..#....#",
+        b"#..###..#..#..c.#",
+        b"#............#..#",
+        b"###.######...#..#",
+        b"#............#..#",
+        b"#################",
+    ];
+    for y in -1..=15 {for x in -1..=17 {
+      let expect=if (0..17).contains(&x) && (0..15).contains(&y)
+                   {original[y as usize][x as usize]} else {b'#'};
+      assert_eq!(tile_at(x,y), expect, "tile {x},{y}");
+    }}
+    let cabinets=[(2.5,2.5,0.27),(6.5,8.5,0.27),(14.5,10.5,0.27),(15.5,2.5,0.34)];
+    for i in [0,1,2,3,4,u32::MAX] {
+      let expect=cabinets.get(i as usize).copied().unwrap_or((0.0,0.0,0.0));
+      assert_eq!((cabinet_x(i),cabinet_y(i),cabinet_half(i)),expect);
     }
  }
 
