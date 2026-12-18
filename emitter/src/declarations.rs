@@ -89,6 +89,15 @@ fn declarations(
                 {
                     return Ok(format!("p{index}: {}", ty(*t)?));
                 }
+                // Plain record parameters cross as objects of their named fields
+                // (the compact checker's boundary; payload enums are not admitted).
+                if let Type::Record(record) = t
+                    && backend_js::COMPACT_CONTROL
+                    && unit.boundary() == Boundary::CheckedRustScalars
+                    && unit.payload_view(*record).is_none()
+                {
+                    return Ok(format!("p{index}: {}", ty(*t)?));
+                }
                 if external && let Type::External(ExternalType::Record { record, .. }) = t {
                     return Ok(format!("p{index}: {}", ty(Type::Record(*record))?));
                 }

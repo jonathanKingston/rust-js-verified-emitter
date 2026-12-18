@@ -137,7 +137,7 @@ impl Type {
     }
 
     fn public_type(&self) -> Option<&'static str> {
-        if self.unsigned("U32") || self.i32() || self.f64() {
+        if self.unsigned("U32") || self.unsigned("U8") || self.i32() || self.f64() {
             Some("number")
         } else if self.boolean() {
             Some("boolean")
@@ -276,8 +276,11 @@ fn const_literal(decl: &Declaration) -> Result<Option<String>> {
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
 fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
-    if target.unsigned("U8") && (source.word() || source.i32() || source.char_()) {
-        // `&` reads the 32-bit pattern, so this keeps the low byte of either.
+    if target.unsigned("U8") && (source.word() || source.char_()) {
+        // A non-negative value: `% 256` keeps its low byte.
+        Some((format!("({value} % 256)"), None))
+    } else if target.unsigned("U8") && source.i32() {
+        // `&` reads the 32-bit pattern, so this keeps the low byte of a negative value too.
         Some((format!("({value} & 255)"), None))
     } else if target.word() && source.i32() {
         Some((format!("({value} >>> 0)"), None))
@@ -389,6 +392,9 @@ enum Helper {
     I32Ops,
     U32Ops,
     Shift,
+    U8,
+    U8Add,
+    U8Mul,
     Range,
     RangeInclusive,
     RangeBack,
@@ -437,6 +443,35 @@ impl Helper {
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     throw new RangeError("Expected a Rust u32");
   }
+}"#
+            }
+            // Returns its argument, in the shape `proof/JsCoreSym.lean`'s `u8Guard?` reads.
+            Self::U8 => {
+                r#"function $u8(value) {
+  if (Number.isInteger(value)) {
+    if (value < 0) throw new RangeError("Expected a Rust u8");
+    if (value > 255) throw new RangeError("Expected a Rust u8");
+  } else {
+    throw new RangeError("Expected a Rust u8");
+  }
+  return value;
+}"#
+            }
+            // `+=` and a range test, the forms `proof/JsCoreSym.lean` reads.
+            Self::U8Add => {
+                r#"function $u8_add(left, right) {
+  let value = left;
+  value += right;
+  if (value > 255) throw new Error("Rust panic");
+  return value;
+}"#
+            }
+            // The checked `u32` product (never out of range on bytes) and a range test.
+            Self::U8Mul => {
+                r#"function $u8_mul(left, right) {
+  const product = $u32_mul(left, right);
+  if (product > 255) throw new Error("Rust panic");
+  return product;
 }"#
             }
             Self::I32 => {
@@ -1648,6 +1683,47 @@ impl<'a> FunctionEmitter<'a> {
                 let right = self.operand(right)?;
                 self.emission.helpers.insert(Helper::U32Ops);
                 Ok(format!("{helper}({left}, {right})"))
+            }
+            // Checked `u8` `+ - * / %`. On bytes, `u32` subtraction, division and
+            // remainder panic exactly when the `u8` ones do, so they reuse the
+            // checked `u32` helpers.
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Add(Overflow::Panic)
+                | BinaryOp::Sub(Overflow::Panic)
+                | BinaryOp::Mul(Overflow::Panic)
+                | BinaryOp::Div(Overflow::Panic)
+                | BinaryOp::Rem(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U8") && left.ty().unsigned("U8") && right.ty().unsigned("U8") => {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                Ok(match op {
+                    BinaryOp::Add(_) => {
+                        self.emission.helpers.insert(Helper::U8Add);
+                        format!("$u8_add({left}, {right})")
+                    }
+                    BinaryOp::Sub(_) => {
+                        self.emission.helpers.insert(Helper::Scalar);
+                        format!("$sub({left}, {right})")
+                    }
+                    BinaryOp::Mul(_) => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        self.emission.helpers.insert(Helper::U8Mul);
+                        format!("$u8_mul({left}, {right})")
+                    }
+                    BinaryOp::Div(_) => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        format!("$u32_div({left}, {right})")
+                    }
+                    _ => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        format!("$u32_rem({left}, {right})")
+                    }
+                })
             }
             Rvalue::BinaryOp(op, left, right)
                 if (left.ty().i32() && right.ty().i32())
@@ -3365,6 +3441,16 @@ impl<'a> FunctionEmitter<'a> {
                     continue;
                 }
                 let ty = local.ty.get();
+                if ty.unsigned("U8") {
+                    // The guard returns the byte; reads keep using the parameter.
+                    self.emission.helpers.insert(Helper::U8);
+                    lines.push(format!("  const {arg}_u8 = $u8({arg});"));
+                    params.push(format!(
+                        "{}: number",
+                        identifier(local.name.as_deref().unwrap_or(arg))?
+                    ));
+                    continue;
+                }
                 let (ty, validator, helper) = match (ty.public_type(), ty.scalar_guard()) {
                     (Some(public), Some((validator, helper))) => (public, validator, helper),
                     _ if ty.borrowed_bytes() => ("Uint8Array", "$bytes", Helper::Bytes),

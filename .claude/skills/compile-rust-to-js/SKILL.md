@@ -25,7 +25,7 @@ node --version                               # 24 (repository CI pin: 24.22.1)
 ../aeneas-bundle/charon toolchain-version     # nightly-2026-11-25
 ```
 
-Follow the setup instructions linked from the README if tools are missing.
+Follow the [quickstart setup](../../../QUICKSTART.md) if tools are missing.
 Use the [pinned Aeneas release](https://github.com/AeneasVerif/aeneas/releases/tag/nightly-2026.12.06-7d2dc39).
 Choose the archive for the host, e.g. `aeneas-macos-aarch64.tar.gz` for
 Apple Silicon. The download in `tools/setup_ci.sh` targets Linux x86-64.
@@ -69,8 +69,8 @@ See `src/host.rs` for another example.
 
 ## 3. Write Rust the emitter accepts
 
-Export monomorphic wrappers. Common arguments are `u32`, `i32`, `f64` and
-`bool`. Returns can also include unit, local records and supported `Result`
+Export monomorphic wrappers. Common arguments are `u8`, `u32`, `i32`, `f64` and
+`bool`. An exported `u8` takes a JS integer from 0 through 255. Returns can also include unit, local records and supported `Result`
 types. Read the generated `.d.mts` for the exact JS shapes and test them.
 
 - `&[u8]` takes a `Uint8Array`. A byte slice alone does not turn on owned
@@ -87,7 +87,8 @@ types. Read the generated `.d.mts` for the exact JS shapes and test them.
 - Use `for x in &v` or `v.iter()` for a supported vector and dereference
   scalar elements. For text, `for c in s.chars()` iterates Unicode scalars.
   You can compare a local `char` or push it onto a local `String`.
-  `s.len()` counts UTF-8 bytes.
+  `s.len()` counts UTF-8 bytes. See [Rust support](../../../RUST-SUPPORT.md)
+  for other tested string and vector operations.
 
 Supported constructs include Boolean logic with `!`, ordering
 comparisons on `u8`/`u32`/`usize`,
@@ -117,12 +118,12 @@ working collection and `Option` signatures intact.
 | --- | --- |
 | Consuming `for x in v` on a vector, or iterator `.map()`/`.filter()`/`.zip()` | `let mut i = 0; while i < n { …; i += 1; }` |
 | `total += x` where `x: &u32` | `total += *x` |
-| `Option<T>` for a record, `String` or `Vec` `T` | A local enum such as `enum Found { Yes(Item), No }` |
+| An `Option<T>` payload or operation outside the active subset | A local enum such as `enum Found { Yes(Item), No }` |
 | Other std methods (`unwrap_err`, …) | An explicit `match` |
 | `opt.map(named_fn)` | `opt.map(\|v\| named_fn(v))` |
 | A non-scalar `const` (array, struct, `&str`) | The literal |
 | A tuple return on an export | A named struct |
-| `u8`/`u64`/`usize` parameters on exports | Use `u32` only if the range fits. Check narrower bounds, or redesign the boundary. |
+| `u64`/`usize` parameters on exports | Use `u32` only if the range fits. Check narrower bounds, or redesign the boundary. |
 | Exported `char`, `format!`, `split` | Use `&str` input, local `String` building or `split_once` where appropriate. |
 | A `&mut String` parameter | Return the new `String` |
 | An unsupported trait impl or `Result::unwrap` in the owned subset | Plain functions and an explicit `match` |
@@ -140,7 +141,7 @@ Don't derive `Debug` or other formatting traits. Charon extracts the derived
   - `unsupported rvalue: BinaryOp` / `UnaryOp`: an operator or operand type
     outside the subset.
   - `public inputs must be u32, i32, f64 or bool`: check the exported type
-    against the active subset. The message omits the byte-slice case.
+    against the active subset. Older diagnostics may not list every supported type.
   - `foreign Rust call "NAME"`: a std or other-crate function.
   - `unsupported LLBC shape: …`: a construct the decoder doesn't model, such as
     a promoted constant like `&A`.

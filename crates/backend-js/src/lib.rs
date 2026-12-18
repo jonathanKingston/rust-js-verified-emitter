@@ -1886,6 +1886,28 @@ fn unit_section(
         .collect::<Result<Vec<_>, BuildError>>()?;
     for (index, layout) in unit.records().iter().enumerate() {
         let argument = m.symbol("record")?;
+        if let Some(view) = unit.payload_view(core_ir::RecordId(index)) {
+            // A payload enum: `{ $tag: "Variant", key: slot, … }` for the
+            // variant field 0 names. The last variant needs no test.
+            let mut chain: Vec<Stmt> = vec![];
+            for (k, (variant, keys)) in view.variants.iter().enumerate().rev() {
+                let mut fields = vec![("$tag".to_owned(), Expr::string(variant.clone()))];
+                for (key, slot) in keys {
+                    let read = Expr::record_field(Expr::local(&argument), *slot)?;
+                    fields.push((key.clone(), read));
+                }
+                let ret = vec![Stmt::return_(Expr::object(fields)?)];
+                chain = if chain.is_empty() {
+                    ret
+                } else {
+                    let tag = Expr::record_field(Expr::local(&argument), 0)?;
+                    let test = Expr::binary(Binary::Equal, tag, Expr::number(k as u64)?);
+                    vec![Stmt::if_else(test, ret, chain)]
+                };
+            }
+            decls.push(Stmt::function(&conversions[index], vec![argument], chain));
+            continue;
+        }
         let fields = layout
             .fields
             .iter()
@@ -2094,6 +2116,43 @@ fn unit_section(
                 }
                 core_ir::Type::Vector(_) | core_ir::Type::Enum(_) => {
                     return Err(LoweringError::UnsupportedSignature);
+                }
+                // A plain record of `u32`/`bool` fields crosses the boundary as an
+                // object of its named fields (the compact checker's ABI, proved in
+                // `AeneasJsCoreCheck.export_sound_rec`): each field is guarded as
+                // `checkU32(argument["w"])`, then copied into the private record.
+                Type::Record(id)
+                    if COMPACT_CONTROL
+                        && unit.boundary() == core_ir::Boundary::CheckedRustScalars
+                        && unit.payload_view(*id).is_none() =>
+                {
+                    let layout = &unit.records()[id.0];
+                    let mut names = std::collections::BTreeSet::new();
+                    if layout.fields.is_empty()
+                        || !layout
+                            .fields
+                            .iter()
+                            .all(|field| names.insert(field.name.as_str()))
+                    {
+                        return Err(LoweringError::UnsupportedSignature);
+                    }
+                    let mut copies = vec![];
+                    for field in &layout.fields {
+                        let guard = match field.ty {
+                            core_ir::Type::UInt(UInt::U32) => &check_u32,
+                            core_ir::Type::Bool => &check_bool,
+                            _ => return Err(LoweringError::UnsupportedSignature),
+                        };
+                        let key = m.admit_schema_field(field.name.clone());
+                        body.push(Stmt::expression(Expr::call(
+                            Expr::local(guard),
+                            vec![Expr::schema_field_read(&p, &key)],
+                        )));
+                        copies.push(Expr::schema_field_read(&p, &key));
+                    }
+                    arguments.push(Expr::record(copies));
+                    params.push(p);
+                    continue;
                 }
                 Type::Str if external.is_some_and(|abi| abi.roots.contains(&export.function)) => {
                     // An external text argument uses the same guard and diagnostic

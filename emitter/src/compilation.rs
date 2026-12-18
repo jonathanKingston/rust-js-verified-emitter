@@ -42,6 +42,65 @@ struct Manifest {
     boundary: BoundarySpec,
     #[serde(default, deserialize_with = "source_artifacts")]
     source_artifacts: Option<aeneas_core::SourceArtifacts>,
+    /// Records that stand for Rust payload enums, shown at the export
+    /// boundary as `{ $tag: "Variant", field: value }` (the default emitter's
+    /// wire shape). Variants are listed in declaration order with their field
+    /// names (`_0`, `_1`, … for tuple variants); variant `V`'s field `i` is the
+    /// record field named `V_i`.
+    #[serde(default)]
+    payload_views: Vec<PayloadViewSpec>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PayloadViewSpec {
+    record: usize,
+    variants: Vec<(String, Vec<String>)>,
+}
+fn payload_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    name != "__proto__"
+        && chars
+            .next()
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+fn payload_views(
+    program: &Program,
+    specs: Vec<PayloadViewSpec>,
+) -> Result<Vec<(core_ir::RecordId, core_ir::PayloadView)>, String> {
+    specs
+        .into_iter()
+        .map(|spec| {
+            let layout = program
+                .records
+                .get(spec.record)
+                .ok_or("unknown payload view record")?;
+            let mut variants = vec![];
+            for (variant, keys) in spec.variants {
+                if !payload_key(&variant) || variants.iter().any(|(v, _)| v == &variant) {
+                    return Err("unsupported payload variant name".to_owned());
+                }
+                let mut fields: Vec<(String, usize)> = vec![];
+                for (i, key) in keys.into_iter().enumerate() {
+                    let slot_name = format!("{variant}_{i}");
+                    let slot = layout
+                        .fields
+                        .iter()
+                        .position(|f| f.name == slot_name)
+                        .ok_or("payload view field has no record slot")?;
+                    if !payload_key(&key) || fields.iter().any(|(k, _)| k == &key) {
+                        return Err("unsupported payload field name".to_owned());
+                    }
+                    fields.push((key, slot));
+                }
+                variants.push((variant, fields));
+            }
+            Ok((
+                core_ir::RecordId(spec.record),
+                core_ir::PayloadView { variants },
+            ))
+        })
+        .collect()
 }
 fn source_artifacts<'de, D>(
     deserializer: D,
@@ -126,7 +185,72 @@ pub fn compile(frontend: &str, input: &[u8], manifest: &[u8]) -> Result<Compilat
         }
         _ => return Err("unknown scalar frontend".into()),
     };
+    if frontend == "aeneas" {
+        return close_aeneas_results(program, profile, manifest);
+    }
     close_program(program, profile, manifest, vec![], None)
+}
+
+/// A functional Aeneas export that returns a private `Result` is exported
+/// through Core's canonical packer (`{ ok, err }` option slots), as the LLBC
+/// payload path exports it.
+fn close_aeneas_results(
+    mut program: Program,
+    profile: core_ir::PointerWidth,
+    mut manifest: Manifest,
+) -> Result<CompilationUnit, String> {
+    if manifest
+        .exports
+        .iter()
+        .any(|e| e.function >= manifest.roots.len())
+    {
+        return Err("export must refer to a selected root".into());
+    }
+    let mut packers: Vec<(core_ir::ResultType, FunctionId, core_ir::RecordId)> = vec![];
+    let mut exports = vec![];
+    for e in std::mem::take(&mut manifest.exports) {
+        let root = FunctionId(e.function);
+        let Some(function) = program.functions.get(e.function) else {
+            return Err("export must refer to a selected root".into());
+        };
+        let core_ir::Type::Result(layout) = function.result else {
+            exports.push(Export {
+                name: e.name,
+                function: root,
+            });
+            continue;
+        };
+        let parameters = function.parameters.clone();
+        let (packer, record) = match packers.iter().find(|(l, _, _)| *l == layout) {
+            Some(&(_, packer, record)) => (packer, record),
+            None => {
+                let record = core_ir::RecordId(program.records.len());
+                program.records.push(core_ir::RecordLayout {
+                    fields: core_ir::result_packing::fields(layout)?,
+                });
+                let packer = FunctionId(program.functions.len());
+                program
+                    .functions
+                    .push(core_ir::result_packing::pack(layout, record)?);
+                packers.push((layout, packer, record));
+                (packer, record)
+            }
+        };
+        let wrapper = FunctionId(program.functions.len());
+        program.functions.push(core_ir::result_packing::wrapper(
+            parameters, root, packer, record,
+        ));
+        exports.push(Export {
+            name: e.name,
+            function: wrapper,
+        });
+    }
+    let boundary = match manifest.boundary {
+        BoundarySpec::Scalars => Boundary::CheckedRustScalars,
+        BoundarySpec::Text => Boundary::CheckedRustText,
+        BoundarySpec::Options => Boundary::CheckedRustOptions,
+    };
+    validate_program(program, profile, boundary, exports, vec![], None)
 }
 
 pub(crate) use string_arguments::project_choice;
@@ -397,7 +521,13 @@ fn close_at_boundary(
             function: FunctionId(e.function),
         })
         .collect();
-    validate_program(program, profile, boundary, exports, capabilities, external)
+    let views = payload_views(&program, manifest.payload_views)?;
+    let unit = validate_program(program, profile, boundary, exports, capabilities, external)?;
+    if views.is_empty() {
+        Ok(unit)
+    } else {
+        unit.with_payload_views(views)
+    }
 }
 
 fn validate_program(

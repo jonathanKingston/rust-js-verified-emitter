@@ -101,9 +101,38 @@ enum Scalar {
     OptionalRecord { optional_record: usize },
     Enumeration { r#enum: usize },
     Option { option: OptionPayload },
-    Result { result: [OptionPayload; 2] },
+    Result { result: [ResultSide; 2] },
 }
-fn result_layout([ok, err]: [OptionPayload; 2]) -> c::ResultType {
+/// A payload of one arm of a `Result`: a scalar, unit or a field-less enum.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(untagged, deny_unknown_fields)]
+enum ResultSide {
+    Named(ResultPrimitive),
+    Enumeration {
+        #[serde(rename = "enum")]
+        r#enum: usize,
+    },
+}
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ResultPrimitive {
+    U32,
+    U8,
+    Bool,
+    Unit,
+}
+impl ResultSide {
+    fn core(self) -> c::OptionPayload {
+        match self {
+            Self::Named(ResultPrimitive::U32) => c::OptionPayload::UInt(c::UInt::U32),
+            Self::Named(ResultPrimitive::U8) => c::OptionPayload::UInt(c::UInt::U8),
+            Self::Named(ResultPrimitive::Bool) => c::OptionPayload::Bool,
+            Self::Named(ResultPrimitive::Unit) => c::OptionPayload::Unit,
+            Self::Enumeration { r#enum } => c::OptionPayload::Enum(c::EnumId(r#enum)),
+        }
+    }
+}
+fn result_layout([ok, err]: [ResultSide; 2]) -> c::ResultType {
     c::ResultType::new(
         c::ResultPayload::Value(ok.core()),
         c::ResultPayload::Value(err.core()),
@@ -556,13 +585,15 @@ impl Lower<'_> {
             (tag @ ("result_ok" | "result_err"), [other, value])
                 if matches!(self.features, Features::Scalar) =>
             {
-                let other: OptionPayload = serde_json::from_value(other.clone())
+                let other: ResultSide = serde_json::from_value(other.clone())
                     .map_err(|_| "unsupported result payload")?;
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
                     c::Type::UInt(c::UInt::U32 | c::UInt::U8) | c::Type::Bool => {
                         c::OptionPayload::of(ty).ok_or("unsupported result payload")?
                     }
+                    c::Type::Unit => c::OptionPayload::Unit,
+                    c::Type::Enum(id) => c::OptionPayload::Enum(id),
                     _ => return Err("unsupported result payload".into()),
                 };
                 let (arm, ok, err) = if tag == "result_ok" {
@@ -587,6 +618,108 @@ impl Lower<'_> {
             ("not", [a]) => {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
+            }
+            (tag @ ("bit_and" | "bit_or" | "bit_xor"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("bitwise operands must be u32".into());
+                }
+                let op = match tag {
+                    "bit_and" => c::WordOp::And,
+                    "bit_or" => c::WordOp::Or,
+                    _ => c::WordOp::Xor,
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
+            (tag @ ("wrapping_add" | "wrapping_sub"), [a, b]) => {
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (right, right_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("wrapping operands must be u32".into());
+                }
+                let op = if tag == "wrapping_add" {
+                    c::Arithmetic::Add
+                } else {
+                    c::Arithmetic::Sub
+                };
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Binary {
+                            ty: c::UInt::U32,
+                            op,
+                            overflow: c::Overflow::Wrapping,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
+            }
+            (tag @ ("wrapping_shl" | "wrapping_shr"), [a, b]) => {
+                // The count is taken modulo 32, as the default emitter does.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let (count, count_type) = self.expression(b, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || count_type != u32 {
+                    return Err("wrapping shift operands must be u32".into());
+                }
+                let mask = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: 31u32.into(),
+                    }),
+                );
+                let right = self.push(
+                    out,
+                    c::Operation::Word32 {
+                        op: c::WordOp::And,
+                        left: count,
+                        right: mask,
+                    },
+                );
+                let op = if tag == "wrapping_shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                Ok((
+                    self.push(out, c::Operation::Word32 { op, left, right }),
+                    u32,
+                ))
+            }
+            ("bit_not", [a]) => {
+                // !x is x ^ u32::MAX.
+                let (left, left_type) = self.expression(a, frame, out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 {
+                    return Err("bitwise not operand must be u32".into());
+                }
+                let right = self.push(
+                    out,
+                    c::Operation::Literal(c::Value::UInt {
+                        ty: c::UInt::U32,
+                        value: u32::MAX.into(),
+                    }),
+                );
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Word32 {
+                            op: c::WordOp::Xor,
+                            left,
+                            right,
+                        },
+                    ),
+                    u32,
+                ))
             }
             (
                 tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
@@ -938,6 +1071,22 @@ impl Lower<'_> {
                         right,
                     },
                 );
+                self.finish_value(index, result, &frame, exit)
+            }
+            (tag @ ("shl" | "shr"), [a, b]) => {
+                let exit = mode.value()?;
+                let (left, left_type) = self.expression(a, &frame, &mut out)?;
+                let (right, right_type) = self.expression(b, &frame, &mut out)?;
+                let u32 = c::Type::UInt(c::UInt::U32);
+                if left_type != u32 || right_type != u32 {
+                    return Err("shift operands must be u32".into());
+                }
+                let op = if tag == "shl" {
+                    c::WordOp::Shl
+                } else {
+                    c::WordOp::Shr
+                };
+                let result = self.push(&mut out, c::Operation::Word32 { op, left, right });
                 self.finish_value(index, result, &frame, exit)
             }
             (
@@ -1663,7 +1812,7 @@ fn lower_document(
                 [_],
             )
             | ("continue", [_])
-            | ("add" | "sub" | "byte_slice_get", [_, _])
+            | ("add" | "sub" | "shl" | "shr" | "byte_slice_get", [_, _])
             | ("vector_index", [_, _, _])
             | ("panic" | "assert_fail", []) => {}
             _ => return Err("unsupported Aeneas result/effect node".into()),

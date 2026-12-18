@@ -48,6 +48,21 @@ theorem encodeExpr_byteSliceLength_bytes (slice : ScalarExpr) :
 theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
     encode (.byteSliceGet slice index) = "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]" := rfl
 
+theorem encodeExpr_word_bytes (op : WordOp) (a b : ScalarExpr) :
+    encodeExpr (.word op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+theorem encode_shift_bytes (op : ShiftOp) (a b : ScalarExpr) :
+    encode (.shift op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+theorem encode_byteArith_bytes (op : ByteOp) (a b : ScalarExpr) :
+    encode (.byteArith op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+theorem encodeExpr_wrap_bytes (op : WrapOp) (a b : ScalarExpr) :
+    encodeExpr (.wrap op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+theorem encodeExpr_complement_bytes (a : ScalarExpr) :
+    encodeExpr (.complement a) = "[\"bit_not\"," ++ encodeExpr a ++ "]" := rfl
+
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
 theorem encodeExpr_optionalRecordSome_bytes (id : Nat) (fields : List OptionalField) (value : ScalarExpr) :
@@ -157,6 +172,9 @@ theorem encode_matchResult_bytes (subject : ScalarExpr) (ok err : Tree) :
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_div_bytes (a b : ScalarExpr) : encode (.div a b) = "[\"div\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_rem_bytes (a b : ScalarExpr) : encode (.rem a b) = "[\"rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_mul_bytes (a b : ScalarExpr) : encode (.mul a b) = "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_matchEnum_bytes (id : Nat) (subject : ScalarExpr) (arms : List (Nat × Tree)) :
     encode (.matchEnum id subject arms) =
       "[\"match_enum\"," ++ toString id ++ "," ++ encodeExpr subject ++ ",[" ++ encodeEnumArms arms ++ "]]" := rfl
@@ -223,6 +241,9 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encode_ret_bytes
 #print axioms encode_add_bytes
 #print axioms encode_sub_bytes
+#print axioms encode_div_bytes
+#print axioms encode_rem_bytes
+#print axioms encode_mul_bytes
 #print axioms encode_bind_bytes
 #print axioms encode_branch_bytes
 #print axioms encode_call_bytes
@@ -234,6 +255,11 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_less_bytes
 #print axioms encodeExpr_greater_bytes
 #print axioms encodeExpr_not_bytes
+#print axioms encodeExpr_word_bytes
+#print axioms encodeExpr_wrap_bytes
+#print axioms encode_shift_bytes
+#print axioms encode_byteArith_bytes
+#print axioms encodeExpr_complement_bytes
 #print axioms encodeExpr_field_bytes
 #print axioms encodeExpr_record_bytes
 #print axioms encodeExpr_none_bytes

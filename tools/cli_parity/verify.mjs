@@ -214,7 +214,7 @@ for (const profile of ['host','wasm32']) {
     assert.throws(()=>read_byte(null,-1),TypeError);
   }
   const word = 'unsigned-'+profile;
-  old(word,input(word),empty,'byte: public inputs must be u32, i32, f64 or bool');
+  old(word,input(word),empty,'size: public inputs must be u32, i32, f64 or bool');
   bridge(word,input(word),empty,'unsupported shared public signature');
   const wide = direct(word,input(word),roots.unsigned);
   const type = await types.surface(wide,roots.unsigned);

@@ -10,8 +10,9 @@ differ from the parse:
 * Every statement ends in an explicit `;`. A line break directly after
   `return`, `throw`, `break` or `continue` is rejected, so automatic semicolon
   insertion never applies.
-* Numerals are canonical decimal or `0x` hexadecimal integers of at most
-  `2^53`. Fractions, exponents, separators, legacy octal and BigInt are rejected.
+* Numerals are canonical decimal (optionally with an unsigned exponent, `1e3`)
+  or `0x` hexadecimal integers of at most `2^53`. Fractions, signed exponents,
+  separators, legacy octal and BigInt are rejected.
 * Strings are double-quoted without escapes or line breaks.
 * Only ASCII identifiers. Reserved words, contextual keywords and the modeled
   globals cannot be bound. Computed keys must be a literal string naming a
@@ -55,9 +56,9 @@ def hexValue (c : Char) : Option Nat :=
 
 def maxLiteral : Nat := 9007199254740992
 
-def puncts3 : List String := ["===", "!=="]
-def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-="]
-def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%']
+def puncts3 : List String := ["===", "!==", ">>>"]
+def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<"]
+def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^', '?', '*']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
   | [] => ([], [])
@@ -84,7 +85,15 @@ def lexNumber (cs : List Char) : Option (Nat × List Char) := do
           if ds.length > 1 then none else pure (decimalValue ds, rest)
     | _ =>
         let (ds, rest) := takeWhile' isDigit cs
-        if ds.length > 1 && ds.head? == some '0' then none else pure (decimalValue ds, rest)
+        if ds.length > 1 && ds.head? == some '0' then none else
+        -- An unsigned decimal exponent (`1e3`, as printers shorten 1000): an
+        -- integer; longer exponents are refused before the power is formed.
+        match rest with
+        | 'e' :: rest' =>
+          let (es, rest') := takeWhile' isDigit rest'
+          if es.isEmpty || es.length > 2 then none
+          else pure (decimalValue ds * 10 ^ decimalValue es, rest')
+        | _ => pure (decimalValue ds, rest)
   match rest with
   | c :: _ => if identRest c || c == '.' then none else pure ()
   | [] => pure ()
@@ -99,7 +108,7 @@ def lex : Nat → List Char → Bool → Array Token → Option (Array Token)
     else if c == '/' then
       match rest with
       | '/' :: rest => lex fuel (skipLine rest) nl out
-      | _ => none
+      | _ => lex fuel rest false (out.push ⟨.punct "/", nl⟩)
     else if identStart c then
       let (word, rest') := takeWhile' identRest (c :: rest)
       lex fuel rest' false (out.push ⟨.ident (String.ofList word), nl⟩)
@@ -134,7 +143,7 @@ def reserved : List String :=
     "with", "yield", "let", "static", "implements", "interface", "package",
     "private", "protected", "public", "await", "async", "of", "as", "from", "get",
     "set", "eval", "arguments", "undefined", "NaN", "Infinity", "Number",
-    "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis",
+    "Uint8Array", "Error", "TypeError", "RangeError", "Object", "globalThis", "Math",
     "__proto__", "constructor", "prototype"]
 
 abbrev Tokens := List Token
@@ -201,7 +210,15 @@ def expr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
       let (l, ts) ← andExpr f ts
-      orTail f l ts
+      let (c, ts) ← orTail f l ts
+      -- `c ? y : n`, right-associative; `?.` and `??` lex as `?` and fail here.
+      match punct "?" ts with
+      | some ts => do
+          let (y, ts) ← expr f ts
+          let ts ← punct ":" ts
+          let (n, ts) ← expr f ts
+          return (.cond c y n, ts)
+      | none => some (c, ts)
 
 def orTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
@@ -213,14 +230,55 @@ def orTail : Nat → Expr → Tokens → Option (Expr × Tokens)
 def andExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
-      let (l, ts) ← eqExpr f ts
+      let (l, ts) ← borExpr f ts
       andTail f l ts
 
 def andTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
   | f + 1, l, ts =>
       match punct "&&" ts with
-      | some ts => do let (r, ts) ← eqExpr f ts; andTail f (.and l r) ts
+      | some ts => do let (r, ts) ← borExpr f ts; andTail f (.and l r) ts
+      | none => some (l, ts)
+
+/-- `|`, then `^`, then `&`, each binding tighter than the last and looser
+than `===`. -/
+def borExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← bxorExpr f ts
+      borTail f l ts
+
+def borTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "|" ts with
+      | some ts => do let (r, ts) ← bxorExpr f ts; borTail f (.bin .bor l r) ts
+      | none => some (l, ts)
+
+def bxorExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← bandExpr f ts
+      bxorTail f l ts
+
+def bxorTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "^" ts with
+      | some ts => do let (r, ts) ← bandExpr f ts; bxorTail f (.bin .bxor l r) ts
+      | none => some (l, ts)
+
+def bandExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← eqExpr f ts
+      bandTail f l ts
+
+def bandTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct "&" ts with
+      | some ts => do let (r, ts) ← eqExpr f ts; bandTail f (.bin .band l r) ts
       | none => some (l, ts)
 
 def eqExpr : Nat → Tokens → Option (Expr × Tokens)
@@ -240,7 +298,7 @@ def eqTail : Nat → Expr → Tokens → Option (Expr × Tokens)
 def relExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
-      let (l, ts) ← addExpr f ts
+      let (l, ts) ← shiftExpr f ts
       relTail f l ts
 
 def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
@@ -254,12 +312,28 @@ def relTail : Nat → Expr → Tokens → Option (Expr × Tokens)
         | _, _, _, some ts => some (.ge, ts)
         | _, _, _, _ => none
       match op with
-      | some (op, ts) => do let (r, ts) ← addExpr f ts; relTail f (.bin op l r) ts
+      | some (op, ts) => do let (r, ts) ← shiftExpr f ts; relTail f (.bin op l r) ts
       | none =>
         match word "instanceof" ts with
         | some ts => do
             let ts ← word "Uint8Array" ts
             relTail f (.isBytes l) ts
+        | none => some (l, ts)
+
+/-- `<<` and `>>>` bind tighter than comparisons and looser than `+`. -/
+def shiftExpr : Nat → Tokens → Option (Expr × Tokens)
+  | 0, _ => none
+  | f + 1, ts => do
+      let (l, ts) ← addExpr f ts
+      shiftTail f l ts
+
+def shiftTail : Nat → Expr → Tokens → Option (Expr × Tokens)
+  | 0, _, _ => none
+  | f + 1, l, ts =>
+      match punct ">>>" ts with
+      | some ts => do let (r, ts) ← addExpr f ts; shiftTail f (.bin .ushr l r) ts
+      | none => match punct "<<" ts with
+        | some ts => do let (r, ts) ← addExpr f ts; shiftTail f (.bin .shl l r) ts
         | none => some (l, ts)
 
 def addExpr : Nat → Tokens → Option (Expr × Tokens)
@@ -276,7 +350,7 @@ def addTail : Nat → Expr → Tokens → Option (Expr × Tokens)
       | _, some ts => do let (r, ts) ← mulExpr f ts; addTail f (.bin .sub l r) ts
       | none, none => some (l, ts)
 
-/-- `%` binds tighter than `+` and `-`. -/
+/-- `%` and `*` bind tighter than `+` and `-`. -/
 def mulExpr : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   | f + 1, ts => do
@@ -286,9 +360,10 @@ def mulExpr : Nat → Tokens → Option (Expr × Tokens)
 def mulTail : Nat → Expr → Tokens → Option (Expr × Tokens)
   | 0, _, _ => none
   | f + 1, l, ts =>
-      match punct "%" ts with
-      | some ts => do let (r, ts) ← unary f ts; mulTail f (.bin .rem l r) ts
-      | none => some (l, ts)
+      match punct "%" ts, punct "*" ts with
+      | some ts, _ => do let (r, ts) ← unary f ts; mulTail f (.bin .rem l r) ts
+      | _, some ts => do let (r, ts) ← unary f ts; mulTail f (.bin .mul l r) ts
+      | none, none => some (l, ts)
 
 def unary : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
@@ -334,6 +409,13 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.ident "false", _⟩ :: rest => some (.bool false, rest)
     | ⟨.ident "null", _⟩ :: rest => some (.null, rest)
     | ⟨.ident "undefined", _⟩ :: rest => some (.undef, rest)
+    -- `Math.floor(a / b)` only: `/` is parsed nowhere else.
+    | ⟨.ident "Math", _⟩ :: ⟨.punct ".", _⟩ :: ⟨.ident "floor", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
+        let (a, rest) ← unary f rest
+        let rest ← punct "/" rest
+        let (b, rest) ← unary f rest
+        let rest ← punct ")" rest
+        return (.floorDiv a b, rest)
     | ⟨.ident "Number", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest

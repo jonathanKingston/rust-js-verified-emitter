@@ -57,7 +57,16 @@ def helper? (fn : Function) : Option Op :=
         isEmptyElse no = true then
       if bop = .add ∧ cop = .gt ∧ bound = 4294967295 then some .add
       else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else if bop = .mul ∧ cop = .gt ∧ bound = 4294967295 then some .mul
       else none
+    else none
+  -- `if (r === 0) throw ...; return Math.floor(l / r);` (or `l % r`).
+  | [l, r], [.branch (.bin .strictEq (.var r') (.lit (.num 0))) yes no, .ret (some e)] =>
+    if r' = r ∧ l ≠ r ∧ isThrow yes = true ∧ isEmptyElse no = true then
+      match e with
+      | .floorDiv (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .div else none
+      | .bin .rem (.var l1) (.var r1) => if l1 = l ∧ r1 = r then some .rem else none
+      | _ => none
     else none
   | _, _ => none
 
@@ -120,6 +129,11 @@ inductive SVal where
   | havoc
   /-- JavaScript `null`, as the emitters print for Rust's `None`. -/
   | null
+  /-- A string literal (only stored in returned objects). -/
+  | str (s : String)
+  /-- The object passed as argument `param`, with these field types. It is
+  only read, never written. -/
+  | pobj (param : Nat) (fields : List (Name × FTy))
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -196,6 +210,11 @@ def litBool : SExpr → Option Bool
   | .boolean b => some b
   -- `!r[0]` on a result whose arm is known on this path.
   | .not (.boolean b) => some (!b)
+  -- `(x & k) >>> 0 >= m` with `k < m`: the count guard of a wrapping shift,
+  -- whose count was masked to five bits just before.
+  | .greaterEq (.toU32 (.bit .and _ (.lit k))) (.lit m) => if k < m then some false else none
+  -- `r[0] === k` on a payload record whose tag is known on this path.
+  | .equal (.lit x) (.lit y) => if (x : Int) ≤ u32Max ∧ (y : Int) ≤ u32Max then some (x == y) else none
   | _ => none
 
 /-- Whether a value known to be `null` or an object is `null`. -/
@@ -204,20 +223,24 @@ def nullTest : SVal → Option Bool
   | .ref _ => some false
   | _ => none
 
+/-- A type whose values are 32-bit integers, signed or not. -/
+def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
+
+instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
+
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => lookupS env x
-  -- A string is never read as a scalar: it may stand for anything (such as a
-  -- panic message the emitter stores before a throw).
-  | .lit (.str _) => some .havoc
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
   | .null => some .null
+  | .lit (.str s) => some (.str s)
   | .field o k => match pureE env sh o with
     | some (.ref a) => match sh[a]? with
       | some r => r.fields.lookup k
       | none => none
     | some (.bytes i) => if k = "length" then some (.scalar (.byteLen i) .u32) else none
+    | some (.pobj i fs) => (fs.lookup k).map fun t => .scalar (.pfield i k) t.slotTy
     | _ => none
   | .not a => match pureE env sh a with
     | some (.scalar s .bool) => some (.scalar (.not s) .bool)
@@ -235,7 +258,19 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       | .rem => match sb with
         | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
         | _ => none
-      | _ => none
+      -- Bitwise operators on 32-bit operands give a signed 32-bit result.
+      | .band => if ta.word ∧ tb.word then some (.scalar (.bit .and sa sb) .i32) else none
+      | .bor => if ta.word ∧ tb.word then some (.scalar (.bit .or sa sb) .i32) else none
+      | .bxor => if ta.word ∧ tb.word then some (.scalar (.bit .xor sa sb) .i32) else none
+      -- `x >>> 0` reads an integer below `2^34` back as a u32; other counts shift a word.
+      | .ushr => match sb with
+        | .lit 0 => if (ta.word ∨ ta = .wide) ∧ tb = .u32 then some (.scalar (.toU32 sa) .u32) else none
+        | _ => if ta.word ∧ tb = .u32 then some (.scalar (.shr sa sb) .u32) else none
+      | .shl => if ta.word ∧ tb = .u32 then some (.scalar (.shl sa sb) .i32) else none
+      -- Exact sums and differences of 32-bit integers (wrapping arithmetic).
+      | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide) else none
+      | .sub => if ta.word ∧ tb.word then some (.scalar (.sum .sub sa sb) .wide) else none
+      | .mul => none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
       | .strictEq, some b => some (.scalar (.boolean b) .bool)
@@ -399,12 +434,12 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y =>
+  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y =>
     SExpr.below b x && SExpr.below b y
-  | .not x => SExpr.below b x
+  | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef => true
+  | .null | .undef | .str _ | .pfield _ _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -546,6 +581,10 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
       let .bytes j ← pureE st.env st.heap o | none
       let .scalar s .u32 ← pureE st.env st.heap i | none
       return .let_ (.byteAt j s) (.leaf (.scalar (.local st.n) .u32, st.heap, st.n + 1))
+    -- `c ? y : n` with a Boolean `c`: each arm on its own path.
+    | .cond c y n => do
+      let .scalar s .bool ← pureE st.env st.heap c | none
+      return .branch s (← symRhs k p path st y) (← symRhs k p path st n)
     | e => do return .leaf (← pureE st.env st.heap e, st.heap, st.n)
 
 def symDecl : Nat → Program → String → Bool → St → List (Name × Option Expr) → Option (STree Out)
@@ -653,11 +692,26 @@ end
 
 /-! ## Entry -/
 
+/-- An object parameter `q` is checked field by field, in order:
+`checkU32(q["w"]); checkBool(q["flag"]);`. A field of another type, a missing
+field or a non-object makes the field's guard throw. -/
+def fieldGuards (p : Program) (path : String) (q : Name) :
+    List (Name × FTy) → List Stmt → Option (List Stmt)
+  | [], rest => some rest
+  | (k, t) :: fs, .eval (.call g [.field (.var q') k']) :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ k' = k ∧ t ≠ .u8 ∧ guardTy? fn = some t.ty then fieldGuards p path q fs rest else none
+    | none => none
+  | _, _ => none
+
 /-- Every parameter is checked by its guard, in order. `seen` holds the names
 already bound (the parameters, and locals the guards declared). -/
 def checkGuards (p : Program) (path : String) (seen : List Name) :
     List Name → List Ty → List Stmt → Option (List Stmt)
   | [], [], rest => some rest
+  | q :: qs, .obj fs :: ts, rest => do
+    checkGuards p path seen qs ts (← fieldGuards p path q fs rest)
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
     | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
@@ -678,12 +732,14 @@ def initialSlots : Nat → List Name → List Ty → SEnv
   | i, q :: qs, .bytes :: ts => ⟨q, false, .bytes i⟩ :: initialSlots (i + 1) qs ts
   -- A `u8` is a number in `u32` range.
   | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
+  | i, q :: qs, .obj fs :: ts => ⟨q, false, .pobj i fs⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
 def scalarFields : SRecord → Option (List (Name × SExpr))
   | [] => some []
   | (k, .scalar s _) :: rest => do return (k, s) :: (← scalarFields rest)
+  | (k, .str t) :: rest => do return (k, .str t) :: (← scalarFields rest)
   | _ => none
 
 /-- A record's fields as returned values: scalars, or records of such. The
@@ -692,6 +748,9 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   | 0, _ => none
   | _ + 1, [] => some .nil
   | d + 1, (k, .scalar s _) :: rest => do return .cons k (.val s) (← objFields sh d rest)
+  -- `None` in a returned record (Core's packed `Result` slots) is `null`.
+  | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
+  | d + 1, (k, .str t) :: rest => do return .cons k (.val (.str t)) (← objFields sh d rest)
   | d + 1, (k, .ref b) :: rest => match sh[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none
@@ -738,6 +797,11 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .not a => .not a.canon
   | .plus a b => .plus a.canon b.canon
   | .rem a b => .rem a.canon b.canon
+  | .bit op a b => .bit op a.canon b.canon
+  | .toU32 a => .toU32 a.canon
+  | .sum op a b => .sum op a.canon b.canon
+  | .shl a b => .shl a.canon b.canon
+  | .shr a b => .shr a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 
@@ -756,6 +820,63 @@ def _root_.JsCore.Scalar.Tree.canonAt : Nat → Tree → Tree
   | n, .let_ e body => .let_ e.canon (canonAt (n + 1) body)
   | _, t => t
 
+/-- `e` with local `n` read as local `i` (an earlier local holding the same value)
+and the locals above `n` moved down one: local `n` is no longer bound. -/
+def _root_.JsCore.Scalar.SExpr.unbind (n i : Nat) : SExpr → SExpr
+  | .local k => if k = n then .local i else if n < k then .local (k - 1) else .local k
+  | .less a b => .less (a.unbind n i) (b.unbind n i)
+  | .greater a b => .greater (a.unbind n i) (b.unbind n i)
+  | .lessEq a b => .lessEq (a.unbind n i) (b.unbind n i)
+  | .greaterEq a b => .greaterEq (a.unbind n i) (b.unbind n i)
+  | .equal a b => .equal (a.unbind n i) (b.unbind n i)
+  | .different a b => .different (a.unbind n i) (b.unbind n i)
+  | .not a => .not (a.unbind n i)
+  | .plus a b => .plus (a.unbind n i) (b.unbind n i)
+  | .byteAt p a => .byteAt p (a.unbind n i)
+  | .rem a b => .rem (a.unbind n i) (b.unbind n i)
+  | .bit op a b => .bit op (a.unbind n i) (b.unbind n i)
+  | .toU32 a => .toU32 (a.unbind n i)
+  | .sum op a b => .sum op (a.unbind n i) (b.unbind n i)
+  | .shl a b => .shl (a.unbind n i) (b.unbind n i)
+  | .shr a b => .shr (a.unbind n i) (b.unbind n i)
+  | e => e
+
+/-- A tree with local `n` unbound (`SExpr.unbind`); none for loops and records. -/
+def _root_.JsCore.Scalar.Tree.unbind (n i : Nat) : Tree → Option Tree
+  | .ret e => some (.ret (e.unbind n i))
+  | .arith op a b => some (.arith op (a.unbind n i) (b.unbind n i))
+  | .branch c y f => match unbind n i y, unbind n i f with
+    | some y', some f' => some (.branch (.atom (c.expr.unbind n i)) y' f')
+    | _, _ => none
+  | .bind op a b body => (unbind n i body).map (.bind op (a.unbind n i) (b.unbind n i))
+  | .let_ e body => (unbind n i body).map (.let_ (e.unbind n i))
+  | .panic => some .panic
+  | _ => none
+
+/-- The local bound earlier by the same checked operation, if any. -/
+def _root_.JsCore.Scalar.Tree.cseFind (op : Op) (a b : SExpr) : List (Op × SExpr × SExpr × Nat) → Option Nat
+  | [] => none
+  | (o, x, y, i) :: rest => if o = op ∧ x = a ∧ y = b then some i else cseFind op a b rest
+
+/-- A checked operation repeated on the same operands (the emitter calls a pure
+helper twice where Aeneas binds its result once) reuses the earlier local: the
+first run succeeded, so the second has the same value. `av` lists the
+operations bound above, `n` the number of locals, `f` bounds the passes. -/
+def _root_.JsCore.Scalar.Tree.cseAt : Nat → Nat → List (Op × SExpr × SExpr × Nat) → Tree → Tree
+  | 0, _, _, t => t
+  | f + 1, n, av, .bind op a b body =>
+    match JsCore.Scalar.Tree.cseFind op a b av with
+    | some i => match body.unbind n i with
+      | some body' => cseAt f n av body'
+      | none => .bind op a b (cseAt f (n + 1) ((op, a, b, n) :: av) body)
+    | none => .bind op a b (cseAt f (n + 1) ((op, a, b, n) :: av) body)
+  | f + 1, n, av, .branch c y no => .branch c (cseAt f n av y) (cseAt f n av no)
+  | f + 1, n, av, .let_ e body => .let_ e (cseAt f (n + 1) av body)
+  | _ + 1, _, _, t => t
+
 def _root_.JsCore.Scalar.Tree.canon (t : Tree) : Tree := t.canonAt 0
+
+/-- Repeated checked operations reuse their first local (`cseAt`). -/
+def _root_.JsCore.Scalar.Tree.reuse (t : Tree) : Tree := t.cseAt 100000 0 []
 
 end JsCore.Sym
