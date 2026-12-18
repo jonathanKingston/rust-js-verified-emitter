@@ -34,6 +34,12 @@ partial def triples : List String → Option (List (String × String × String))
   | a :: b :: c :: rest => do return (a, b, c) :: (← triples rest)
   | _ => none
 
+/-- A record place: a parameter, a local, or a field of one. -/
+partial def placeOk : Json → Bool
+  | .arr #[.str "param", _] | .arr #[.str "local", _] => true
+  | .arr #[.str "field", _, _, b] => placeOk b
+  | _ => false
+
 /-- Tags of the expressions `AeneasJsCoreCheck.readE` reads. -/
 partial def exprOk : Json → Bool
   | .arr #[.str "param", _] | .arr #[.str "local", _] | .arr #[.str "literal", _]
@@ -42,7 +48,7 @@ partial def exprOk : Json → Bool
   | .arr #[.str "not", a] | .arr #[.str "bit_not", a] => exprOk a
   | .arr #[.str "cast", .str t, a] => (t == "usize" || t == "u32" || t == "u8") && exprOk a
   | .arr #[.str "byte_slice_len", .arr #[.str "param", _]] => true
-  | .arr #[.str "field", _, _, .arr #[.str "local", _]] => true
+  | .arr #[.str "field", _, _, b] => placeOk b
   | .arr #[.str t, a, b] =>
     ["less", "greater", "less_equal", "greater_equal", "equal", "different", "bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_sub", "wrapping_shl", "wrapping_shr"].contains t &&
       exprOk a && exprOk b
@@ -74,9 +80,12 @@ partial def stepOk : Json → Bool
 /-- Tags of the bound values `chkB` reads. -/
 partial def boundOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
+    exprOk a && exprOk b
   | .arr #[.str "byte_slice_get", .arr #[.str "param", _], i] => exprOk i
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "branch", c, y, n] => exprOk c && boundOk y && boundOk n
@@ -86,11 +95,14 @@ end
 /-- Tags of the trees `chkT` reads. -/
 partial def treeOk : Json → Bool
   | .arr #[.str "ret", e] => valueOk e
-  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] => exprOk a && exprOk b
+  | .arr #[.str "add", a, b] | .arr #[.str "sub", a, b] | .arr #[.str "div", a, b] | .arr #[.str "rem", a, b]
+  | .arr #[.str "mul", a, b] =>
+    exprOk a && exprOk b
   | .arr #[.str "shl", a, b] | .arr #[.str "shr", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] => exprOk a && exprOk b
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
-  | .arr #[.str "panic"] => true
+  | .arr #[.str "panic"] | .arr #[.str "assert_fail"] => true
   | .arr #[.str "loop", _, _, .arr init, body] => init.all exprOk && stepOk body
   | .arr #[.str "call", .str _, .arr args] => args.all exprOk
   | .arr #[.str "match_option", .arr #[.str "local", _], n, s] => treeOk n && treeOk s
@@ -167,8 +179,8 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
   s!"theorem {id}_computes :\n    (symExport 1000 program {e} {x} [{tys}]).map Tree.canon = some {id}_tree.canon := by\n" ++
   "  decide +kernel\n\n" ++
   s!"/-- The checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
-  s!"theorem {id}_checks : AeneasJsCoreCheck.chkT tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
-  s!"    (AeneasJsCoreCheck.params {params.length}) [] [] 0 {program} {id}_tree = true := by\n" ++
+  s!"theorem {id}_checks : AeneasJsCoreCheck.chkTop tab (AeneasJsCoreCheck.calleeAt tab {depth})\n" ++
+  s!"    (AeneasJsCoreCheck.params {params.length}) {program} {id}_tree = true := by\n" ++
   "  decide +kernel\n\n" ++
   s!"/-- Calling `{exported}` returns what `{callee}` returns, and throws where it panics. -/\n" ++
   s!"theorem {id}_agrees {binders} :\n" ++
@@ -187,7 +199,7 @@ def certificateFor (art : String) (multi : Bool) (depth : Nat) (entry exported c
 
 /-- The table of record field names, inlined callees and whether unchecked `+` is accepted. -/
 def tableFor (art : String) (multi : Bool) (records : List (List String)) (functions : List (String × Nat))
-    (lax : Bool) : String :=
+    (lax : Bool) (views : List (Nat × List (String × List (String × Nat))) := []) : String :=
   let names := String.join (records.zipIdx.map fun (fs, i) =>
     s!"    if i = {i} then some {reprStr fs} else\n")
   let fns := if multi then
@@ -199,17 +211,20 @@ def tableFor (art : String) (multi : Bool) (records : List (List String)) (funct
   "def tab : AeneasJsCoreCheck.Tab where\n" ++
   (if records.isEmpty then "  names := fun _ => none\n" else "  names := fun i =>\n" ++ names ++ "    none\n") ++
   fns ++
-  s!"  lax := {lax}\n\n"
+  s!"  lax := {lax}\n" ++
+  (if views.isEmpty then "" else "  views := fun i =>\n" ++ String.join (views.map fun (i, v) =>
+    s!"    if i = {i} then some {reprStr v} else\n") ++ "    none\n") ++ "\n"
 
 /-- Each inlined callee computes as its artifact tree. -/
-def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) : String :=
+def fnsOkFor (art : String) (functions : List (String × Nat × Nat)) (hasCallOk : Nat → Bool := fun _ => false) : String :=
   let each := String.join (functions.map fun (f, i, arity) =>
     s!"theorem fn_ok{i} (vs : List AeneasScalar.Value) :\n" ++
     s!"    {art}.calls {reprStr f} vs = .fail .undef ∨\n" ++
     s!"      {art}.calls {reprStr f} vs = AeneasScalar.evalCalls {art}.calls vs [] {art}.program{i} := by\n" ++
+    (if hasCallOk i then s!"  exact {art}.call_ok{i} vs\n\n" else
     s!"  rw [{art}.calls_lookup{i}]; unfold {art}.callDecoder{i}; split\n" ++
     s!"  · exact .inr ({art}.source_eq{i}" ++ String.join ((List.range arity).map fun _ => " _") ++ ").symm\n" ++
-    "  · exact .inl rfl\n\n")
+    "  · exact .inl rfl\n\n"))
   let cases := String.join (functions.map fun (f, i, _) =>
     s!"  by_cases h{i} : f = {reprStr f}\n" ++
     s!"  · subst h{i}; simp [tab] at h; subst h; exact fn_ok{i} vs\n")
@@ -237,6 +252,23 @@ def main (args : List String) : IO UInt32 := do
       | .ok fs => fs.toList.filterMap fun f => (f.getObjValAs? String "name").toOption
       | .error _ => []
     | .error _ => []
+  -- Payload enum views from the manifest: variant `V`'s field `i` reads the
+  -- record slot named `V_i`, as the emitter reads it.
+  let viewSpecs := (manifest.getObjValAs? (Array Json) "payload_views").toOption.getD #[]
+  let mut views : List (Nat × List (String × List (String × Nat))) := []
+  for spec in viewSpecs do
+    let id ← IO.ofExcept (spec.getObjValAs? Nat "record")
+    let vs ← IO.ofExcept (spec.getObjValAs? (Array (String × Array String)) "variants")
+    let some fields := records[id]? | throw (IO.userError "payload view names an unknown record")
+    let mut variants := []
+    for (variant, keys) in vs do
+      let mut shown := []
+      for (key, k) in keys.toList.zipIdx do
+        let some slot := fields.findIdx? (· == s!"{variant}_{k}")
+          | throw (IO.userError "payload view field has no record slot")
+        shown := shown ++ [(key, slot)]
+      variants := variants ++ [(variant, shown)]
+    views := views ++ [(id, variants)]
   let mut callees : List (String × Nat × Nat) := []
   let mut i := 0
   for fn in functions do
@@ -289,8 +321,8 @@ def main (args : List String) : IO UInt32 := do
     keyed := keyed ++ [s!"({reprStr spec}, characters{k})"]
     k := k + 1
   let skippedText := String.join (skipped.map fun s => s!"-- Not certified: {s}\n")
-  let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax
-  let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees else ""
+  let table := tableFor art multi records (callees.map fun (f, i, _) => (f, i)) lax views
+  let fnsOk := if multi && !certified.isEmpty then fnsOkFor art callees (fun i => (artText.splitOn s!"theorem call_ok{i} ").length > 1) else ""
   let certificate :=
     s!"import JsCoreParse\nimport AeneasJsCoreCheck\nimport {artModule}\n\n" ++
     "set_option Aeneas.customDoElab false\n" ++

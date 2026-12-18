@@ -42,6 +42,65 @@ struct Manifest {
     boundary: BoundarySpec,
     #[serde(default, deserialize_with = "source_artifacts")]
     source_artifacts: Option<aeneas_core::SourceArtifacts>,
+    /// Records that stand for Rust payload enums, shown at the export
+    /// boundary as `{ $tag: "Variant", field: value }` (the default emitter's
+    /// wire shape). Variants are listed in declaration order with their field
+    /// names (`_0`, `_1`, … for tuple variants); variant `V`'s field `i` is the
+    /// record field named `V_i`.
+    #[serde(default)]
+    payload_views: Vec<PayloadViewSpec>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PayloadViewSpec {
+    record: usize,
+    variants: Vec<(String, Vec<String>)>,
+}
+fn payload_key(name: &str) -> bool {
+    let mut chars = name.chars();
+    name != "__proto__"
+        && chars
+            .next()
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+fn payload_views(
+    program: &Program,
+    specs: Vec<PayloadViewSpec>,
+) -> Result<Vec<(core_ir::RecordId, core_ir::PayloadView)>, String> {
+    specs
+        .into_iter()
+        .map(|spec| {
+            let layout = program
+                .records
+                .get(spec.record)
+                .ok_or("unknown payload view record")?;
+            let mut variants = vec![];
+            for (variant, keys) in spec.variants {
+                if !payload_key(&variant) || variants.iter().any(|(v, _)| v == &variant) {
+                    return Err("unsupported payload variant name".to_owned());
+                }
+                let mut fields: Vec<(String, usize)> = vec![];
+                for (i, key) in keys.into_iter().enumerate() {
+                    let slot_name = format!("{variant}_{i}");
+                    let slot = layout
+                        .fields
+                        .iter()
+                        .position(|f| f.name == slot_name)
+                        .ok_or("payload view field has no record slot")?;
+                    if !payload_key(&key) || fields.iter().any(|(k, _)| k == &key) {
+                        return Err("unsupported payload field name".to_owned());
+                    }
+                    fields.push((key, slot));
+                }
+                variants.push((variant, fields));
+            }
+            Ok((
+                core_ir::RecordId(spec.record),
+                core_ir::PayloadView { variants },
+            ))
+        })
+        .collect()
 }
 fn source_artifacts<'de, D>(
     deserializer: D,
@@ -462,7 +521,13 @@ fn close_at_boundary(
             function: FunctionId(e.function),
         })
         .collect();
-    validate_program(program, profile, boundary, exports, capabilities, external)
+    let views = payload_views(&program, manifest.payload_views)?;
+    let unit = validate_program(program, profile, boundary, exports, capabilities, external)?;
+    if views.is_empty() {
+        Ok(unit)
+    } else {
+        unit.with_payload_views(views)
+    }
 }
 
 fn validate_program(

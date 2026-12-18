@@ -9,6 +9,11 @@ checks source equivalence and exact interchange bytes before backend admission. 
 set_option Aeneas.customDoElab false
 open Lean Lean.Meta AeneasScalar
 private def head (e : Expr) (declName : Name) (arity : Nat) : Bool := e.isAppOfArity declName arity
+/-- The library definitions behind `Ord::min`/`max`/`clamp` on u32. -/
+private def ordNames : List Name :=
+  [``Aeneas.Std.core.cmp.impls.OrdU32.min, ``Aeneas.Std.core.cmp.impls.OrdU32.max,
+   ``Aeneas.Std.core.cmp.impls.OrdU32.clamp, ``Aeneas.Std.UScalar.clamp]
+
 /-- A Rust scalar `const` item: Aeneas makes it a closed irreducible definition whose body is a
 literal. The exporter reads it as that literal and the source proof unfolds it. -/
 private def literalConst? (declName : Name) : MetaM (Option Expr) := do
@@ -29,6 +34,9 @@ private structure RecordInfo where
   complete : Bool := false
   erased : Bool := false
   product : Bool := false
+  -- A payload enum is lowered to a record: slot 0 is the variant index and
+  -- each variant owns its own field slots. Empty for structures.
+  variants : Array (Name × Array Nat) := #[]
   deriving Inhabited
 private structure EnumInfo where
   declName : Name
@@ -43,6 +51,7 @@ private structure ExportState where
   instance arguments; their definitions join every source proof's simp set. -/
   inlined : List Name := []
   reassociated : Bool := false
+  substitutedOk : Bool := false
 private structure ExportContext where
   nominals : Array Name := #[]
   sourceTarget : Option AeneasSourceTarget.Header := none
@@ -58,6 +67,7 @@ private structure ExportContext where
   privateVectorIndex : Bool := false
   privateNestedOptionalRecord : Bool := false
   signedFields : Bool := false
+  payloadEnums : Bool := false
   sourceModule : Name := .anonymous
   inlineRecordCalls : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
@@ -129,6 +139,46 @@ private def checkedOptionalShapes (id : Nat) : ExportM (List OptionalField) := d
   | .ok shape => return shape
   | .error error => throwError error
 
+-- Payload enum fields are restricted to closed primitive scalars, so the
+-- record lowering needs no recursion and every slot has a literal default.
+private def payloadFieldScalar (ty : Expr) : ExportM Scalar := do
+  if ← isDefEq ty (mkConst ``Aeneas.Std.U32) then return .u32
+  if ← isDefEq ty (mkConst ``Aeneas.Std.U8) then return .u8
+  if ← isDefEq ty (mkConst ``Bool) then return .bool
+  throwError "payload enum fields must be u32, u8 or bool: {ty}"
+private def admitPayloadEnum (declName : Name) (info : InductiveVal) (ctors : Array ConstructorVal) : ExportM Scalar := do
+  let records ← getRecords
+  if let some id := records.findIdx? (·.declName == declName) then
+    unless records[id]!.complete && !records[id]!.variants.isEmpty do throwError "payload enum identity mismatch"
+    return .record id
+  unless info.numParams == 0 && info.numIndices == 0 && info.levelParams.isEmpty && !info.isRec &&
+      info.type == mkSort (.succ .zero) && ctors.size ≤ 256 do
+    throwError "unsupported payload enum shape"
+  unless records.size < 256 do throwError "functional record budget exceeded"
+  let mut fields : Array RecordField := #[⟨"tag", .anonymous, .u32⟩]
+  let mut variants := #[]
+  for ctor in ctors do
+    unless ctor.numParams == 0 do throwError "unsupported parameterized payload enum constructor"
+    let .str _ short := ctor.name | throwError "unsupported payload enum constructor name"
+    unless !short.isEmpty && short.toList.all (fun c => c.isAscii && (c.isAlphanum || c == '_')) && !short.toList.head!.isDigit do
+      throwError "unsupported payload enum constructor name"
+    let mut ty := ctor.type
+    let mut slots := #[]
+    for index in [:ctor.numFields] do
+      let .forallE _ domain body .default := ty | throwError "unsupported payload enum constructor field"
+      unless !body.hasLooseBVars && !domain.hasLooseBVars do throwError "dependent payload enum field"
+      slots := slots.push fields.size
+      fields := fields.push ⟨short ++ "_" ++ toString index, .anonymous, ← payloadFieldScalar domain⟩
+      ty := body
+    unless ty == mkConst declName do throwError "payload enum constructor result mismatch"
+    variants := variants.push (ctor.name, slots)
+  modifyRecords (·.push ⟨declName, ctors[0]!.name, fields, true, false, false, variants⟩)
+  return .record records.size
+private def payloadSlotDefault : Scalar → ExportM ScalarExpr
+  | .u32 => return .literal ⟨0, by decide⟩
+  | .u8 => return .byteLiteral ⟨0, by decide⟩
+  | .bool => return .boolean false
+  | _ => throwError "payload enum slot has no default"
 private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
   if fuel == 0 then throwError "functional type depth exceeded"
   let e := e.consumeMData
@@ -142,9 +192,18 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       let records ← getRecords
       if let some id := records.findIdx? (·.declName == declName) then return .record id
       unless records.size < 256 do throwError "functional record budget exceeded"
-      modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false⟩)
+      modifyRecords (·.push ⟨declName, ``Unit.unit, #[], true, true, false, #[]⟩)
       return .record records.size
   if e == mkConst ``Unit then return .unit
+  -- A closure that captures nothing: Aeneas gives it a reducible alias of `Unit`.
+  if let .const aliasName [] := e then
+    -- Only a closure's state (`f.closure`, `f.closure_1`): an empty record erased to a
+    -- `Unit` alias stays refused.
+    let closureState := match aliasName with
+      | .str _ last => last == "closure" || last.startsWith "closure_"
+      | _ => false
+    if closureState && (← isReducible aliasName) &&
+        (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   if (← read).signedFields && e == mkConst ``Aeneas.Std.I32 then return .i32
   if ← isDefEq e (mkConst ``Aeneas.Std.U32) then return .u32
   if ← isDefEq e (mkConst ``Aeneas.Std.U8) then return .u8
@@ -185,7 +244,8 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let args := e.getAppArgs
     let ok ← scalar args[0]! (fuel-1)
     let err ← scalar args[1]! (fuel-1)
-    unless [ok, err].all (fun p => p == .u32 || p == .u8 || p == .bool) do
+    unless [ok, err].all (fun p => p == .u32 || p == .u8 || p == .bool || p == .unit ||
+        p matches .enumeration _) do
       throwError "unsupported result payload type"
     return .result ok err
   if head e ``Aeneas.Std.alloc.vec.Vec 1 then
@@ -215,12 +275,20 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
       next := next+1
       label := ("_product" ++ toString next).toName
     modifyRecords (·.push ⟨label, ``Prod.mk,
-      #[⟨"fst", ``Prod.fst, left⟩, ⟨"snd", ``Prod.snd, right⟩], true, false, true⟩)
+      #[⟨"fst", ``Prod.fst, left⟩, ⟨"snd", ``Prod.snd, right⟩], true, false, true, #[]⟩)
     return .record records.size
   let .const declName [] := e | throwError "unsupported functional type: {e}"
   let env ← getEnv
   let some structureInfo := getStructureInfo? env declName | do
-    if let .inductInfo _ ← getConstInfo declName then return ← admitEnum e declName
+    if let .inductInfo info ← getConstInfo declName then
+      if (← read).payloadEnums then
+        let mut ctors := #[]
+        for ctor in info.ctors do
+          let .ctorInfo ctorInfo ← getConstInfo ctor | throwError "expected payload enum constructor"
+          ctors := ctors.push ctorInfo
+        if ctors.any (·.numFields > 0) then
+          return ← admitPayloadEnum declName info ctors
+      return ← admitEnum e declName
     throwError "unsupported or erased nominal functional type: {e}"
   let .inductInfo info ← getConstInfo declName | throwError "expected structure type"
   unless info.numParams == 0 && info.numIndices == 0 && info.levelParams.isEmpty &&
@@ -232,7 +300,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     return .record id
   unless records.size < 256 do throwError "functional record budget exceeded"
   let id := records.size
-  modifyRecords (·.push ⟨declName, info.ctors.head!, #[], false, false, false⟩)
+  modifyRecords (·.push ⟨declName, info.ctors.head!, #[], false, false, false, #[]⟩)
   let mut fields := #[]
   for index in [:structureInfo.fieldNames.size] do
     let some projection := structureInfo.getProjFn? index | throwError "missing field projection"
@@ -245,7 +313,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
     let fieldType ← scalar ty (fuel-1)
     if let .unit := fieldType then throwError "unsupported unit functional field"
     fields := fields.push ⟨label, projection, fieldType⟩
-  modifyRecords (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false⟩)
+  modifyRecords (fun records => records.set! id ⟨declName, info.ctors.head!, fields, true, false, false, #[]⟩)
   return .record id
 private def isPlace : ScalarExpr → Bool
   | .unit | .record _ [] | .vectorEmpty _ | .enumLiteral .. | .optionalU32None | .enumResultErr _
@@ -611,6 +679,19 @@ private partial def expression (ctx : List (Option (ScalarExpr × Scalar))) (fue
       let .record id ← scalar (mkConst ctor.induct) | throwError "expected record ctor"
       unless a.size == ctor.numFields do throwError "functional ctor field count"
       let layout := (← getRecords)[id]!
+      unless layout.variants.isEmpty do
+        let some tag := layout.variants.findIdx? (·.1 == declName) | throwError "unknown payload enum constructor"
+        let slots := layout.variants[tag]!.2
+        unless slots.size == a.size do throwError "payload enum constructor field count"
+        let mut values := #[]
+        for index in [:layout.fields.size] do
+          if index == 0 then
+            if bound : tag < 4294967296 then values := values.push (.literal ⟨tag, bound⟩)
+            else throwError "payload enum tag out of range"
+          else match slots.idxOf? index with
+            | some k => values := values.push (← expression ctx (fuel-1) a[k]! (some layout.fields[index]!.ty))
+            | none => values := values.push (← payloadSlotDefault layout.fields[index]!.ty)
+        return .record id values.toList
       return .record id (← a.toList.zipIdx.mapM (fun (arg,index) => expression ctx (fuel-1) arg (some layout.fields[index]!.ty)))
     if a.isEmpty then
       if let some value ← literalConst? declName then return ← expression ctx (fuel-1) value expected
@@ -958,6 +1039,74 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
             body returning calls expected)
           (fun body => reify (none :: ctx) locals (fuel-1) body returning calls expected)
         return dispatch subject someBranch noneBranch
+    if let .const discrName [] := discrType then
+      if (← read).payloadEnums && (getStructureInfo? (← getEnv) discrName).isNone &&
+          (← getConstInfo discrName) matches .inductInfo _ then
+        if let .record id ← scalar discrType then
+          let layout := (← getRecords)[id]!
+          unless layout.variants.isEmpty do
+            let .lam _ _ target .default := matcher.motive | throwError "expected explicit payload enum motive"
+            unless !target.hasLooseBVar 0 && matcher.alts.size == layout.variants.size do
+              throwError "expected nondependent exhaustive payload enum matcher"
+            let subject ← expression ctx fuel matcher.discrs[0]! (some (.record id))
+            unless isPlace subject && (← operandType ctx subject) == .record id do
+              throwError "payload enum matcher subject must be a typed place"
+            let mut rest := rest
+            let mut arms : Array (Option Tree) := Array.replicate layout.variants.size none
+            for i in [:matcher.alts.size] do
+              let .forallE _ altType next _ := rest | throwError "missing payload enum alternative type"
+              -- Peel the constructor field binders (or the unit thunk of a
+              -- field-less constructor) from both the type and the arm.
+              let mut altTy := altType
+              let mut body := matcher.alts[i]!
+              let mut binders : Array Expr := #[]
+              while true do
+                match altTy, body with
+                | .forallE _ binderType patternType .default, .lam _ actualType inner .default =>
+                  unless binderType == actualType do throwError "payload enum alternative binder mismatch"
+                  binders := binders.push binderType
+                  altTy := patternType
+                  body := inner
+                | _, _ => break
+              let count := binders.size
+              unless altTy.getAppFn == .bvar (i+1+count) && altTy.getAppNumArgs == 1 do
+                throwError "unsupported dependent payload enum pattern"
+              let pattern := altTy.getAppArgs[0]!
+              let .const ctor [] := pattern.getAppFn | throwError "expected payload enum constructor pattern"
+              let some tag := layout.variants.findIdx? (·.1 == ctor)
+                | throwError "payload enum alternative constructor identity mismatch"
+              unless arms[tag]!.isNone do throwError "duplicate payload enum alternative"
+              let slots := layout.variants[tag]!.2
+              let mut armCtx := ctx
+              if slots.isEmpty then
+                unless count == 1 && binders[0]! == mkConst ``Unit && pattern.getAppNumArgs == 0 do
+                  throwError "expected unit thunk for field-less payload enum alternative"
+                armCtx := none :: armCtx
+              else
+                unless count == slots.size && pattern.getAppNumArgs == count do
+                  throwError "payload enum alternative field count mismatch"
+                for j in [:count] do
+                  unless pattern.getAppArgs[j]! == .bvar (count-1-j) do
+                    throwError "unsupported nested payload enum pattern"
+                  let slot := slots[j]!
+                  let fieldTy := layout.fields[slot]!.ty
+                  unless (← payloadFieldScalar binders[j]!) == fieldTy do
+                    throwError "payload enum binder type mismatch"
+                  armCtx := some (.field id slot subject, fieldTy) :: armCtx
+              let branch ← reify armCtx locals (fuel-1) body returning calls expected
+              arms := arms.set! tag (some branch)
+              rest := next
+            let mut tree : Option Tree := none
+            for tag' in (List.range arms.size).reverse do
+              let some arm := arms[tag']! | throwError "missing payload enum alternative"
+              tree := match tree with
+                | none => some arm
+                | some others =>
+                  if bound : tag' < 4294967296 then
+                    some (.branch (.atom (.equal (.field id 0 subject) (.literal ⟨tag', bound⟩))) arm others)
+                  else none
+            let some chain := tree | throwError "payload enum tag out of range"
+            return chain
     if (← read).privateEnumMatch then
       if let .enumeration id ← scalar discrType then
         let constructors := (← getEnums)[id]!.constructors
@@ -1015,6 +1164,13 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
       rest := next
     let some result := fallback | throwError "missing scalar fallback"
     return cases.foldr (fun (tag, arm) next => .branch (.atom (.equal subject tag)) arm next) result
+  -- `Ord::min`/`max` on u32 return the left operand when it is not past the right one: the
+  -- default emitter prints `(a <= b ? a : b)` and `(a >= b ? a : b)`.
+  if returning && (head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 || head e ``Aeneas.Std.core.cmp.impls.OrdU32.max 2) then
+    let x ← expression ctx (fuel-1) a[0]! (some .u32)
+    let y ← expression ctx (fuel-1) a[1]! (some .u32)
+    let test := if head e ``Aeneas.Std.core.cmp.impls.OrdU32.min 2 then ScalarExpr.lessEqual x y else .greaterEqual x y
+    return .branch (.atom test) (.ret x) (.ret y)
   -- `r.unwrap()` / `r.expect(..)` in tail position, and `Ok(r.unwrap_or(d))`.
   if let some (okT, errT, r) := resultUnwrapSubject? e then
     let resTy ← scalar (mkApp2 (mkConst ``Aeneas.Std.core.result.Result [.zero,.zero]) okT errT)
@@ -1028,8 +1184,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let default ← expression (none :: ctx) fuel ua[3]! (some okTy)
     return .matchResult subject (.ret (.local locals)) (.ret default)
   if returning then return .ret (← expression ctx fuel e expected)
+  -- `Ord::clamp` on u32 asserts `low <= high`, then picks `low`, `high` or the value.
+  if head e ``Aeneas.Std.core.cmp.impls.OrdU32.clamp 3 then
+    let v ← expression ctx (fuel-1) a[0]! (some .u32)
+    let low ← expression ctx (fuel-1) a[1]! (some .u32)
+    let high ← expression ctx (fuel-1) a[2]! (some .u32)
+    return .branch (.greater low high) .assertFail
+      (.branch (.less v low) (.ret low) (.branch (.greater v high) (.ret high) (.ret v)))
   if head e ``Aeneas.Std.lift 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
   if head e ``Aeneas.Std.Result.ok 2 then return ← reify ctx locals (fuel-1) a[1]! true calls (expected.or (some (← scalar a[0]!)))
+  -- A function whose body is a single `assert!` returns unit or fails.
+  if head e ``Aeneas.Std.massert 2 then
+    unless expected.all (· == .unit) do throwError "assertion result type mismatch"
+    return ← branchPredicate Tree.branch ctx fuel a[0]! (.ret .unit) .assertFail true
   if head e ``Bind.bind 6 || head e ``Aeneas.Std.bind 4 then
     let value := if head e ``Bind.bind 6 then a[4]! else a[2]!
     let continuation := if head e ``Bind.bind 6 then a[5]! else a[3]!
@@ -1047,6 +1214,16 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         if let some flat := reassociateBind e inlinedValue then
           modify fun state => {state with reassociated := true}
           return ← reify ctx locals (fuel-1) flat returning calls expected
+      -- An inlined body returning a value of a type the IR has no layout for
+      -- (an instance of a generic struct) is substituted into the continuation,
+      -- and reads of its fields reduce. The proof rewrites with bind_ok.
+      if (changed || !(← get).inlined.isEmpty) && head inlinedValue ``Aeneas.Std.Result.ok 2 then
+        let admitted ← try let _ ← scalar alpha; pure true catch _ => pure false
+        unless admitted do
+          let substituted := mkApp (continuationLambda alpha continuation) inlinedValue.getAppArgs[1]!
+          modify fun state => {state with substitutedOk := true}
+          return ← reify ctx locals (fuel-1) (reduceRecordProjections (← getEnv) substituted.headBeta)
+            returning calls expected
     let .lam _ binderType body .default := continuationLambda alpha continuation | throwError "expected explicit scalar bind continuation"
     -- The `?` operator: `let cf ← branch r; match cf with | Continue v => A
     -- | Break residual => from_residual T (FromSame E) residual` is a match on
@@ -1114,11 +1291,29 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
     let ty ← scalar alpha
     return .bind ty (← reify ctx locals (fuel-1) value false calls (some ty)) (← reify (some (.local locals,ty) :: ctx) (locals+1) (fuel-1) body false calls expected)
   if head e ``HAdd.hAdd 6 || head e ``HSub.hSub 6 then
+    if (← isDefEq a[0]! (mkConst ``Aeneas.Std.U8)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U8)) then
+      let left ← expression ctx fuel a[4]! (some .u8)
+      let right ← expression ctx fuel a[5]! (some .u8)
+      unless (← operandType ctx left) == .u8 && (← operandType ctx right) == .u8 do
+        throwError "checked u8 arithmetic operand type mismatch"
+      return .byteArith (if head e ``HAdd.hAdd 6 then .add else .sub) left right
     unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
       throwError "checked arithmetic is currently limited to u32"
     let left ← expression ctx fuel a[4]!
     let right ← expression ctx fuel a[5]!
     return if head e ``HAdd.hAdd 6 then .add left right else .sub left right
+  -- Checked `u32` division and remainder (a zero divisor fails).
+  if head e ``HDiv.hDiv 6 || head e ``HMod.hMod 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked division is currently limited to u32"
+    let left ← expression ctx fuel a[4]!
+    let right ← expression ctx fuel a[5]!
+    return if head e ``HDiv.hDiv 6 then .div left right else .rem left right
+  -- Checked `u32` multiplication (overflow fails).
+  if head e ``HMul.hMul 6 then
+    unless (← isDefEq a[0]! (mkConst ``Aeneas.Std.U32)) && (← isDefEq a[1]! (mkConst ``Aeneas.Std.U32)) do
+      throwError "checked multiplication is currently limited to u32"
+    return .mul (← expression ctx fuel a[4]!) (← expression ctx fuel a[5]!)
   -- `x << y` and `x >> y` on `u32` by a `u32` count: they fail for a count of 32 or more.
   if head e ``HShiftLeft.hShiftLeft 6 || head e ``HShiftRight.hShiftRight 6 then
     unless ← isDefEq a[0]! (mkConst ``Aeneas.Std.U32) do
@@ -1280,6 +1475,9 @@ private def term : Tree → String
   | .ret a => s!"(.ret {termExpr a})"
   | .add a b => s!"(.add {termExpr a} {termExpr b})"
   | .sub a b => s!"(.sub {termExpr a} {termExpr b})"
+  | .div a b => s!"(.div {termExpr a} {termExpr b})"
+  | .rem a b => s!"(.rem {termExpr a} {termExpr b})"
+  | .mul a b => s!"(.mul {termExpr a} {termExpr b})"
   | .vectorIndex element vector index =>
     s!"(.vectorIndex {elementTerm element} {termExpr vector} {termExpr index})"
   | .vectorAppend element vector value =>
@@ -1305,6 +1503,7 @@ private def term : Tree → String
   | .matchOption subject no yes => s!"(.matchOption {termExpr subject} {term no} {term yes})"
   | .matchResult subject ok err => s!"(.matchResult {termExpr subject} {term ok} {term err})"
   | .shift op a b => s!"(.shift .{match op with | .left => "left" | .right => "right"} {termExpr a} {termExpr b})"
+  | .byteArith op a b => s!"(.byteArith .{match op with | .add => "add" | .sub => "sub"} {termExpr a} {termExpr b})"
 private def termStep : LoopStep → String
   | .cont values => "(.cont [" ++ String.intercalate "," (values.map termExpr) ++ "])"
   | .done value => "(.done " ++ termExpr value ++ ")"
@@ -1616,6 +1815,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
       unless validName used.toString do throwError "invalid borrowed text source name"
       textCalls := textCalls ++ [used]
     if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+    if ordNames.contains used then textCalls := textCalls ++ [used]
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -1767,6 +1967,13 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
         checks := [⟨stem, raw, enumDecoderName id⟩] }
   | .record id =>
       let record := records[id]!
+      unless record.variants.isEmpty do
+        let raw := stem ++ "raw"
+        return {
+          pattern := raw
+          source := stem
+          patternIsBinding := true
+          checks := [⟨stem, raw, s!"decodePayload{id}"⟩] }
       let fields ← record.fields.toList.zipIdx |>.mapM (fun (field,index) =>
         parameterPlan records field.ty s!"{stem}f{index}" privateVectors privateEnums (fuel-1) optionalRecords)
       return {
@@ -1781,6 +1988,8 @@ private partial def parameterPlan (records : Array RecordInfo) (ty : Scalar) (st
 
 private def aggregateRoundtripRules (plans : List ParameterPlan) : List String :=
   (plans.flatMap (·.recordCodecs)).eraseDups.map (fun id => s!"encodeRecord{id}") ++
+    (plans.flatMap (·.checks)).filterMap (fun check =>
+      if check.decoder.startsWith "decodePayload" then some (check.decoder ++ "_roundtrip") else none) ++
     (plans.flatMap (·.vectorCodecs)).eraseDups.map (fun element => vectorDecoderName element ++ "_roundtrip") ++
     (plans.flatMap (·.enumCodecs)).eraseDups.map (fun id => enumDecoderName id ++ "_roundtrip") ++
     (plans.flatMap (·.optionalRecordCodecs)).eraseDups.map (fun id => optionalRecordDecoderName id ++ "_roundtrip")
@@ -1790,6 +1999,46 @@ private def decodePattern (records : Array RecordInfo) (ty : Scalar) (stem : Str
   let plan ← parameterPlan records ty stem false false
   return (plan.pattern, plan.source)
 
+private def payloadSlotDefaultText : Scalar → String
+  | .u8 => "Value.byte (U8.ofNatCore 0 (by decide))"
+  | .bool => "Value.boolean false"
+  | _ => "Value.uint (U32.ofNatCore 0 (by decide))"
+-- Encoder by constructor, decoder by tag, and the roundtrip the call
+-- decoders use. The decoder does not check unused slots; it is only ever
+-- applied to values the encoder produced (no payload enum reaches the
+-- export boundary or a loop state).
+private def payloadCodec (records : Array RecordInfo) (id : Nat) : String :=
+  let record := records[id]!
+  let ty := "_root_." ++ record.declName.toString
+  let slots := (List.range record.fields.size).drop 1
+  let encodeArms := record.variants.toList.zipIdx.map fun ((ctor, own), tag) =>
+    let binders := (List.range own.size).map (fun k => s!"f{k}")
+    let values := slots.map fun slot =>
+      match own.idxOf? slot with
+      | some k => valueCtor record.fields[slot]!.ty ++ s!" f{k}"
+      | none => payloadSlotDefaultText record.fields[slot]!.ty
+    s!"  | _root_.{ctor} " ++ String.intercalate " " binders ++ s!" => Value.record {id} [Value.uint (U32.ofNatCore {tag} (by decide))," ++
+      String.intercalate "," values ++ "]\n"
+  let decodeArms := record.variants.toList.zipIdx.map fun ((ctor, own), tag) =>
+    let build := s!"some (_root_.{ctor} " ++ String.intercalate " " ((List.range own.size).map (fun k => s!"a{k}")) ++ ")"
+    let body := if own.isEmpty then build else
+      "match " ++ String.intercalate ", " (own.toList.map (fun slot => s!"x{slot}")) ++ " with\n      | " ++
+        String.intercalate ", " (own.toList.zipIdx.map (fun (slot, k) => s!"{valueCtor records[id]!.fields[slot]!.ty} a{k}")) ++
+        s!" => {build}\n      | " ++ String.intercalate ", " (own.toList.map (fun _ => "_")) ++ " => none"
+    s!"    if t.bv = (U32.ofNatCore {tag} (by decide)).bv then\n      {body}\n    else\n"
+  s!"def encodeRecord{id} (value : {ty}) : Value := match value with\n" ++ String.join encodeArms ++
+  s!"def decodePayloadLax{id} : Value → Option {ty}\n  | Value.record {id} [Value.uint t," ++
+    String.intercalate "," (slots.map (fun slot => s!"x{slot}")) ++ "] =>\n" ++ String.join decodeArms ++ "    none\n  | _ => none\n" ++
+  -- Exact: only a value the encoder produces decodes.
+  s!"def decodePayload{id} (value : Value) : Option {ty} := match decodePayloadLax{id} value with\n" ++
+  s!"  | some item => if AeneasScalar.sameValue (encodeRecord{id} item) value then some item else none\n  | none => none\n" ++
+  s!"theorem decodePayload{id}_roundtrip (value : {ty}) : decodePayload{id} (encodeRecord{id} value) = some value := by\n" ++
+  s!"  cases value <;> simp [decodePayload{id}, decodePayloadLax{id}, encodeRecord{id}, AeneasScalar.sameValue, AeneasScalar.sameValues, AeneasScalar.u32_literal_bv_eq]\n" ++
+  s!"theorem decodePayload{id}_sound (value : Value) (item : {ty}) (h : decodePayload{id} value = some item) : encodeRecord{id} item = value := by\n" ++
+  s!"  simp only [decodePayload{id}] at h\n  cases hl : decodePayloadLax{id} value with\n  | none => simp [hl] at h\n  | some found =>\n" ++
+  s!"    simp only [hl] at h\n    by_cases hs : AeneasScalar.sameValue (encodeRecord{id} found) value = true\n" ++
+  s!"    · simp [hs] at h; subst h; exact AeneasScalar.sameValue_eq _ _ hs\n    · simp [hs] at h\n" ++
+  s!"#print axioms decodePayload{id}_roundtrip\n#print axioms decodePayload{id}_sound\n"
 private def codecDefinitions (records : Array RecordInfo) : IO String := do
   let mut emitted : List Nat := []
   let mut code := ""
@@ -1798,7 +2047,10 @@ private def codecDefinitions (records : Array RecordInfo) : IO String := do
     for id in [:records.size] do
       let record := records[id]!
       let ready := record.fields.all (fun f => match f.ty with | .record nested | .vector (.record nested) => emitted.contains nested | _ => true)
-      if !emitted.contains id && ready then
+      if !emitted.contains id && ready && !record.variants.isEmpty then
+        code := code ++ payloadCodec records id
+        emitted := emitted ++ [id]
+      else if !emitted.contains id && ready then
         let values := record.fields.toList.map (fun f => valueCtor f.ty ++ " (_root_." ++ f.projection.toString ++ " value)")
         let binder := if record.fields.isEmpty then "_value" else "value"
         code := code ++ s!"def encodeRecord{id} ({binder} : {typeName records (.record id)}) : Value := Value.record {id} [" ++ String.intercalate "," values ++ "]\n"
@@ -2081,6 +2333,9 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .ret e => pure ("encode_ret_bytes", [← bytesExpr e])
     | .add a b => pure ("encode_add_bytes", [← bytesExpr a, ← bytesExpr b])
     | .sub a b => pure ("encode_sub_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .div a b => pure ("encode_div_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .rem a b => pure ("encode_rem_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .mul a b => pure ("encode_mul_bytes", [← bytesExpr a, ← bytesExpr b])
     | .vectorIndex _ vector index => pure ("encode_vectorIndex_bytes", [← bytesExpr vector, ← bytesExpr index])
     | .vectorAppend _ vector value => pure ("encode_vectorAppend_bytes", [← bytesExpr vector, ← bytesExpr value])
     | .text _ operand => pure ("encode_text_bytes", [← bytesExpr operand])
@@ -2100,6 +2355,7 @@ private partial def bytesTree (tree : Tree) : StateM EncodingState String := do
     | .matchOption subject no yes => pure ("encode_matchOption_bytes", [← bytesExpr subject, ← bytesTree no, ← bytesTree yes])
     | .matchResult subject ok err => pure ("encode_matchResult_bytes", [← bytesExpr subject, ← bytesTree ok, ← bytesTree err])
     | .shift _ a b => pure ("encode_shift_bytes", [← bytesExpr a, ← bytesExpr b])
+    | .byteArith _ a b => pure ("encode_byteArith_bytes", [← bytesExpr a, ← bytesExpr b])
     | _ => pure ("", [])
   byteWitness ("encode " ++ term tree) (encode tree) rule children
 
@@ -2242,8 +2498,14 @@ private def loopProofText (records : Array RecordInfo) (index : Nat) (parameters
   return definitions ++ stepProof ++ proof
 
 -- Proof construction only; unclosed goals restore state before the original fallback.
-private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) : String :=
+private def sourceProofTactic (tree : Tree) (program : String) (simps : List String) (payloadTypes : List String := []) (ordered := false) : String :=
   let fallback := "  scalar_finish [" ++ String.intercalate "," simps ++ "]\n"
+  -- Payload enums (and records holding them) are split by constructor,
+  -- for parameters first and then under each shared source bind.
+  if !payloadTypes.isEmpty then
+    "  scalar_payload_finish [" ++ String.intercalate "," payloadTypes ++ "] [" ++ String.intercalate "," simps ++ "]\n" else
+  -- `Ord::min`/`max`/`clamp` test the same order as the tree with other operands.
+  if ordered then "  scalar_order_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on options are split under the shared source bind.
   if hasOptionMatch tree then "  scalar_option_finish [" ++ String.intercalate "," simps ++ "]\n" else
   -- Source matches on results are split the same way.
@@ -2353,6 +2615,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           textCalls := textCalls ++ [used]
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
+        if ordNames.contains used then textCalls := textCalls ++ [used]
       entries := entries ++ [⟨callee.toString, params, result, tree, eqn, matchers, textCalls, loopInfo⟩]
       for dependency in callees tree do
         unless validName dependency do throwError "invalid functional callee callee"
@@ -2372,7 +2635,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,moduleText.toName,inlineRecordCalls⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,privateStrLiterals,privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,scalarEnumMatch,moduleText.toName,inlineRecordCalls⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -2449,6 +2712,42 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let some owner := env.getModuleIdxFor? record.declName | throw (IO.userError "record has no source owner")
     unless env.header.moduleNames[owner.toNat]? == some moduleText.toName do
       throw (IO.userError "record is outside selected source module")
+  -- Payload enums in loops would need their own decoder.
+  let payloadIds := (List.range records.size).filter (fun id => !records[id]!.variants.isEmpty)
+  let rec holdsPayload (fuel : Nat) (ty : Scalar) : Bool := match fuel, ty with
+    | 0, _ => true
+    | fuel+1, .record id => !records[id]!.variants.isEmpty || records[id]!.fields.any (fun f => holdsPayload fuel f.ty)
+    | fuel+1, .vector element => match element with | .record id => holdsPayload fuel (.record id) | _ => false
+    | fuel+1, .optionalRecord id => holdsPayload fuel (.record id)
+    | fuel+1, .option payload => holdsPayload fuel payload
+    | fuel+1, .result ok err => holdsPayload fuel ok || holdsPayload fuel err
+    | _, _ => false
+  unless payloadIds.isEmpty do
+    -- A root may return a payload enum itself: the emitter shows it as the
+    -- default emitter's `{ $tag, … }` object. Parameters and records holding
+    -- one are not admitted at the boundary yet.
+    for entry in entries.take roots.length do
+      let directPayload := match entry.result with
+        | .record id => !records[id]!.variants.isEmpty
+        | _ => false
+      if entry.parameters.any (holdsPayload 257) || (!directPayload && holdsPayload 257 entry.result) then
+        throw (IO.userError "payload enums at the export boundary are outside current admission")
+    for entry in entries do
+      if entry.loopInfo.isSome then
+        throw (IO.userError "payload enums in loop units are outside current admission")
+      for ty in entry.parameters do
+        if holdsPayload 257 ty && !(ty matches .record _) then
+          throw (IO.userError "payload enums inside vectors, options or results are outside current admission")
+        if let .record id := ty then
+          if records[id]!.variants.isEmpty && holdsPayload 257 ty then
+            throw (IO.userError "records holding payload enums as parameters are outside current admission")
+    for record in records do
+      if record.fields.any (fun f => !(f.ty matches .record _) && holdsPayload 257 f.ty) then
+        throw (IO.userError "payload enums inside vectors, options or results are outside current admission")
+    unless state.optionalRecords.isEmpty do
+      throw (IO.userError "payload enums with optional records are outside current admission")
+  let payloadCases := (List.range records.size).filter (fun id => !records[id]!.product && holdsPayload 257 (.record id))
+    |>.map (fun id => "_root_." ++ records[id]!.declName.toString)
   for info in enums do
     unless validName info.declName.toString && validName info.observer.toString &&
         info.constructors.all (fun row => validName row.1.toString) do
@@ -2519,11 +2818,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     let observationRules := (List.range enums.size).flatMap (fun id =>
       [s!"enum_tag{id}", s!"readEnum{id}"])
     let textCalls := (entry.textCalls ++ (entry.loopInfo.map (·.textCalls)).getD []).eraseDups
+    let ordered := textCalls.any ordNames.contains
+    let textCalls := if textCalls.contains ``Aeneas.Std.core.cmp.impls.OrdU32.clamp
+      then textCalls ++ [``Aeneas.Std.UScalar.clamp] else textCalls
     let textAliases := textCalls.filterMap fun aliasDecl =>
       if aliasDecl.getPrefix.toString == "AeneasBorrowedText" then none else some ("_root_." ++ aliasDecl.toString)
     let inlinedRules := state.inlined.map fun inlinedDecl => "_root_." ++ inlinedDecl.toString
     let simps := [program] ++ callRules.flatten ++ inlinedRules ++
-      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","AeneasScalar.ShiftOp.apply",
+      (if state.reassociated then ["Aeneas.Std.bind_assoc"] else []) ++
+      (if state.substitutedOk then ["Aeneas.Std.bind_ok"] else []) ++ ["evalCalls","evalArguments","evalExpr","equalValues","evalCondition","castValue","AeneasScalar.WordOp.apply","AeneasScalar.WrapOp.apply","AeneasScalar.ShiftOp.apply",
       "Aeneas.Std.lift","massert","bne","Bool.beq_eq_decide_eq","pure_tc_eq","bind_tc_eq","UScalar.eq_equiv_bv_eq","AeneasScalar.u32_cases","AeneasScalar.u8_cases","AeneasScalar.unit_eta"] ++
       codecNames ++ observationRules ++
       (if textCalls.isEmpty then [] else "evalText" :: textAliases) ++
@@ -2561,7 +2864,10 @@ private def exportClosed (moduleText rootsText output certificate reference : St
          "Aeneas.Std.core.result.Result.expect", "Aeneas.Std.core.result.Result.unwrap_or",
          "Aeneas.Std.core.result.Result.Insts.CoreOpsTry.branch",
          "Aeneas.Std.core.result.Result.Insts.CoreOpsTry_traitFromResidualResult.from_residual",
-         "Aeneas.Std.core.convert.FromSame", "Aeneas.Std.core.convert.FromSame.from"] else [])
+         "Aeneas.Std.core.convert.FromSame", "Aeneas.Std.core.convert.FromSame.from"] else []) ++
+      (if payloadIds.isEmpty then [] else
+        ["AeneasScalar.u32_literal_bv_eq", "AeneasScalar.sameValue", "AeneasScalar.sameValues"] ++
+          payloadIds.flatMap (fun id => [s!"decodePayload{id}", s!"decodePayloadLax{id}"]))
     proofs := proofs ++ "theorem callee_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
       " : calls " ++ reprStr entry.callee ++ " [" ++ String.intercalate "," values ++
       "] = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++ calleeProof records (entry.parameters.zip names) (finish := calleeFinish) ++
@@ -2577,8 +2883,25 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       proofs := proofs ++ "theorem source_eq" ++ toString i ++ " " ++ String.intercalate " " binders ++
         " :\n  evalCalls calls [" ++ String.intercalate "," values ++ "] [] " ++ program ++
         " = (do return " ++ valueCtor entry.result ++ " (← " ++ source ++ ")) := by\n" ++
-        unfold ++ sourceProofTactic entry.tree program simps ++
+        unfold ++ sourceProofTactic entry.tree program simps payloadCases ordered ++
         "#print axioms source_eq" ++ toString i ++ "\n"
+      -- A callee that takes a payload enum decodes it exactly, so every
+      -- argument list either fails or runs the program (the checker's FnsOk).
+      let payloadParam := fun (plan : ParameterPlan) => plan.checks.any (·.decoder.startsWith "decodePayload")
+      if parameters.any payloadParam && parameters.all (fun plan => payloadParam plan || plan.checks.isEmpty) &&
+          entry.parameters.all (fun ty => match ty with | .record id => !records[id]!.variants.isEmpty | _ => true) then
+        let binderNames := parameters.zipIdx.map fun (plan, j) => if payloadParam plan then s!"p{j}raw" else s!"p{j}"
+        let decodes := parameters.zipIdx.filterMap fun (plan, j) =>
+          plan.checks.head?.map fun check =>
+            s!"    cases h{j} : {check.decoder} p{j}raw with\n    | none => exact .inl (by simp_all)\n    | some p{j} =>\n" ++
+            s!"    have e{j} := {check.decoder}_sound _ _ h{j}; subst e{j}\n"
+        let hyps := parameters.zipIdx.filterMap fun (plan, j) => if payloadParam plan then some s!"h{j}" else none
+        proofs := proofs ++ s!"theorem call_ok{index} (vs : List Value) :\n  calls {reprStr entry.callee} vs = .fail .undef ∨\n" ++
+          s!"    calls {reprStr entry.callee} vs = evalCalls calls vs [] {program} := by\n" ++
+          s!"  rw [calls_lookup{index}]; unfold callDecoder{index}; split\n  next _ _ " ++ String.intercalate " " binderNames ++ " _ =>\n" ++
+          String.join decodes ++
+          s!"    exact .inr (by simpa [" ++ String.intercalate ", " hyps ++ s!"] using (source_eq{i} " ++ String.intercalate " " names ++ ").symm)\n" ++
+          "  next => exact .inl rfl\n" ++ s!"#print axioms call_ok{index}\n"
     -- Scalar closed units need the same compositional byte witnesses as records
     -- and loops: whole-document rfl repeatedly normalizes nested encoders.
     let lemmaName := s!"program_bytes{i}"
@@ -2794,7 +3117,7 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     " program = include_str " ++ reprStr reference ++ " := by\n" ++
     "  byte_string_prepare\n" ++
     "  (conv_lhs => simp only [document, program, List.map, encodeScalar, encode_branch_bytes,\n" ++
-    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes,\n" ++
+    "    encode_bind_bytes, encode_ret_bytes, encode_add_bytes, encode_sub_bytes, encode_div_bytes, encode_rem_bytes, encode_mul_bytes,\n" ++
     "    encodeCondition_atom_bytes, encodeCondition_less_bytes, encodeCondition_greater_bytes,\n" ++
     "    encodeExpr_equal_bytes, encodeExpr_different_bytes, encodeExpr_less_bytes,\n" ++
     "    encodeExpr_greater_bytes, encodeExpr_not_bytes])\n" ++

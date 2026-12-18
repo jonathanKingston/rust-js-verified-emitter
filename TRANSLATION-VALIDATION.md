@@ -586,6 +586,53 @@ returned record (`objFields`), the checker accepts that shape for `Ok(s)` and
 `Err(s)` (`okPacked`, `errPacked`), and `Returns` states it for `resOk` and
 `resErr`. An extra edit renames the `ok` key.
 
+`tools/try_from_enum.rs` gives `classify`, which matches the
+`Result<Mode, ()>` from `Mode::try_from` and then the field-less enum inside
+it. Result arms may also carry a field-less enum or unit: the exporter admits
+those payloads, the emitter lowers them as Core `Enum` and `Unit` result
+payloads (the enum is its discriminant, unit is `void 0`), and the checker
+needs nothing new. A function whose whole body is an `assert!` now exports as
+a branch to `assertFail`.
+
+`remapped` in the same fixture has a `try_from` that calls a second helper
+(`check_rejection`, an `assert!`) before it returns. An inlined callee may
+call another inlined callee (`chkLeafB`'s call checker `sub`, below). Inlined callees may also end in `panic` or a failed `assert!`. The
+edit for this module changes the rejected code.
+
+Payload enums (`enum Shape { Circle(u32), Rect { w: u32, h: u32 }, Empty }`)
+are read with `--scalar-enum-match` inside a unit, as a record: field `tag`
+holds the variant index and each variant field gets its own slot
+(`Circle_0`, `Rect_0`, `Rect_1`); unused slots hold 0 or `false`. A
+constructor is a record literal and a `match` is a chain of `tag ===` tests
+whose arms read the variant's slots. The certificate encodes the enum by
+constructor, decodes it exactly (`decodePayloadN_sound`), and splits source
+values by constructor (`scalar_payload_finish`). Payload enum fields may be
+u32, u8 or bool. A payload enum parameter at the export boundary, a record
+holding one at the boundary, a payload enum in a loop, or one inside an
+option, vector or result is refused for now. Parameters may now hold
+records: `penv` is a list of `Ent`, `readNode` reads a field of a record
+parameter or local (also a field of a field), and call arguments are read
+with `readR`, so a helper can take a record (`size(&t.shape)` in
+`tagged_size`). The edits for this module read another slot and change a tag.
+
+A root may return a payload enum. It is shown as the default emitter's
+`{ $tag: "Variant", field: value }` (`{ $tag: "Circle", _0: r }`,
+`{ $tag: "Rect", w, h }`, `{ $tag: "Empty" }`). The unit JSON has no Rust
+field names, so the manifest carries `payload_views`: for the returned record,
+its variants in declaration order with their field names. Variant `V`'s field
+`i` reads the record slot named `V_i`. `certify_aeneas_units.py` makes the
+views from the LLBC's enum declaration; the emitter (`with_payload_views`)
+and the driver read the same views, and the certificate's `tab.views` holds
+them. The emitter prints a chain of `record[0] === k` tests, each returning
+the object for variant `k`, the last with no test. The symbolic executor
+decides `r[0] === k` when the tag is a literal on that path, and the checker
+then takes the matching Aeneas arm (`litC`, in `chkT` and `chkLeafB`).
+`retOk` accepts the object when its `$tag` names the variant the literal tag
+selects and its fields read that variant's slots; `Returns` says so with
+`PayAt`. The names are the claim's spec, as export names are: a wrong view is
+proved, not caught. The edits for `shape` rename the variant or a field, move
+a field's slot and change the tag tested.
+
 `certify_aeneas_units.py --only Results` checks one fixture on its own.
 
 #### The default emitter
@@ -620,10 +667,8 @@ message in locals (`v5 = "right operand"; v4 = v5;`). The executor reads a
 string literal as an unknown value (`havoc`, which stands for any value), and
 a local holding one may be copied; neither may be used as a scalar. Its
 soundness case is immediate, since a string literal and a read of a bound
-local always evaluate. With it the executor reads `branching`'s `both`,
-`either` and `classify`, whose panics carry messages; they are not certified
-yet, because the checker does not yet relate a call to a callee that is
-neither a loop nor a single step (`rhs` binds a checked unit, then returns).
+local always evaluate. With it the executor reads `branching`'s `both`, `either` and `classify`,
+whose panics carry messages. The fixtures below certify `both` and `either`.
 
 `const_items.rs` gives `capped`, `enabled` and `tier`, which read Rust
 `const` items (`LIMIT`, `ENABLED`, `Tier::TOP`). Aeneas makes each a closed
@@ -634,11 +679,75 @@ constants, so this fixture is translated one export at a time
 (`PER_EXPORT_AENEAS`). `doubled` and `masked` compute their constants with
 `*` and bit operators, which the checker does not read yet.
 
+The exporter also reads `Ord::min`, `max` and `clamp` on `u32`. `min` and
+`max` become a branch on `a <= b` (or `a >= b`) returning `a` or `b`, the
+shape the default emitter prints as `(a <= b ? a : b)`; Aeneas defines them as
+`if b < a then b else a`, so such sources are proved by `scalar_order_finish`, which splits both sides and closes
+each case by `omega` when plain simplification leaves the two tests apart.
+`clamp` becomes the assertion `low <= high` (a failed assertion, which the
+checker relates to the emitter's `throw`) followed by the two comparisons in
+the order of Aeneas's `UScalar.clamp` and the emitter's `$clamp` helper. The
+edits for these swap the chosen arms, return `high` for a value below `low`,
+and drop the `low > high` check.
+
 Its edits are a loop bound or step changed, a checked add dropped, a negation
-dropped, a literal changed, a condition negated, and a constant returned in
-place of the result. They are not run on `nested`: refuting a false claim about two
+dropped, a literal changed, a condition negated, a constant returned in place
+of the result, a checked subtract made an add and a `<` made a `>`. They are not run on `nested`: refuting a false claim about two
 nested loops makes the kernel exhaust memory, and the loop edits are covered
 by the single-loop exports.
+
+`tools/aeneas_closure_fixture.rs` holds closures called directly: one that
+captures nothing, one that captures a `u32`, two chained, and one that
+branches on its capture. Aeneas gives each closure a type (a reducible alias of
+`Unit` when it captures nothing, of the captured value's type when it captures
+one) and a `call` function taking the closure and the argument. The exporter
+reads the alias of `Unit` as `()`; the call is an ordinary call of a function
+of the unit, which the checker inlines. The default emitter passes the
+closure as `{ _0: k }` and the argument as `[x]`, which the executor reads as a
+record and a dense array. A tail call whose callee returns a checked add
+(`return $add(a, b)` once inlined) is read as `let x = a + b; return x`
+(`tailBind`, with `evalT_tailBind` proving the two evaluate alike), so it
+checks as any other call. Closures with several captures (a tuple), closures
+passed to a generic `F: Fn*` parameter and the `Option` combinators are not
+read yet.
+
+`u32` division and remainder are certified. JsCore parses `*` (see below; an
+operand beyond `2^53` or a negative zero product is stuck) and
+`Math.floor(a / b)` (a quotient of two safe non-negative integers with a
+positive divisor; anything else is stuck), and `/` only inside it. The
+executor reads the default emitter's `$u32_div` and `$u32_rem` (a throw when
+the divisor is `0`, then the quotient or `%`) as checked operations that panic
+on a zero divisor, as Aeneas's `/` and `%` on `U32` fail. The exporter reads
+`HDiv` and `HMod` on `U32` as `Tree.div` and `Tree.rem`, whose `source_eq`
+cases use `UScalar.div_spec` and `rem_spec`.
+
+`u32` multiplication is certified too. JsCore's `*` now follows IEEE-754:
+products of safe integers are rounded to the nearest double (ties to even, as
+`roundDouble`), and the fuzz compares products past `2^53` exactly against
+Node's (as `BigInt` digits). The executor reads `$u32_mul` (`const product =
+left * right`, a throw when it is above `0xffffffff`, then the product) as a
+checked multiplication: a rounded product above `2^53` is still above the
+bound, so the throw matches Aeneas's overflow. The exporter reads `HMul` on
+`U32` as `Tree.mul` (`UScalar.mul_equiv`). This certifies `tools/bit_ops.rs`'s
+`mul_u32`, `div_u32`, `rem_u32` and `even`, and `tools/closures.rs`'s
+`direct` (`|v| v * v`) and `captured` (`|v| v * k`). Their edits make a
+multiplication an addition and a remainder a division.
+
+An inlined callee may now take several steps (`let r = x % 2;` then a branch
+returning `Some(x / 2)` or `None`): each bound value is one checked step, and
+the caller's rest runs after the callee's last local. A callee arm that
+returns a checked operation directly (`return $u32_div(x, 2)` once inlined)
+reads as `let y = x / 2; return y`, as a tail call does. This certifies
+`tools/iterators.rs`'s `classify`, `halves` and `parity_code`, which call
+`half` and `parity`. Aeneas cannot translate that file whole (other functions
+use iterator adapters it lacks), so each of these exports is translated with
+only what it calls (`PER_EXPORT_AENEAS`). Their edits add a division made a
+remainder and a changed divisor.
+
+A bound value may also be a branch of such steps, a panic or a failed
+`assert!`, and Aeneas's `if !e { A } else { B }` checks against JavaScript's
+`if (e) B else A`. This certifies `branching`'s `both` and `either`, whose
+right operand calls a function that asserts.
 
 Every certificate sets `maxHeartbeats`: when the kernel refutes a
 `decide +kernel` claim, Lean's elaborator reduces the claim again only to word

@@ -82,6 +82,7 @@ export function requireAeneasExporterRejection(result,label,reason) {
       expected=diagnostics[reason.reason];exact=true;break;
     }
     case 'checked-arithmetic-u32': expected='checked arithmetic is currently limited to u32';exact=true;break;
+    case 'checked-multiplication-u32': expected='checked multiplication is currently limited to u32';exact=true;break;
     case 'unsupported-matcher-shape': expected='unsupported scalar matcher shape';exact=true;break;
     case 'public-product-signature': expected='public product signatures are outside current admission';exact=true;break;
     case 'option-parameter': expected='Aeneas option parameters are outside current admission';exact=true;break;

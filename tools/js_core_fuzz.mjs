@@ -85,6 +85,8 @@ function encode(v, depth = 8) {
   if (v === undefined) return { t: 'undef' };
   if (v === null) return { t: 'null' };
   if (typeof v === 'number') {
+    // Integers past 2^53 compare by their exact value (as the runner prints them).
+    if (Number.isInteger(v) && !Number.isSafeInteger(v)) return { t: 'num', v: 'big:' + BigInt(v) };
     return Number.isInteger(v) && !Object.is(v, -0) ? { t: 'num', v } : { t: 'non-integer', v: String(v) };
   }
   if (typeof v === 'boolean') return { t: 'bool', v };
@@ -538,7 +540,9 @@ const REJECTED = [
   ['break to a closed block label', wrap('  $b: {\n  }\n  while (true) {\n    break $b;\n  }')],
   ['labelled return', wrap('  $b: return 1;')],
   ['remainder assignment', wrap('  let x = 7;\n  x %= 2;\n  return x;')],
-  ['multiplication', wrap('  return a.length * 2;')],
+  ['division outside Math.floor', wrap('  return a.length / 2;')],
+  ['Math.floor of a non-quotient', wrap('  return Math.floor(a.length);')],
+  ['multiplication assignment', wrap('  let x = 7;\n  x *= 2;\n  return x;')],
   ['signed right shift', wrap('  return a.length >> 1;')],
   ['left shift assignment', wrap('  let x = 7;\n  x <<= 2;\n  return x;')],
   ['bitwise not', wrap('  return ~a.length;')],
@@ -552,7 +556,10 @@ function runSpec(batch) {
   const input = batch.map(c => JSON.stringify(c)).join('\n') + '\n';
   const result = spawnSync(runner[0], runner.slice(1), { input, encoding: 'utf8', maxBuffer: 1 << 28 });
   checkLean(result, 'JsCore runner');
-  const lines = result.stdout.trim().split('\n').map(l => JSON.parse(l));
+  // Keep the runner's exact digits for integers past 2^53, so rounding is compared exactly.
+  const exactNumbers = (k, v, context) =>
+    typeof v === 'number' && Number.isInteger(v) && !Number.isSafeInteger(v) ? 'big:' + context.source : v;
+  const lines = result.stdout.trim().split('\n').map(l => JSON.parse(l, exactNumbers));
   assert.equal(lines.length, batch.length, 'spec runner answered every case');
   lines.forEach(checkAnswer);
   return lines;
@@ -648,6 +655,10 @@ const dense = [
   'let r = 0; $b: { $c: { r = 1; break $b; } r = 2; } return r;',
   'return [a[0] % 4, a[1] % 6, 7 % 7, 0 % 3, 4294967295 % 256, 1 + 9 % 4, 9 % 4 + 1, 17 % 9 % 5];',
   'return [a.length % 2 === 0, a[0] % 256 === a[0]];',
+  'return [a[0] * 3, a[1] * a[0], 7 * 0, 2 * 3 + 1, 1 + 2 * 3, 4294967295 * 2097152];',
+  'return [4294967295 * 4294967295, 9007199254740991 * 9007199254740991, 4294967295 * 2097153, 3 * 3002399751580331, 9007199254740992 * 3];',
+  'return [4294967295 * 4294967295 > 4294967295, 65536 * 65536 > 4294967295, 65535 * 65537 > 4294967295, (0 - 3) * 5, (0 - 2) * 4503599627370496];',
+  'return [Math.floor(a[0] / 2), Math.floor(a[1] / a[0]), Math.floor(7 / 7), Math.floor(0 / 3), Math.floor(4294967295 / 4294967295)];',
   'return [a[0] & 4, a[1] | 9, a[0] ^ a[1], 1 & 2 | 4 ^ 6, 7 ^ 2 & 3, (6 | 1) === 7, (5 & 1) === 1];',
   'return [(1 | 2) === 3, 1 + 2 >>> 1, 8 >>> 1 + 1, 3 < 8 >>> 1, 6 >>> 1 >>> 1, (a[0] & 255) === a[0]];',
   'return [1 << 2 + 1, 1 + 2 << 1, 3 < 1 << 2, 1 << 2 >>> 1, 8 >>> 1 << 2, 1 << 1 << 1, a[0] << a[1]];',
