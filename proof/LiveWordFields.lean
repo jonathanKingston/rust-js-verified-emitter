@@ -49,7 +49,7 @@ theorem overflow_after_store (first : Action S E Unit) (rest : UInt32 → Action
 theorem stable_reload (x old sibling : UInt32) :
     update (S := UInt32 × UInt32) (E := E)
       (fun n s => ((n, s.2), .ok ())) (fun s => (s, .ok s.1))
-      x (old, sibling) = ((x, sibling), .ok x) := rfl
+      x (old, sibling) = ((x, sibling), .ok x) := by rfl
 
 #print axioms stable_reload
 
