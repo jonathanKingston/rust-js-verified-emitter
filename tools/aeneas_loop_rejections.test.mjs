@@ -246,7 +246,7 @@ test('combined Option captures bind current model and positive source bytes',()=
   ...closure,previousSha256:multiplyParent,resultValuesSha256:hash(multiplyResult),models:multiply.models,
   sourceBase:'9239ecb373a812b6333620977f58fcb2718a5dec',otherParent:'aed1371deb1b9799813df190363d8522496191b3',
  });
- const byteResult=readCapture('result-values-loop-result-adapter-refusals');
+ const byteResult=readCapture('pre-byte-product-result-values-loop-result-adapter-refusals');
  assert.equal(hash(byteResult),'6b24845e352821ef32ef4d9db5f7490f269f086f0aa2d0608d5e624d68030969');
  const byteAdapter=JSON.parse(multiplyResult);
  byteAdapter.models.AeneasScalar.sourceSha256='b66eda2aecb7cd502c1d5588cf3ae04ac5ea5be47858f3ddcff03e69da6bb811';
@@ -260,8 +260,24 @@ test('combined Option captures bind current model and positive source bytes',()=
   ...multiply,previousSha256:byteParent,resultValuesSha256:hash(byteResult),models:byteMath.models,
   sourceBase:'39f44b5aa57e201e03b1b2e3222466713976b7fa',otherParent:'b66d31bd237c4afdee042a20332caf13fbef8ab3',
  });
+ const productResult=readCapture('result-values-loop-result-adapter-refusals');
+ assert.equal(hash(productResult),'d4bedb3ffd959b635c0df1506656ab3dda480b3b8e949c359609eb63306e1f1c');
+ const productAdapter=JSON.parse(byteResult);
+ productAdapter.models.AeneasScalar.sourceSha256='e596c5677207165c460f68d55c3b15ad512b02b91fd30e07be2ffd9a620d9b95';
+ assert.deepEqual(JSON.parse(productResult),productAdapter);
+ const byteProduct=JSON.parse(readCapture('byte-product-loop-replay'));
+ const productParent=hash(readCapture('byte-arithmetic-loop-replay'));
+ assert.equal(productParent,'b3362d2ee0e6a062c9712f58bdffbd1fd5ad05df59e6f85e7de3abecf3d72516');
+ assert.deepEqual(Object.keys(byteProduct.models).sort(),Object.keys(byteMath.models).sort());
+ assert.deepEqual(byteProduct,{
+  ...byteMath,previousSha256:productParent,resultValuesSha256:hash(productResult),models:byteProduct.models,
+  sourceBase:'df77b3af3723d3133bf255f2ff50844850e9e143',otherParent:'0e886361e780122010a54afd86ccd5945f869ce6',
+ });
+ assert.equal(byteMath.models.AeneasScalar.sourceSha256,'679b20bf57e176f9fbc2fa0912abf3d0705eca4b926ffe1ba5f9c2fda3724cdb');
  for(const [model,row] of Object.entries(replay.models)){
-  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),byteMath.models[model].sourceSha256,model);
+  assert.equal(hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8')),byteProduct.models[model].sourceSha256,model);
+  assert.match(byteProduct.models[model].compiledSha256,/^[0-9a-f]{64}$/);
+  if(model!=='AeneasScalar')assert.equal(byteProduct.models[model].sourceSha256,byteMath.models[model].sourceSha256,model);
   assert.match(byteMath.models[model].compiledSha256,/^[0-9a-f]{64}$/);
   if(!['AeneasScalar','AeneasEncoding'].includes(model))
    assert.equal(byteMath.models[model].sourceSha256,multiply.models[model].sourceSha256,model);
