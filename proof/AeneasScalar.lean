@@ -112,6 +112,19 @@ def ShiftOp.apply : ShiftOp → U32 → U32 → Result U32
   | .left, x, y => x <<< y
   | .right, x, y => x >>> y
 
+/-- Checked `u8` `+` and `-`. -/
+inductive ByteOp where
+  | add | sub
+  deriving DecidableEq, Repr
+
+def ByteOp.apply : ByteOp → U8 → U8 → Result U8
+  | .add, x, y => x + y
+  | .sub, x, y => x - y
+
+def ByteOp.tag : ByteOp → String
+  | .add => "u8_add"
+  | .sub => "u8_sub"
+
 def ShiftOp.tag : ShiftOp → String
   | .left => "shl"
   | .right => "shr"
@@ -212,6 +225,7 @@ inductive Tree where
   | shift (op : ShiftOp) (left right : ScalarExpr)
   /-- Checked `u32` multiplication: overflow fails. -/
   | mul (left right : ScalarExpr)
+  | byteArith (op : ByteOp) (left right : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -564,6 +578,8 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some (.uint x), some (.uint y) => do return .uint (← op.apply x y) | _, _ => .fail .undef
   | .mul a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x * y) | _, _ => .fail .undef
+  | .byteArith op a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.byte x), some (.byte y) => do return .byte (← op.apply x y) | _, _ => .fail .undef
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -783,6 +799,7 @@ def encode : Tree → String
   | .matchResult subject ok err => "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]"
   | .shift op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .mul a b => "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .byteArith op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
