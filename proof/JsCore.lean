@@ -600,6 +600,8 @@ inductive Input where
   | null
   | bytes (contents : List Nat)
   | record (fields : List (Name × Input))
+  /-- A BigInt (a Rust `u64`). -/
+  | big (n : Int)
   deriving Repr
 
 mutual
@@ -610,6 +612,7 @@ def allocate : Heap → Input → Value × Heap
   | h, .undef => (.undef, h)
   | h, .null => (.null, h)
   | h, .bytes cs => (.ref h.length, h ++ [.bytes cs])
+  | h, .big n => (.big n, h)
   | h, .record fields =>
       let (vs, h) := allocateFields h fields
       (.ref h.length, h ++ [.record vs])

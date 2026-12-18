@@ -99,6 +99,8 @@ inductive SExpr where
   | shr (left right : SExpr)
   /-- A string literal (a payload enum's `$tag` in a returned object). -/
   | str (value : String)
+  /-- A BigInt literal (a `u64` constant). -/
+  | big (value : Nat)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -223,6 +225,7 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.num x), some (.num y) => some (.num (toUint32 x >>> (toUint32 y % 32)))
     | _, _ => none
   | .str s => some (.str s)
+  | .big n => some (.big n)
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []

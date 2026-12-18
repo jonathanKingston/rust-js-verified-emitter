@@ -29,6 +29,9 @@ partial def decodeInput (j : Json) : Except String Input := do
   | "undef" => return .undef
   | "null" => return .null
   | "bytes" => return .bytes (← j.getObjValAs? (List Nat) "v")
+  | "bigint" => match (← j.getObjValAs? String "v").toInt? with
+    | some n => return .big n
+    | none => throw "malformed bigint"
   | "record" =>
       let fields ← j.getObjValAs? (List (String × Json)) "v"
       return .record (← fields.mapM fun (k, v) => do return (k, ← decodeInput v))

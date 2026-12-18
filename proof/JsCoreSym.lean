@@ -245,6 +245,7 @@ instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => lookupS env x
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
+  | .lit (.big n) => if 0 ≤ n ∧ n ≤ u64Max then some (.scalar (.big n.toNat) .u64) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
   | .null => some .null
@@ -453,7 +454,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef | .str _ => true
+  | .null | .undef | .str _ | .big _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
