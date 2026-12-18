@@ -46,6 +46,8 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
             verify_cli_package.browser(chrome, flags, retirement / "cli",
                                        retirement / "cli/equivalence")
             checks = [
+                ("browser/aeneas-live-index-test.html", "LIVE VECTOR READS PASS AND LIVE VECTOR UPDATES PASS AND FIXED ARRAYS PASS AND SIGNED VECTORS PASS AND OPTIONAL VECTORS PASS AND F64 READS PASS AND FRONT REMOVALS PASS",
+                 "Chromium matched fixed arrays and live optional, signed, unsigned and Boolean vector operations, f64 reads and front removals across the frozen emitter, LLBC and Aeneas."),
                 ("browser/core-storage-test.html", "CORE STORAGE PASS", "Chromium passed handbuilt Core private storage, snapshots, read-only aliases and unsigned representation lanes."),
                 ("browser/core-arrays-test.html", "CORE ARRAYS PASS", "Chromium passed handbuilt Core private immutable arrays across four scalar lanes, full-width bounds and snapshot isolation."),
                 ("browser/scanner-unit-llbc-test.html", "SCANNER UNIT LLBC PASS", "Chromium passed the unchanged scanner through LLBC/Core/Oxc against native Rust history results and public boundary controls."),
@@ -60,7 +62,7 @@ def verify_browser(chrome, no_sandbox, profile, retirement):
                 ("browser/core-events-test.html", "CORE EVENTS PASS", "Chromium passed stable private handler identity, live state, queued dispatch and stop with the checked DOM host."),
                 ("browser/core-cycles-test.html", "CORE CYCLES PASS", "Chromium passed stack-safe cyclic Core control, simultaneous transfers, private calls and boundary checks."),
                 ("browser/empty-records-test.html", "EMPTY RECORDS PASS", "Chromium passed nominal empty records, true Unit, nested values and preserved checks."),
-                ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS", "Chromium passed freshly extracted Aeneas records, nested updates and private calls."),
+                ("browser/aeneas-records-test.html", "AENEAS RECORDS PASS", "Chromium passed freshly extracted Aeneas records, nested updates, private calls, signed casts, scalar Option results and live record updates."),
                 ("browser/export-names-test.html", "EXPORT NAMES PASS", "Chromium passed reserved module exports for both shared frontends."),
                 ("browser/llbc-records-test.html", "LLBC RECORDS PASS", "Chromium passed 48 freshly extracted LLBC record/nested-update cases."),
                 ("browser/record-values-test.html", "RECORD VALUES PASS", "Chromium passed immutable record snapshots, private calls, copy isolation and panic boundaries."),
@@ -1092,6 +1094,31 @@ def verify_all(args):
         with TIMINGS.stage("packaged CLI, production reference and scanner certificates"):
             run(["bash", "tools/cli_equivalence/verify.sh", bundle, ROOT / "target/cli-package",
                  retirement / "cli", retirement / "compact/replay"])
+        run(["node", "tools/aeneas_record_updates_compare.mjs",
+             call_fixtures / "aeneas-records/updates", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js"])
+        run(["node", "tools/aeneas_record_updates_compare.mjs",
+             call_fixtures / "aeneas-records/signed-updates", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", "--signed-stores"])
+        run(["node", "tools/aeneas_record_updates_compare.mjs",
+             call_fixtures / "aeneas-records/text-updates", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", "--text-stores"])
+        run(["node", "tools/aeneas_pair_compare.mjs",
+             call_fixtures / "aeneas-records/pairs", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", retirement / "cli/inputs/scalar.mjs"])
+        run(["node", "tools/aeneas_option_fields_compare.mjs",
+             call_fixtures / "aeneas-records/fields", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js"])
+        run(["node", "tools/aeneas_option_results_compare.mjs",
+             call_fixtures / "aeneas-records/results", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js"])
+        for suite in ("result_inputs", "returned_results", "signed_results", "result_records", "text_result_flow"):
+            run(["node", "tools/aeneas_option_results_compare.mjs",
+                 call_fixtures / "aeneas-records" / suite, retirement / "cli/build/package",
+                 retirement / "cli/target-reference/debug/llbc-emit-js", suite])
+        run(["node", "tools/aeneas_live_index_compare.mjs",
+             call_fixtures / "aeneas-records/live-index", retirement / "cli/build/package",
+             retirement / "cli/target-reference/debug/llbc-emit-js", retirement / "cli/inputs/scalar.mjs"])
         # The certified artifact must be the one exercised by the differential inventory.
         for suffix in ("mjs", "d.mts"):
             checked = ROOT / "dist" / f"counter-shared-llbc.{suffix}"

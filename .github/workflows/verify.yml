@@ -4,7 +4,7 @@ name: Verify compiler
 # stacked PRs and drafts too), every push to main and manual dispatch:
 # - "Quick checks" (~7 min): Rust lints and tests, Std-only Lean models and
 #   tooling unit tests, for fast feedback.
-# - "Pinned Linux verification" (~2 h full gate): starts once quick checks
+# - "Pinned Linux verification" (full gate): starts once quick checks
 #   pass. Docs-only changes skip both tiers.
 # - "Proof area (...)": a pull request whose changes all belong to proof areas
 #   has its dependency closure checked with pinned Lean before using the area
@@ -338,13 +338,12 @@ jobs:
           # The certificate mutation tests and fixture certificates run in
           # "Pinned Linux certificates" on a second runner.
           VETCH_BUILD_SHARD: main
-          # The TodoMVC demo app's Aeneas proof (~18 min) runs on pushes to main
-          # and manual runs, not on pull requests (see CI.md, "CI tiers").
-          AENEAS_TODO: ${{ github.event_name != 'pull_request' && '--aeneas-todo' || '' }}
+          # Authors may include the optional demo in an already full PR run.
+          # Only the literal flag or the empty string enters the shell.
+          AENEAS_TODO: ${{ (github.event_name != 'pull_request' || contains(github.event.pull_request.body, '<!-- verify-aeneas-todo -->')) && '--aeneas-todo' || '' }}
         run: |
           source "$RUNNER_TEMP/compiler-toolchains/env.sh"
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
-          export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
           export VALIDATION_PROFILE_JSONL="$RUNNER_TEMP/certificate-timings.jsonl"
           python3 tools/verify.py --aeneas-dir "$AENEAS_DIR" \
             --chrome "$CHROME" --chrome-no-sandbox ${AENEAS_TODO:+"$AENEAS_TODO"} \
@@ -362,7 +361,6 @@ jobs:
         with:
           name: compiler-verification-log
           path: |
-            ${{ runner.temp }}/aeneas-fixture-manifest.json
             ${{ runner.temp }}/compiler-verification.log
             ${{ runner.temp }}/validation-timings.json
             ${{ runner.temp }}/certificate-timings.jsonl
@@ -419,8 +417,22 @@ jobs:
             target/retirement-*/compact/replay/*.stderr
             target/retirement-*/counter-browser.json
             target/retirement-*/counter-browser/result.json
+            target/browser-fixtures/aeneas-records/products/cast-report.json
+            target/browser-fixtures/aeneas-records/choices/report.json
+            target/browser-fixtures/aeneas-records/updates/report.json
+            target/browser-fixtures/aeneas-records/updates/comparison.json
+            target/browser-fixtures/aeneas-records/signed-updates/report.json
+            target/browser-fixtures/aeneas-records/signed-updates/comparison.json
+            target/browser-fixtures/aeneas-records/text-updates/report.json
+            target/browser-fixtures/aeneas-records/text-updates/comparison.json
+            target/browser-fixtures/aeneas-records/pairs/report.json
+            target/browser-fixtures/aeneas-records/pairs/comparison.json
+            target/browser-fixtures/aeneas-records/fields/report.json
+            target/browser-fixtures/aeneas-records/fields/comparison.json
             target/browser-fixtures/aeneas-records/fresh/report.json
             target/browser-fixtures/aeneas-records/text/report.json
+            target/browser-fixtures/aeneas-records/live-index/report.json
+            target/browser-fixtures/aeneas-records/live-index/comparison.json
             target/bench/report.json
             target/bench/report.md
             target/browser-fixtures/todo-shared-llbc/revised-*/build.json
@@ -550,13 +562,16 @@ jobs:
           export LLBC_ORIGINAL_TODO_REPO="$GITHUB_WORKSPACE/target/original-todo-repo"
           export VETCH_AENEAS_FIXTURE_MANIFEST="$RUNNER_TEMP/aeneas-fixture-manifest.json"
           bash tools/build.sh "$AENEAS_DIR" 2>&1 | tee "$RUNNER_TEMP/certificate-shard.log"
+          test -s "$VETCH_AENEAS_FIXTURE_MANIFEST"
 
       - name: Preserve certificate shard log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: certificate-shard-log
-          path: ${{ runner.temp }}/certificate-shard.log
+          path: |
+            ${{ runner.temp }}/certificate-shard.log
+            ${{ runner.temp }}/aeneas-fixture-manifest.json
           if-no-files-found: ignore
           retention-days: 7
 
