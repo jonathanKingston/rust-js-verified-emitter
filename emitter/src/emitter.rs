@@ -98,9 +98,7 @@ impl Type {
         } else if self.i32() {
             Some(("$i32", Helper::I32))
         } else if self.f64() {
-            // Not `$f64`: private functions are named `$f{def_id}`, so a crate
-            // with a function at id 64 would redeclare it (a SyntaxError).
-            Some(("$float64", Helper::F64))
+            Some(("$f64", Helper::F64))
         } else if self.boolean() {
             Some(("$bool", Helper::Bool))
         } else {
@@ -517,7 +515,7 @@ impl Helper {
 }"#
             }
             Self::F64 => {
-                r#"function $float64(value) {
+                r#"function $f64(value) {
   if (typeof value !== "number") throw new TypeError("Expected a Rust f64");
 }"#
             }
@@ -1036,9 +1034,29 @@ impl Module {
         }
     }
 
+    /// Whether a local function takes an `f64`, so the module may need `$f64`.
+    fn has_f64_inputs(&self) -> bool {
+        self.functions
+            .values()
+            .filter(|d| d.item_meta.is_local && !d.item_meta.is_extern)
+            .any(|decl| {
+                decode::<Signature>(&decl.signature)
+                    .is_ok_and(|signature| signature.inputs.iter().any(|ty| ty.get().f64()))
+            })
+    }
+
     fn function_name(&self, decl: &Declaration) -> Result<String> {
         if !self.bindings.compact_locals {
-            return Ok(format!("$f{}", decl.def_id));
+            // `$f64` is also the f64 argument guard. When a crate needs both,
+            // the function with id 64 takes another name; every other module
+            // keeps its established bytes.
+            return Ok(
+                if decl.def_id.to_string() == "64" && self.has_f64_inputs() {
+                    "$f64$".to_owned()
+                } else {
+                    format!("$f{}", decl.def_id)
+                },
+            );
         }
         let name = short_name(&decl.item_meta)?;
         let shared = self.functions.values().any(|other| {
