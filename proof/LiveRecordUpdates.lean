@@ -8,6 +8,45 @@ open LiveWordFields
 
 variable {S E H : Type}
 
+-- Parameterize the order by the actual loan witness. Exchanging x and y
+-- has the same pure result in either order, but can fail at different stores.
+def exchange (first second : Action S E UInt32)
+    (putFirst putSecond : UInt32 → Action S E Unit) : Action S E Unit :=
+  bind first fun x => bind second fun y =>
+    bind (putFirst y) fun _ => putSecond x
+
+theorem stable_exchange (x y : UInt32) :
+    exchange (E := E) (S := UInt32 × UInt32)
+      (fun s => (s, .ok s.1)) (fun s => (s, .ok s.2))
+      (fun v s => ((v, s.2), .ok ())) (fun v s => ((s.1, v), .ok ()))
+      (x, y) = ((y, x), .ok ()) := rfl
+
+theorem exchange_second_read_failed (first second : Action S E UInt32)
+    (putFirst putSecond : UInt32 → Action S E Unit) (x : UInt32)
+    (s t u : S) (e : E) (h : first s = (t, .ok x)) (k : second t = (u, .error e)) :
+    exchange first second putFirst putSecond s = (u, .error e) := by
+  simp [exchange, LiveWordFields.bind, h, k]
+
+theorem exchange_after_store (first second : Action S E UInt32)
+    (putFirst putSecond : UInt32 → Action S E Unit)
+    (x y : UInt32) (s t u v : S) (h : first s = (t, .ok x))
+    (k : second t = (u, .ok y)) (m : putFirst y u = (v, .ok ())) :
+    exchange first second putFirst putSecond s = putSecond x v := by
+  simp [exchange, LiveWordFields.bind, h, k, m]
+
+theorem stable_toggle (b : Bool) :
+    bind (S := Bool) (E := E) (fun s => (s, .ok s))
+      (fun x _ => (!x, .ok ())) b = (!b, .ok ()) := rfl
+
+theorem copy_observation (read : Action S E UInt32) (put : UInt32 → Action S E Unit)
+    (s t : S) (x : UInt32) (h : read s = (t, .ok x)) :
+    bind read put s = put x t := by
+  simp [LiveWordFields.bind, h]
+
+#print axioms stable_exchange
+#print axioms exchange_after_store
+#print axioms stable_toggle
+
 def copyThenSet (read : Action S E UInt32) (first second : UInt32 → Action S E Unit)
     (value : UInt32) : Action S E Unit :=
   bind read fun saved => bind (first saved) fun _ => second value

@@ -37,6 +37,20 @@ theorem decodeMaybe_refuses {α : Type} (decode : Value → Option α)
 #print axioms decodeMaybe_sound
 #print axioms decodeMaybe_refuses
 
+def decodeUnit : Value → Option Unit
+  | .unit x => some x
+  | _ => none
+
+theorem decodeUnit_roundtrip (x : Unit) : decodeUnit (.unit x) = some x := rfl
+
+theorem decodeUnit_sound (v : Value) (x : Unit)
+    (h : decodeUnit v = some x) : Value.unit x = v := by
+  cases v <;> simp [decodeUnit] at h
+  rfl
+
+#print axioms decodeUnit_roundtrip
+#print axioms decodeUnit_sound
+
 def decodeWord : Value → Option U32
   | .uint x => some x
   | _ => none
@@ -56,9 +70,40 @@ theorem decodeSigned_sound (v : Value) (x : I32)
 #print axioms decodeSigned_roundtrip
 #print axioms decodeSigned_sound
 
+-- Even a discriminant-only caller rejects invalid active payloads.
+def decodeOwnedText : Value → Option String
+  | .string x => some x
+  | _ => none
+
+theorem decodeOwnedText_roundtrip (x : Option String) :
+    decodeMaybe decodeOwnedText (encodeOption Value.string x) = some x :=
+  decodeMaybe_roundtrip Value.string decodeOwnedText (fun _ => rfl) x
+
+theorem decodeOwnedText_sound (v : Value) (x : Option String)
+    (h : decodeMaybe decodeOwnedText v = some x) : encodeOption Value.string x = v := by
+  apply decodeMaybe_sound Value.string decodeOwnedText _ v x h
+  intro raw item good
+  cases raw <;> simp [decodeOwnedText] at good
+  subst item
+  rfl
+
+#print axioms decodeOwnedText_roundtrip
+#print axioms decodeOwnedText_sound
+
 def decodeFlag : Value → Option Bool
   | .boolean x => some x
   | _ => none
+
+theorem decodeOptionalSigned_roundtrip (x : Option I32) :
+    decodeMaybe decodeSigned (encodeOption Value.signed x) = some x :=
+  decodeMaybe_roundtrip Value.signed decodeSigned decodeSigned_roundtrip x
+
+theorem decodeOptionalSigned_sound (v : Value) (x : Option I32)
+    (h : decodeMaybe decodeSigned v = some x) : encodeOption Value.signed x = v :=
+  decodeMaybe_sound Value.signed decodeSigned decodeSigned_sound v x h
+
+#print axioms decodeOptionalSigned_roundtrip
+#print axioms decodeOptionalSigned_sound
 
 theorem decodeWord_roundtrip (x : Option U32) :
     decodeMaybe decodeWord (encodeOption Value.uint x) = some x :=

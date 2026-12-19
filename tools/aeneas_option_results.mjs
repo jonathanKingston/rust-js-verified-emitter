@@ -1,7 +1,7 @@
 // Check Rust Result as data separately from the outer Aeneas evaluation.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdirSync,renameSync} from 'node:fs';
+import {copyFileSync,mkdirSync,renameSync} from 'node:fs';
 import {bindBorrowedText} from './aeneas_borrowed_text_externals.mjs';
 import {join,resolve} from 'node:path';
 import {suites,checkInputs,nativeCases} from './aeneas_result_input_checks.mjs';
@@ -20,6 +20,8 @@ const names=option?optionNames:suites[suite];
 const envelope=text?'live_aeneas_text_result':option?'live_aeneas_option_result':'live_aeneas_result_input';
 mkdirSync(out);
 const file=name=>join(out,name);
+// The original checked addition imports the same verified helper as the other record fixtures.
+if(suite==='unit_results')copyFileSync(file('../scalar.mjs'),file('scalar.mjs'));
 const source='tools/cli_equivalence/'+suite+'.rs',mode=text?'--text-results':option?'--option-results':'--result-inputs';
 const rust={RUSTUP_TOOLCHAIN:read(join(root,'rust-toolchain.toml')).match(/channel = "([^"]+)"/)[1]};
 const opts=['--edition=2024','-C','overflow-checks=on'];
@@ -61,6 +63,8 @@ success(run('lean',['-j1','-DwarningAsError=true','--run','proof/RunAeneasScalar
 assert.deepEqual(load(outcomes),[
   {exit_code:1,error:text?
     'unsupported functional type: Aeneas.Std.core.result.Result String Aeneas.Std.U32':
+    suite==='unit_results'?
+    'unsupported functional type: Aeneas.Std.core.result.Result Unit Aeneas.Std.U32':
     suite==='result_records'?
     'unsupported functional type: Aeneas.Std.core.result.Result Optional.Point Bool':
     suite==='signed_results'?
@@ -129,6 +133,8 @@ const [index,from,to,old,next]=option?
   text?[6,'.literal ⟨4, by decide⟩','.literal ⟨5, by decide⟩','["literal",4]','["literal",5]']:
   suite==='result_records'?
     [0,'.literal ⟨0, by decide⟩','.literal ⟨1, by decide⟩','["literal",0]','["literal",1]']:
+  suite==='unit_results'?
+    [0,'.literal ⟨1, by decide⟩','.literal ⟨2, by decide⟩','["literal",1]','["literal",2]']:
   suite==='signed_results'?
     [0,'.signedLiteral (-1)','.signedLiteral (-2)','["signed_literal",-1]','["signed_literal",-2]']:
   suite==='result_inputs'?
@@ -189,8 +195,13 @@ if(option){
   change('wrong-export',roots,(_,s)=>s.exports[1].function=0);
   change('wrong-boundary',roots,(_,s)=>s.boundary='checked_rust_scalars');
   reject('result-inputs','expected ordered scalar Rust Result roots',doc,spec,['--result-inputs']);
-  reject('ordinary','Aeneas scalar JSON: unknown field `live_aeneas_text_result`, expected one of `version`, `functions`, `records`, `enums`, `hosts`, `source_target` at line 1 column 26',doc,spec,[]);
-  reject('borrowed','text values require a plain checked text boundary',doc,spec,['--text-values']);
+  // Text moves accept source evidence, so a correct text boundary reaches
+  // the plain document decoder. It must reject the live Result envelope.
+  const wrongEnvelope='Aeneas scalar JSON: unknown field `live_aeneas_text_result`, expected one of `version`, `functions`, `records`, `enums`, `hosts`, `source_target` at line 1 column 26';
+  reject('ordinary',wrongEnvelope,doc,spec,[]);
+  reject('borrowed',wrongEnvelope,doc,spec,['--text-values']);
+  reject('borrowed-boundary','text values require a plain checked text boundary',doc,
+    save(file('borrowed-boundary.json'),{...selection,boundary:'checked_rust_scalars'}),['--text-values']);
 }else{
   if(suite==='result_inputs')rebound('disagrees',mismatch,d=>{
     d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'["U32","3"]','["U32","4"]','bound Err fallback'));
@@ -256,7 +267,7 @@ if(option){
     s.roots[1]=u.functions[1].name='Rebound.'+names[1];
   });
   change('wrong-local',shape,u=>{
-    const arg=u.functions[0].body[2][1];
+    const arg=u.functions[0].body[suite==='unit_results'?3:2][1];
     (suite==='result_records'?arg[3]:suite==='returned_results'?arg[2]:arg)[1]=1;
   });
   if(suite==='result_records'){
@@ -284,6 +295,28 @@ if(option){
     change('fractional',shape,u=>u.functions[0].body[3][1][1]=-1.5);
     change('wrong-parameter',shape,u=>u.functions[3].body[3][1][1]=2);
     change('signed-output',shape,u=>u.functions[0].result={result:['i32','bool']});
+  }else if(suite==='unit_results'){
+    change('project-unit',shape,u=>u.functions[0].body[2]=['ret',['local',0]]);
+    change('unit-error',shape,u=>u.functions[0].parameters[0].result[1]='unit');
+    change('drop-read',mismatch,u=>u.functions[2].body[2]=['ret',['param',1]]);
+    // The changed subtraction is well typed and has coherent byte witnesses.
+    // It must still fail the original success arm's source equation.
+    const operator=mutateProgramCertificate(read(cert),2,'.add ','.sub ','"add"','"sub"');
+    const term=replaceUnique(operator,'byte_node encode_add_bytes ','byte_node encode_sub_bytes ','byte lemma');
+    mkdirSync(file('operator'));
+    const wrong=save(file('operator/Artifact.json'),replaceUnique(read(doc),'"add"','"sub"','checked operator'));
+    checkProof(save(file('operator/Bytes.lean'),withoutSourceProofs(term)),'callee-only');
+    const claim=save(file('operator/Source.lean'),term),call=proof(claim);
+    save(claim+'.log',(call.stdout??'')+(call.stderr??''));
+    falseClaim(call,'Source',claim,'source_eq2');
+    report.refused.push('operator-source');
+    reject('wrong-op',shape,wrong);
+    change('reverse-add',shape,u=>u.functions[2].body[2]=['add',['param',1],['local',0]]);
+    change('unknown-arg',shape,u=>u.functions[2].body[2][2][1]=2);
+    change('wrong-arg',mismatch,u=>u.functions[3].body[2][1][1]=2);
+    rebound('wrong-addition',mismatch,d=>{
+      d.body=JSON.parse(replaceUnique(JSON.stringify(d.body),'"Add":"Panic"','"Sub":"Panic"','bound checked operator'));
+    },2);
   }else if(suite==='returned_results'){
     change('wrong-result-tag',mismatch,u=>u.functions[2].body[3][1][0]='result_ok');
     change('wrong-parameter',shape,u=>u.functions[2].body[3][1][2][1]=2);
@@ -296,6 +329,7 @@ if(option){
 }
 for(const key of ['Options.llbc','Options.lean','bindings.json','Artifact.lean','Artifact.json','native.json',
   'legacy.mjs','legacy.d.mts','aeneas.mjs','aeneas.d.mts'])report.inputs[key]=hash(file(key));
+if(suite==='unit_results')report.inputs['scalar.mjs']=hash(file('scalar.mjs'));
 report.complete=true;
 save(file('report.json'),report);
 console.log('Checked Rust Result data',suite,report.native,checks,report.refused.length);

@@ -70,6 +70,20 @@ def helper? (fn : Function) : Option Op :=
     else none
   | _, _ => none
 
+/-- A checked `u64` helper on BigInts:
+`const s = l op r; if (s out of range) throw ...; return s;` for `+` and `-`. -/
+def helper64? (fn : Function) : Option Op :=
+  match fn.params, fn.body with
+  | [l, r], [.decl true [(s, some (.bin bop (.var l') (.var r')))],
+      .branch (.bin cop (.var s1) (.lit (.big bound))) yes no, .ret (some (.var s2))] =>
+    if l' = l ∧ r' = r ∧ s1 = s ∧ s2 = s ∧ l ≠ r ∧ s ≠ l ∧ s ≠ r ∧ isThrow yes = true ∧
+        isEmptyElse no = true then
+      if bop = .add ∧ cop = .gt ∧ bound = 18446744073709551615 then some .add
+      else if bop = .sub ∧ cop = .lt ∧ bound = 0 then some .sub
+      else none
+    else none
+  | _, _ => none
+
 /-- An entry guard, in the shapes the emitters print. -/
 def guardTy? (fn : Function) : Option Ty :=
   match fn.params, fn.body with
@@ -86,6 +100,9 @@ def guardTy? (fn : Function) : Option Ty :=
   | [v], [.branch (.or (.not (.isBytes (.var v1)))
       (.bin .gt (.field (.var v2) "length") (.lit (.num 4294967295)))) t none] =>
     if v1 = v ∧ v2 = v ∧ isThrow t = true then some .bytes else none
+  | [v], [.branch (.or (.or (.bin .strictNe (.typeOf (.var v1)) (.lit (.str "bigint")))
+      (.bin .lt (.var v2) (.lit (.big 0)))) (.bin .gt (.var v3) (.lit (.big 18446744073709551615)))) t none] =>
+    if v1 = v ∧ v2 = v ∧ v3 = v ∧ isThrow t = true then some .u64 else none
   | _, _ => none
 
 /-- The `u8` guard the emitters print for a parameter, which returns its
@@ -115,6 +132,12 @@ def indexGuard? : Expr → Option (Name × Int)
     | none => none
   | _ => none
 
+/-- A payload enum argument's tag test, as the emitter prints it:
+`q["$tag"] === "Variant"`. -/
+def tagTest? : Expr → Option (Name × String)
+  | .bin .strictEq (.field (.var q) "$tag") (.lit (.str name)) => some (q, name)
+  | _ => none
+
 /-! ## Symbolic state -/
 
 inductive SVal where
@@ -134,6 +157,9 @@ inductive SVal where
   /-- The object passed as argument `param`, with these field types. It is
   only read, never written. -/
   | pobj (param : Nat) (fields : List (Name × FTy))
+  /-- The payload enum object passed as argument `param`: its `$tag` names one of
+  these variants, and it has that variant's fields. A tag test refines it. -/
+  | ppay (param : Nat) (variants : List (Name × List (Name × FTy)))
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -190,6 +216,21 @@ def STree.graft {α β : Type} : STree α → (α → Option (STree β)) → Opt
 
 def lookupS (env : SEnv) (x : Name) : Option SVal := (env.find? (·.name == x)).map (·.value)
 
+/-- Replace the value of the slot `lookupS` reads (a refinement, not an assignment). -/
+def refineS : SEnv → Name → SVal → SEnv
+  | [], _, _ => []
+  | b :: rest, x, v => if b.name == x then { b with value := v } :: rest else b :: refineS rest x v
+
+/-- A payload enum argument where its tag is `name`: an object of that variant's fields. -/
+def tagYes (i : Nat) (vars : List (Name × List (Name × FTy))) (name : String) : SVal :=
+  match vars.lookup name with
+  | some fs => .pobj i fs
+  | none => .ppay i []
+
+/-- A payload enum argument where its tag is not `name`. -/
+def tagNo (i : Nat) (vars : List (Name × List (Name × FTy))) (name : String) : SVal :=
+  .ppay i (vars.filter (·.1 ≠ name))
+
 /-- Assign a declared, non-`const` local. -/
 def storeS : SEnv → Name → SVal → Option SEnv
   | [], _, _ => none
@@ -231,6 +272,7 @@ instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => lookupS env x
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
+  | .lit (.big n) => if 0 ≤ n ∧ n ≤ u64Max then some (.scalar (.big n.toNat) .u64) else none
   | .bool b => some (.scalar (.boolean b) .bool)
   | .undef => some .undef
   | .null => some .null
@@ -250,10 +292,10 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
       match op with
       | .strictEq => if ta = tb then some (.scalar (.equal sa sb) .bool) else none
       | .strictNe => if ta = tb then some (.scalar (.different sa sb) .bool) else none
-      | .lt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.less sa sb) .bool) else none
-      | .gt => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greater sa sb) .bool) else none
-      | .le => if ta = .u32 ∧ tb = .u32 then some (.scalar (.lessEq sa sb) .bool) else none
-      | .ge => if ta = .u32 ∧ tb = .u32 then some (.scalar (.greaterEq sa sb) .bool) else none
+      | .lt => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.less sa sb) .bool) else none
+      | .gt => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.greater sa sb) .bool) else none
+      | .le => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.lessEq sa sb) .bool) else none
+      | .ge => if (ta = .u32 ∧ tb = .u32) ∨ (ta = .u64 ∧ tb = .u64) then some (.scalar (.greaterEq sa sb) .bool) else none
       -- Only by a positive literal, so the remainder is defined.
       | .rem => match sb with
         | .lit m => if ta = .u32 ∧ tb = .u32 ∧ 0 < m then some (.scalar (.rem sa sb) .u32) else none
@@ -327,6 +369,7 @@ def switchChain (run : Nat → Option (STree Out)) (s : SExpr) (dflt : Option (S
     else none
   | j, (none, _) :: rest => switchChain run s dflt (j + 1) rest
   | _, (some (.str _), _) :: _ => none
+  | _, (some (.big _), _) :: _ => none
 
 /-! ## Loops -/
 
@@ -439,7 +482,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
-  | .null | .undef | .str _ | .pfield _ _ => true
+  | .null | .undef | .str _ | .pfield _ _ | .tagIs _ _ | .big _ => true
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -547,10 +590,12 @@ def symCall : Nat → Program → String → SHeap → Nat → Name → List SVa
     match resolve p (p.length + 1) path g with
     | none => none
     | some (path', fn) =>
-      match helper? fn, args with
-      | some op, [.scalar a .u32, .scalar b .u32] =>
+      match helper? fn, helper64? fn, args with
+      | some op, _, [.scalar a .u32, .scalar b .u32] =>
         some (.bind op a b (.leaf (.scalar (.local n) .u32, sh, n + 1)))
-      | _, _ => match guardTy? fn, args with
+      | _, some op, [.scalar a .u64, .scalar b .u64] =>
+        some (.bind op a b (.leaf (.scalar (.local n) .u64, sh, n + 1)))
+      | _, _, _ => match guardTy? fn, args with
         | some t, [.scalar _ t'] => if t = t' then some (.leaf (.undef, sh, n)) else none
         | _, _ =>
           if fn.params.length = args.length then do
@@ -634,11 +679,22 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
           return .branch (.greaterEq s (.lit b.toNat)) .panic (.leaf (.next st))
         else none
       | none, some v => do
-        let .scalar _ _ ← lookupS st.env v | none
+        let .scalar _ t ← lookupS st.env v | none
+        if t = .u64 then none else
         match no with
         | some no => symStmt k p path st no
         | none => some (.leaf (.next st))
-      | none, none => do
+      | none, none => match tagTest? c with
+      | some (q, name) => do
+        -- A payload enum argument: the yes side has the variant's fields, the
+        -- no side one variant fewer (none left: unreachable for typed arguments).
+        let .ppay i vars ← lookupS st.env q | none
+        let y ← symStmt k p path ⟨refineS st.env q (tagYes i vars name), st.heap, st.n⟩ yes
+        let n ← match no with
+          | some no => symStmt k p path ⟨refineS st.env q (tagNo i vars name), st.heap, st.n⟩ no
+          | none => some (.leaf (.next ⟨refineS st.env q (tagNo i vars name), st.heap, st.n⟩))
+        return .branch (.tagIs i name) y n
+      | none => do
         let .scalar s .bool ← pureE st.env st.heap c | none
         match litBool s with
         | some true => symStmt k p path st yes
@@ -712,6 +768,8 @@ def checkGuards (p : Program) (path : String) (seen : List Name) :
   | [], [], rest => some rest
   | q :: qs, .obj fs :: ts, rest => do
     checkGuards p path seen qs ts (← fieldGuards p path q fs rest)
+  -- A payload enum argument is checked where the body tests its tag.
+  | _ :: qs, .pay _ :: ts, rest => checkGuards p path seen qs ts rest
   | q :: qs, t :: ts, .eval (.call g [.var q']) :: rest =>
     match resolve p (p.length + 1) path g with
     | some (_, fn) => if q' = q ∧ guardTy? fn = some t then checkGuards p path seen qs ts rest else none
@@ -733,6 +791,7 @@ def initialSlots : Nat → List Name → List Ty → SEnv
   -- A `u8` is a number in `u32` range.
   | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, .obj fs :: ts => ⟨q, false, .pobj i fs⟩ :: initialSlots (i + 1) qs ts
+  | i, q :: qs, .pay vs :: ts => ⟨q, false, .ppay i vs⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 
