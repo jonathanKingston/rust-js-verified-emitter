@@ -16,14 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 # Functions share an ABI so the same oracle can exercise every output.
 # Each row is independently compiled; one refused composition cannot mask another.
 HELPER = "fn bump(v:u32)->u32 { v + 2 }"
+SIGNED = "fn signed_step(v:u32)->i32 { if v > 2 { 1 } else { -1 } }"
 CASES = {
     "while": ("", "u32", "let mut n=n; let mut s=0; while n>0 { s+=1; n-=1; } s", [0, 1, 2, 3, 6]),
     "if": ("", "u32", "if n>2 { 2 } else { 1 }", [1, 1, 1, 2, 2]),
     "match": ("", "u32", "match n {1=>1, 2=>4, _=>2}", [2, 1, 4, 2, 2]),
     "call": (HELPER, "u32", "bump(n)", [2, 3, 4, 5, 8]),
+    "signed_branch": (SIGNED, "u32", "if signed_step(n)<0 {1} else {3}", [1, 1, 1, 3, 3]),
     "while_if": ("", "u32", "let mut n=n; let mut s=0; while n>0 { s+=if n>2 {2} else {1}; n-=1; } s", [0, 1, 2, 4, 10]),
     "while_match": ("", "u32", "let mut n=n; let mut s=0; while n>0 { s+=match n {1=>1,2=>4,_=>2}; n-=1; } s", [0, 1, 5, 7, 13]),
     "while_call": (HELPER, "u32", "let mut n=n; let mut s=0; while n>0 { s=bump(s); n-=1; } s", [0, 2, 4, 6, 12]),
+    "while_signed_branch": (SIGNED, "u32", """let mut n=n; let mut s=0;
+        while n>0 { let step=signed_step(n); s+=if step<0 {1} else {3}; n-=1; } s""", [0, 1, 2, 5, 14]),
+    "match_call": (HELPER, "u32", "match n {0=>bump(n+10),2=>bump(n+20),_=>bump(n)}", [12, 3, 24, 5, 8]),
     "unsupported_usize": ("", "usize", "n as u32", [0, 1, 2, 3, 6]),
 }
 INPUTS = [0, 1, 2, 3, 6]
