@@ -19,6 +19,9 @@ mod callbacks;
 #[path = "numeric_enum.rs"]
 mod numeric_enum;
 
+#[path = "format_macro.rs"]
+mod format_macro;
+
 #[path = "owned.rs"]
 mod owned;
 
@@ -421,6 +424,9 @@ enum Helper {
     Checked,
     FloatCast,
     Text,
+    TextList,
+    Utf8,
+    Remove,
     Push,
     Patterns,
 }
@@ -701,16 +707,20 @@ function $splitOnce(text, pattern) {
 }"#
             }
             Self::Text => {
-                r#"const $utf8 = new TextEncoder();
-function $text(value) {
+                r#"function $text(value) {
   return typeof value === "string" && value.isWellFormed();
-}
-function $list(value, accepts) {
+}"#
+            }
+            Self::TextList => {
+                r#"function $list(value, accepts) {
   if (!Array.isArray(value)) return false;
   for (let i = 0; i < value.length; i++) if (!accepts(value[i])) return false;
   return true;
-}
-function $remove(value, index) {
+}"#
+            }
+            Self::Utf8 => "const $utf8 = new TextEncoder();",
+            Self::Remove => {
+                r#"function $remove(value, index) {
   if (index >= value.length) throw new Error("Rust panic");
   return value.splice(index, 1)[0];
 }"#
@@ -2574,6 +2584,15 @@ impl<'a> FunctionEmitter<'a> {
         let decl = lookup(&self.module.functions, id, "callee")?;
         let meta = &decl.item_meta;
         let name = short_name(meta)?;
+        if !meta.is_local
+            && self.module.is_string(destination)
+            && matches!(meta.name.as_slice(), [root, owner, _] if root.ident() == Some("core") && owner.ident() == Some("hint"))
+            && name == "must_use"
+            && let [input] = call.args.as_slice()
+            && self.module.is_string(input.ty())
+        {
+            return self.operand(input);
+        }
         if let Some(code) = self.text_mut_call(meta, name, call)? {
             return Ok(code);
         }
@@ -3308,6 +3327,18 @@ impl<'a> FunctionEmitter<'a> {
                     let rhs = self.value(value, dest.ty.get())?;
                     lines.push(format!("{indent}{}.set({rhs});", self.place(base, false)?));
                 }
+                StatementKind::Assign(
+                    dest,
+                    Rvalue::Aggregate(Aggregate::Adt(adt, None, None), fields),
+                ) if adt.builtin.as_deref() == Some("Tuple")
+                    && !fields.is_empty()
+                    && let Some((out, used, rhs)) = self.format_macro(dest, fields, rest) =>
+                {
+                    resume = position
+                        + 1
+                        + used
+                        + self.assignment(out, &rhs?, &rest[used..], &indent, lines)?;
+                }
                 StatementKind::Assign(dest, value) => {
                     let rhs = self.value(value, dest.ty.get())?;
                     if self.module.bindings.readable_locals
@@ -3334,6 +3365,16 @@ impl<'a> FunctionEmitter<'a> {
                         resume =
                             position + 1 + self.assignment(dest, &rhs, rest, &indent, lines)?;
                     }
+                }
+                StatementKind::Call(step)
+                    if matches!(step.dest.ty.get(), Type::Adt(adt) if self.module.std_type(adt,"core","fmt","Arguments"))
+                        && let Some((out, used, rhs)) =
+                            self.literal_format(&statement.kind, rest) =>
+                {
+                    resume = position
+                        + 1
+                        + used
+                        + self.assignment(out, &rhs?, &rest[used..], &indent, lines)?;
                 }
                 StatementKind::Call(statement) => {
                     if statement
@@ -3500,6 +3541,9 @@ impl<'a> FunctionEmitter<'a> {
                     let ty = self.module.owned_public_arg(local.ty.get())?;
                     if ty.uses_validation_helpers() {
                         self.emission.helpers.insert(Helper::Text);
+                    }
+                    if ty.uses_list_helper() {
+                        self.emission.helpers.insert(Helper::TextList);
                     }
                     let predicate = if self.module.bindings.compact_locals
                         && let owned::OwnedType::Record(id, _) = &ty
