@@ -132,11 +132,13 @@ FIXTURES = [
     # `to_string` of a u32 or i32 through the standard Display, against JavaScript `"" + x`.
     ("IntegerToString", "tools/integer_to_string.rs", "integer_to_string", "IntegerToStringSource",
      ["unsigned_decimal", "signed_decimal"], ["--decimal-text"]),
+    ("FormatMacro", "tools/format_macro.rs", "format_macro", "FormatMacroSource",
+     ["format_label"], ["--format-text"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops", "U64Ops", "IntegerToString"}
+                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops", "U64Ops", "IntegerToString", "FormatMacro"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
@@ -305,6 +307,8 @@ DEFAULT_MUTATIONS = {
     "u64 difference bound moved": (r"if \(difference < 0n\)", "if (difference < 1n)"),
     "u64 sum made difference": (r"(?<!function )\$u64_add\(", "$u64_sub("),
     "u64 relation flipped": (r"= \((v\d+) <(=?) (v\d+)\);", r"= (\1 >\2 \3);"),
+    "format separator changed": (r'"\} × "', '"} + "'),
+    "format argument dropped": (r'(= "" \+ v\d+ \+ " \{" \+ )v\d+', r'\g<1>""'),
     "u64 literal changed": (r"(\$u64_\w+\(\w+, )(\d+)n\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1}n)"),
 }
 
@@ -329,6 +333,9 @@ def default_edits(name, fn, text):
             raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
     if name == "IntegerToString":
         if missing := {"decimal conversion dropped", "decimal text prefixed"} - edits.keys():
+            raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
+    if name == "FormatMacro":
+        if missing := {"format separator changed", "format argument dropped"} - edits.keys():
             raise AssertionError(f"{name}.{fn}: missing mutation targets {sorted(missing)}")
     if name == "Iterators":
         required = {"literal changed", "condition negated", "remainder made division", "divisor changed"}

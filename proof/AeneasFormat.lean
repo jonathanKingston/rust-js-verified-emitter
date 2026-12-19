@@ -1,6 +1,7 @@
 module
 public import Aeneas
 public import AeneasDecimal
+public import AeneasBorrowedText
 @[expose] public section
 
 /- A model of `format!` with plain `{}` placeholders through the standard
@@ -26,8 +27,7 @@ open Aeneas.Std
 
 /-- The text of a `&str`: its UTF-8 bytes decoded (Rust's `str` is always
 valid UTF-8; an invalid byte slice renders as the empty string). -/
-def strText (s : Str) : String :=
-  (String.fromUTF8? ⟨s.val.toArray.map (·.val.toUInt8)⟩).getD ""
+def strText (s : Str) : String := (AeneasBorrowedText.decode s).getD ""
 
 /-- Types whose standard `Display` writes `render` of their value. -/
 class Render (T : Type) where

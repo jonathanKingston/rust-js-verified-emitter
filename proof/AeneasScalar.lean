@@ -1,6 +1,7 @@
 import Aeneas
 import AeneasBorrowedText
 import AeneasDecimal
+import AeneasFormat
 import AeneasSourceTarget
 set_option Aeneas.customDoElab false
 namespace AeneasScalar
@@ -254,16 +255,21 @@ inductive TextOp where
       (value : String) (valueBound : value.toByteArray.size ≤ U32.max)
   /-- `x.to_string()` of an `i32` (`signed`) or a `u32`: its decimal text. -/
   | decimal (signed : Bool)
+  /-- A `bool` as `Display` writes it: `true` or `false`. -/
+  | boolText
+  /-- A `&str` as `Display` writes it: its text. -/
+  | strText
   deriving Repr
 
 def TextOp.input : TextOp → Scalar
   | .asStr => .string
   | .decimal signed => if signed then .i32 else .u32
+  | .boolText => .bool
   | _ => .str
 
 def TextOp.result : TextOp → Scalar
   | .isEmpty => .bool
-  | .toOwned | .replace .. | .decimal _ => .string
+  | .toOwned | .replace .. | .decimal _ | .boolText | .strText => .string
   | .trim | .asStr => .str
 
 mutual
@@ -303,6 +309,9 @@ inductive Tree where
   | mul (left right : ScalarExpr)
   | byteArith (op : ByteOp) (left right : ScalarExpr)
   | longArith (op : LongOp) (left right : ScalarExpr)
+  /-- `format!` with plain `{}` placeholders: the template (rustc's byte
+  encoding) applied to the texts of the arguments (`AeneasFormat.interp`). -/
+  | format (template : List Nat) (args : List ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -606,7 +615,22 @@ def evalText : TextOp → Option Value → Result Value
   | .asStr, some (.string owned) => do return .str (← AeneasBorrowedText.borrowOwned owned)
   | .decimal false, some (.uint x) => return .string (AeneasDecimal.text x.val)
   | .decimal true, some (.signed x) => return .string (AeneasDecimal.text x.val)
+  | .boolText, some (.boolean b) => return .string (toString b)
+  | .strText, some (.str view) => return .string ((AeneasBorrowedText.decode view).getD "")
   | _, _ => .fail .undef
+
+/-- The texts of `format!` arguments, each already a `String`. -/
+def formatTexts : List (Option Value) → Option (List String)
+  | [] => some []
+  | some (.string s) :: rest => (formatTexts rest).map (s :: ·)
+  | _ => none
+
+def evalFormat (template : List Nat) (args : List (Option Value)) : Result Value :=
+  match formatTexts args with
+  | some texts => match AeneasFormat.interp template texts with
+    | some s => .ok (.string s)
+    | none => .fail .panic
+  | none => .fail .undef
 
 -- A malformed nominal value or unobserved tag is distinct from Rust Err ().
 def decodeEnumResult (id : Nat) (tags : List Nat) : Option Value → Option (Option Value)
@@ -818,6 +842,7 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
       | some (.byte x), some (.byte y) => do return .byte (← op.apply x y) | _, _ => .fail .undef
   | .longArith op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.long x), some (.long y) => do return .long (← op.apply x y) | _, _ => .fail .undef
+  | .format template args => evalFormat template (args.map (evalExpr params locals))
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -1002,6 +1027,8 @@ def TextOp.prefix : TextOp → String
   | .replace needle _ value _ =>
       "[\"str_replace\"," ++ encodeStrLiteral needle ++ "," ++ encodeStrLiteral value ++ ","
   | .decimal signed => if signed then "[\"i32_to_string\"," else "[\"u32_to_string\","
+  | .boolText => "[\"bool_to_string\","
+  | .strText => "[\"str_to_string\","
 
 mutual
 def encode : Tree → String
@@ -1049,6 +1076,8 @@ def encode : Tree → String
   | .mul a b => "[\"mul\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .byteArith op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .longArith op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
+  | .format template args => "[\"format\",[" ++ String.intercalate "," (template.map toString) ++ "],[" ++
+      String.intercalate "," (args.map encodeExpr) ++ "]]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
