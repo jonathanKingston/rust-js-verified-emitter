@@ -1,8 +1,10 @@
 // Node and Chromium share the exact public-call histories.
+import {nativeUnit,unitInputs,unitNames} from './aeneas_unit_result_checks.mjs';
 import {nativeRecords,recordInputs,recordNames} from './aeneas_result_record_checks.mjs';
 import {nativeText,textInputs,textNames} from './aeneas_text_result_checks.mjs';
 export const suites={
   text_result_flow:textNames,
+  unit_results:unitNames,
   result_records:recordNames,
   result_inputs:['selected','error_flag','either','accepted'],
   returned_results:['flip','reverse','recover'],
@@ -50,6 +52,7 @@ function history(fn,name,key,flip,cut=0){
 }
 
 export function checkInputs(suite,reference,api){
+  if(suite==='unit_results')return unitInputs(reference,api);
   if(suite==='text_result_flow')return textInputs(reference,api);
   if(suite==='result_records')return recordInputs(reference,api);
   let histories=0,cuts=0,invalid=0;
@@ -101,6 +104,7 @@ export function checkInputs(suite,reference,api){
 }
 
 export function nativeCases(suite,api,rows){
+  if(suite==='unit_results')return nativeUnit(api,rows);
   if(suite==='text_result_flow')return nativeText(api,rows);
   if(suite==='result_records')return nativeRecords(api,rows);
   const returned=suite==='returned_results';

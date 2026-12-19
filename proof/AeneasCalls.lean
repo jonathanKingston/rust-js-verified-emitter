@@ -12,9 +12,20 @@ mutual
 noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) : Tree → Result Value
   | .ret a => match evalExpr params locals a with | some v => .ok v | none => .fail .undef
   | .add a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => do return .uint (← x + y) | _, _ => .fail .undef
+      | some (.uint x), some (.uint y) => do return .uint (← x + y)
+      | some (.signed x), some (.signed y) => do return .signed (← x + y)
+      | _, _ => .fail .undef
+  | .trySignedRem a b => evalTryRem (evalExpr params locals a) (evalExpr params locals b)
+  | .signedRem a b => match evalExpr params locals a, evalExpr params locals b with
+      | some (.signed x), some (.signed y) => do return .signed (← IScalar.rem x y)
+      | _, _ => .fail .undef
+  | .arithmetic op a b => evalArithmetic op (evalExpr params locals a) (evalExpr params locals b)
+  | .negate a => evalNegate (evalExpr params locals a)
+  | .shift op a b => evalShift op (evalExpr params locals a) (evalExpr params locals b)
   | .sub a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => do return .uint (← x - y) | _, _ => .fail .undef
+      | some (.uint x), some (.uint y) => do return .uint (← x - y)
+      | some (.signed x), some (.signed y) => do return .signed (← x - y)
+      | _, _ => .fail .undef
   | .branch c yes no => match evalCondition params locals c with
       | some b => if b then evalCalls calls params locals yes else evalCalls calls params locals no
       | none => .fail .undef
@@ -67,8 +78,6 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | some (.resOk value) => evalCalls calls params (locals ++ [value]) ok
       | some (.resErr value) => evalCalls calls params (locals ++ [value]) err
       | _ => .fail .undef
-  | .shift op a b => match evalExpr params locals a, evalExpr params locals b with
-      | some (.uint x), some (.uint y) => do return .uint (← op.apply x y) | _, _ => .fail .undef
   | .mul a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.uint x), some (.uint y) => do return .uint (← x * y) | _, _ => .fail .undef
   | .byteArith op a b => match evalExpr params locals a, evalExpr params locals b with

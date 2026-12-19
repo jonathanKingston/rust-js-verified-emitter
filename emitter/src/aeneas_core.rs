@@ -4,22 +4,48 @@ use core_ir as c;
 use serde::Deserialize;
 use serde_json::Value;
 mod text_values;
-pub(crate) use text_values::lower as lower_text_values;
+pub(crate) use text_values::{
+    lower as lower_text_values, mixed as mixed_text_reads, moves as bound_text_values,
+};
+pub(crate) mod checked_words;
+mod fresh_records;
+pub(crate) mod generic_module;
+pub(crate) use fresh_records::lower as lower_fresh_records;
+pub(crate) mod enum_results;
 mod fresh_vectors;
 pub(crate) mod front_removal;
+mod guarded_remainder;
 pub(crate) mod live_index;
+pub(crate) mod offset;
+pub(crate) mod option_inputs;
 pub(crate) mod option_results;
 mod option_values;
+mod owned_literals;
+mod promoted_choices;
+pub(crate) mod record_options;
 pub(crate) mod result_inputs;
+pub(crate) mod scalar_results;
+pub(crate) mod tagged_results;
+pub(crate) use guarded_remainder::lower as lower_guarded_remainder;
 mod signed_casts;
 mod signed_signature;
+pub(crate) use signed_signature::copy_record as lower_signed_copy_record;
+pub(crate) mod nested_outputs;
 pub(crate) mod text_results;
+mod word_bits;
+pub(crate) mod word_methods;
+pub(crate) mod word_outputs;
 pub(crate) use option_values::lower as lower_option_values;
 pub(crate) use signed_casts::lower as lower_signed_casts;
+pub(crate) use word_bits::lower as lower_word_bits;
 pub(crate) mod live_updates;
 pub(crate) mod record_updates;
-pub(crate) use fresh_vectors::{lower as lower_fresh_vectors, text_copies};
+pub(crate) use fresh_vectors::{
+    bound_words as bound_word_vectors, lower as lower_fresh_vectors, text_copies,
+};
 mod host_calls;
+pub(crate) use host_calls::static_text::lower as lower_static_text;
+pub(crate) use host_calls::values::{Profile as HostProfile, lower as lower_hosted_values};
 pub(crate) mod products;
 pub(crate) mod render_replay;
 mod source_provenance;
@@ -34,6 +60,10 @@ pub(crate) enum LiveReceiver {
     Direct,
     Field(String),
     Optional(c::word_vectors::Absent),
+    Row {
+        nominal: String,
+        row: c::word_vectors::Row,
+    },
 }
 
 pub(crate) struct LiveVector {
@@ -114,9 +144,13 @@ impl Element {
 #[serde(rename_all = "lowercase")]
 enum OptionPayload {
     #[serde(skip)]
+    Record(usize),
+    #[serde(skip)]
     I32,
     #[serde(skip)]
     String,
+    #[serde(skip)]
+    OptionalString,
     U32,
     U8,
     Bool,
@@ -126,6 +160,8 @@ impl OptionPayload {
         match self {
             Self::I32 => c::OptionPayload::I32,
             Self::String => c::OptionPayload::String,
+            Self::OptionalString => c::OptionPayload::OptionalString,
+            Self::Record(id) => c::OptionPayload::Record(c::RecordId(id)),
             Self::U32 => c::OptionPayload::UInt(c::UInt::U32),
             Self::U8 => c::OptionPayload::UInt(c::UInt::U8),
             Self::Bool => c::OptionPayload::Bool,
@@ -136,12 +172,28 @@ impl OptionPayload {
 #[serde(untagged, deny_unknown_fields)]
 enum Scalar {
     Named(Primitive),
-    Record { record: usize },
-    Vector { vector: Element },
-    OptionalRecord { optional_record: usize },
-    Enumeration { r#enum: usize },
-    Option { option: OptionPayload },
-    Result { result: [ResultSide; 2] },
+    Record {
+        record: usize,
+    },
+    Vector {
+        vector: Element,
+    },
+    OptionalRecord {
+        optional_record: usize,
+    },
+    Enumeration {
+        r#enum: usize,
+    },
+    #[serde(skip)]
+    EnumResult(usize),
+    Option {
+        option: OptionPayload,
+    },
+    #[serde(skip)]
+    DataResult(c::ResultType),
+    Result {
+        result: [ResultSide; 2],
+    },
 }
 /// A payload of one arm of a `Result`: a scalar, unit or a field-less enum.
 #[derive(Deserialize, Clone, Copy)]
@@ -192,22 +244,40 @@ impl Scalar {
                 c::Type::OptionalRecord(c::RecordId(optional_record))
             }
             Self::Enumeration { r#enum } => c::Type::Enum(c::EnumId(r#enum)),
+            Self::EnumResult(id) => c::Type::Result(enum_results::layout(c::EnumId(id))),
             Self::Option { option } => c::Type::Option(option.core()),
+            Self::DataResult(layout) => c::Type::Result(layout),
             Self::Result { result } => c::Type::Result(result_layout(result)),
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Field<T = Scalar> {
     name: String,
     ty: T,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Record<T = Scalar> {
     name: String,
     fields: Vec<Field<T>>,
+}
+impl Record {
+    fn live_fields(&self) -> Option<Vec<(String, c::word_vectors::Element)>> {
+        use c::word_vectors::Element as Item;
+        self.fields
+            .iter()
+            .map(|field| {
+                let ty = match field.ty {
+                    Scalar::Named(Primitive::U32) => Item::U32,
+                    Scalar::Named(Primitive::Bool) => Item::Bool,
+                    _ => return None,
+                };
+                Some((field.name.clone(), ty))
+            })
+            .collect()
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,6 +307,23 @@ struct Document<D = Declaration, R = Record> {
     #[serde(default)]
     source_target: Option<source_provenance::SourceTarget>,
 }
+fn str_literal(bytes: &Value) -> Result<String> {
+    let bytes = bytes
+        .as_array()
+        .ok_or("expected UTF-8 byte array for Str literal")?;
+    u32::try_from(bytes.len()).map_err(|_| "functional Str literal exceeds u32 byte length")?;
+    let bytes = bytes
+        .iter()
+        .map(|byte| {
+            let value = byte.as_u64().ok_or("expected u8 byte in Str literal")?;
+            u8::try_from(value).map_err(|_| "Str literal byte out of u8 range")
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let literal =
+        String::from_utf8(bytes).map_err(|_| "functional Str literal requires valid UTF-8")?;
+    Ok(literal)
+}
+
 fn parts(v: &Value) -> Result<(&str, &[Value])> {
     let a = v.as_array().ok_or("expected tagged array")?;
     let (tag, args) = a.split_first().ok_or("empty scalar node")?;
@@ -289,10 +376,23 @@ type WireFields = BTreeMap<(c::RecordId, usize), c::HostCapabilityId>;
 enum Features<'a> {
     Scalar,
     BoundScalar,
+    PromotedText,
+    BoundText,
     FreshVectors,
     LiveReads,
     SignedCasts,
+    WordBits,
+    WordMethods,
+    CheckedWords,
+    EnumResults,
+    ScalarResults(Option<scalar_results::InnerPack>),
+    WordOutputs,
+    TaggedResults,
+    GuardedRemainder,
     OptionValues,
+    RecordOptions,
+    HostedValues,
+    StaticText,
     LiveUpdates,
     Hosted,
     ScopedOptionalResult(&'a str),
@@ -302,10 +402,30 @@ enum Features<'a> {
 }
 
 impl Features<'_> {
+    fn for_declaration(self, declaration: &Declaration) -> Self {
+        if matches!(self, Self::WordMethods) {
+            word_methods::profile(declaration)
+        } else {
+            self
+        }
+    }
+
     fn is_scalar(self) -> bool {
         matches!(
             self,
-            Self::Scalar | Self::BoundScalar | Self::SignedCasts | Self::OptionValues
+            Self::Scalar
+                | Self::BoundScalar
+                | Self::PromotedText
+                | Self::BoundText
+                | Self::SignedCasts
+                | Self::WordBits
+                | Self::CheckedWords
+                | Self::OptionValues
+                | Self::RecordOptions
+                | Self::EnumResults
+                | Self::ScalarResults(_)
+                | Self::WordOutputs
+                | Self::TaggedResults
         )
     }
 
@@ -314,10 +434,20 @@ impl Features<'_> {
             self,
             Self::Scalar
                 | Self::BoundScalar
+                | Self::PromotedText
+                | Self::BoundText
                 | Self::FreshVectors
                 | Self::LiveReads
                 | Self::SignedCasts
+                | Self::WordBits
+                | Self::CheckedWords
+                | Self::GuardedRemainder
                 | Self::OptionValues
+                | Self::RecordOptions
+                | Self::EnumResults
+                | Self::ScalarResults(_)
+                | Self::WordOutputs
+                | Self::TaggedResults
                 | Self::LiveUpdates
         )
     }
@@ -361,6 +491,12 @@ impl Lower<'_> {
             .checked_sub(1)
             .ok_or("scalar expression budget exceeded")?;
         match parts(v)? {
+            ("enum_result_ok", [id, value]) if matches!(self.features, Features::EnumResults) => {
+                self.enum_result(id, Some(value), frame, out)
+            }
+            ("enum_result_err", [id]) if matches!(self.features, Features::EnumResults) => {
+                self.enum_result(id, None, frame, out)
+            }
             ("enum_literal", [id, tag]) => {
                 let id = usize::try_from(id.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
@@ -449,6 +585,28 @@ impl Lower<'_> {
                     .copied()
                     .ok_or_else(|| "out-of-scope scalar value".into())
             }
+            ("signed_literal", [n]) if matches!(self.features, Features::GuardedRemainder) => {
+                let value = n
+                    .as_i64()
+                    .and_then(|i| i32::try_from(i).ok())
+                    .ok_or("expected signed i32 literal")?;
+                Ok((
+                    self.push(out, c::Operation::Literal(c::Value::I32(value))),
+                    c::Type::I32,
+                ))
+            }
+            ("signed_literal", [n])
+                if matches!(self.features, Features::WordBits | Features::CheckedWords) =>
+            {
+                let value = n
+                    .as_i64()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or("expected i32 word literal")?;
+                Ok((
+                    self.push(out, c::Operation::Literal(c::Value::I32(value))),
+                    c::Type::I32,
+                ))
+            }
             ("literal", [n]) => {
                 let value = u32::try_from(n.as_u64().ok_or("expected u32 literal")?)
                     .map_err(|_| "u32 literal out of range")?;
@@ -477,21 +635,10 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::U8),
                 ))
             }
-            ("str_literal", [bytes]) if self.features.hosted() => {
-                let bytes = bytes
-                    .as_array()
-                    .ok_or("expected UTF-8 byte array for Str literal")?;
-                u32::try_from(bytes.len())
-                    .map_err(|_| "functional Str literal exceeds u32 byte length")?;
-                let bytes = bytes
-                    .iter()
-                    .map(|byte| {
-                        let value = byte.as_u64().ok_or("expected u8 byte in Str literal")?;
-                        u8::try_from(value).map_err(|_| "Str literal byte out of u8 range")
-                    })
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                let literal = String::from_utf8(bytes)
-                    .map_err(|_| "functional Str literal requires valid UTF-8")?;
+            ("str_literal", [bytes])
+                if self.features.hosted() || matches!(self.features, Features::PromotedText) =>
+            {
+                let literal = str_literal(bytes)?;
                 Ok((
                     self.push(out, c::Operation::Literal(c::Value::Str(literal.into()))),
                     c::Type::Str,
@@ -524,6 +671,27 @@ impl Lower<'_> {
                     c::Type::UInt(c::UInt::Usize),
                 ))
             }
+            (op, [left, right])
+                if matches!(self.features, Features::CheckedWords)
+                    && crate::scalar_core::word_methods::Method::checked_binary(op).is_some() =>
+            {
+                self.checked_word(op, left, right, frame, out)
+            }
+            (
+                op @ ("wrapping_add" | "wrapping_sub" | "wrapping_shl" | "wrapping_shr"),
+                [left, right],
+            ) => self.wrapping_word(op, left, right, frame, out),
+            (op @ "wrapping_mul", [left, right]) if matches!(self.features, Features::WordBits) => {
+                self.wrapping_word(op, left, right, frame, out)
+            }
+            (op @ ("bit_and" | "bit_or" | "bit_xor"), args @ [_, _])
+            | (op @ "bit_not", args @ [_]) => self.word_bits(op, args, frame, out),
+            ("cast", [target, value]) if matches!(self.features, Features::SignedCasts) => {
+                let (value, source) = self.expression(value, frame, out)?;
+                let target = signed_casts::target(source, target)?;
+                let op = c::Numeric::Cast { value, target };
+                Ok((self.push(out, c::Operation::Numeric(op)), target))
+            }
             ("cast", [target, value]) => {
                 let target = match target.as_str() {
                     Some("u8") => c::UInt::U8,
@@ -532,14 +700,6 @@ impl Lower<'_> {
                     _ => return Err("unsupported fixed unsigned cast target".into()),
                 };
                 let (value, source) = self.expression(value, frame, out)?;
-                if matches!(self.features, Features::SignedCasts)
-                    && source == c::Type::I32
-                    && target == c::UInt::U32
-                {
-                    let target = c::Type::UInt(target);
-                    let op = c::Numeric::Cast { value, target };
-                    return Ok((self.push(out, c::Operation::Numeric(op)), target));
-                }
                 if target == c::UInt::Usize && source != c::Type::UInt(c::UInt::U32) {
                     return Err("Aeneas usize cast admission requires a u32 source".into());
                 }
@@ -629,10 +789,38 @@ impl Lower<'_> {
                 };
                 Ok((self.push(out, operation), c::Type::UInt(c::UInt::Usize)))
             }
+            ("none", [payload])
+                if matches!(self.features, Features::HostedValues)
+                    && payload == &serde_json::json!({"option":"string"}) =>
+            {
+                let ty = c::OptionPayload::OptionalString;
+                Ok((
+                    self.push(out, c::Operation::OptionNone(ty)),
+                    c::Type::Option(ty),
+                ))
+            }
+            ("some", [value]) if matches!(self.features, Features::HostedValues) => {
+                let (value, ty) = self.expression(value, frame, out)?;
+                if ty != c::Type::Option(c::OptionPayload::String) {
+                    return Err("optional query requires original text reply".into());
+                }
+                Ok((
+                    self.push(out, c::Operation::OptionSome(value)),
+                    c::Type::Option(c::OptionPayload::OptionalString),
+                ))
+            }
             ("none", [payload]) if self.features.is_scalar() => {
                 let payload = match (self.features, payload.as_str()) {
                     (Features::OptionValues, Some("string")) => OptionPayload::String,
                     (Features::OptionValues, Some("i32")) => OptionPayload::I32,
+                    (Features::WordOutputs | Features::TaggedResults, _) => {
+                        let Scalar::Record { record } = serde_json::from_value(payload.clone())
+                            .map_err(|_| "expected absent payload slot")?
+                        else {
+                            return Err("expected absent payload slot".into());
+                        };
+                        OptionPayload::Record(record)
+                    }
                     _ => serde_json::from_value(payload.clone())
                         .map_err(|_| "unsupported option payload")?,
                 }
@@ -645,6 +833,14 @@ impl Lower<'_> {
             ("some", [value]) if self.features.is_scalar() => {
                 let (value, ty) = self.expression(value, frame, out)?;
                 let payload = match ty {
+                    c::Type::Record(id)
+                        if matches!(
+                            self.features,
+                            Features::WordOutputs | Features::TaggedResults
+                        ) =>
+                    {
+                        c::OptionPayload::Record(id)
+                    }
                     c::Type::I32 | c::Type::String
                         if matches!(self.features, Features::OptionValues) =>
                     {
@@ -658,6 +854,42 @@ impl Lower<'_> {
                 Ok((
                     self.push(out, c::Operation::OptionSome(value)),
                     c::Type::Option(payload),
+                ))
+            }
+            (tag @ ("result_ok" | "result_err"), [other, value])
+                if matches!(
+                    self.features,
+                    Features::ScalarResults(_) | Features::TaggedResults
+                ) =>
+            {
+                let (payload, ty) = self.expression(value, frame, out)?;
+                let (layout, arm, packed) = if let Features::ScalarResults(pack) = self.features {
+                    scalar_results::constructor(tag, other, ty, pack)?
+                } else {
+                    let (layout, arm) = tagged_results::constructor(tag, other, ty)?;
+                    (layout, arm, None)
+                };
+                let payload = if let Some(function) = packed {
+                    self.push(
+                        out,
+                        c::Operation::Call {
+                            function,
+                            arguments: vec![payload],
+                        },
+                    )
+                } else {
+                    payload
+                };
+                Ok((
+                    self.push(
+                        out,
+                        c::Operation::Result {
+                            layout,
+                            arm,
+                            payload,
+                        },
+                    ),
+                    c::Type::Result(layout),
                 ))
             }
             (tag @ ("result_ok" | "result_err"), [other, value])
@@ -696,108 +928,6 @@ impl Lower<'_> {
             ("not", [a]) => {
                 let (value, _) = self.expression(a, frame, out)?;
                 Ok((self.push(out, c::Operation::Not(value)), c::Type::Bool))
-            }
-            (tag @ ("bit_and" | "bit_or" | "bit_xor"), [a, b]) => {
-                let (left, left_type) = self.expression(a, frame, out)?;
-                let (right, right_type) = self.expression(b, frame, out)?;
-                let u32 = c::Type::UInt(c::UInt::U32);
-                if left_type != u32 || right_type != u32 {
-                    return Err("bitwise operands must be u32".into());
-                }
-                let op = match tag {
-                    "bit_and" => c::WordOp::And,
-                    "bit_or" => c::WordOp::Or,
-                    _ => c::WordOp::Xor,
-                };
-                Ok((
-                    self.push(out, c::Operation::Word32 { op, left, right }),
-                    u32,
-                ))
-            }
-            (tag @ ("wrapping_add" | "wrapping_sub"), [a, b]) => {
-                let (left, left_type) = self.expression(a, frame, out)?;
-                let (right, right_type) = self.expression(b, frame, out)?;
-                let u32 = c::Type::UInt(c::UInt::U32);
-                if left_type != u32 || right_type != u32 {
-                    return Err("wrapping operands must be u32".into());
-                }
-                let op = if tag == "wrapping_add" {
-                    c::Arithmetic::Add
-                } else {
-                    c::Arithmetic::Sub
-                };
-                Ok((
-                    self.push(
-                        out,
-                        c::Operation::Binary {
-                            ty: c::UInt::U32,
-                            op,
-                            overflow: c::Overflow::Wrapping,
-                            left,
-                            right,
-                        },
-                    ),
-                    u32,
-                ))
-            }
-            (tag @ ("wrapping_shl" | "wrapping_shr"), [a, b]) => {
-                // The count is taken modulo 32, as the default emitter does.
-                let (left, left_type) = self.expression(a, frame, out)?;
-                let (count, count_type) = self.expression(b, frame, out)?;
-                let u32 = c::Type::UInt(c::UInt::U32);
-                if left_type != u32 || count_type != u32 {
-                    return Err("wrapping shift operands must be u32".into());
-                }
-                let mask = self.push(
-                    out,
-                    c::Operation::Literal(c::Value::UInt {
-                        ty: c::UInt::U32,
-                        value: 31u32.into(),
-                    }),
-                );
-                let right = self.push(
-                    out,
-                    c::Operation::Word32 {
-                        op: c::WordOp::And,
-                        left: count,
-                        right: mask,
-                    },
-                );
-                let op = if tag == "wrapping_shl" {
-                    c::WordOp::Shl
-                } else {
-                    c::WordOp::Shr
-                };
-                Ok((
-                    self.push(out, c::Operation::Word32 { op, left, right }),
-                    u32,
-                ))
-            }
-            ("bit_not", [a]) => {
-                // !x is x ^ u32::MAX.
-                let (left, left_type) = self.expression(a, frame, out)?;
-                let u32 = c::Type::UInt(c::UInt::U32);
-                if left_type != u32 {
-                    return Err("bitwise not operand must be u32".into());
-                }
-                let right = self.push(
-                    out,
-                    c::Operation::Literal(c::Value::UInt {
-                        ty: c::UInt::U32,
-                        value: u32::MAX.into(),
-                    }),
-                );
-                Ok((
-                    self.push(
-                        out,
-                        c::Operation::Word32 {
-                            op: c::WordOp::Xor,
-                            left,
-                            right,
-                        },
-                    ),
-                    u32,
-                ))
             }
             (
                 tag @ ("equal" | "different" | "less" | "greater" | "less_equal" | "greater_equal"),
@@ -950,6 +1080,28 @@ impl Lower<'_> {
         Ok(self.finish_value(index, value, frame, exit))
     }
 
+    fn payload_edge(
+        &mut self,
+        frame: &[(c::ValueId, c::Type)],
+        payload: c::Type,
+        arm: &Value,
+        mode: Mode,
+    ) -> Result<c::Edge> {
+        let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+        types.push(payload);
+        let target = self.block(arm, &types, mode)?;
+        // Aeneas adds the payload after the captured locals. Core sends it first.
+        self.blocks[target]
+            .as_mut()
+            .ok_or("unfinished payload branch")?
+            .parameters
+            .rotate_right(1);
+        Ok(c::Edge {
+            target: c::BlockId(target),
+            arguments: frame.iter().map(|v| v.0).collect(),
+        })
+    }
+
     fn optional_edges(
         &mut self,
         frame: &[(c::ValueId, c::Type)],
@@ -958,24 +1110,12 @@ impl Lower<'_> {
         absent: &Value,
         mode: Mode,
     ) -> Result<(c::Edge, c::Edge)> {
-        let arguments: Vec<_> = frame.iter().map(|v| v.0).collect();
-        let mut types: Vec<_> = frame.iter().map(|v| v.1).collect();
+        let types: Vec<_> = frame.iter().map(|v| v.1).collect();
         let none = c::Edge {
             target: c::BlockId(self.block(absent, &types, mode)?),
-            arguments: arguments.clone(),
+            arguments: frame.iter().map(|v| v.0).collect(),
         };
-        types.push(payload);
-        let present = self.block(present, &types, mode)?;
-        // Aeneas adds the payload after the captured locals. Core sends it first.
-        self.blocks[present]
-            .as_mut()
-            .ok_or("unfinished optional branch")?
-            .parameters
-            .rotate_right(1);
-        let some = c::Edge {
-            target: c::BlockId(present),
-            arguments,
-        };
+        let some = self.payload_edge(frame, payload, present, mode)?;
         Ok((some, none))
     }
 
@@ -989,7 +1129,7 @@ impl Lower<'_> {
         let mut out = vec![];
         let terminator = match parts(t)? {
             ("word_array_get", [items, subscript])
-                if matches!(self.features, Features::BoundScalar) =>
+                if matches!(self.features, Features::BoundScalar | Features::StaticText) =>
             {
                 let exit = mode.value()?;
                 let items = items
@@ -1046,7 +1186,10 @@ impl Lower<'_> {
             ("vector_append", [element, vector, item])
                 if matches!(
                     self.features,
-                    Features::RenderReplay | Features::FreshVectors | Features::LiveUpdates
+                    Features::RenderReplay
+                        | Features::FreshVectors
+                        | Features::LiveUpdates
+                        | Features::HostedValues
                 ) =>
             {
                 let exit = mode.value()?;
@@ -1062,7 +1205,23 @@ impl Lower<'_> {
                 if out[first_operand..]
                     .iter()
                     .any(|instruction| !match self.features {
-                        Features::LiveUpdates => false,
+                        Features::LiveUpdates => {
+                            matches!(element, c::VectorElement::Record(_))
+                                && matches!(
+                                    instruction.operation,
+                                    c::Operation::Record { .. }
+                                        | c::Operation::Literal(
+                                            c::Value::UInt {
+                                                ty: c::UInt::U32,
+                                                ..
+                                            } | c::Value::Bool(_)
+                                        )
+                                )
+                        }
+                        Features::HostedValues => matches!(
+                            instruction.operation,
+                            c::Operation::VectorEmpty(c::VectorElement::UInt(c::UInt::U32))
+                        ),
                         Features::FreshVectors => matches!(
                             instruction.operation,
                             c::Operation::VectorEmpty(_) | c::Operation::Record { .. }
@@ -1182,40 +1341,106 @@ impl Lower<'_> {
                     arguments,
                 })
             }
-            (tag @ ("add" | "sub"), [a, b]) => {
+            (kind @ ("signed_rem" | "try_signed_rem"), [a, b])
+                if matches!(self.features, Features::GuardedRemainder) =>
+            {
                 let exit = mode.value()?;
                 let (left, _) = self.expression(a, &frame, &mut out)?;
                 let (right, _) = self.expression(b, &frame, &mut out)?;
-                let result = self.push(
-                    &mut out,
-                    c::Operation::Binary {
-                        ty: c::UInt::U32,
-                        op: if tag == "add" {
-                            c::Arithmetic::Add
-                        } else {
-                            c::Arithmetic::Sub
-                        },
-                        overflow: c::Overflow::Checked,
-                        left,
-                        right,
-                    },
-                );
+                let op = c::Arithmetic::Rem;
+                let numeric = if kind == "try_signed_rem" {
+                    c::Numeric::TryI32 { op, left, right }
+                } else {
+                    c::Numeric::CheckedI32 { op, left, right }
+                };
+                let result = self.push(&mut out, c::Operation::Numeric(numeric));
+                self.finish_value(index, result, &frame, exit)
+            }
+            ("negate", [a]) if matches!(self.features, Features::WordBits) => {
+                let exit = mode.value()?;
+                let (right, ty) = self.expression(a, &frame, &mut out)?;
+                if ty != c::Type::I32 {
+                    return Err("checked negation requires i32".into());
+                }
+                // Match LLBC's fallible zero subtraction. On MIN the
+                // current block traps before a following shift can run.
+                let left = self.push(&mut out, c::Operation::Literal(c::Value::I32(0)));
+                let op = c::Numeric::CheckedI32 {
+                    op: c::Arithmetic::Sub,
+                    left,
+                    right,
+                };
+                let result = self.push(&mut out, c::Operation::Numeric(op));
                 self.finish_value(index, result, &frame, exit)
             }
             (tag @ ("shl" | "shr"), [a, b]) => {
                 let exit = mode.value()?;
+                let (left, ty) = self.expression(a, &frame, &mut out)?;
+                let (right, count) = self.expression(b, &frame, &mut out)?;
+                let shift = word_bits::shift(self.features, tag, left, ty, right, count)?;
+                let result = self.push(&mut out, shift);
+                self.finish_value(index, result, &frame, exit)
+            }
+            (tag @ ("add" | "sub" | "mul" | "div" | "rem"), [a, b])
+                if matches!(tag, "add" | "sub") || matches!(self.features, Features::WordBits) =>
+            {
+                let exit = mode.value()?;
                 let (left, left_type) = self.expression(a, &frame, &mut out)?;
                 let (right, right_type) = self.expression(b, &frame, &mut out)?;
-                let u32 = c::Type::UInt(c::UInt::U32);
-                if left_type != u32 || right_type != u32 {
-                    return Err("shift operands must be u32".into());
-                }
-                let op = if tag == "shl" {
-                    c::WordOp::Shl
-                } else {
-                    c::WordOp::Shr
+                let op = match tag {
+                    "add" => c::Arithmetic::Add,
+                    "sub" => c::Arithmetic::Sub,
+                    "mul" => c::Arithmetic::Mul,
+                    "div" => c::Arithmetic::Div,
+                    "rem" => c::Arithmetic::Rem,
+                    _ => return Err("unknown scalar arithmetic operator".into()),
                 };
-                let result = self.push(&mut out, c::Operation::Word32 { op, left, right });
+                let operation = match (left_type, right_type) {
+                    (c::Type::I32, c::Type::I32)
+                        if matches!(self.features, Features::WordBits) && tag != "rem" =>
+                    {
+                        c::Operation::Numeric(c::Numeric::CheckedI32 { op, left, right })
+                    }
+                    (c::Type::UInt(c::UInt::U32), c::Type::UInt(c::UInt::U32)) => {
+                        c::Operation::Binary {
+                            ty: c::UInt::U32,
+                            op,
+                            overflow: c::Overflow::Checked,
+                            left,
+                            right,
+                        }
+                    }
+                    _ => return Err("incompatible checked arithmetic operands".into()),
+                };
+                let result = self.push(&mut out, operation);
+                self.finish_value(index, result, &frame, exit)
+            }
+            ("str_replace", [pattern, replacement, receiver])
+                if matches!(self.features, Features::BoundText) =>
+            {
+                let exit = mode.value()?;
+                let (text, ty) = self.expression(receiver, &frame, &mut out)?;
+                if ty != c::Type::Str {
+                    return Err("expected a borrowed replacement receiver".into());
+                }
+                let literal = |node: &Value| -> Result<c::Operation> {
+                    let ("str_literal", [bytes]) = parts(node)? else {
+                        return Err("expected literal replacement operands".into());
+                    };
+                    Ok(c::Operation::Literal(c::Value::Str(
+                        str_literal(bytes)?.into(),
+                    )))
+                };
+                // Charon loads the replacement before the pattern. Keep the
+                // operation in Rust argument order and preserve both values.
+                let replacement = self.push(&mut out, literal(replacement)?);
+                let pattern = self.push(&mut out, literal(pattern)?);
+                let op = c::Operation::StrReplace {
+                    text,
+                    pattern,
+                    replacement,
+                };
+                let result = self.push(&mut out, op);
                 self.finish_value(index, result, &frame, exit)
             }
             (
@@ -1269,7 +1494,20 @@ impl Lower<'_> {
                         arguments,
                     }
                 };
-                let result = self.push(&mut out, operation);
+                let raw = self.push(&mut out, operation);
+                // A void import can return an arbitrary JS value. Keep the call
+                // and any throw, then materialize Rust unit without observing
+                // the reply. The static text ABI is the only new selection.
+                let result = if matches!(self.features, Features::StaticText)
+                    && self
+                        .hosts
+                        .get(name)
+                        .is_some_and(|h| h.result == c::Type::Unit)
+                {
+                    self.push(&mut out, c::Operation::Literal(c::Value::Unit))
+                } else {
+                    raw
+                };
                 if let Some(host) = self.hosts.get(name)
                     && matches!(host.result, c::Type::OptionalWireRecord(_))
                 {
@@ -1279,7 +1517,13 @@ impl Lower<'_> {
                 }
             }
             ("panic" | "assert_fail", []) => c::Terminator::Trap(c::Trap::Explicit),
-            ("match_option", [subject, no, yes]) if self.features.is_scalar() => {
+            ("match_option", [subject, no, yes])
+                if self.features.is_scalar()
+                    || matches!(
+                        self.features,
+                        Features::HostedValues | Features::GuardedRemainder
+                    ) =>
+            {
                 let (option, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Option(payload) = ty else {
                     return Err("option match requires an option subject".into());
@@ -1318,7 +1562,21 @@ impl Lower<'_> {
                 };
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
-            ("match_result", [subject, ok, err]) if matches!(self.features, Features::Scalar) => {
+            ("match_result", [subject, yes, no])
+                if matches!(self.features, Features::ScalarResults(_)) =>
+            {
+                let (result, ty) = self.expression(subject, &frame, &mut out)?;
+                let layout = scalar_results::word_result();
+                if ty != c::Type::Result(layout) {
+                    return Err("expected word Result subject".into());
+                }
+                let ok = self.payload_edge(&frame, layout.payload(c::ResultArm::Ok), yes, mode)?;
+                let err = self.payload_edge(&frame, layout.payload(c::ResultArm::Err), no, mode)?;
+                c::Terminator::MatchResult { result, ok, err }
+            }
+            ("match_result", [subject, ok, err])
+                if matches!(self.features, Features::Scalar | Features::TaggedResults) =>
+            {
                 let (result, ty) = self.expression(subject, &frame, &mut out)?;
                 let c::Type::Result(layout) = ty else {
                     return Err("result match requires a result subject".into());
@@ -1372,8 +1630,15 @@ impl Lower<'_> {
                 };
                 c::Terminator::Branch { condition, yes, no }
             }
+            ("match_enum_result", [id, tags, subject, ok, err])
+                if matches!(self.features, Features::EnumResults) =>
+            {
+                self.match_enum_result((id, tags, subject), (ok, err), &frame, &mut out, mode)?
+            }
             ("match_enum", [layout, subject, arms])
-                if self.features.hosted() || backend_js::COMPACT_CONTROL =>
+                if self.features.hosted()
+                    || backend_js::COMPACT_CONTROL
+                    || matches!(self.features, Features::EnumResults) =>
             {
                 let id = usize::try_from(layout.as_u64().ok_or("expected enum identity")?)
                     .map_err(|_| "enum identity overflow")?;
@@ -1436,8 +1701,35 @@ impl Lower<'_> {
                 c::Terminator::MatchOptionalRecord { option, some, none }
             }
             ("bind", [ty, value, body]) => {
-                let ty: Scalar =
-                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?;
+                let ty: Scalar = if matches!(self.features, Features::CheckedWords) {
+                    checked_words::ty(ty)?
+                } else if matches!(self.features, Features::EnumResults) {
+                    enum_results::ty(ty)?
+                } else if matches!(self.features, Features::TaggedResults)
+                    && ty.get("result").is_some()
+                {
+                    Scalar::DataResult(tagged_results::result(ty)?)
+                } else if matches!(self.features, Features::ScalarResults(_))
+                    && *ty == serde_json::json!({"result":["u32","u32"]})
+                {
+                    Scalar::DataResult(scalar_results::word_result())
+                } else if matches!(self.features, Features::WordBits) && ty == "i32" {
+                    Scalar::Named(Primitive::I32)
+                } else if matches!(self.features, Features::GuardedRemainder)
+                    && ty == &serde_json::json!({"option":"i32"})
+                {
+                    Scalar::Option {
+                        option: OptionPayload::I32,
+                    }
+                } else if matches!(self.features, Features::HostedValues)
+                    && ty == &serde_json::json!({"option":"string"})
+                {
+                    Scalar::Option {
+                        option: OptionPayload::String,
+                    }
+                } else {
+                    serde_json::from_value(ty.clone()).map_err(|_| "unsupported bind type")?
+                };
                 if !self.features.hosted() && ty.is_private_optional_word() {
                     return Err("unsupported bind type".into());
                 }
@@ -1603,6 +1895,18 @@ pub(crate) fn lower_with_profile(
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
 ) -> Result<(crate::compilation::Program, c::PointerWidth)> {
+    if bytes.starts_with(owned_literals::PREFIX) {
+        return Ok((
+            owned_literals::lower(bytes, roots, artifacts)?,
+            c::PointerWidth::Bits64,
+        ));
+    }
+    if bytes.starts_with(promoted_choices::PREFIX) {
+        return Ok((
+            promoted_choices::lower(bytes, roots, artifacts)?,
+            c::PointerWidth::Bits64,
+        ));
+    }
     let features = if artifacts.is_some() {
         Features::BoundScalar
     } else {
@@ -1614,12 +1918,49 @@ pub(crate) fn lower_with_profile(
     ))
 }
 
+pub(crate) fn lower_bounded_bytes(
+    bytes: &[u8],
+    roots: &[String],
+    artifacts: Option<&SourceArtifacts>,
+    profile: c::PointerWidth,
+) -> Result<crate::compilation::Program> {
+    let doc = document(bytes)?;
+    source_provenance::bound_width(doc.source_target.as_ref(), artifacts, profile)?;
+    lower_scalar_document(doc, roots, Features::BoundScalar)
+}
+
 fn lower_scalars(
     bytes: &[u8],
     roots: &[String],
     features: Features<'_>,
 ) -> Result<crate::compilation::Program> {
     lower_scalar_document(document(bytes)?, roots, features)
+}
+
+fn validate_live_vectors(
+    doc: Document,
+    roots: &[String],
+    features: Features<'_>,
+    what: &str,
+) -> Result<()> {
+    let program = lower_scalar_document(doc, roots, features)?;
+    let exports = roots
+        .iter()
+        .enumerate()
+        .map(|(id, name)| c::Export {
+            name: name.clone(),
+            function: c::FunctionId(id),
+        })
+        .collect();
+    c::CompilationUnit::validate_with_records(
+        program.functions,
+        exports,
+        c::Boundary::CheckedRustScalars,
+        c::PointerWidth::Bits64,
+        program.records,
+    )
+    .map_err(|e| format!("functional vector {what}: {e}"))?;
+    Ok(())
 }
 
 fn lower_scalar_document(
@@ -1936,7 +2277,11 @@ fn lower_document(
             return Err("functional call discovery depth exceeded".into());
         }
         match parts(tree)? {
-            ("word_array_get", [_, _]) if matches!(features, Features::BoundScalar) => {}
+            ("str_replace", [_, _, _]) if matches!(features, Features::BoundText) => {}
+            ("signed_rem" | "try_signed_rem", [_, _])
+                if matches!(features, Features::GuardedRemainder) => {}
+            ("word_array_get", [_, _])
+                if matches!(features, Features::BoundScalar | Features::StaticText) => {}
             ("call", [name, arguments]) if arguments.is_array() => found.push(
                 name.as_str()
                     .ok_or("expected functional callee name")?
@@ -1946,7 +2291,17 @@ fn lower_document(
                 dependencies(yes, remaining - 1, found, features)?;
                 dependencies(no, remaining - 1, found, features)?;
             }
-            ("match_enum", [_, _, arms]) if features.hosted() || backend_js::COMPACT_CONTROL => {
+            ("match_enum_result", [_, _, _, yes, no])
+                if matches!(features, Features::EnumResults) =>
+            {
+                dependencies(yes, remaining - 1, found, features)?;
+                dependencies(no, remaining - 1, found, features)?;
+            }
+            ("match_enum", [_, _, arms])
+                if features.hosted()
+                    || backend_js::COMPACT_CONTROL
+                    || matches!(features, Features::EnumResults) =>
+            {
                 for (_, arm) in enum_match_arms(arms)? {
                     dependencies(arm, remaining - 1, found, features)?;
                 }
@@ -1959,16 +2314,32 @@ fn lower_document(
                 dependencies(value, remaining - 1, found, features)?;
                 dependencies(body, remaining - 1, found, features)?;
             }
+            // The hosted-values validator has checked the fresh receiver,
+            // exact prior word slot and absence of nested operations.
+            ("vector_append", [_, _, _]) if matches!(features, Features::HostedValues) => {}
             ("vector_append", [_, vector, value])
                 if matches!(features, Features::RenderReplay | Features::LiveUpdates) =>
             {
                 render_replay::check_operand(vector, remaining)?;
-                render_replay::check_operand(value, remaining)?;
+                if matches!(features, Features::LiveUpdates) && parts(value)?.0 == "record" {
+                    live_updates::initializers(value)?;
+                } else {
+                    render_replay::check_operand(value, remaining)?;
+                }
             }
+            ("negate", [_]) | ("mul" | "div" | "rem", [_, _])
+                if matches!(features, Features::WordBits) => {}
             ("loop", [_, _, _, body]) => dependencies(body, remaining - 1, found, features)?,
             (tag @ ("match_option" | "match_result"), [_, none, some])
-                if matches!(features, Features::Scalar)
-                    || (tag == "match_option" && features.is_scalar()) =>
+                if matches!(
+                    features,
+                    Features::Scalar | Features::ScalarResults(_) | Features::TaggedResults
+                ) || (tag == "match_option"
+                    && (features.is_scalar()
+                        || matches!(
+                            features,
+                            Features::HostedValues | Features::GuardedRemainder
+                        ))) =>
             {
                 dependencies(none, remaining - 1, found, features)?;
                 dependencies(some, remaining - 1, found, features)?;
@@ -1997,7 +2368,12 @@ fn lower_document(
         if matches!(features, Features::FreshVectors) {
             fresh_vectors::check(declaration)?;
         } else {
-            dependencies(&declaration.body, 128, &mut found, features)?;
+            dependencies(
+                &declaration.body,
+                128,
+                &mut found,
+                features.for_declaration(declaration),
+            )?;
         }
         for name in found {
             if hosts.contains_key(&name) {
@@ -2009,6 +2385,15 @@ fn lower_document(
             }
         }
         index += 1;
+    }
+    if matches!(features, Features::TaggedResults)
+        && doc.functions.iter().map(|f| &f.name).ne(&order)
+    {
+        return Err("unexpected or unreachable tagged Result helper".into());
+    }
+    if matches!(features, Features::EnumResults) && doc.functions.iter().map(|f| &f.name).ne(&order)
+    {
+        return Err("unexpected or unreachable enum Result helper".into());
     }
     if let Some(replay) = replay {
         replay.check_reachable(doc, &order)?;
@@ -2024,6 +2409,7 @@ fn lower_document(
             _ => true,
         };
         if public_root
+            && !matches!(features, Features::RecordOptions)
             && declaration
                 .parameters
                 .iter()
@@ -2088,7 +2474,7 @@ fn lower_document(
                 signature,
                 budget: 127,
                 expression_budget: 4096,
-                features,
+                features: features.for_declaration(d),
                 joins: vec![],
                 wire_results: BTreeMap::new(),
                 loops: vec![],

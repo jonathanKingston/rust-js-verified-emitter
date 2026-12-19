@@ -1,6 +1,7 @@
 //! Result receiver matches with one typed payload per branch.
 //! The Rust witness authorizes the actual projection schedule. The functional
 //! document supplies the output type, branch result tags and operands.
+pub(crate) mod mixed;
 use super::option_results::{Arm, Leaf, Operand};
 use super::*;
 use c::{
@@ -33,8 +34,17 @@ impl<T: Copy + Into<Payload>> Shape<T> {
 #[serde(untagged, deny_unknown_fields)]
 enum Payload {
     Primitive(Leaf),
+    Empty(UnitTag),
     Row { record: usize },
 }
+// Unit is admitted only as an ignored success payload, never as an
+// ordinary scalar operand or as a publicly admitted error.
+#[derive(Deserialize, Copy, Clone)]
+#[serde(rename_all = "lowercase")]
+enum UnitTag {
+    Unit,
+}
+
 impl From<Leaf> for Payload {
     fn from(t: Leaf) -> Self {
         Self::Primitive(t)
@@ -44,6 +54,7 @@ impl Payload {
     fn payload(self) -> c::OptionPayload {
         match self {
             Self::Primitive(ty) => ty.payload(),
+            Self::Empty(_) => c::OptionPayload::Unit,
             Self::Row { record } => c::OptionPayload::Record(c::RecordId(record)),
         }
     }
@@ -89,6 +100,7 @@ impl Layouts {
 
 enum Branch {
     Scalar(ScalarBranch),
+    AddPayload(usize),
     // One adjacent binding and field projection. A late getter can return
     // a different row, so the guard's record cannot be cached.
     Field(usize),
@@ -102,8 +114,25 @@ impl Branch {
         layouts: &Layouts,
     ) -> Result<Self> {
         let record = match bound {
+            Payload::Empty(_) => {
+                return ScalarBranch::read(body, output, None, params).map(Self::Scalar);
+            }
             Payload::Primitive(t) => {
-                return ScalarBranch::read(body, output, t, params).map(Self::Scalar);
+                if let ("add", [x, y]) = parts(body)? {
+                    if t != Leaf::U32
+                        || !matches!(output, Shape::Scalar(Leaf::U32))
+                        || *x != json!(["local", 0])
+                    {
+                        return Err(INVALID.into());
+                    }
+                    let Operand::Input(i) =
+                        Operand::read(y, Leaf::U32, None, params).map_err(|_| INVALID)?
+                    else {
+                        return Err(INVALID.into());
+                    };
+                    return Ok(Self::AddPayload(i));
+                }
+                return ScalarBranch::read(body, output, Some(t), params).map(Self::Scalar);
             }
             Payload::Row { record } => record,
         };
@@ -131,6 +160,23 @@ impl Branch {
     fn authorize(&self, block: &Block, output: Type) -> Result<()> {
         match self {
             Self::Scalar(branch) => branch.authorize(block, output),
+            Self::AddPayload(i) => {
+                let [read, add] = block.instructions.as_slice() else {
+                    return Err(MISMATCH.into());
+                };
+                let (_, ty) = block.parameters.first().ok_or(MISMATCH)?;
+                let (arg, arg_ty) = block.parameters.get(i + 1).ok_or(MISMATCH)?;
+                if output != Type::UInt(c::UInt::U32)
+                    || *ty != output
+                    || *arg_ty != output
+                    || !matches!(read.operation, Op::Copy(x) if x == block.parameters[0].0)
+                    || !matches!(add.operation,Op::Binary{op:c::Arithmetic::Add, ty:c::UInt::U32, overflow:c::Overflow::Checked,left,right} if left==read.result && right==*arg)
+                    || !matches!(block.terminator,Terminator::Return(v) if v==add.result)
+                {
+                    return Err(MISMATCH.into());
+                }
+                Ok(())
+            }
             Self::Field(index) => {
                 let [capture, access] = block.instructions.as_slice() else {
                     return Err(MISMATCH.into());
@@ -162,6 +208,32 @@ impl Branch {
             .collect();
         match self {
             Self::Scalar(branch) => branch.block(parameters, result, fresh),
+            Self::AddPayload(i) => {
+                let left = fresh();
+                let right = parameters.get(i + 1).ok_or(INVALID)?.0;
+                let sum = fresh();
+                let instructions = vec![
+                    Instruction {
+                        result: left,
+                        operation: Op::Copy(parameters[0].0),
+                    },
+                    Instruction {
+                        result: sum,
+                        operation: Op::Binary {
+                            ty: c::UInt::U32,
+                            op: c::Arithmetic::Add,
+                            overflow: c::Overflow::Checked,
+                            left,
+                            right,
+                        },
+                    },
+                ];
+                Ok(Block {
+                    parameters,
+                    instructions,
+                    terminator: Terminator::Return(sum),
+                })
+            }
             Self::Field(field) => {
                 let record = fresh();
                 let value = fresh();
@@ -190,10 +262,10 @@ struct ScalarBranch {
     output: Option<ResultArm>,
 }
 impl ScalarBranch {
-    fn read(body: &Value, output: Shape, bound: Leaf, params: &[Type]) -> Result<Self> {
+    fn read(body: &Value, output: Shape, bound: Option<Leaf>, params: &[Type]) -> Result<Self> {
         match output {
             Shape::Result { result } => {
-                let arm = Arm::read(body, result, Some(bound), params).map_err(|_| INVALID)?;
+                let arm = Arm::read(body, result, bound, params).map_err(|_| INVALID)?;
                 Ok(Self {
                     value: arm.value,
                     output: Some(arm.tag),
@@ -203,7 +275,7 @@ impl ScalarBranch {
                 let ("ret", [atom]) = parts(body)? else {
                     return Err(INVALID.into());
                 };
-                let value = Operand::read(atom, ty, Some(bound), params).map_err(|_| INVALID)?;
+                let value = Operand::read(atom, ty, bound, params).map_err(|_| INVALID)?;
                 Ok(Self {
                     value,
                     output: None,
@@ -306,6 +378,12 @@ impl Plan {
         let [Shape::Result { result: [yes, no] }, tail @ ..] = d.parameters.as_slice() else {
             return Err(INVALID.into());
         };
+        if matches!(no, Payload::Empty(_))
+            || (matches!(yes, Payload::Empty(_))
+                && !matches!(no, Payload::Primitive(Leaf::Bool | Leaf::U32)))
+        {
+            return Err(INVALID.into());
+        }
         if !tail.iter().all(|t| matches!(t, Shape::Scalar(_))) {
             return Err(INVALID.into());
         }
@@ -380,11 +458,18 @@ impl Plan {
     }
 }
 
+pub(crate) struct Selected {
+    pub source: crate::llbc::Source,
+    pub layouts: Layouts,
+    pub receivers: Vec<Plan>,
+    pub offsets: BTreeMap<usize, c::Function>,
+}
+
 pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
-) -> Result<(crate::llbc::Source, Layouts, Vec<Plan>)> {
+) -> Result<Selected> {
     let bytes = input
         .strip_prefix(br#"{"live_aeneas_result_input":"#)
         .and_then(|s| s.strip_suffix(b"}"))
@@ -402,10 +487,26 @@ pub(crate) fn lower(
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
     let layouts = Layouts::read(roots, doc.records)?;
-    let plans = doc
-        .functions
-        .into_iter()
-        .map(|d| Plan::read(d, &layouts))
-        .collect::<Result<_>>()?;
-    Ok((source, layouts, plans))
+    let mut receivers = Vec::new();
+    let mut offsets = BTreeMap::new();
+    for (i, d) in doc.functions.into_iter().enumerate() {
+        // Classify by signature. A failed match must never be retried as a
+        // scalar body, even when its return type is u32.
+        if matches!(d.parameters.as_slice(), [Shape::Scalar(Leaf::U32)])
+            && matches!(d.result, Shape::Scalar(Leaf::U32))
+        {
+            offsets.insert(i, offset::lower(d.name, d.body).map_err(|_| INVALID)?);
+        } else {
+            receivers.push(Plan::read(d, &layouts)?);
+        }
+    }
+    if receivers.is_empty() {
+        return Err(INVALID.into());
+    }
+    Ok(Selected {
+        source,
+        layouts,
+        receivers,
+        offsets,
+    })
 }

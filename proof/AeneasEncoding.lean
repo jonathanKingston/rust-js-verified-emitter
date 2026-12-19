@@ -48,12 +48,6 @@ theorem encodeExpr_byteSliceLength_bytes (slice : ScalarExpr) :
 theorem encode_byteSliceGet_bytes (slice index : ScalarExpr) :
     encode (.byteSliceGet slice index) = "[\"byte_slice_get\"," ++ encodeExpr slice ++ "," ++ encodeExpr index ++ "]" := rfl
 
-theorem encodeExpr_word_bytes (op : WordOp) (a b : ScalarExpr) :
-    encodeExpr (.word op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
-
-theorem encode_shift_bytes (op : ShiftOp) (a b : ScalarExpr) :
-    encode (.shift op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
-
 theorem encode_byteArith_bytes (op : ByteOp) (a b : ScalarExpr) :
     encode (.byteArith op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 
@@ -62,12 +56,6 @@ theorem encode_longArith_bytes (op : LongOp) (a b : ScalarExpr) :
 
 theorem encodeExpr_longCmp_bytes (op : LongCmp) (a b : ScalarExpr) :
     encodeExpr (.longCmp op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
-
-theorem encodeExpr_wrap_bytes (op : WrapOp) (a b : ScalarExpr) :
-    encodeExpr (.wrap op a b) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
-
-theorem encodeExpr_complement_bytes (a : ScalarExpr) :
-    encodeExpr (.complement a) = "[\"bit_not\"," ++ encodeExpr a ++ "]" := rfl
 
 theorem encodeExpr_not_bytes (a : ScalarExpr) :
     encodeExpr (.not a) = "[\"not\"," ++ encodeExpr a ++ "]" := rfl
@@ -169,6 +157,18 @@ theorem encodeExpr_some_bytes (value : ScalarExpr) :
     encodeExpr (.some value) = "[\"some\"," ++ encodeExpr value ++ "]" := rfl
 theorem encode_matchOption_bytes (subject : ScalarExpr) (no yes : Tree) :
     encode (.matchOption subject no yes) = "[\"match_option\"," ++ encodeExpr subject ++ "," ++ encode no ++ "," ++ encode yes ++ "]" := rfl
+theorem encodeExpr_word_bytes (op : WordOp) (a b : ScalarExpr) :
+    encodeExpr (.word op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_checked_bytes (op : CheckedOp) (a b : ScalarExpr) :
+    encodeExpr (.checked op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_wrap_bytes (op : WrapOp) (a b : ScalarExpr) :
+    encodeExpr (.wrap op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encodeExpr_complement_bytes (a : ScalarExpr) :
+    encodeExpr (.complement a) = "[\"bit_not\"," ++ encodeExpr a ++ "]" := rfl
+
 theorem encodeExpr_resultOk_bytes (err : Scalar) (value : ScalarExpr) :
     encodeExpr (.resultOk err value) = "[\"result_ok\"," ++ encodeScalar err ++ "," ++ encodeExpr value ++ "]" := rfl
 theorem encodeExpr_resultErr_bytes (ok : Scalar) (value : ScalarExpr) :
@@ -176,7 +176,26 @@ theorem encodeExpr_resultErr_bytes (ok : Scalar) (value : ScalarExpr) :
 theorem encode_matchResult_bytes (subject : ScalarExpr) (ok err : Tree) :
     encode (.matchResult subject ok err) = "[\"match_result\"," ++ encodeExpr subject ++ "," ++ encode ok ++ "," ++ encode err ++ "]" := rfl
 theorem encode_ret_bytes (e : ScalarExpr) : encode (.ret e) = "[\"ret\"," ++ encodeExpr e ++ "]" := rfl
+theorem encode_arithmetic_bytes (op : ProductOp) (a b : ScalarExpr) :
+    encode (.arithmetic op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+#print axioms encode_arithmetic_bytes
+
+theorem encode_negate_bytes (a : ScalarExpr) :
+    encode (.negate a) = "[\"negate\"," ++ encodeExpr a ++ "]" := rfl
+
+#print axioms encode_negate_bytes
+
+theorem encode_shift_bytes (op : ShiftOp) (a b : ScalarExpr) :
+    encode (.shift op a b) =
+      "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+
+#print axioms encode_shift_bytes
+
 theorem encode_add_bytes (a b : ScalarExpr) : encode (.add a b) = "[\"add\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_signedRem_bytes (a b : ScalarExpr) : encode (.signedRem a b) = "[\"signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
+theorem encode_trySignedRem_bytes (a b : ScalarExpr) : encode (.trySignedRem a b) = "[\"try_signed_rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_sub_bytes (a b : ScalarExpr) : encode (.sub a b) = "[\"sub\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_div_bytes (a b : ScalarExpr) : encode (.div a b) = "[\"div\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
 theorem encode_rem_bytes (a b : ScalarExpr) : encode (.rem a b) = "[\"rem\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
@@ -243,8 +262,14 @@ theorem encode_vectorAppend_bytes (element : VectorElement) (vector value : Scal
     encode (.vectorAppend element vector value) = "[\"vector_append\"," ++ encodeVectorElement element ++
       "," ++ encodeExpr vector ++ "," ++ encodeExpr value ++ "]" := rfl
 
+theorem encode_replace_bytes (needle : String) (n : needle.toByteArray.size ≤ Aeneas.Std.U32.max)
+    (value : String) (v : value.toByteArray.size ≤ Aeneas.Std.U32.max) (operand : ScalarExpr) :
+    encode (.text (.replace needle n value v) operand) =
+      "[\"str_replace\"," ++ encodeExpr (.strLiteral needle n) ++ "," ++
+        encodeExpr (.strLiteral value v) ++ "," ++ encodeExpr operand ++ "]" := rfl
+
 theorem encode_text_bytes (op : TextOp) (operand : ScalarExpr) :
-    encode (.text op operand) = "[\"" ++ op.tag ++ "\"," ++ encodeExpr operand ++ "]" := rfl
+    encode (.text op operand) = op.prefix ++ encodeExpr operand ++ "]" := rfl
 
 theorem encodeCondition_atom_bytes (e : ScalarExpr) : encodeCondition (.atom e) = encodeExpr e := rfl
 theorem encodeCondition_less_bytes (a b : ScalarExpr) : encodeCondition (.less a b) = "[\"less\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]" := rfl
@@ -274,18 +299,18 @@ theorem encodeCondition_greater_bytes (a b : ScalarExpr) : encodeCondition (.gre
 #print axioms encodeExpr_less_bytes
 #print axioms encodeExpr_greater_bytes
 #print axioms encodeExpr_not_bytes
-#print axioms encodeExpr_word_bytes
-#print axioms encodeExpr_wrap_bytes
-#print axioms encode_shift_bytes
 #print axioms encode_byteArith_bytes
 #print axioms encode_longArith_bytes
 #print axioms encodeExpr_longCmp_bytes
-#print axioms encodeExpr_complement_bytes
 #print axioms encodeExpr_field_bytes
 #print axioms encodeExpr_record_bytes
 #print axioms encodeExpr_none_bytes
 #print axioms encodeExpr_some_bytes
 #print axioms encode_matchOption_bytes
+#print axioms encodeExpr_word_bytes
+#print axioms encodeExpr_checked_bytes
+#print axioms encodeExpr_wrap_bytes
+#print axioms encodeExpr_complement_bytes
 #print axioms encodeExpr_resultOk_bytes
 #print axioms encodeExpr_resultErr_bytes
 #print axioms encode_matchResult_bytes

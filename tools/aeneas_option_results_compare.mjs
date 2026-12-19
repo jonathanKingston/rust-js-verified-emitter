@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {absent,Contracts,hash,load,matchPair,moduleAt,pair,run,save,success} from './cli_parity/checks.mjs';
+import {malformedWords} from './aeneas_unit_result_checks.mjs';
 import {suites,checkInputs,nativeCases} from './aeneas_result_input_checks.mjs';
 import {checkOptionResults} from './aeneas_option_result_checks.mjs';
 
@@ -19,7 +20,7 @@ assert.equal(report.revision,success(run('git',['rev-parse','HEAD']),'revision')
 assert.equal(report.complete,true);
 assert.equal(report.source,hash('tools/cli_equivalence/'+suite+'.rs'));
 for(const [name,digest] of Object.entries(report.inputs))assert.equal(hash(file(name)),digest,name);
-const checks={},output={},names=option?['wrap','reject','presence']:suites[suite];
+const checks={},output={},differences={},names=option?['wrap','reject','presence']:suites[suite];
 // Some Option edges omit unused receiver slots. Require exact repetition
 // within each backend and identical public declarations across them.
 for(const [key,exe] of [['reference',reference],['packaged',direct],['repeated',direct],['reviewed',reviewed]]){
@@ -48,8 +49,12 @@ for(const name of ['reference','packaged','aeneas']){
   const legacy=await moduleAt(file('reference.mjs'));
   checks[name]=option?checkOptionResults(legacy,api):checkInputs(suite,legacy,api);
   assert.deepEqual(checks[name],report.checks);
+  if(suite==='unit_results'){
+    differences[name]=malformedWords(api,name==='reference'?'reference':'shared');
+  }
   output[name]=pair(js).map(hash);
 }
 contracts.check();
-save(file('comparison.json'),{complete:true,reference:hash(reference),standalone:hash(direct),checks,output});
+save(file('comparison.json'),{complete:true,reference:hash(reference),standalone:hash(direct),checks,output,
+  ...(suite==='unit_results'?{malformedWordReadCounts:differences}:{})});
 console.log(suite,'across original, packaged LLBC and Aeneas',checks);
