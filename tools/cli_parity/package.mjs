@@ -4,6 +4,9 @@ import {cpSync, mkdirSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {hash, load, moduleAt, read, root, save} from './checks.mjs';
 
+const d3Entry = 'dist/d3-format.mjs';
+const d3Input = 'node_modules/d3-format/' + d3Entry;
+
 export async function checkPackage(dir) {
   // Only the browser inputs of verify_shared_counter.py are copied into the
   // site. Keep every oracle and the diagnostic bundle outside the site.
@@ -23,15 +26,17 @@ export async function checkPackage(dir) {
   }
   const npm = load(join(site,'node_modules/d3-format/package.json'));
   assert.equal(npm.version,load(join(root,'package-lock.json')).packages['node_modules/d3-format'].version);
-  const map = read(join(site,'browser/index.html')).match(/<script type="importmap">([\s\S]*?)<\/script>/);
-  assert.equal(JSON.parse(map[1]).imports['d3-format'],'../node_modules/d3-format/src/index.js');
+  assert.equal(npm.exports['.'].default,'./'+d3Entry);
+  for (const page of ['index.html','test.html']) {
+    const map = read(join(site,'browser',page)).match(/<script type="importmap">([\s\S]*?)<\/script>/);
+    assert.deepEqual(JSON.parse(map[1]).imports,{'d3-format':'../'+d3Input});
+  }
   const options = {absWorkingDir:site,entryPoints:['browser/main.mjs'],bundle:true,format:'esm',
     platform:'browser',target:'es2024',metafile:true,write:false};
   const {outputFiles,metafile} = buildSync(options);
   const inputs = Object.keys(metafile.inputs);
-  assert.deepEqual(inputs.filter(f=>!f.startsWith('node_modules/d3-format/src/')).sort(),
-    ['browser/host.mjs','browser/main.mjs','dist/counter.mjs','dist/host.mjs']);
-  assert(inputs.includes('node_modules/d3-format/src/index.js'));
+  assert.deepEqual(inputs.sort(),
+    ['browser/host.mjs','browser/main.mjs','dist/counter.mjs','dist/host.mjs',d3Input]);
   for (const file of inputs) assert(Object.hasOwn(files,file),file);
   assert.equal(outputFiles.length,1);
   assert.deepEqual(outputFiles[0].contents,buildSync(options).outputFiles[0].contents);
