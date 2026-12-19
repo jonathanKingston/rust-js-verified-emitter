@@ -302,6 +302,23 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         for name in self.names:
             self.assertEqual((dist / name).read_text(), name)
 
+    def test_counter_only_and_rollback(self):
+        self.run_install("shared")
+        (self.revised / "build.json").unlink()
+        self.run_install("counter")
+        dist = self.app / "dist"
+        saved = {"counter.mjs", "counter.d.mts", "scalar.mjs"}
+        self.assertEqual({p.name for p in (dist / "default").iterdir()}, saved)
+        for name in saved:
+            self.assertEqual((dist / "default" / name).read_text(), name)
+        for name in self.names:
+            expected = name.replace("counter.", "counter-shared-llbc.")
+            self.assertEqual((dist / name).read_text(), expected)
+        self.run_install("default")
+        self.assertFalse((dist / "default").exists())
+        for name in self.names:
+            self.assertEqual((dist / name).read_text(), name)
+
     def test_rejection_preserves_live_package(self):
         self.run_install("shared")
         def snapshot():

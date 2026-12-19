@@ -613,6 +613,7 @@ class FocusedTests(unittest.TestCase):
             fixture = llbc_call.args[2]
             [build] = [call for call in run.call_args_list if call.args[0][:2] == ["bash", "tools/build.sh"]]
             build_env = build.kwargs["env"]
+            self.assertEqual(build_env.get("JS_BACKEND"), os.environ.get("JS_BACKEND"))
             aeneas_browser = aeneas_call.args[2]
             self.assertEqual(aeneas_call.args[3], "aeneas")
             self.assertEqual(aeneas_browser.parent.parent, root / "target/browser-fixtures/todo-shared-aeneas")
@@ -694,6 +695,51 @@ class FocusedTests(unittest.TestCase):
                 with redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "stop"):
                     verify.main()
             self.assertEqual(json.loads(report.read_text())["records"][-1]["status"], "failed")
+
+
+class BenchmarkSelectionTests(unittest.TestCase):
+    def test_legacy_row_is_independent_of_installed_counter(self):
+        for mode in ("default", "counter", "shared"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                dist, inputs = root / "dist", root / "inputs"
+                baseline = inputs / "benchmark-default"
+                revised = root / "revised"
+                for folder in (dist, baseline, revised / "dist"):
+                    folder.mkdir(parents=True)
+                (baseline / "selected-backend").write_text(mode)
+                (inputs / "scanner-unit-llbc.mjs").write_text("shared scanner")
+                (revised / "dist/todo-app.mjs").write_text("shared Todo")
+                for name in ("todo-app", "counter", "scalar", "scalar-add", "scanner"):
+                    for folder in (baseline, dist):
+                        (folder / f"{name}.mjs").write_text(name)
+                for suffix in ("mjs", "d.mts"):
+                    (dist / f"counter-shared-llbc.{suffix}").write_text("shared " + suffix)
+                if mode != "default":
+                    (dist / "default").mkdir()
+                    for name in ("counter.mjs", "scalar.mjs"):
+                        (dist / "default" / name).write_bytes((dist / name).read_bytes())
+                    for suffix in ("mjs", "d.mts"):
+                        (dist / f"counter.{suffix}").write_text("shared " + suffix)
+                if mode == "shared":
+                    (dist / "todo-app.mjs").rename(dist / "default/todo-app.mjs")
+                    (dist / "todo-app.mjs").write_text("shared Todo")
+                with patch.object(verify, "ROOT", root), patch.object(subprocess, "run") as run, \
+                        patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+                    verify.benchmark_backends("chrome", False, revised, inputs)
+                    bench = root / "target/bench"
+                    for name in ("counter", "todo-app", "scanner"):
+                        self.assertEqual((bench / "default" / f"{name}.mjs").read_text(), name)
+                    self.assertEqual((bench / "shared/scanner.mjs").read_text(), "shared scanner")
+                    self.assertEqual((bench / "shared/counter.mjs").read_text(), "shared mjs")
+                    if mode != "default":
+                        (dist / "counter.d.mts").write_text("legacy")
+                        with self.assertRaisesRegex(SystemExit, "Installed counter"):
+                            verify.benchmark_backends("chrome", False, revised, inputs)
+                    (baseline / "counter.mjs").write_text("wrong")
+                    with self.assertRaisesRegex(SystemExit, "Changed JS_BACKEND"):
+                        verify.benchmark_backends("chrome", False, revised, inputs)
+                    run.assert_called_once()
 
 
 class SharedCounterTests(unittest.TestCase):
