@@ -110,6 +110,14 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ v5 = v ∧ isThrow t = true then some .i32 else none
   | _, _ => none
 
+/-- The string check the default emitter prints:
+`return typeof v === "string" && v.isWellFormed();` -/
+def textGuard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.ret (some (.and (.bin .strictEq (.typeOf (.var v1)) (.lit (.str "string")))
+      (.isWellFormed (.var v2))))] => v1 = v ∧ v2 = v
+  | _, _ => false
+
 /-- The `u8` guard the emitters print for a parameter, which returns its
 argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
 else throw; return v;`. -/
@@ -275,9 +283,10 @@ def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
 instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 
 /-- JavaScript `+` of operands of these types concatenates: one is a string and
-the other a string or a 32-bit integer (whose decimal text is joined). -/
+the other a string, a 32-bit integer (whose decimal text is joined) or a Boolean
+("true" or "false"). -/
 def _root_.JsCore.Scalar.Ty.concat (a b : Ty) : Prop :=
-  (a = .text ∧ (b = .text ∨ b.word)) ∨ (a.word ∧ b = .text)
+  (a = .text ∧ (b = .text ∨ b.word ∨ b = .bool)) ∨ ((a.word ∨ a = .bool) ∧ b = .text)
 
 instance (a b : Ty) : Decidable (a.concat b) := by unfold JsCore.Scalar.Ty.concat; exact inferInstance
 
@@ -799,6 +808,12 @@ def checkGuards (p : Program) (path : String) (seen : List Name) :
       if q' = q ∧ u8Guard? fn = true ∧ seen.contains x = false then
         (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
       else none
+    | none => none
+  -- `if (!$text(q)) throw ...`
+  | q :: qs, .text :: ts, .branch (.not (.call g [.var q'])) yes none :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ textGuard? fn = true ∧ isThrow yes = true then checkGuards p path seen qs ts rest else none
     | none => none
   | q :: qs, t :: ts, s :: rest =>
     if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
