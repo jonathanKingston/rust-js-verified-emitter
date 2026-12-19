@@ -754,6 +754,25 @@ theorem agree_cons {ctx : Ctx} {S I : Nat} {lv : List Value} {m : MEnt} {ms : Li
   | zero => simp at h1 h2; subst h1; subst h2; exact hm
   | succ i => simp at h1 h2; exact hs.2 i m' v' h1 h2
 
+/-! The arguments a certificate states: each Rust argument with its JavaScript value. -/
+
+theorem rel_map {ctx : Ctx} {S I : Nat} {en : List (String × U32)} (hm : mapEntries ctx S I = some (encMap en))
+    (hs : SmallKeys en) (hl : en.length ≤ U32.max) : Rel ctx S I [] (.tmap []) (.textMap en) :=
+  ⟨by rw [mapAfter_nil]; exact hm, hs, fun _ => hl⟩
+
+theorem rel_str {ctx : Ctx} {S I i : Nat} {v : Str} {s : String} (ha : ctx.args[i]? = some (.str s))
+    (hd : AeneasBorrowedText.decode v = some s) (hz : s.toByteArray.size ≤ U32.max) :
+    Rel ctx S I [] (.js (.param i) .str) (.str v) :=
+  ⟨s, by simpa [evalE] using ha, hd, hz⟩
+
+theorem rel_bool {ctx : Ctx} {S I i : Nat} {b : Bool} (ha : ctx.args[i]? = some (.bool b)) :
+    Rel ctx S I [] (.js (.param i) .bool) (.boolean b) := by
+  simpa [Rel, evalE] using ha
+
+theorem rel_u32 {ctx : Ctx} {S I i : Nat} {x : U32} (ha : ctx.args[i]? = some (.num x.val)) :
+    Rel ctx S I [] (.js (.param i) .u32) (.uint x) := by
+  simpa [Rel, evalE] using ha
+
 /-- How JavaScript returned the Rust result `x`: a `u32` as a number, `None`
 as `null`, `Some(x)` as a fresh `{ value: x }`. -/
 def JsRes (x : AValue) (w : Value) (h : Heap) : Prop :=
@@ -934,6 +953,20 @@ theorem newMap_call {p : Program} {path : String} {exported : Name} {R : Nat}
         · cases hs
       · cases hs
     · cases hs
+  · cases hs
+
+/-- The heap holds the `$maps` record at `R`, whose `u32` field is the `WeakMap` at `W`. -/
+def storeAt (h : Heap) (R W : Nat) : Bool :=
+  match h[R]?, h[W]? with
+  | some (.record fs), some (.weakMap _) => fs.lookup "u32" == some (.ref W)
+  | _, _ => false
+
+theorem storeAt_spec {h : Heap} {R W : Nat} (hs : storeAt h R W = true) :
+    ∃ fs es, h[R]? = some (.record fs) ∧ fs.lookup "u32" = some (.ref W) ∧ h[W]? = some (.weakMap es) := by
+  unfold storeAt at hs
+  split at hs
+  · rename_i fs es hR hW
+    exact ⟨fs, es, hR, by simpa using hs, hW⟩
   · cases hs
 
 /-- `BTreeMap::new()`'s export: called on any heap where the module's `$maps`
