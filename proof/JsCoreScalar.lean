@@ -40,12 +40,12 @@ inductive Ty where
   | pay (variants : List (Name × List (Name × FTy)))
   /-- A BigInt from 0 to `2^64 - 1` (Rust's `u64`). -/
   | u64
+  /-- A string (Rust's `String`). -/
+  | text
   /-- A token object: a key of the `WeakMap` at heap address `store`, whose
   value is a `Map` (Rust's `&mut BTreeMap<String, u32>`). The module's
   `$maps` record, at address `rec`, holds the store as its `u32` field. -/
   | mapToken (rec store : Nat)
-  /-- A well-formed string (Rust's `&str`). -/
-  | text
   deriving DecidableEq, Repr
 
 /-- The type a field of an object argument has. -/
@@ -133,6 +133,9 @@ inductive SExpr where
   | tagIs (param : Nat) (name : Name)
   /-- A BigInt literal (a `u64` constant). -/
   | big (value : Nat)
+  /-- JavaScript `left + right` where an operand is a string: concatenation,
+  converting an integral Number operand to its decimal text. -/
+  | concat (left right : SExpr)
   /-- Whether the `Map` of the token argument `param` (in the `WeakMap` at
   `store`), after the writes `writes` (pairs of locals: key, value), has `key`. -/
   | mapHas (store param : Nat) (writes : List (Nat × Nat)) (key : SExpr)
@@ -253,8 +256,8 @@ def equalValues (same : Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.bool x), some (.bool y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.big x), some (.big y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
-  | some .undef, some .undef => some (.bool same)
   | some (.str x), some (.str y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
+  | some .undef, some .undef => some (.bool same)
   | _, _ => none
 
 def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
@@ -308,6 +311,11 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.str s) => some (.bool (decide (s = n)))
     | _ => none
   | .big n => some (.big n)
+  | .concat a b => match evalE params locals a, evalE params locals b with
+    | some x, some y => match JsCore.binary .add x y with
+      | .ok (.str s) => some (.str s)
+      | _ => none
+    | _, _ => none
   | .mapHas s i w k => do
     let en ← mapAfter params locals s i w
     let kv ← evalE params locals k

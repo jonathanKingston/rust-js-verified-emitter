@@ -365,6 +365,11 @@ Working on the unsigned patterns gives the same bits. -/
 def bitwise (f : Nat → Nat → Nat) (x y : Int) : Value :=
   .num (ofInt32Bits (f (toUint32 x) (toUint32 y) % 4294967296))
 
+/-- Number::toString of an integral Number below `10^21` in magnitude: its
+decimal digits, after `-` when negative (no exponent at that size). -/
+def intDecimal (n : Int) : String :=
+  if n < 0 then "-" ++ toString n.natAbs else toString n.natAbs
+
 def binary : BinOp → Value → Value → Except Fault Value
   | .add, .num x, .num y => exact (x + y)
   | .sub, .num x, .num y => exact (x - y)
@@ -397,6 +402,11 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .gt, .big x, .big y => .ok (.bool (decide (x > y)))
   | .le, .big x, .big y => .ok (.bool (decide (x ≤ y)))
   | .ge, .big x, .big y => .ok (.bool (decide (x ≥ y)))
+  -- `+` with a string operand concatenates; an integral Number operand is
+  -- converted by Number::toString, modelled below `10^21` only.
+  | .add, .str x, .str y => .ok (.str (x ++ y))
+  | .add, .str x, .num n => if n.natAbs < 10 ^ 21 then .ok (.str (x ++ intDecimal n)) else .error .stuck
+  | .add, .num n, .str y => if n.natAbs < 10 ^ 21 then .ok (.str (intDecimal n ++ y)) else .error .stuck
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value

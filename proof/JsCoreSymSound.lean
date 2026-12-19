@@ -112,7 +112,8 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
     cases ha : evalE params locals a with
     | none => simp [ha] at h
     | some va => rw [iha va ha]; rw [ha] at h; exact h
-  | rem a b iha ihb | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
+  | rem a b iha ihb | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb
+  | concat a b iha ihb =>
     intro v h
     simp only [evalE] at h ⊢
     cases ha : evalE params locals a with
@@ -188,12 +189,12 @@ def tokenOk (h : Heap) (r s t : Nat) : Bool :=
 /-- An argument is of its parameter type (byte arrays and objects are checked in the heap). -/
 def okTy (h : Heap) : Value → Ty → Bool
   | .num n, .u32 => decide (0 ≤ n ∧ n ≤ u32Max)
+  | .str _, .text => true
   | .bool _, .bool => true
   | .num n, .u8 => decide (0 ≤ n ∧ n ≤ 255)
   | .num n, .i32 => decide (-2147483648 ≤ n ∧ n < 2147483648)
   | .num n, .wide => decide (-17179869184 < n ∧ n < 17179869184)
   | .big n, .u64 => decide (0 ≤ n ∧ n ≤ u64Max)
-  | .str _, .text => true
   | .ref t, .mapToken r s => tokenOk h r s t
   | .ref a, .bytes => match h[a]? with
     | some (.bytes cs) => decide ((cs.length : Int) ≤ u32Max)
@@ -1336,7 +1337,7 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .boolean _, _ => rfl
   | .less a b, h | .greater a b, h | .lessEq a b, h | .greaterEq a b, h | .equal a b, h
   | .different a b, h | .plus a b, h | .rem a b, h | .bit _ a b, h | .sum _ a b, h
-  | .shl a b, h | .shr a b, h => by
+  | .shl a b, h | .shr a b, h | .concat a b, h => by
     simp only [SExpr.below, Bool.and_eq_true] at h
     simp only [evalE, evalE_below L M a h.1, evalE_below L M b h.2]
   | .not a, h | .toU32 a, h => by
@@ -1762,6 +1763,29 @@ theorem den_bool {lv : List Value} {s : SExpr} {w : Value} (h : SVal.Den ps base
   obtain ⟨b, rfl⟩ := hasTy_bool h2
   exact ⟨b, rfl, h1⟩
 
+theorem word_dec {w : Value} {t : Ty} (ht : t.word) (h : hasTy w t) :
+    ∃ n, w = .num n ∧ n.natAbs < 10 ^ 21 := by
+  rcases ht with rfl | rfl <;> cases w <;> simp only [hasTy, u32Max] at h <;> exact ⟨_, rfl, by omega⟩
+
+theorem concat_den {lv : List Value} {sa sb : SExpr} {ta tb : Ty} {wa wb : Value} (ht : ta.concat tb)
+    (ha : SVal.Den ps base lv (.scalar sa ta) wa) (hb : SVal.Den ps base lv (.scalar sb tb) wb) :
+    ∃ s, binary .add wa wb = .ok (.str s) ∧ evalE ps lv (.concat sa sb) = some (.str s) := by
+  obtain ⟨ea, hta⟩ := ha
+  obtain ⟨eb, htb⟩ := hb
+  rcases ht with ⟨rfl, rfl | hw⟩ | ⟨hw, rfl⟩
+  · cases wa <;> simp only [hasTy] at hta
+    cases wb <;> simp only [hasTy] at htb
+    rename_i x y
+    exact ⟨x ++ y, rfl, by simp [evalE, ea, eb, binary]⟩
+  · cases wa <;> simp only [hasTy] at hta
+    rename_i x
+    obtain ⟨n, rfl, hn⟩ := word_dec hw htb
+    exact ⟨x ++ intDecimal n, by simp [binary, hn], by simp [evalE, ea, eb, binary, hn]⟩
+  · cases wb <;> simp only [hasTy] at htb
+    rename_i y
+    obtain ⟨n, rfl, hn⟩ := word_dec hw hta
+    exact ⟨intDecimal n ++ y, by simp [binary, hn], by simp [evalE, ea, eb, binary, hn]⟩
+
 theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h : Heap}
     (he : EnvDen ps base lv env ls) (hh : HeapDen ps base lv sh h) (p : Program) (path : String) :
     ∀ (e : Expr) (v : SVal), pureE env sh e = some v →
@@ -1863,7 +1887,12 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           obtain ⟨y, rfl, hy, hy0, hy1⟩ := den_word_range hty.2 hwb
           refine ⟨.num (x + y), ⟨by simp [evalE, hx, hy], by simp only [hasTy]; omega⟩, _, run _ ?_⟩
           simp only [binary]; unfold exact; rw [if_pos (by unfold exactLimit; omega)]
-        · cases hv
+        · split at hv
+          · rename_i _ hc
+            simp only [Option.some.injEq] at hv; subst hv
+            obtain ⟨s, hbin, hev⟩ := concat_den hc hwa hwb
+            exact ⟨.str s, ⟨hev, trivial⟩, _, run _ hbin⟩
+          · cases hv
       · -- sub
         dsimp only at hv
         split at hv
@@ -1953,12 +1982,10 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx, -⟩ := den_u64 hwa
             obtain ⟨y, rfl, hy, -⟩ := den_u64 hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · obtain ⟨x, rfl⟩ : ∃ x, wa = .str x := by cases wa <;> simp_all [SVal.Den, hasTy]
+            obtain ⟨y, rfl⟩ : ∃ y, wb = .str y := by cases wb <;> simp_all [SVal.Den, hasTy]
+            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hwa.1, hwb.1, equalValues], by simp [hasTy]⟩
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
-          · obtain ⟨hxa, hta⟩ := hwa
-            obtain ⟨hxb, htb⟩ := hwb
-            cases wa <;> simp only [hasTy] at hta
-            cases wb <;> simp only [hasTy] at htb
-            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hxa, hxb, equalValues], by simp [hasTy]⟩
         · cases hv
       · -- ne
         dsimp only at hv
@@ -1987,12 +2014,10 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx, -⟩ := den_u64 hwa
             obtain ⟨y, rfl, hy, -⟩ := den_u64 hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · obtain ⟨x, rfl⟩ : ∃ x, wa = .str x := by cases wa <;> simp_all [SVal.Den, hasTy]
+            obtain ⟨y, rfl⟩ : ∃ y, wb = .str y := by cases wb <;> simp_all [SVal.Den, hasTy]
+            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hwa.1, hwb.1, equalValues], by simp [hasTy]⟩
           · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
-          · obtain ⟨hxa, hta⟩ := hwa
-            obtain ⟨hxb, htb⟩ := hwb
-            cases wa <;> simp only [hasTy] at hta
-            cases wb <;> simp only [hasTy] at htb
-            refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hxa, hxb, equalValues], by simp [hasTy]⟩
         · cases hv
       · -- rem, by a positive literal
         dsimp only at hv
@@ -2065,6 +2090,32 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · cases hv
         | -- mul: not read here
           simp at hv
+    · rename_i sa sb tb ha hb
+      obtain ⟨wa, hwa, fa, hfa⟩ := pureE_sound he hh p path a _ ha
+      obtain ⟨wb, hwb, fb, hfb⟩ := pureE_sound he hh p path b _ hb
+      split at hv
+      · rename_i hc
+        obtain ⟨rfl, hc⟩ := hc
+        simp only [Option.some.injEq] at hv; subst hv
+        simp only [SVal.Den] at hwa; subst hwa
+        obtain ⟨s, hbin, hev⟩ := concat_den hc
+          (show SVal.Den ps base lv (.scalar (.str sa) .text) (.str sa) from ⟨rfl, trivial⟩) hwb
+        exact ⟨.str s, ⟨hev, trivial⟩, max fa fb + 1,
+          by simp [evalExpr, eval_max hfa, eval_max' hfb, hbin, bind, Except.bind, pure, Except.pure]⟩
+      · cases hv
+    · rename_i sa ta sb ha hb
+      obtain ⟨wa, hwa, fa, hfa⟩ := pureE_sound he hh p path a _ ha
+      obtain ⟨wb, hwb, fb, hfb⟩ := pureE_sound he hh p path b _ hb
+      split at hv
+      · rename_i hc
+        obtain ⟨rfl, hc⟩ := hc
+        simp only [Option.some.injEq] at hv; subst hv
+        simp only [SVal.Den] at hwb; subst hwb
+        obtain ⟨s, hbin, hev⟩ := concat_den hc hwa
+          (show SVal.Den ps base lv (.scalar (.str sb) .text) (.str sb) from ⟨rfl, trivial⟩)
+        exact ⟨.str s, ⟨hev, trivial⟩, max fa fb + 1,
+          by simp [evalExpr, eval_max hfa, eval_max' hfb, hbin, bind, Except.bind, pure, Except.pure]⟩
+      · cases hv
     · rename_i x ha hb
       obtain ⟨wa, hwa, fa, hfa⟩ := pureE_sound he hh p path a _ ha
       obtain ⟨wb, hwb, fb, hfb⟩ := pureE_sound he hh p path b _ hb
@@ -4099,6 +4150,7 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | sum op a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | shl a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | shr a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
+  | concat a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
   | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ | tagIs _ _ | big _
   | mapHas _ _ _ _ | mapGet _ _ _ _ | mapSize _ _ _ => rfl
@@ -4206,7 +4258,7 @@ theorem unbind_eval (ps : Ctx) (L R : List Value) (x : Value) (n i : Nat) (hn : 
         rw [List.getElem?_append_left (by omega), List.getElem?_append_left (by omega)]
   | less a b iha ihb | greater a b iha ihb | lessEq a b iha ihb | greaterEq a b iha ihb
   | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb
-  | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
+  | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb | concat a b iha ihb =>
     simp only [SExpr.unbind, evalE, iha, ihb]
   | «not» a iha => simp only [SExpr.unbind, evalE, iha]
   | toU32 a iha => simp only [SExpr.unbind, evalE, iha]
