@@ -222,10 +222,10 @@ jobs:
     # checks the classification and both job conclusions explicitly.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || (needs.changes.outputs.full == 'true' && needs.quick.outputs.route != 'browser-proofs')) }}
     runs-on: ubuntu-24.04
-    # Main run 49659454926 reached the 180-minute limit while tests were
-    # still passing. Leave headroom for the full suite; individual proof and
-    # subprocess budgets remain fixed.
-    timeout-minutes: 240
+    # Run 50447180532 reached four hours during the vector checks.
+    # Allow slower runners to finish the remaining proofs, browser checks
+    # and reproducibility step. Individual process limits stay fixed.
+    timeout-minutes: 330
     env:
       CI: "true"
       # This clean job does not reuse Cargo outputs. Avoid debug info and
