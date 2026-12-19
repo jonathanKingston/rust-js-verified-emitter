@@ -423,6 +423,8 @@ enum Helper {
     UnwrapOkOr,
     Checked,
     FloatCast,
+    // Modules without an opaque map keep the original combined text block.
+    TextBundle,
     Text,
     TextList,
     Utf8,
@@ -706,6 +708,21 @@ function $f64_to_u32(value) {
 function $splitOnce(text, pattern) {
   const at = text.indexOf(pattern);
   return at < 0 ? null : { value: [text.slice(0, at), text.slice(at + pattern.length)] };
+}"#
+            }
+            Self::TextBundle => {
+                r#"const $utf8 = new TextEncoder();
+function $text(value) {
+  return typeof value === "string" && value.isWellFormed();
+}
+function $list(value, accepts) {
+  if (!Array.isArray(value)) return false;
+  for (let i = 0; i < value.length; i++) if (!accepts(value[i])) return false;
+  return true;
+}
+function $remove(value, index) {
+  if (index >= value.length) throw new Error("Rust panic");
+  return value.splice(index, 1)[0];
 }"#
             }
             Self::Text => {
@@ -1230,6 +1247,17 @@ impl Module {
         }
         if exports.is_empty() {
             return Err("module has no supported public functions".into());
+        }
+        // Only map modules print the text helpers separately (the Lean JS
+        // reader takes `$text` alone); every other module keeps its bytes.
+        let text_parts = [Helper::Text, Helper::TextList, Helper::Utf8, Helper::Remove];
+        if !emission.helpers.contains(&Helper::TextMap)
+            && text_parts.iter().any(|part| emission.helpers.contains(part))
+        {
+            for part in &text_parts {
+                emission.helpers.remove(part);
+            }
+            emission.helpers.insert(Helper::TextBundle);
         }
         if emission.helpers.contains(&Helper::Scalar) {
             emission.helpers.remove(&Helper::ScalarAddShared);
