@@ -86,6 +86,11 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
       | some (.long x), some (.long y) => do return .long (← op.apply x y) | _, _ => .fail .undef
   | .format template args => evalFormat template (args.map (evalExpr params locals))
   | .parseOr sg text fb => evalParseOr sg (evalExpr params locals text) (evalExpr params locals fb)
+  | .vectorList element values => match evalArguments params locals values with
+      | some vs => .ok (.vector element vs)
+      | none => .fail .undef
+  | .vectorRepeat element value count =>
+    evalVectorRepeat element (evalExpr params locals value) (evalExpr params locals count)
 noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Value) :
     LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
