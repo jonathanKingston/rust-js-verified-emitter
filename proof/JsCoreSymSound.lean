@@ -4381,6 +4381,39 @@ theorem bindParams_names : ∀ (ps : List Name) (vs : List Value), ∀ b ∈ bin
     · simp
     · have := bindParams_names ps vs b hb; simp only [List.contains_cons, this, Bool.or_true]
 
+def textBody (v : Name) : Stmt :=
+  .ret (some (.and (.bin .strictEq (.typeOf (.var v)) (.lit (.str "string"))) (.isWellFormed (.var v))))
+
+theorem textGuard?_spec {fn : Function} (h : textGuard? fn = true) : ∃ v, fn.params = [v] ∧ fn.body = [textBody v] := by
+  unfold textGuard? at h
+  split at h
+  · rename_i v v1 v2 hp hb
+    simp only [decide_eq_true_eq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨_, hp, hb⟩
+  · cases h
+
+theorem text_call {p : Program} {path path' : String} {g : Name} {fn : Function}
+    (hr : resolve p (p.length + 1) path g = some (path', fn)) (hg : textGuard? fn = true) (w : Value) (h : Heap) :
+    callFunction 30 p path g [w] h = .ok (.bool (okTy h w .text), h) := by
+  obtain ⟨v, hp, hb⟩ := textGuard?_spec hg
+  simp only [callFunction.eq_2, hr, hp, bindParams, hb, textBody]
+  cases w <;> simp [okTy, execList.eq_3, execList.eq_2, execStmt, evalExpr, lookup, List.find?,
+    binary, typeName, Lit.value, bind, Except.bind, pure, Except.pure, finish]
+
+theorem text_guard_stmt {p : Program} {path path' : String} {ls : Locals} {h : Heap} {q g : Name} {fn : Function}
+    {yes : Stmt} {w : Value} (hr : resolve p (p.length + 1) path g = some (path', fn)) (hg : textGuard? fn = true)
+    (hy : isThrow yes = true) (hq : lookup ls q = .ok w) :
+    execStmt 40 p path ls h (.branch (.not (.call g [.var q])) yes none) =
+      if okTy h w .text then .ok (.next, ls, h) else .error .thrown := by
+  have hc := text_call hr hg w h
+  have hc' : callFunction 37 p path g [w] h = .ok (.bool (okTy h w .text), h) :=
+    callFunction_lift hc (by simp) (by omega)
+  have ht := execStmt_lift (p := p) (path := path) (throw_exec hy ls h) thrown_ne_fuel (show 10 ≤ 39 by omega)
+  cases hok : okTy h w .text <;> rw [hok] at hc' <;>
+    simp [execStmt.eq_7, evalExpr.eq_15, evalExpr.eq_10, evalExpr.eq_6, evalList.eq_3, evalList.eq_2, hq, hc', ht,
+      bind, Except.bind, pure, Except.pure]
+
 theorem guards_run {p : Program} {path : String} : ∀ (qs seen : List Name) (ts : List Ty) (body rest : List Stmt),
     checkGuards p path seen qs ts body = some rest → ∀ (ls : Locals) (ws : List Value) (h : Heap), Lookups ls qs ws →
     (∀ b ∈ ls, seen.contains b.name = true) →
@@ -4549,7 +4582,44 @@ theorem guards_run {p : Program} {path : String} : ∀ (qs seen : List Name) (ts
               exact ⟨41, by simp [execList.eq_3, hd, bind, Except.bind]⟩
         · cases hc
       · cases hc
-    · rename_i q0 qs0 t ts0 st0 more _ _ _ _ hqs
+    · rename_i q0 qs0 ts0 g q' yes more hqs
+      simp only [List.cons.injEq] at hqs
+      obtain ⟨rfl, rfl⟩ := hqs
+      split at hc
+      · rename_i path' fn hr
+        split at hc
+        · rename_i hc'
+          obtain ⟨rfl, htg, hy⟩ := hc'
+          cases ws with
+          | nil => exact hl.elim
+          | cons w ws =>
+          obtain ⟨hw, hl⟩ := hl
+          have hs := text_guard_stmt (h := h) hr htg hy hw
+          obtain ⟨ih1, ih2⟩ := ih seen ts0 more rest hc ls ws h hl hseen
+          simp only [allOk, Bool.and_eq_true, Bool.and_eq_false_iff]
+          constructor
+          · intro ⟨hok, hrest⟩ f r hrun hr'
+            obtain ⟨F, hF⟩ := ih1 hrest f r hrun hr'
+            simp only [hok, ↓reduceIte] at hs
+            refine ⟨max 40 F + 1, ?_⟩
+            simp [execList.eq_3, execStmt_lift hs ok_ne_fuel (Nat.le_max_left 40 F),
+              execList_lift hF hr' (Nat.le_max_right 40 F), bind, Except.bind]
+          · intro hbad hp
+            by_cases hok : okTy h w .text = true
+            · have hrest : allOk h ws ts0 = false := by
+                rcases hbad with h1 | h1
+                · rw [hok] at h1; cases h1
+                · exact h1
+              obtain ⟨F, hF⟩ := ih2 hrest (plain_tail hp)
+              simp only [hok, ↓reduceIte] at hs
+              refine ⟨max 40 F + 1, ?_⟩
+              simp [execList.eq_3, execStmt_lift hs ok_ne_fuel (Nat.le_max_left 40 F),
+                execList_lift hF thrown_ne_fuel (Nat.le_max_right 40 F), bind, Except.bind]
+            · simp only [hok, Bool.false_eq_true, ↓reduceIte] at hs
+              exact ⟨41, by simp [execList.eq_3, hs, bind, Except.bind]⟩
+        · cases hc
+      · cases hc
+    · rename_i q0 qs0 t ts0 st0 more _ _ _ _ _ hqs
       simp only [List.cons.injEq] at hqs
       obtain ⟨rfl, rfl⟩ := hqs
       split at hc

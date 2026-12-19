@@ -110,6 +110,14 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ v5 = v ∧ isThrow t = true then some .i32 else none
   | _, _ => none
 
+/-- The string check the default emitter prints:
+`return typeof v === "string" && v.isWellFormed();` -/
+def textGuard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.ret (some (.and (.bin .strictEq (.typeOf (.var v1)) (.lit (.str "string")))
+      (.isWellFormed (.var v2))))] => v1 = v ∧ v2 = v
+  | _, _ => false
+
 /-- The `u8` guard the emitters print for a parameter, which returns its
 argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
 else throw; return v;`. -/
@@ -800,6 +808,12 @@ def checkGuards (p : Program) (path : String) (seen : List Name) :
       if q' = q ∧ u8Guard? fn = true ∧ seen.contains x = false then
         (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
       else none
+    | none => none
+  -- `if (!$text(q)) throw ...`
+  | q :: qs, .text :: ts, .branch (.not (.call g [.var q'])) yes none :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ textGuard? fn = true ∧ isThrow yes = true then checkGuards p path seen qs ts rest else none
     | none => none
   | q :: qs, t :: ts, s :: rest =>
     if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
