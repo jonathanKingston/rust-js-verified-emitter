@@ -194,7 +194,7 @@ for (const row of nativeCast) {
   const [input, output] = row.split(' ').map(Number);
   for (const api of [oldApi,newApi]) assert.equal(api.cast(input), output);
 }
-const shape = 'expected a direct signed i32 to u32 cast';
+const shape = 'expected a direct cast between i32 and u32';
 for (const [name, change] of [
   ['input', f => f.parameters[0]='u32'], ['width', f => f.body[1][1]='u8'],
   ['output', f => f.result='i32'], ['slot', f => f.body[1][2][1]=1],

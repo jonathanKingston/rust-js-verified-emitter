@@ -12,7 +12,7 @@ pub(super) mod consumed_source;
 mod fixed;
 pub(super) mod nested_store;
 pub(super) use crate::scalar_core::owned_text::projected_mut::edits::replacement;
-mod scalar_writes;
+pub(super) mod scalar_writes;
 #[cfg(test)]
 mod text_store_tests;
 pub(super) mod word_fields;
@@ -277,6 +277,25 @@ fn lower_text_replacement(
     }
 }
 
+/// Aeneas fixes the receiver, return kind and complete projection path.
+/// The Rust declaration must independently supply exactly that read,
+/// followed by an authenticated compiler-generated drop on both edges.
+pub(crate) fn witness_owned_projection(
+    source: &l::Source,
+    d: &l::Declaration,
+    ctx: &RecordContext<'_>,
+    root: c::RecordId,
+    path: Option<Vec<usize>>,
+    effects: &mut Effects<'_>,
+) -> Result<c::Function> {
+    let mut plan = consumed_source::check(source, d, ctx)?;
+    if ctx.ids.get(&plan.input) != Some(&root) || plan.path != path {
+        return Err("functional projection disagrees with the original owned place".into());
+    }
+    plan.path = path;
+    consumed::lower(&plan, ctx, effects)
+}
+
 // The pure Aeneas term is necessary but insufficient. Match the exact
 // borrowed place and ordering against the original assignment witness,
 // then use the shared Core effect constructors for that schedule.
@@ -298,6 +317,20 @@ pub(crate) fn witness_record_update(
             }
             Ok(plan.lower(root, effects))
         }
+        Update::BoolReload(field) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_bool_reload(field) {
+                return Err("state pair disagrees with the Boolean store or reload".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
+        Update::CheckedReload(field, delta) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.is_checked_reload(field, delta) {
+                return Err("state pair disagrees with the checked store or reload".into());
+            }
+            Ok(plan.lower(root, effects))
+        }
         Update::CheckedWrites(a, b) => {
             let plan = word_fields::check(source, d)?;
             if !plan.is_checked_writes(a, b) {
@@ -307,6 +340,16 @@ pub(crate) fn witness_record_update(
             }
             Ok(plan.lower(root, effects))
         }
+        Update::Consume => {
+            let mut ctx = super::source_records(source, c::PointerWidth::Bits64, &[], false)?;
+            let plan = consumed_source::check(source, d, &ctx)?;
+            if plan.path.is_some() || root.0 != 0 || records.len() != 1 {
+                return Err("expected a terminal owned record drop".into());
+            }
+            ctx.ids.insert(plan.input, root);
+            ctx.layouts = records.to_vec();
+            consumed::lower(&plan, &ctx, effects)
+        }
         Update::TextReplacement => {
             let context =
                 text_context.ok_or("a text store requires its original string operations")?;
@@ -315,6 +358,15 @@ pub(crate) fn witness_record_update(
                 return Err("text replacement disagrees with the Rust field".into());
             }
             Ok(lower_text_replacement(&plan, root, effects))
+        }
+        Update::Flat(change) => {
+            let plan = word_fields::check(source, d)?;
+            if !plan.matches_flat(&change) {
+                return Err(
+                    "flat update disagrees with the original borrow, reads or writes".into(),
+                );
+            }
+            Ok(plan.lower(root, effects))
         }
         Update::SignedReplacement => {
             let plan = word_fields::check(source, d)?;

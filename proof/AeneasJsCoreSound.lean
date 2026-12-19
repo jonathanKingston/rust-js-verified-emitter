@@ -274,6 +274,9 @@ theorem expr_sound (henv : Env ctx P) (hL : ∀ v ∈ L, Good v) :
     exact ⟨trivial, by simp [evalE, ea, encode]⟩
   | .unit, _, hs, _, _ | .record _ _, _, hs, _, _ | .field _ _ _, _, hs, _, _
   | .byteLiteral _, _, hs, _, _ | .cast _ _, _, hs, _, _ | .byteSliceLength _, _, hs, _, _
+  | .checked .., _, hs, _, _
+  | .wrap .., _, hs, _, _
+  | .word .., _, hs, _, _ | .complement .., _, hs, _, _
   | .vectorEmpty _, _, hs, _, _ | .enumLiteral _ _, _, hs, _, _ | .optionalU32None, _, hs, _, _
   | .optionalU32Some _, _, hs, _, _ | .vectorLength _ _, _, hs, _, _ | .enumResultOk _ _, _, hs, _, _
   | .enumResultErr _, _, hs, _, _ | .strLiteral _ _, _, hs, _, _ | .optionalRecordNone _, _, hs, _, _
@@ -545,6 +548,8 @@ theorem tree_sound (ctx : Ctx) (P : List AeneasScalar.Value) (henv : Env ctx P) 
   | .byteSliceGet .., _, _, h, _ => by simp [toTree] at h
   | .wordArrayGet .., _, _, h, _ => by simp [toTree] at h
   | .vectorIndex .., _, _, h, _ => by simp [toTree] at h
+  | .signedRem .., _, _, h, _ => by simp [toTree] at h
+  | .trySignedRem .., _, _, h, _ => by simp [toTree] at h
   | .vectorRemoveFront .., _, _, h, _ => by simp [toTree] at h
   | .vectorAppend .., _, _, h, _ => by simp [toTree] at h
   | .text .., _, _, h, _ => by simp [toTree] at h

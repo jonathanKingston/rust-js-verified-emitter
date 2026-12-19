@@ -5,7 +5,15 @@ use super::*;
 use crate::{compilation::Program, llbc as l};
 use serde_json::json;
 
+pub(crate) mod boolean_map;
+pub(crate) mod dispatch;
+mod flat;
+pub(crate) mod indexed;
+pub(crate) mod live_copy;
+mod traversal;
+pub(crate) use flat::Change;
 mod pair;
+pub(crate) mod projections;
 
 const BODY: &str = "expected one nested word update or a sibling copy and replacement";
 const ROOT: &str = "expected a unique mutable product in the selected extraction namespace";
@@ -13,15 +21,30 @@ const SCHEMA: &str = "functional product does not match the original Rust record
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Update {
+    Flat(Change),
     SignedReplacement,
     TextReplacement,
+    Consume,
     Transfer(u32),
     CheckedWrites(u32, u32),
+    BoolReload(usize),
+    CheckedReload(usize, u32),
     Nested(Vec<usize>),
     CopyThenSet { from: usize, to: usize },
 }
 
 const WORD: c::Type = c::Type::UInt(c::UInt::U32);
+
+// A pure unit result cannot justify ignoring a Rust destructor. Restrict
+// this role to an owned record of plain words and standard strings. Check
+// the actual drop and its two cleanup paths against the source below.
+fn consumed(decl: &Declaration, records: &[Record]) -> bool {
+    matches!(decl.parameters.as_slice(), [Scalar::Record { record: 0 }])
+        && decl.result.core() == c::Type::Unit
+        && decl.body == json!(["ret", ["unit"]])
+        && matches!(records, [row] if row.fields.iter().any(|f| f.ty.core() == c::Type::String)
+            && row.fields.iter().all(|f| matches!(f.ty.core(), WORD | c::Type::String)))
+}
 
 fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Update)> {
     let [Scalar::Record { record: root }, arg] = decl.parameters.as_slice() else {
@@ -114,6 +137,70 @@ fn schedule(decl: &Declaration, records: &[Record]) -> Result<(c::RecordId, Upda
     }
 }
 
+fn local_nominal<'a>(
+    source: &'a l::Source,
+    id: l::Id,
+    ns: &str,
+    name: &str,
+    error: &str,
+) -> Result<&'a l::TypeDeclaration> {
+    let t = source
+        .translated
+        .type_decls
+        .get(id)
+        .and_then(Option::as_ref)
+        .ok_or(error)?;
+    let own = local_name(source, &t.item_meta).ok_or(error)?;
+    if t.def_id != id
+        || !t.item_meta.is_local
+        || t.item_meta.is_extern
+        || t.item_meta.opacity != "Transparent"
+        || name != format!("{ns}.{own}")
+        || source
+            .translated
+            .type_decls
+            .iter()
+            .flatten()
+            .filter(|v| local_name(source, &v.item_meta) == Some(own))
+            .count()
+            != 1
+    {
+        return Err(error.into());
+    }
+    Ok(t)
+}
+
+fn public_root<'s, 'r>(
+    source: &'s l::Source,
+    root: &'r str,
+    artifacts: Option<&SourceArtifacts>,
+    error: &str,
+) -> Result<(&'r str, &'s l::Declaration)> {
+    use crate::scalar_core::dispatch_prefix::nominals;
+    let (ns, name) = root.split_once('.').ok_or(error)?;
+    let artifacts = artifacts.ok_or(error)?;
+    let declarations = source.translated.fun_decls.iter().flatten();
+    if declarations.clone().any(|d| d.item_meta.is_extern)
+        || artifacts
+            .lean_module
+            .lines()
+            .filter_map(|s| s.strip_prefix("namespace "))
+            .ne([ns])
+    {
+        return Err(error.into());
+    }
+    let mut roots = declarations.filter(|d| local_name(source, &d.item_meta) == Some(name));
+    let d = roots.next().ok_or(error)?;
+    if roots.next().is_some()
+        || !std::ptr::eq(nominals::function(source, d.def_id)?, d)
+        || !nominals::closed_local(d)
+        || !d.item_meta.attr_info.public
+    {
+        return Err(error.into());
+    }
+    Ok((ns, d))
+}
+
 fn local_name<'a>(source: &l::Source, meta: &'a l::ItemMeta) -> Option<&'a str> {
     let [
         l::PathPart::Ident { ident: (krate, a) },
@@ -130,6 +217,8 @@ struct Layouts<'a> {
     source: &'a l::Source,
     namespace: &'a str,
     records: &'a [Record],
+    flat: bool,
+    consume: bool,
     linked: BTreeMap<usize, l::Id>,
     text: Option<&'a crate::scalar_core::owned_text::Intrinsics>,
 }
@@ -182,13 +271,15 @@ impl Layouts<'_> {
                 return Err(SCHEMA.into());
             }
             match field.ty.core() {
+                c::Type::Bool
+                    if self.flat && actual["ty"] == json!({"Untagged":{"Scalar":"Bool"}}) => {}
                 WORD if actual["ty"]
                     == json!({"Untagged":{"Scalar":{"Integer":{"Unsigned":"U32"}}}}) => {}
                 c::Type::I32
                     if fields.len() == 1
                         && actual["ty"]
                             == json!({"Untagged":{"Scalar":{"Integer":{"Signed":"I32"}}}}) => {}
-                c::Type::String if fields.len() == 1 => {
+                c::Type::String if fields.len() == 1 || self.consume => {
                     let ty: l::Untagged<l::Type> =
                         serde_json::from_value(actual["ty"].clone()).map_err(|_| SCHEMA)?;
                     if !self.text.as_ref().is_some_and(|m| m.is_string(ty.get())) {
@@ -244,13 +335,22 @@ fn store_document(input: &[u8]) -> Result<Document> {
     })
 }
 
+pub(super) fn is_field_copy(decl: &Declaration, records: &[Record]) -> bool {
+    matches!(
+        flat::schedule(decl, records),
+        Ok((c::RecordId(0), Update::Flat(Change::Copy { .. })))
+    )
+}
+
+pub(crate) type CheckedUpdates = (Program, Vec<c::HostCapability>, c::ExternalAbi);
+
 pub(crate) fn lower(
     input: &[u8],
     roots: &[String],
     artifacts: Option<&SourceArtifacts>,
     text: bool,
     paired: bool,
-) -> Result<(Program, Vec<c::HostCapability>, c::ExternalAbi)> {
+) -> Result<CheckedUpdates> {
     let doc = if paired {
         if text {
             return Err("state pairs require a scalar boundary".into());
@@ -269,6 +369,16 @@ pub(crate) fn lower(
         return Err(ROOT.into());
     }
     let source = source_provenance::bound_source(doc.source_target.as_ref(), artifacts)?;
+    bound_updates(doc, roots, &source, text, paired)
+}
+
+pub(super) fn bound_updates(
+    doc: Document,
+    roots: &[String],
+    source: &l::Source,
+    text: bool,
+    paired: bool,
+) -> Result<CheckedUpdates> {
     if source
         .translated
         .fun_decls
@@ -278,8 +388,10 @@ pub(crate) fn lower(
     {
         return Err("standalone updates require an unhosted source".into());
     }
-    let string_args =
-        |d: &Declaration| matches!(d.parameters.as_slice(), [_,arg] if arg.core()==c::Type::Str);
+    let consume = text && !paired && doc.functions.iter().all(|d| consumed(d, &doc.records));
+    let string_args = |d: &Declaration| {
+        consume || matches!(d.parameters.as_slice(), [_,arg] if arg.core()==c::Type::Str)
+    };
     if doc.functions.iter().any(|d| string_args(d) != text) {
         return Err("expected one scalar-boundary export per mutable product root".into());
     }
@@ -289,14 +401,24 @@ pub(crate) fn lower(
         .ok_or(ROOT)?;
     let text_context = if text {
         Some(crate::scalar_core::RecordContext {
-            owned_text: crate::scalar_core::owned_text::Intrinsics::identify(&source)?,
+            owned_text: crate::scalar_core::owned_text::Intrinsics::identify(source)?,
             ..Default::default()
         })
     } else {
         None
     };
+    let flat = !paired
+        && !text
+        && !doc.records.is_empty()
+        && doc.records.iter().all(|r| {
+            r.fields
+                .iter()
+                .all(|field| matches!(field.ty.core(), WORD | c::Type::Bool))
+        });
     let mut schemas = Layouts {
-        source: &source,
+        flat: flat || paired,
+        consume,
+        source,
         namespace,
         records: &doc.records,
         linked: BTreeMap::new(),
@@ -313,7 +435,7 @@ pub(crate) fn lower(
             .fun_decls
             .iter()
             .flatten()
-            .filter(|d| local_name(&source, &d.item_meta) == Some(name));
+            .filter(|d| local_name(source, &d.item_meta) == Some(name));
         let d = matches.next().ok_or(ROOT)?;
         if matches.next().is_some()
             || !std::ptr::eq(
@@ -328,14 +450,29 @@ pub(crate) fn lower(
         {
             return Err(ROOT.into());
         }
-        let (root, update) = if paired {
+        if (flat || paired)
+            && matches!(decl.parameters.as_slice(),[arg] if arg.core()==WORD)
+            && decl.result.core() == WORD
+        {
+            selected.push((d, None));
+            continue;
+        }
+        let (root, update) = if consume {
+            (c::RecordId(0), Update::Consume)
+        } else if flat {
+            flat::schedule(decl, &doc.records)?
+        } else if paired {
             pair::schedule(decl, &doc.records)?
         } else {
             schedule(decl, &doc.records)?
         };
-        let arg = &d.body["Structured"]["locals"]["locals"][1]["ty"]["Untagged"]["Ref"][1];
+        let param = &d.body["Structured"]["locals"]["locals"][1]["ty"];
+        let arg = match &update {
+            Update::Flat(Change::OwnedReload) | Update::Consume => param,
+            _ => &param["Untagged"]["Ref"][1],
+        };
         schemas.link(root.0, arg)?;
-        selected.push((d, root, update));
+        selected.push((d, Some((root, update))));
     }
     if schemas.linked.len() + usize::from(paired) != doc.records.len() {
         return Err(SCHEMA.into());
@@ -348,13 +485,30 @@ pub(crate) fn lower(
         .any(|r| r.fields.iter().any(|f| f.ty.core() == c::Type::I32))
         && selected
             .iter()
-            .any(|(_, _, op)| *op != Update::SignedReplacement)
+            .any(|(_, entry)| !matches!(entry, Some((_, Update::SignedReplacement))))
     {
         return Err(BODY.into());
     }
-    let pure = lower_scalar_document(doc, roots, Features::BoundScalar)?;
+    // Only an authenticated wrapping field update can opt a record document
+    // into word expressions. An independent scalar sibling stays checked.
+    let wrapping = |entry: &Option<(c::RecordId, Update)>| {
+        matches!(entry, Some((_, Update::Flat(Change::WrappingAdd { .. }))))
+    };
+    let features = if selected.iter().any(|(_, entry)| wrapping(entry)) {
+        if doc.records.len() != 1
+            || selected.iter().zip(&doc.functions).any(|((_, entry), f)| {
+                !(wrapping(entry) || entry.is_none() && offset::companion(f))
+            })
+        {
+            return Err(BODY.into());
+        }
+        Features::WordBits
+    } else {
+        Features::BoundScalar
+    };
+    let pure = lower_scalar_document(doc, roots, features)?;
     let mut records = pure.records;
-    c::CompilationUnit::validate_with_records(
+    let checked = c::CompilationUnit::validate_with_records(
         pure.functions,
         roots
             .iter()
@@ -384,7 +538,12 @@ pub(crate) fn lower(
         roots: vec![],
         capabilities: vec![],
     };
-    for (decl, root, update) in selected {
+    for ((decl, entry), functional) in selected.into_iter().zip(checked.functions()) {
+        let Some((root, update)) = entry else {
+            flat::offset(source, decl, functional.ir())?;
+            functions.push(functional.ir().clone());
+            continue;
+        };
         let function = c::FunctionId(functions.len());
         abi.roots.push(function);
         let mut effects = crate::external_core::Effects {
@@ -393,7 +552,7 @@ pub(crate) fn lower(
             abi: &mut abi,
         };
         functions.push(crate::llbc_unit::witness_record_update(
-            &source,
+            source,
             decl,
             root,
             &records,

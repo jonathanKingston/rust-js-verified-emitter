@@ -36,6 +36,14 @@ class AeneasUnitTests(unittest.TestCase):
             self.assertIn("chosen arms swapped", edits)
             self.assertTrue(all(edit != source.replace(": v6", ": v7") for edit in edits.values()))
 
+    def test_dispatch_requires_both_the_equivalent_and_active_edits(self):
+        text = "const $slot = 0xffffffff;"
+        self.assertEqual(units.equivalent_dispatch_edit(text), "const $slot = 0xfffffffe;")
+        self.assertEqual(re.sub(*units.DISPATCH_ACTIVE, text), "const $slot = 0x8;")
+        for other in ("", text + text, "const $first = 0x7;" + text):
+            with self.assertRaisesRegex(AssertionError, "one Completed discriminant"):
+                units.equivalent_dispatch_edit(other)
+
     def test_generic_field_and_sum_mutations_preserve_distinct_formals(self):
         for value, other in (("$a", "$b"), ("$b", "$a")):
             text = "function $x_block($a, $b) {\n  return " + value + ";\n}"
@@ -236,6 +244,72 @@ class AeneasUnitTests(unittest.TestCase):
                 with self.subTest(code=code, message=message), self.assertRaises(AssertionError):
                     check(code, message)
 
+    def test_only_the_selected_record_claim_can_reject_a_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Gsum.lean"
+            cert.write_text("theorem e0_sum_record :\n    e0_sum_valid = true := by\n  decide_closed_kernel\n")
+            error = (f"{cert}:3:2: error: (kernel) application type mismatch\n"
+                     "  id (Eq.refl true)\nargument has type\n  true = true\nbut function has type\n"
+                     "  decide (e0_sum_valid = true) = true → decide (e0_sum_valid = true) = true\n")
+
+            def check(status, text, name="sum"):
+                result = subprocess.CompletedProcess([], status, text, "")
+                units.require_kernel_refusal(result, cert, "wrong field", field=name)
+
+            check(1, error)
+            for status, text, name in [
+                    (1, error.replace("e0_sum_valid", "e0_other_valid", 1), "sum"),
+                    (1, error.replace("true = true", "false = true"), "sum"),
+                    (0, error, "sum"), (-9, error, "sum"), (124, error, "sum"),
+                    (1, error, "offset"), (1, error + "out of memory", "sum"),
+                    (1, error.replace("e0_sum_valid", "e0_offset_valid"), "sum"),
+                    (1, error.replace(":3:2:", ":2:2:"), "sum"),
+                    (1, error + f"{cert}:6:2: error: unknown constant\n", "sum")]:
+                with self.subTest(status=status, text=text, name=name), self.assertRaises(AssertionError):
+                    check(status, text, name)
+
+    def test_text_move_requires_refutation_of_the_selected_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Gkeep.lean"
+            cert.write_text("theorem e0_keep_move : (JsCore.TextMove.check\n"
+                            '    program "keep.mjs" "keep").isSome = true := by\n  decide +kernel\n')
+            error = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
+                     '  (TextMove.check program "keep.mjs" "keep").isSome = true\nis false\n')
+
+            def check(status, text, name="keep"):
+                result = subprocess.CompletedProcess([], status, text, "")
+                units.require_kernel_refusal(result, cert, "missing guard", move=name)
+
+            check(1, error)
+            for status, text, name in [(0, error, "keep"), (-9, error, "keep"), (124, error, "keep"),
+                                       (1, error, "other"), (1, error, None),
+                                       (1, error.replace("keep.mjs", "other.mjs"), "keep"),
+                                       (1, error.replace("is false", "is true"), "keep"),
+                                       (1, error + "(kernel) excessive memory consumption detected", "keep"),
+                                       (1, error + f"{cert}:1:2: error: unrelated", "keep")]:
+                with self.subTest(status=status, text=text, name=name), self.assertRaises(AssertionError):
+                    check(status, text, name)
+
+    def test_missing_slice_guard_requires_the_guard_claim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cert = Path(tmp) / "Ghead.lean"
+            cert.write_text("theorem e0_head_guard : AeneasJsCoreCheck.guardedLiteral\n"
+                            "    e0_head_tree 0 = true := by\n  decide +kernel\n")
+            error = (f"{cert}:3:2: error: Tactic `decide` proved that the proposition\n"
+                     "  AeneasJsCoreCheck.guardedLiteral e0_head_tree 0 = true\nis false\n")
+
+            def check(status, text, guard="head"):
+                result = subprocess.CompletedProcess([], status, text, "")
+                units.require_kernel_refusal(result, cert, "missing guard", guard=guard, require_guard=True)
+
+            check(1, error)
+            for status, text, name in [(0, error, "head"), (-9, error, "head"), (124, error, "head"),
+                                       (1, error, "wrong"), (1, error, None),
+                                       (1, error + "out of memory", "head"),
+                                       (1, error.replace("guardedLiteral", "chkT"), "head")]:
+                with self.subTest(status=status, text=text, name=name), self.assertRaises(AssertionError):
+                    check(status, text, name)
+
 
 class GuardMutationTests(unittest.TestCase):
     def test_only_completed_guard_disagreement_counts(self):
@@ -254,9 +328,14 @@ class GuardMutationTests(unittest.TestCase):
 
 
 class CounterSchedulingTests(unittest.TestCase):
-    def test_core_mutations_run_once_in_order_with_original_files(self):
-        labels = [*counter.BUILDS["core"]["changes"], "trailing", "duplicate"]
-        self.assertEqual(len(labels), 13)
+    def test_serial_mutations_run_once_in_order_with_original_files(self):
+        for build, count in (("core", 13), ("llbc", 16)):
+            with self.subTest(build=build):
+                self.check_serial_mutations(build, count)
+
+    def check_serial_mutations(self, build, count):
+        labels = [*counter.BUILDS[build]["changes"], "trailing", "duplicate"]
+        self.assertEqual(len(labels), count)
         mutations = {name: object() for name in labels}
         seen = []
 
@@ -266,8 +345,14 @@ class CounterSchedulingTests(unittest.TestCase):
             return "parser" if name == "duplicate" else "kernel"
 
         with patch.object(counter, "ThreadPoolExecutor", wraps=counter.ThreadPoolExecutor) as pool:
-            with redirect_stdout(io.StringIO()):
-                outcomes = counter.run_mutations("core", mutations, check)
+            log = io.StringIO()
+            with redirect_stdout(log):
+                outcomes = counter.run_mutations(build, mutations, check)
+        lines = [line for label in labels for line in (
+            f"{build} mutation {label}: start",
+            f"{build} mutation {label}: rejected by {outcomes[label]}",
+        )]
+        self.assertEqual(log.getvalue().splitlines(), lines)
         pool.assert_called_once_with(max_workers=1)
         self.assertEqual(seen, labels)
         self.assertEqual(list(outcomes), labels)
@@ -281,14 +366,14 @@ class CounterSchedulingTests(unittest.TestCase):
             def interrupted(name, files):
                 raise error
 
-            log = io.StringIO()
-            with self.subTest(error=error), redirect_stdout(log), self.assertRaises(type(error)):
-                counter.run_mutations("core", {"bound": {}}, interrupted)
-            self.assertIn("bound: start", log.getvalue())
-            self.assertNotIn("rejected", log.getvalue())
+            for build in ("core", "llbc"):
+                log = io.StringIO()
+                with self.subTest(build=build, error=error), redirect_stdout(log), self.assertRaises(type(error)):
+                    counter.run_mutations(build, {"bound": {}}, interrupted)
+                self.assertEqual(log.getvalue(), f"{build} mutation bound: start\n")
 
     def test_other_builds_keep_their_worker_limits(self):
-        for build, workers in (("llbc", 3), ("aeneas", 3), ("scanner", 1), ("shared-llbc", 1)):
+        for build, workers in (("aeneas", 3), ("scanner", 1), ("shared-llbc", 1)):
             with self.subTest(build=build), patch.object(
                     counter, "ThreadPoolExecutor", wraps=counter.ThreadPoolExecutor) as pool:
                 self.assertEqual(counter.run_mutations(build, {"a": 1, "b": 2},
