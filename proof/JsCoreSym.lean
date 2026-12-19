@@ -121,6 +121,25 @@ def mapsRec? (p : Program) (path : String) : Option Nat :=
     | _ => none
   | none => none
 
+/-- `$mapOption(old)`: `return old === undefined ? null : { value: old };` -/
+def mapOption? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.ret (some (.cond (.bin .strictEq (.var v1) .undef) .null (.object .record [("value", .var v2)])))] =>
+    v1 = v ∧ v2 = v
+  | _, _ => false
+
+/-- `$mapInsert(map, key, value)`: `const old = map.get(key); map.set(key, value);
+return opt(old);` where `opt` is `$mapOption`. -/
+def mapInsert? (p : Program) (path : String) (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [m, k, v], [.decl true [(o, some (.mapCall .get (.var m1) [.var k1]))],
+      .eval (.mapCall .set (.var m2) [.var k2, .var v2]), .ret (some (.call g [.var o1]))] =>
+    decide (m1 = m ∧ k1 = k ∧ m2 = m ∧ k2 = k ∧ v2 = v ∧ o1 = o ∧ m ≠ k ∧ m ≠ v ∧ k ≠ v ∧ o ≠ m ∧ o ≠ k ∧ o ≠ v) &&
+      match resolve p (p.length + 1) path g with
+      | some (_, opt) => mapOption? opt
+      | none => false
+  | _, _ => false
+
 /-- The `u8` guard the emitters print for a parameter, which returns its
 argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
 else throw; return v;`. -/
@@ -179,6 +198,8 @@ inductive SVal where
   /-- The token passed as argument `param`: a key of the `WeakMap` at `store`
   that holds a `Map`, where the `$maps` record at `rec` names that store. -/
   | ptoken (rec store param : Nat)
+  /-- The `Map` that the `WeakMap` at `store` holds for the token argument `param`. -/
+  | pmap (store param : Nat)
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -376,6 +397,24 @@ def pureList (env : SEnv) (sh : SHeap) : List Expr → Option (List SVal)
 def paramSlots : List Name → List SVal → SEnv
   | p :: ps, v :: vs => ⟨p, false, v⟩ :: paramSlots ps vs
   | _, _ => []
+
+/-- The writes logged so far to the `Map` of token argument `i` in the store
+at `s`: none when the code wrote to another map. -/
+def logWrites (sh : SHeap) (s i : Nat) : Option (List (Nat × Nat)) :=
+  match sh.log with
+  | none => some []
+  | some l => if l.store = s ∧ l.param = i then some l.writes else none
+
+/-- `$maps.u32.get(t)` for a token `t`, or a local holding such a `Map`: the
+store and the token's argument. -/
+def mapRefOf (p : Program) (path : String) (env : SEnv) (sh : SHeap) : Expr → Option (Nat × Nat)
+  | .mapCall .get (.field (.global "$maps") "u32") [tok] => match pureE env sh tok with
+    | some (.ptoken r s i) => if mapsRec? p path = some r then some (s, i) else none
+    | _ => none
+  | .var x => match lookupS env x with
+    | some (.pmap s i) => some (s, i)
+    | _ => none
+  | _ => none
 
 /-- A value and the heap and local count after computing it. -/
 abbrev VOut := SVal × SHeap × Nat
@@ -644,6 +683,16 @@ def symCall : Nat → Program → String → SHeap → Nat → Name → List SVa
         some (.bind op a b (.leaf (.scalar (.local n) .u32, sh, n + 1)))
       | _, some op, [.scalar a .u64, .scalar b .u64] =>
         some (.bind op a b (.leaf (.scalar (.local n) .u64, sh, n + 1)))
+      | _, _, [.pmap s i, .scalar key .text, .scalar val .u32] =>
+        if mapInsert? p path' fn = true then do
+          let w ← logWrites sh s i
+          let log : MapLog := ⟨s, i, w ++ [(n, n + 1)]⟩
+          return .let_ key (.let_ val (.branch (.mapHas s i w (.local n))
+            (.let_ (.mapGet s i w (.local n))
+              (.leaf (.ref sh.objs.length,
+                ⟨sh.objs ++ [⟨.record, [("value", .scalar (.local (n + 2)) .u32)]⟩], some log⟩, n + 3)))
+            (.leaf (.null, { sh with log := some log }, n + 2))))
+        else none
       | _, _, _ => match guardTy? fn, args with
         | some t, [.scalar _ t'] => if t = t' then some (.leaf (.undef, sh, n)) else none
         | _, _ =>
@@ -679,6 +728,22 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
     | .cond c y n => do
       let .scalar s .bool ← pureE st.env st.heap c | none
       return .branch s (← symRhs k p path st y) (← symRhs k p path st n)
+    -- `$maps.u32.get(t)`: the token's `Map`.
+    | .mapCall .get (.field (.global "$maps") "u32") [tok] => do
+      let (s, i) ← mapRefOf p path st.env st.heap (.mapCall .get (.field (.global "$maps") "u32") [tok])
+      return .leaf (.pmap s i, st.heap, st.n)
+    -- `m.has(key)` for a string key.
+    | .mapCall .has m [key] => do
+      let (s, i) ← mapRefOf p path st.env st.heap m
+      let w ← logWrites st.heap s i
+      let .scalar kx .text ← pureE st.env st.heap key | none
+      return .leaf (.scalar (.mapHas s i w kx) .bool, st.heap, st.n)
+    -- `m.size`, bound as a `u32` (stuck past `u32::MAX`).
+    | .field m "size" => match mapRefOf p path st.env st.heap m with
+      | some (s, i) => do
+        let w ← logWrites st.heap s i
+        return .let_ (.mapSize s i w) (.leaf (.scalar (.local st.n) .u32, st.heap, st.n + 1))
+      | none => do return .leaf (← pureE st.env st.heap (.field m "size"), st.heap, st.n)
     | e => do return .leaf (← pureE st.env st.heap e, st.heap, st.n)
 
 def symDecl : Nat → Program → String → Bool → St → List (Name × Option Expr) → Option (STree Out)
@@ -877,7 +942,7 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
 
 /-- A finished body returns a scalar, `null` or a fresh record of scalars
 (or of records). -/
-def finishLeaf : Out → Option Tree
+def finishRet : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
   | .ret .null _ _ => some (.ret .null)
   | .ret .undef _ _ => some (.ret .undef)
@@ -886,6 +951,15 @@ def finishLeaf : Out → Option Tree
       | some sf => some (.record sf)
       | none => .obj <$> objFields sh 1000 fs
     | _ => none
+  | _ => none
+
+/-- `finishRet`, and with the writes to a caller's `Map`, if any. -/
+def finishLeaf (o : Out) : Option Tree := do
+  let t ← finishRet o
+  match o with
+  | .ret _ sh _ => match sh.log with
+    | none => some t
+    | some l => some (.wrote l.store l.param l.writes t)
   | _ => none
 
 def finishTree : STree Out → Option Tree := finishWith finishLeaf

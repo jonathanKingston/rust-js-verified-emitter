@@ -139,7 +139,7 @@ inductive SExpr where
   /-- Whether the `Map` of the token argument `param` (in the `WeakMap` at
   `store`), after the writes `writes` (pairs of locals: key, value), has `key`. -/
   | mapHas (store param : Nat) (writes : List (Nat × Nat)) (key : SExpr)
-  /-- That map's value for `key`, or `undefined`. -/
+  /-- That map's value for `key` (a `u32` number), or `undefined`. -/
   | mapGet (store param : Nat) (writes : List (Nat × Nat)) (key : SExpr)
   /-- That map's `size`, when it is at most `u32::MAX`. -/
   | mapSize (store param : Nat) (writes : List (Nat × Nat))
@@ -323,7 +323,10 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
   | .mapGet s i w k => do
     let en ← mapAfter params locals s i w
     let kv ← evalE params locals k
-    some ((en.lookup kv).getD .undef)
+    match en.lookup kv with
+    | some (.num x) => if 0 ≤ x ∧ x ≤ u32Max then some (.num x) else none
+    | some _ => none
+    | none => some .undef
   | .mapSize s i w => do
     let en ← mapAfter params locals s i w
     if (en.length : Int) ≤ u32Max then some (.num en.length) else none
