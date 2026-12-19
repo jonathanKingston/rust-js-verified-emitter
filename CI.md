@@ -31,9 +31,10 @@ included), every push to `main` and manual dispatch.
 | `Quick checks` (~7 min) | The Lean proof-coverage ratchet (`tools/proof_coverage.py`, see below), `tools/lint_rust.sh`, `validate.py rust`, `validate.py lean-models`, the validation tooling unit tests and `node --test tools/*.test.mjs`. Installs only Rust and Lean (`setup_ci.sh --quick`) |
 | `Proof area (browser-proofs)` | Narrow PR-only path described below |
 | `Pinned Linux verification` | Everything below |
+| `Pinned Linux certificates` | Runs beside the full gate on a second runner: the build's prerequisites, then the certificate mutation tests and the fixture certificates (`certify_aeneas_units.py`), which `Pinned Linux verification` skips (`VETCH_BUILD_SHARD`) |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
-  minutes and does not hold a runner for 85. If quick checks or classification
+  minutes without tying up a runner for the full suite. If quick checks or classification
   fail, the full gate job still starts and fails at once, so it can never show
   as passed (GitHub counts a *skipped* job as passing a required check).
 - **Docs-only changes** skip both tiers. A change counts as docs-only when every
@@ -41,6 +42,28 @@ included), every push to `main` and manual dispatch.
   READMEs are compiled into rustdoc, so they run doctests). Pull requests are
   classified on their whole diff against the base, not the last push.
 - A newer push to the same branch or PR cancels the older run.
+- The full gate is split over two runners. `tools/build.sh` reads
+  `VETCH_BUILD_SHARD`: `main` skips the certificate mutation tests
+  (`test_counter_validation.py`, `test_aeneas_generic.py`,
+  `test_compact_scanner_certificate.py`, `test_scanner_overflow_claim.py`) and
+  `certify_aeneas_units.py`; `certs` runs those plus the prerequisites they
+  read and skips the other source-certificate checks and everything after the
+  build; `all` (the default, for local runs) runs both. The merge verdict
+  requires both jobs to pass.
+- Pushes to `main` and manual runs include the Aeneas TodoMVC proof and
+  browser replay (`verify.py --aeneas-todo`, about 18 minutes). To include
+  them in a full PR check too, add `<!-- verify-aeneas-todo -->` to the PR
+  description before opening it or pushing the next commit. Editing the
+  description alone does not start a run. The marker leaves the change
+  classifier and all required checks intact. A successful full PR run
+  with the marker covers the demo without a second manual workflow.
+
+The full Linux jobs independently generate the `fresh`, `ignore` and `identity`
+Stores modules and declarations. Each hashes the same ordered list of export
+names, byte lengths and SHA-256 values. The merge gate requires both receipts
+from that workflow to match. An unsharded run compares the files directly.
+For a local split run, give each job a fresh `VETCH_STORE_RECEIPT` path and
+compare the receipts before accepting the combined run.
 
 ## Proof areas
 
