@@ -542,7 +542,7 @@ def bind_decimal(text):
 # the exact generated declaration and its replacement; nothing else is edited.
 TEXT_MAP_BINDINGS = [
     ("axiom alloc.collections.btree.map.BTreeMap (K : Type _) (V : Type _) (A :\n  Type _) : Type\n",
-     "def alloc.collections.btree.map.BTreeMap (K : Type) (V : Type) (A : Type) : Type :=\n"
+     "abbrev alloc.collections.btree.map.BTreeMap (K : Type) (V : Type) (A : Type) : Type :=\n"
      "  AeneasTextMap.Map K V\n"),
     ("axiom alloc.collections.btree.map.BTreeMapKVGlobal.new\n  (K : Type _) (V : Type _) :\n"
      "  Result (alloc.collections.btree.map.BTreeMap K V alloc.alloc.Global)\n",
@@ -592,6 +592,21 @@ TEXT_MAP_BINDINGS = [
     ("axiom alloc.string.String.Insts.CoreCmpOrd.cmp\n  : String → String → Result Ordering\n",
      "def alloc.string.String.Insts.CoreCmpOrd.cmp\n  : String → String → Result Ordering :=\n"
      "  AeneasTextMap.compareString\n"),
+    # The equality and partial order the `Ord` instances carry: unused by the
+    # modelled operations, bound to the same byte-wise order so the
+    # instances (and so the source functions) are computable.
+    ("axiom Str.Insts.CoreCmpPartialOrdStr.partial_cmp\n  : Str → Str → Result (Option Ordering)\n",
+     "def Str.Insts.CoreCmpPartialOrdStr.partial_cmp\n  : Str → Str → Result (Option Ordering) :=\n"
+     "  AeneasTextMap.partialStr\n"),
+    ("axiom Str.Insts.CoreCmpPartialEqStr.eq : Str → Str → Result Bool\n",
+     "def Str.Insts.CoreCmpPartialEqStr.eq : Str → Str → Result Bool :=\n  AeneasTextMap.equalStr\n"),
+    ("axiom alloc.string.String.Insts.CoreCmpPartialEqString.eq\n  : String → String → Result Bool\n",
+     "def alloc.string.String.Insts.CoreCmpPartialEqString.eq\n  : String → String → Result Bool :=\n"
+     "  AeneasTextMap.equalString\n"),
+    ("axiom alloc.string.String.Insts.CoreCmpPartialOrdString.partial_cmp\n"
+     "  : String → String → Result (Option Ordering)\n",
+     "def alloc.string.String.Insts.CoreCmpPartialOrdString.partial_cmp\n"
+     "  : String → String → Result (Option Ordering) :=\n  AeneasTextMap.partialString\n"),
 ]
 
 
@@ -608,8 +623,8 @@ def bind_text_maps(text):
             text = text.replace(axiom, definition)
         elif axiom.split("\n")[0] in text:
             raise AssertionError(f"unexpected opaque declaration: {axiom.splitlines()[0]}")
-    if "axiom alloc.collections.btree" in text:
-        raise AssertionError("an opaque BTreeMap operation is left unbound")
+    if "\naxiom " in text:
+        raise AssertionError("an opaque declaration is left unbound in a text-map module")
     return text
 
 

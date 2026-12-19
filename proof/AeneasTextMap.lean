@@ -25,7 +25,7 @@ namespace AeneasTextMap
 open Aeneas Aeneas.Std
 
 /-- The entries, oldest first. -/
-def Map (K V : Type) : Type := List (K × V)
+abbrev Map (K V : Type) : Type := List (K × V)
 
 def new (K V : Type) : Result (Map K V) := .ok ([] : List (K × V))
 
@@ -77,6 +77,19 @@ def compareStr (a b : Str) : Result Ordering := .ok (compareBytes (strBytes a) (
 
 def compareString (a b : String) : Result Ordering :=
   .ok (compareBytes (a.toByteArray.toList.map UInt8.toNat) (b.toByteArray.toList.map UInt8.toNat))
+
+def equalStr (a b : Str) : Result Bool := do
+  let o ← compareStr a b
+  .ok (o == .eq)
+def partialStr (a b : Str) : Result (Option Ordering) := do
+  let o ← compareStr a b
+  .ok (some o)
+def equalString (a b : String) : Result Bool := do
+  let o ← compareString a b
+  .ok (o == .eq)
+def partialString (a b : String) : Result (Option Ordering) := do
+  let o ← compareString a b
+  .ok (some o)
 
 /-- `String: Borrow<str>`: the same bytes. -/
 def borrowString (text : String) : Result Str :=

@@ -1443,7 +1443,7 @@ private def modelOp (callee : Name) (op : Name) : Bool := callee == op
 `len`, or `insert` of a `String` key. -/
 private def mapStepWith (ctx : List (Option (ScalarExpr × Scalar))) (fuel : Nat) (callee : Name)
     (a : Array Expr) (expected : Option Scalar) : ExportM (Option Tree) := do
-  if modelOp callee ``AeneasTextMap.new && a.size == 2 then
+  if (modelOp callee ``AeneasTextMap.new || mapOp callee "BTreeMapKVGlobal.new") && a.size == 2 then
     unless expected == some .textMap do throwError "BTreeMap::new result type mismatch"
     return some .mapNew
   if modelOp callee ``AeneasTextMap.containsKey && a.size == 7 then
@@ -5520,7 +5520,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
   for entry in entries.take roots.length do
     if !privateProductResults && !recordOptions && (isOptionalRecord entry.result || entry.parameters.any isOptionalRecord) then
       throw (IO.userError "public Aeneas optional records are outside current admission")
-    if (!privateProductResults && !livePair && hasProduct records entry.result) ||
+    if (!privateProductResults && !livePair && !textMaps && hasProduct records entry.result) ||
         entry.parameters.any (hasProduct records) then
       throw (IO.userError "public product signatures are outside current admission")
   for entry in entries.take roots.length do
@@ -5545,7 +5545,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         ((encode entry.tree).splitOn "{\"option\":").length > 1) then
       throw (IO.userError "Aeneas options in loops are outside current admission")
   for record in records do
-    if !fieldOptions && !wordPayloads && record.fields.any (fun field => isOption field.ty) then
+    if !fieldOptions && !wordPayloads && !textMaps && record.fields.any (fun field => isOption field.ty) then
       throw (IO.userError "Aeneas option record fields are outside current admission")
   -- Results likewise: results, constructors and matches in loop-free bodies.
   for entry in entries do
@@ -5769,7 +5769,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         "List.length_append","List.length_nil","List.length_cons","List.nil_append","U32.max_eq",
         "Nat.reduceLT","Nat.reduceAdd","Nat.zero_add","ne_self_iff_false","ite_false","ite_true"] else []) ++
       (if records.any (·.product) then ["Aeneas.Std.uncurry"] else []) ++ ["List.mapM", "List.mapM.loop"] ++
-      (if textMaps then ["AeneasScalar.evalMapContains", "AeneasScalar.evalMapLen", "AeneasScalar.evalMapInsert",
+      (if textMaps then ["AeneasScalar.evalMapContains", "AeneasScalar.evalMapLen", "AeneasScalar.evalMapInsert", "AeneasTextMap.new", "Aeneas.Std.bind_ok",
         "AeneasScalar.encodeOption"] else []) ++
       (if fieldOptions || entries.any (fun e => isOption e.result || hasOptionMatch e.tree) then ["AeneasScalar.encodeOption"] else []) ++
       (if optionResults || resultInputs || textResults ||
