@@ -627,9 +627,7 @@ def formatTexts : List (Option Value) → Option (List String)
 
 def evalFormat (template : List Nat) (args : List (Option Value)) : Result Value :=
   match formatTexts args with
-  | some texts => match AeneasFormat.interp template texts with
-    | some s => .ok (.string s)
-    | none => .fail .panic
+  | some texts => do return .string (← AeneasFormat.run template texts)
   | none => .fail .undef
 
 -- A malformed nominal value or unobserved tag is distinct from Rust Err ().

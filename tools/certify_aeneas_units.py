@@ -569,6 +569,8 @@ FORMAT_IMPLS = [
      "  Str → core.fmt.Formatter → Result ((core.result.Result Unit\n"
      "    core.fmt.Error) × core.fmt.Formatter)\n"),
 ]
+FORMAT_RESULTS = {"alloc.fmt.format": "AeneasFormat.format",
+                  "core.hint.must_use": "AeneasFormat.mustUse"}
 FORMAT_CALLS = {"core.fmt.rt.Argument.new_display": "AeneasFormat.display",
                 "core.fmt.Arguments.new": "AeneasFormat.arguments"}
 
@@ -590,6 +592,10 @@ def bind_format(text):
         text = text.replace(impl, impl.replace("axiom ", "def ", 1) + "  := AeneasFormat.unwritten\n")
     for call, model in FORMAT_CALLS.items():
         text = text.replace(call, model)
+    # The bodies call the model directly; the linked definitions stay for
+    # anything else that names them.
+    for call, model in FORMAT_RESULTS.items():
+        text = re.sub(r"(?<!def )\b" + re.escape(call) + r"\b", model, text)
     if "axiom alloc.fmt" in text or "core.fmt.rt.Argument.new" in text or "core.fmt.Arguments" in text:
         raise AssertionError("unexpected format! expansion")
     return text.replace(header, header + "public import AeneasFormat\n")

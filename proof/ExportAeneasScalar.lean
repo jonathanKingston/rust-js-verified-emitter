@@ -605,6 +605,13 @@ proof unfolds each one the body uses. -/
 private def formatNames : List Name :=
   [``AeneasFormat.display, ``AeneasFormat.arguments, ``AeneasFormat.format, ``AeneasFormat.mustUse]
 
+/-- What the source proof unfolds to meet `Tree.format`'s evaluation: the
+argument texts and each `Render` instance. `AeneasFormat.run` stays folded
+on both sides. -/
+private def formatRules : List Name :=
+  [``AeneasScalar.evalFormat, ``AeneasScalar.formatTexts, ``AeneasFormat.renderU32,
+   ``AeneasFormat.renderI32, ``AeneasFormat.renderBool, ``AeneasFormat.renderStr, ``AeneasFormat.strText]
+
 /-- A `format!` body: each argument displayed, the template applied, the
 text returned. -/
 private def formatShape : Tree → Bool
@@ -5030,6 +5037,8 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         if ordNames.contains used then textCalls := textCalls ++ [used]
         if ← decimalLink used then textCalls := textCalls ++ [used] ++ decimalRules
         if formatText && formatNames.contains used then textCalls := textCalls ++ [used]
+      if formatText && body.getUsedConstants.any formatNames.contains then
+        textCalls := textCalls ++ formatRules
       if choice.isSome && !matchers.isEmpty then
         throwError "expected a direct scalar Copy choice"
       let key := if instanceSlot.isSome then slotKey else callee.toString

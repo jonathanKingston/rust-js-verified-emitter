@@ -50,21 +50,31 @@ def utf8 (bytes : List Nat) : Option String :=
 template is not plain text and `{}` placeholders that use each argument once.
 `k` literal bytes are still to come, after those in `buf`. -/
 def interpGo : List Nat → Nat → List Nat → List String → Option String
+  | [], _, _, _ => none
   | b :: rest, k + 1, buf, args =>
     if k = 0 then (utf8 (buf ++ [b])).bind fun lit => (interpGo rest 0 [] args).map (lit ++ ·)
     else interpGo rest k (buf ++ [b]) args
-  | [0], 0, _, [] => some ""
-  | 0xc0 :: rest, 0, _, a :: args => (interpGo rest 0 [] args).map (a ++ ·)
-  | n :: rest, 0, _, args => if 1 ≤ n ∧ n ≤ 127 then interpGo rest n [] args else none
-  | [], _, _, _ => none
+  | b :: rest, 0, _, args =>
+    if b = 0 then (match rest, args with
+      | [], [] => some ""
+      | _, _ => none)
+    else if b = 0xc0 then (match args with
+      | a :: args => (interpGo rest 0 [] args).map (a ++ ·)
+      | [] => none)
+    else if b ≤ 127 then interpGo rest b [] args
+    else none
 
 def interp (template : List Nat) (args : List String) : Option String := interpGo template 0 [] args
 
-/-- `Arguments::new(template, args)`, formatted. -/
-def arguments {N M : Usize} (template : Aeneas.Std.Array U8 N) (args : Aeneas.Std.Array String M) : Result String :=
-  match interp (template.val.map (·.val)) args.val with
+/-- A template applied to texts, panicking where `interp` has no answer. -/
+def run (template : List Nat) (args : List String) : Result String :=
+  match interp template args with
   | some s => .ok s
   | none => .fail .panic
+
+/-- `Arguments::new(template, args)`, formatted. -/
+def arguments {N M : Usize} (template : Aeneas.Std.Array U8 N) (args : Aeneas.Std.Array String M) : Result String :=
+  run (template.val.map (·.val)) args.val
 
 /-- `alloc::fmt::format` of formatted arguments. -/
 def format (s : String) : Result String := .ok s
