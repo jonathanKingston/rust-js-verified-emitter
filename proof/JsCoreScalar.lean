@@ -1,4 +1,5 @@
 import JsCore
+import TextParse
 
 /-!
 # Scalar trees
@@ -132,6 +133,11 @@ inductive SExpr where
   /-- JavaScript `left + right` where an operand is a string: concatenation,
   converting an integral Number operand to its decimal text. -/
   | concat (left right : SExpr)
+  /-- `$parsed_or($parse_decimal(text, signed), fallback)`: the integer Rust's
+  `str::parse` reads from the string `text` (`TextParse.parse` on its UTF-16
+  units), or `fallback` where it fails. Undefined for a text of `2^53` units or
+  more, where JavaScript's index arithmetic is no longer exact. -/
+  | parseOr (signed : Bool) (text fallback : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -276,6 +282,14 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
       | .ok (.str s) => some (.str s)
       | _ => none
     | _, _ => none
+  | .parseOr sg t f => match evalE params locals t with
+    | some (.str s) =>
+      if (utf16 s).length < 9007199254740992 then
+        match TextParse.parse sg (utf16 s) with
+        | some n => some (.num n)
+        | none => evalE params locals f
+      else none
+    | _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
