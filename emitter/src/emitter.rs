@@ -1252,7 +1252,9 @@ impl Module {
         // reader takes `$text` alone); every other module keeps its bytes.
         let text_parts = [Helper::Text, Helper::TextList, Helper::Utf8, Helper::Remove];
         if !emission.helpers.contains(&Helper::TextMap)
-            && text_parts.iter().any(|part| emission.helpers.contains(part))
+            && text_parts
+                .iter()
+                .any(|part| emission.helpers.contains(part))
         {
             for part in &text_parts {
                 emission.helpers.remove(part);
