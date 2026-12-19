@@ -95,6 +95,16 @@ impl OwnedType {
         }
     }
 
+    pub(super) fn uses_list_helper(&self) -> bool {
+        match self {
+            Self::List(_) => true,
+            Self::Option(item) => item.uses_list_helper(),
+            Self::Result(ok, err) => ok.uses_list_helper() || err.uses_list_helper(),
+            Self::Record(_, fields) => fields.iter().any(|(_, field)| field.uses_list_helper()),
+            _ => false,
+        }
+    }
+
     pub(super) fn predicate(&self, value: &str, depth: usize) -> String {
         match self {
             Self::Byte => {
@@ -458,7 +468,7 @@ impl FunctionEmitter<'_> {
                             module.collection_item(dest, 8).is_ok_and(|ty| ty == item)
                         }) =>
             {
-                self.emission.helpers.insert(Helper::Text);
+                self.emission.helpers.insert(Helper::Remove);
                 format!("$remove({}, {})", args[0], args[1])
             }
             (Some("alloc"), Some("string"), "from", [text])
@@ -556,7 +566,7 @@ impl FunctionEmitter<'_> {
             (Some("core"), Some("str"), "len", [text])
                 if borrowed_str(text.ty()) && dest.unsigned("Usize") =>
             {
-                self.emission.helpers.insert(Helper::Text);
+                self.emission.helpers.insert(Helper::Utf8);
                 format!("$utf8.encode({}).length", args[0])
             }
             // A `&str` pattern: both strings are well formed, so the UTF-16

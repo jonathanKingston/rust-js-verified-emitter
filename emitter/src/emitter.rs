@@ -424,6 +424,9 @@ enum Helper {
     Checked,
     FloatCast,
     Text,
+    TextList,
+    Utf8,
+    Remove,
     TextMap,
     Push,
     Patterns,
@@ -706,16 +709,20 @@ function $splitOnce(text, pattern) {
 }"#
             }
             Self::Text => {
-                r#"const $utf8 = new TextEncoder();
-function $text(value) {
+                r#"function $text(value) {
   return typeof value === "string" && value.isWellFormed();
-}
-function $list(value, accepts) {
+}"#
+            }
+            Self::TextList => {
+                r#"function $list(value, accepts) {
   if (!Array.isArray(value)) return false;
   for (let i = 0; i < value.length; i++) if (!accepts(value[i])) return false;
   return true;
-}
-function $remove(value, index) {
+}"#
+            }
+            Self::Utf8 => "const $utf8 = new TextEncoder();",
+            Self::Remove => {
+                r#"function $remove(value, index) {
   if (index >= value.length) throw new Error("Rust panic");
   return value.splice(index, 1)[0];
 }"#
@@ -3484,6 +3491,9 @@ impl<'a> FunctionEmitter<'a> {
                     }
                     if ty.uses_validation_helpers() {
                         self.emission.helpers.insert(Helper::Text);
+                    }
+                    if ty.uses_list_helper() {
+                        self.emission.helpers.insert(Helper::TextList);
                     }
                     let predicate = if self.module.bindings.compact_locals
                         && let owned::OwnedType::Record(id, _) = &ty
