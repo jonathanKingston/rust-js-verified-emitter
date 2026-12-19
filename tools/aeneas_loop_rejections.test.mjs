@@ -489,14 +489,30 @@ test('combined Option captures bind current model and positive source bytes',()=
   assert.deepEqual(parse.models[model],format.models[model],model);
  assert.equal(parse.models.AeneasUnsigned.sourceSha256,format.models.AeneasUnsigned.sourceSha256);
  for(const model of ['AeneasScalar','AeneasEncoding','AeneasUnsigned'])assert.match(parse.models[model].compiledSha256,/^[0-9a-f]{64}$/);
+ const vec=JSON.parse(readCapture('vec-macro-loop-replay'));
+ const parseLink=hash(readCapture('parse-text-loop-replay'));
+ assert.equal(parseLink,'2f2c953c2eace3bc933fb0211a7c5ff819f1415c850e7c635e4fb717db9eb9c7');
+ // Adding Tree.vectorList/vectorRepeat leaves both adapter refusals
+ // byte-identical to the u64-values receipt again (re-captured).
+ assert.deepEqual(vec,{...parse,sourceBase:'1415fa7f2635fe3954b91bba186d419a67ae5487',
+  previousSha256:parseLink,models:vec.models,vecMacroRefusalsMatch:'u64-values-loop-result-adapter-refusals'});
+ assert.deepEqual(Object.keys(vec.models).sort(),Object.keys(parse.models).sort());
+ for(const model of Object.keys(vec.models))if(!['AeneasScalar','AeneasEncoding'].includes(model))
+  assert.deepEqual(vec.models[model],parse.models[model],model);
+ for(const model of ['AeneasScalar','AeneasEncoding'])assert.match(vec.models[model].compiledSha256,/^[0-9a-f]{64}$/);
  for(const [model,row] of Object.entries(replay.models)){
   const active=hash(readFileSync(new URL('../proof/'+model+'.lean',import.meta.url),'utf8'));
   // The parse-text and format-text links rewrite AeneasScalar and
   // AeneasEncoding; the decimal-text link (to_string) only AeneasScalar.
   // Earlier links keep their captured bytes.
-  assert.equal(parse.models[model].sourceSha256,active,model);
-  if(['AeneasScalar','AeneasEncoding'].includes(model))assert.notEqual(active,format.models[model].sourceSha256,model);
-  else assert.equal(format.models[model].sourceSha256,active,model);
+  assert.equal(vec.models[model].sourceSha256,active,model);
+  if(['AeneasScalar','AeneasEncoding'].includes(model)){
+   assert.notEqual(active,parse.models[model].sourceSha256,model);
+   assert.notEqual(parse.models[model].sourceSha256,format.models[model].sourceSha256,model);
+  }else{
+   assert.equal(parse.models[model].sourceSha256,active,model);
+   assert.equal(format.models[model].sourceSha256,active,model);
+  }
   if(model==='AeneasScalar'){
    assert.equal(decimal.models[model].sourceSha256,'9e06708404d229b1bf83b55dc85a351b8e518cfe9f051b093cbe4b4aa6667ad6');
    assert.equal(joined64.models[model].sourceSha256,'1a5452585ae91a1a515a606b316e3b15b723d829faa4c5d938b69b75ba0d3774');

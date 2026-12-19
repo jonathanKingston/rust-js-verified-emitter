@@ -769,6 +769,13 @@ test('actual enum admission captures bind their exact fixture and exporter',()=>
  assert.equal(hash(formatLink),'c4b5f778346b0306ba047b61abb6d4d85917131a0db198081de9b8f430e53b83');
  assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/parse-text-enum-replay.json',import.meta.url))),{
   ...JSON.parse(fs.readFileSync(formatLink)),sourceBase:'0cfb19264e0db5c8b08970b3caee516c9515ba79',previousSha256:hash(formatLink),
+  exporterSha256:'c0403f40709ff629cff2abacc144b61f47a88718be717c30b9793794664095d5',
+ });
+ // Reading vec! (Tree.vectorList/vectorRepeat) leaves both refusals unchanged.
+ const parseLink=new URL('./fixtures/parse-text-enum-replay.json',import.meta.url);
+ assert.equal(hash(parseLink),'ffbf1db9973300b44feb3d11a5a3b3f0828e6268b5a9de611326348385cbb102');
+ assert.deepEqual(JSON.parse(fs.readFileSync(new URL('./fixtures/vec-macro-enum-replay.json',import.meta.url))),{
+  ...JSON.parse(fs.readFileSync(parseLink)),sourceBase:'1415fa7f2635fe3954b91bba186d419a67ae5487',previousSha256:hash(parseLink),
   exporterSha256:hash(new URL('../proof/ExportAeneasScalar.lean',import.meta.url)),
  });
  assert.deepEqual(latestProduct.cases,product.cases);
