@@ -77,6 +77,7 @@ most likely to hit:
 | Other std methods (`unwrap_err`, …), or a named `fn` passed to `Option::map` | `foreign Rust call "NAME"`, `function pointers need a checked callback state` | `match` explicitly, or wrap the `fn` in a closure |
 | Unsupported non-scalar `const` items or tuple shapes | `const items must be u8, u32, usize, i32, f64 or bool`, `only non-generic named records…` | Inline the value, use a struct |
 | Closures stored or returned, `dyn Trait`, `async` | rejected | Named `fn` items for DOM callbacks |
+| Enum payload fields other than `u32`, `[i32; N]` arrays, a closure taking an `i32` or capturing a `u64` | `only local fieldless #[repr(u32)] enums are supported`, `unsupported rvalue: Aggregate`, `only non-generic named records are supported`, `unsupported rvalue: Ref` | Store `u32` and cast |
 
 Rust type and borrow errors come from `rustc` during the Charon step, as usual.
 On `LLBC emission failed:`, the runtime and LLBC may already exist.
@@ -85,4 +86,6 @@ On `LLBC emission failed:`, the runtime and LLBC may already exist.
 **What you get for your own crate.** Lean proves properties of the
 [scalar expression language](EMISSION-PROOF.md). The quickstart checks
 fixed expectations in Node. It does not run native Rust or certify the
-generated module. Compare your own module with native Rust on the same inputs.
+generated module. Compare your own module with native Rust on the same inputs:
+`node tools/rust_js_differential.mjs --aeneas BUNDLE --emitter target/emitter/debug/llbc-emit-js --scalar scalar.mjs --crate src/lib.rs`
+does that for a single-file crate whose exports take and return scalars.

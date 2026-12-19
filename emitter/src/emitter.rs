@@ -98,7 +98,9 @@ impl Type {
         } else if self.i32() {
             Some(("$i32", Helper::I32))
         } else if self.f64() {
-            Some(("$f64", Helper::F64))
+            // Not `$f64`: private functions are named `$f{def_id}`, so a crate
+            // with a function at id 64 would redeclare it (a SyntaxError).
+            Some(("$float64", Helper::F64))
         } else if self.boolean() {
             Some(("$bool", Helper::Bool))
         } else {
@@ -515,7 +517,7 @@ impl Helper {
 }"#
             }
             Self::F64 => {
-                r#"function $f64(value) {
+                r#"function $float64(value) {
   if (typeof value !== "number") throw new TypeError("Expected a Rust f64");
 }"#
             }
