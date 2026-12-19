@@ -1,0 +1,8 @@
+{
+  "export_only": ["render"],
+  "imports": {
+    "load_word":["./memory.mjs","load_word"],
+    "store_word":["./memory.mjs","store_word"],
+    "literal":["./memory.mjs","literal"]
+  }
+}
