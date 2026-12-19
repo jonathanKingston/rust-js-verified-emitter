@@ -109,6 +109,13 @@ inductive Expr where
   /-- `Math.floor(left / right)`, the only use of `/` modeled: for a
   non-negative integer `left` and positive integer `right` it is integer division. -/
   | floorDiv (left right : Expr)
+  /-- `receiver.charCodeAt(index)`: the UTF-16 code unit of a string at an
+  index inside it (outside, JavaScript gives `NaN`, which is not modeled). -/
+  | charCodeAt (receiver index : Expr)
+  /-- `((v, n) => Array(n).fill(v))(value, len)`: a fresh dense array of
+  `len` copies of `value`, for a length that is an array index count
+  (`0 ≤ len < 2^32`; other numbers throw a `RangeError`, not modeled). -/
+  | arrayFill (value len : Expr)
   deriving Repr
 
 inductive AssignOp where
@@ -249,8 +256,17 @@ def store : Locals → Name → Value → Except Fault Locals
 canonical round trip. This fold, unlike String.toNat?, reduces in the kernel. -/
 def decimalValue (ds : List Char) : Nat := ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0
 
+/-- A string's UTF-16 code units, as JavaScript indexes it: one unit for a
+scalar below `0x10000`, a surrogate pair otherwise. -/
+def utf16Units (c : Char) : List Nat :=
+  if c.toNat < 0x10000 then [c.toNat]
+  else [0xD800 + (c.toNat - 0x10000) / 0x400, 0xDC00 + (c.toNat - 0x10000) % 0x400]
+
+def utf16 (s : String) : List Nat := s.toList.flatMap utf16Units
+
 def getField (h : Heap) (v : Value) (key : Name) : Except Fault Value :=
   match v with
+  | .str s => if key == "length" then .ok (.num (utf16 s).length) else .error .stuck
   | .ref a => match h[a]? with
     | some (.record fields) | some (.dense fields) => match fields.lookup key with
       | some v => .ok v
@@ -345,6 +361,12 @@ Working on the unsigned patterns gives the same bits. -/
 def bitwise (f : Nat → Nat → Nat) (x y : Int) : Value :=
   .num (ofInt32Bits (f (toUint32 x) (toUint32 y) % 4294967296))
 
+/-- Number::toString of a safe integer (at most `2^53` in magnitude): its
+decimal digits, after `-` when negative. Past `2^53` JavaScript prints the
+shortest digits that read back as the double, which may differ. -/
+def intDecimal (n : Int) : String :=
+  if n < 0 then "-" ++ toString n.natAbs else toString n.natAbs
+
 def binary : BinOp → Value → Value → Except Fault Value
   | .add, .num x, .num y => exact (x + y)
   | .sub, .num x, .num y => exact (x - y)
@@ -377,6 +399,14 @@ def binary : BinOp → Value → Value → Except Fault Value
   | .gt, .big x, .big y => .ok (.bool (decide (x > y)))
   | .le, .big x, .big y => .ok (.bool (decide (x ≤ y)))
   | .ge, .big x, .big y => .ok (.bool (decide (x ≥ y)))
+  -- `+` with a string operand concatenates; an integral Number operand is
+  -- converted by Number::toString, modelled for safe integers only.
+  | .add, .str x, .str y => .ok (.str (x ++ y))
+  | .add, .str x, .num n => if n.natAbs ≤ 9007199254740992 then .ok (.str (x ++ intDecimal n)) else .error .stuck
+  | .add, .num n, .str y => if n.natAbs ≤ 9007199254740992 then .ok (.str (intDecimal n ++ y)) else .error .stuck
+  -- A Boolean operand is converted to "true" or "false".
+  | .add, .str x, .bool b => .ok (.str (x ++ toString b))
+  | .add, .bool b, .str y => .ok (.str (toString b ++ y))
   | _, _, _ => .error .stuck
 
 def combine : AssignOp → Value → Value → Except Fault Value
@@ -510,6 +540,23 @@ def evalExpr : Nat → Program → String → Locals → Heap → Expr → Excep
         -- floor of JavaScript's `/` is the exact integer quotient.
         | .num x, .num y => if 0 ≤ x ∧ x ≤ exactLimit ∧ 0 < y then return (.num (x / y), h) else .error .stuck
         | _, _ => .error .stuck
+    | .charCodeAt a i => do
+        let (x, h) ← evalExpr f p path ls h a
+        let (y, h) ← evalExpr f p path ls h i
+        match x, y with
+        | .str s, .num n => match (utf16 s)[n.toNat]? with
+          | some u => if 0 ≤ n then return (.num u, h) else .error .stuck
+          | none => .error .stuck
+        | _, _ => .error .stuck
+    | .arrayFill a n => do
+        let (x, h) ← evalExpr f p path ls h a
+        let (y, h) ← evalExpr f p path ls h n
+        match y with
+        | .num k =>
+          if 0 ≤ k ∧ k < 4294967296 then
+            .ok (.ref h.length, h ++ [.dense ((List.range k.toNat).map fun i => (toString i, x))])
+          else .error .stuck
+        | _ => .error .stuck
 
 def evalList : Nat → Program → String → Locals → Heap → List Expr → Except Fault (List Value × Heap)
   | 0, _, _, _, _, _ => .error .fuel

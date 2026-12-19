@@ -59,7 +59,7 @@ def hexValue (c : Char) : Option Nat :=
 def maxLiteral : Nat := 9007199254740992
 
 def puncts3 : List String := ["===", "!==", ">>>"]
-def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<"]
+def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<", "=>"]
 def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^', '?', '*']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
@@ -414,6 +414,10 @@ def unary : Nat → Tokens → Option (Expr × Tokens)
   | 0, _ => none
   -- Do not run suffixes on this result: `void 0[i]` is not `(void 0)[i]`.
   | _ + 1, ⟨.ident "void", _⟩ :: ⟨.num 0, _⟩ :: rest => some (.undef, rest)
+  -- `-` before a non-zero number literal is that negative number (no
+  -- suffixes either: `-1[0]` is `-(1[0])`). `-0` is a double JsCore does not model.
+  | _ + 1, ⟨.punct "-", _⟩ :: ⟨.num n, _⟩ :: rest =>
+      if n = 0 then none else some (.lit (.num (-(n : Int))), rest)
   | f + 1, ts =>
       match punct "!" ts, word "typeof" ts with
       | some ts, _ => do let (e, ts) ← unary f ts; return (.not e, ts)
@@ -428,9 +432,16 @@ def suffixes : Nat → Expr → Tokens → Option (Expr × Tokens)
       match punct "." ts, punct "[" ts with
       | some (⟨.ident "isWellFormed", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.punct ")", _⟩ :: rest), _ =>
           suffixes f (.isWellFormed e) rest
+      | some (⟨.ident "charCodeAt", _⟩ :: ⟨.punct "(", _⟩ :: rest), _ => do
+          let (i, ts) ← expr f rest
+          let ts ← punct ")" ts
+          suffixes f (.charCodeAt e i) ts
       | some ts, _ => do let (k, ts) ← name ts; suffixes f (.field e k) ts
       | _, some ts => do
           let (i, ts) ← expr f ts
+          -- A negative index names no slot we model: refuse it, as before
+          -- negative literals were read.
+          if i matches .lit (.num (.negSucc _)) then none else
           let ts ← punct "]" ts
           suffixes f (subscript e i) ts
       | none, none => some (e, ts)
@@ -442,6 +453,17 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.num n, _⟩ :: rest => some (.lit (.num n), rest)
     | ⟨.str s, _⟩ :: rest => some (.lit (.str s), rest)
     | ⟨.big n, _⟩ :: rest => some (.lit (.big n), rest)
+    -- `((v, n) => Array(n).fill(v))(a, b)`: the only arrow function read.
+    | ⟨.punct "(", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident v, _⟩ :: ⟨.punct ",", _⟩ :: ⟨.ident n, _⟩ ::
+        ⟨.punct ")", _⟩ :: ⟨.punct "=>", _⟩ :: ⟨.ident "Array", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident n', _⟩ ::
+        ⟨.punct ")", _⟩ :: ⟨.punct ".", _⟩ :: ⟨.ident "fill", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident v', _⟩ ::
+        ⟨.punct ")", _⟩ :: ⟨.punct ")", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
+        if v = n ∨ v' ≠ v ∨ n' ≠ n ∨ reserved.contains v ∨ reserved.contains n then none else
+        let (a, rest) ← expr f rest
+        let rest ← punct "," rest
+        let (b, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.arrayFill a b, rest)
     | ⟨.punct "(", _⟩ :: rest => do
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest
@@ -464,6 +486,11 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest
         return (.isArray e, rest)
+    -- `Object.is(x, -0)` on a variable: no value JsCore models is `-0`, and
+    -- `x !== x` reads `x` the same way and is false for every modelled value.
+    | ⟨.ident "Object", _⟩ :: ⟨.punct ".", _⟩ :: ⟨.ident "is", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident x, _⟩ ::
+        ⟨.punct ",", _⟩ :: ⟨.punct "-", _⟩ :: ⟨.num 0, _⟩ :: ⟨.punct ")", _⟩ :: rest =>
+        if reserved.contains x then none else some (.bin .strictNe (.var x) (.var x), rest)
     | ⟨.ident "Object", _⟩ :: rest => do
         let rest ← punct "." rest
         let rest ← word "hasOwn" rest

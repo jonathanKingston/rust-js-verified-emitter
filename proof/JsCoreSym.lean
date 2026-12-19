@@ -1,4 +1,5 @@
 import JsCoreScalar
+import JsCoreParseHelper
 
 /-!
 # A symbolic executor for emitted JavaScript
@@ -103,7 +104,20 @@ def guardTy? (fn : Function) : Option Ty :=
   | [v], [.branch (.or (.or (.bin .strictNe (.typeOf (.var v1)) (.lit (.str "bigint")))
       (.bin .lt (.var v2) (.lit (.big 0)))) (.bin .gt (.var v3) (.lit (.big 18446744073709551615)))) t none] =>
     if v1 = v ∧ v2 = v ∧ v3 = v ∧ isThrow t = true then some .u64 else none
+  -- `!Number.isInteger(v) || v < -0x80000000 || v > 0x7fffffff || Object.is(v, -0)`;
+  -- the parser reads `Object.is(v, -0)` as `v !== v`.
+  | [v], [.branch (.or (.or (.or (.not (.isInteger (.var v1))) (.bin .lt (.var v2) (.lit (.num (-2147483648)))))
+      (.bin .gt (.var v3) (.lit (.num 2147483647)))) (.bin .strictNe (.var v4) (.var v5))) t none] =>
+    if v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ v5 = v ∧ isThrow t = true then some .i32 else none
   | _, _ => none
+
+/-- The string check the default emitter prints:
+`return typeof v === "string" && v.isWellFormed();` -/
+def textGuard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.ret (some (.and (.bin .strictEq (.typeOf (.var v1)) (.lit (.str "string")))
+      (.isWellFormed (.var v2))))] => v1 = v ∧ v2 = v
+  | _, _ => false
 
 /-- The `u8` guard the emitters print for a parameter, which returns its
 argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
@@ -160,6 +174,9 @@ inductive SVal where
   /-- The payload enum object passed as argument `param`: its `$tag` names one of
   these variants, and it has that variant's fields. A tag test refines it. -/
   | ppay (param : Nat) (variants : List (Name × List (Name × FTy)))
+  /-- What `$parse_decimal(text, signed)` returned: the integer `text` reads
+  as, or `undefined`. -/
+  | parsed (signed : Bool) (text : SExpr)
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -269,6 +286,14 @@ def _root_.JsCore.Scalar.Ty.word (t : Ty) : Prop := t = .u32 ∨ t = .i32
 
 instance (t : Ty) : Decidable t.word := inferInstanceAs (Decidable (_ ∨ _))
 
+/-- JavaScript `+` of operands of these types concatenates: one is a string and
+the other a string, a 32-bit integer (whose decimal text is joined) or a Boolean
+("true" or "false"). -/
+def _root_.JsCore.Scalar.Ty.concat (a b : Ty) : Prop :=
+  (a = .text ∧ (b = .text ∨ b.word ∨ b = .bool)) ∨ ((a.word ∨ a = .bool) ∧ b = .text)
+
+instance (a b : Ty) : Decidable (a.concat b) := by unfold JsCore.Scalar.Ty.concat; exact inferInstance
+
 def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .var x => lookupS env x
   | .lit (.num n) => if 0 ≤ n ∧ n ≤ u32Max then some (.scalar (.lit n.toNat) .u32) else none
@@ -310,9 +335,15 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
         | _ => if ta.word ∧ tb = .u32 then some (.scalar (.shr sa sb) .u32) else none
       | .shl => if ta.word ∧ tb = .u32 then some (.scalar (.shl sa sb) .i32) else none
       -- Exact sums and differences of 32-bit integers (wrapping arithmetic).
-      | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide) else none
+      | .add => if ta.word ∧ tb.word then some (.scalar (.sum .add sa sb) .wide)
+        else if ta.concat tb then some (.scalar (.concat sa sb) .text) else none
       | .sub => if ta.word ∧ tb.word then some (.scalar (.sum .sub sa sb) .wide) else none
       | .mul => none
+    -- `"..." + x`: a string literal joined with a string or a 32-bit integer.
+    | some (.str sa), some (.scalar sb tb) =>
+      if op = .add ∧ Ty.concat .text tb then some (.scalar (.concat (.str sa) sb) .text) else none
+    | some (.scalar sa ta), some (.str sb) =>
+      if op = .add ∧ ta.concat .text then some (.scalar (.concat sa (.str sb)) .text) else none
     -- `x === null` where `x` is known to be `null` or an object.
     | some x, some .null => match op, nullTest x with
       | .strictEq, some b => some (.scalar (.boolean b) .bool)
@@ -477,7 +508,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y =>
+  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y | .concat x y | .parseOr _ x y =>
     SExpr.below b x && SExpr.below b y
   | .not x | .toU32 x => SExpr.below b x
   | .byteLen _ => true
@@ -486,6 +517,7 @@ def SExpr.below (b : Nat) : SExpr → Bool
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
+  | .parsed _ s => SExpr.below b s
   | _ => true
 
 def SHeap.below (b : Nat) (sh : SHeap) : Bool :=
@@ -595,6 +627,16 @@ def symCall : Nat → Program → String → SHeap → Nat → Name → List SVa
         some (.bind op a b (.leaf (.scalar (.local n) .u32, sh, n + 1)))
       | _, some op, [.scalar a .u64, .scalar b .u64] =>
         some (.bind op a b (.leaf (.scalar (.local n) .u64, sh, n + 1)))
+      | _, _, _ =>
+      -- The decimal parsing helpers: the first local only makes the tree stuck
+      -- on texts too long for the helper's index arithmetic.
+      match ParseHelper.parseHelper? fn, ParseHelper.parsedOrHelper? fn, args with
+      | true, _, [.scalar t .text, .scalar (.boolean sg) .bool] =>
+        some (.let_ (.parseOr sg t (.lit 0)) (.leaf (.parsed sg t, sh, n + 1)))
+      | _, true, [.parsed sg t, .scalar f ty] =>
+        if ty = (if sg then .i32 else .u32) then
+          some (.let_ (.parseOr sg t f) (.leaf (.scalar (.local n) ty, sh, n + 1)))
+        else none
       | _, _, _ => match guardTy? fn, args with
         | some t, [.scalar _ t'] => if t = t' then some (.leaf (.undef, sh, n)) else none
         | _, _ =>
@@ -782,6 +824,12 @@ def checkGuards (p : Program) (path : String) (seen : List Name) :
         (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
       else none
     | none => none
+  -- `if (!$text(q)) throw ...`
+  | q :: qs, .text :: ts, .branch (.not (.call g [.var q'])) yes none :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ textGuard? fn = true ∧ isThrow yes = true then checkGuards p path seen qs ts rest else none
+    | none => none
   | q :: qs, t :: ts, s :: rest =>
     if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
   | _, _, _ => none
@@ -825,7 +873,27 @@ def finishLeaf : Out → Option Tree
     | some ⟨.record, fs⟩ => match scalarFields fs with
       | some sf => some (.record sf)
       | none => .obj <$> objFields sh 1000 fs
+    | some ⟨.dense, fs⟩ => .dense <$> scalarFields fs
     | _ => none
+  | _ => none
+
+/-- A body ending `x = ((v, n) => Array(n).fill(v))(a, b); return x;`: the
+statements before, `x`, `a` and `b`. -/
+def fillTail? (body : List Stmt) : Option (List Stmt × Name × Expr × Expr) :=
+  match body.reverse with
+  | .ret (some (.var y)) :: .assign (.var x) .set (.arrayFill a b) :: rpre =>
+    if x = y then some (rpre.reverse, x, a, b) else none
+  | _ => none
+
+/-- How the statements before such a tail end: normally, with `x` a
+non-constant local, `a` a scalar and `b` a `u32`. -/
+def fillLeaf (x : Name) (a b : Expr) : Out → Option Tree
+  | .next st => do
+    let _ ← lookupS st.env x
+    let _ ← storeS st.env x .havoc
+    let .scalar sa _ ← pureE st.env st.heap a | none
+    let .scalar sb .u32 ← pureE st.env st.heap b | none
+    some (.fill sa sb)
   | _ => none
 
 def finishTree : STree Out → Option Tree := finishWith finishLeaf
@@ -838,8 +906,13 @@ def symExport (k : Nat) (p : Program) (path : String) (exported : Name) (tys : L
   let fn ← m.function? localName
   if fn.params.length = tys.length ∧ distinct fn.params = true then
     let rest ← checkGuards p path fn.params fn.params tys fn.body
-    let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest
-    finishTree t
+    match fillTail? rest with
+    | some (pre, x, a, b) =>
+      let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ pre
+      finishWith (fillLeaf x a b) t
+    | none =>
+      let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest
+      finishTree t
   else none
 
 /-! ## A normal form for trees -/
@@ -861,6 +934,8 @@ def _root_.JsCore.Scalar.SExpr.canon : SExpr → SExpr
   | .sum op a b => .sum op a.canon b.canon
   | .shl a b => .shl a.canon b.canon
   | .shr a b => .shr a.canon b.canon
+  | .concat a b => .concat a.canon b.canon
+  | .parseOr sg a b => .parseOr sg a.canon b.canon
   | .byteAt i a => .byteAt i a.canon
   | e => e
 
@@ -898,6 +973,8 @@ def _root_.JsCore.Scalar.SExpr.unbind (n i : Nat) : SExpr → SExpr
   | .sum op a b => .sum op (a.unbind n i) (b.unbind n i)
   | .shl a b => .shl (a.unbind n i) (b.unbind n i)
   | .shr a b => .shr (a.unbind n i) (b.unbind n i)
+  | .concat a b => .concat (a.unbind n i) (b.unbind n i)
+  | .parseOr sg a b => .parseOr sg (a.unbind n i) (b.unbind n i)
   | e => e
 
 /-- A tree with local `n` unbound (`SExpr.unbind`); none for loops and records. -/
