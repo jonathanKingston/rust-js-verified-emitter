@@ -105,6 +105,22 @@ def guardTy? (fn : Function) : Option Ty :=
     if v1 = v ∧ v2 = v ∧ v3 = v ∧ isThrow t = true then some .u64 else none
   | _, _ => none
 
+/-- The string check the default emitter prints:
+`return typeof v === "string" && v.isWellFormed();` -/
+def textGuard? (fn : Function) : Bool :=
+  match fn.params, fn.body with
+  | [v], [.ret (some (.and (.bin .strictEq (.typeOf (.var v1)) (.lit (.str "string")))
+      (.isWellFormed (.var v2))))] => v1 = v ∧ v2 = v
+  | _, _ => false
+
+/-- The `$maps` record of the module at `path`, when its instance has one. -/
+def mapsRec? (p : Program) (path : String) : Option Nat :=
+  match p.lookup path with
+  | some m => match m.globals.lookup "$maps" with
+    | some (.ref r) => some r
+    | _ => none
+  | none => none
+
 /-- The `u8` guard the emitters print for a parameter, which returns its
 argument: `if (Number.isInteger(v)) { if (v < 0) throw; if (v > 255) throw }
 else throw; return v;`. -/
@@ -160,6 +176,9 @@ inductive SVal where
   /-- The payload enum object passed as argument `param`: its `$tag` names one of
   these variants, and it has that variant's fields. A tag test refines it. -/
   | ppay (param : Nat) (variants : List (Name × List (Name × FTy)))
+  /-- The token passed as argument `param`: a key of the `WeakMap` at `store`
+  that holds a `Map`, where the `$maps` record at `rec` names that store. -/
+  | ptoken (rec store param : Nat)
   deriving DecidableEq, Repr
 
 structure Slot where
@@ -799,6 +818,16 @@ def checkGuards (p : Program) (path : String) (seen : List Name) :
         (.decl true [(x, some (.var q))] :: ·) <$> checkGuards p path (x :: seen) qs ts rest
       else none
     | none => none
+  -- `if (!$text(q)) throw ...`
+  | q :: qs, .text :: ts, .branch (.not (.call g [.var q'])) yes none :: rest =>
+    match resolve p (p.length + 1) path g with
+    | some (_, fn) =>
+      if q' = q ∧ textGuard? fn = true ∧ isThrow yes = true then checkGuards p path seen qs ts rest else none
+    | none => none
+  -- `if (!$maps.u32.has(q)) throw ...`
+  | q :: qs, .mapToken r _ :: ts,
+      .branch (.not (.mapCall .has (.field (.global "$maps") "u32") [.var q'])) yes none :: rest =>
+    if q' = q ∧ mapsRec? p path = some r ∧ isThrow yes = true then checkGuards p path seen qs ts rest else none
   | q :: qs, t :: ts, s :: rest =>
     if guardTy? ⟨"", [q], [s]⟩ = some t then checkGuards p path seen qs ts rest else none
   | _, _, _ => none
@@ -809,6 +838,7 @@ def initialSlots : Nat → List Name → List Ty → SEnv
   | i, q :: qs, .u8 :: ts => ⟨q, false, .scalar (.param i) .u32⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, .obj fs :: ts => ⟨q, false, .pobj i fs⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, .pay vs :: ts => ⟨q, false, .ppay i vs⟩ :: initialSlots (i + 1) qs ts
+  | i, q :: qs, .mapToken r s :: ts => ⟨q, false, .ptoken r s i⟩ :: initialSlots (i + 1) qs ts
   | i, q :: qs, t :: ts => ⟨q, false, .scalar (.param i) t⟩ :: initialSlots (i + 1) qs ts
   | _, _, _ => []
 

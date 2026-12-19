@@ -41,9 +41,11 @@ inductive Ty where
   /-- A BigInt from 0 to `2^64 - 1` (Rust's `u64`). -/
   | u64
   /-- A token object: a key of the `WeakMap` at heap address `store`, whose
-  value is a `Map` from distinct strings to `u32` numbers (Rust's
-  `&mut BTreeMap<String, u32>`). -/
-  | mapToken (store : Nat)
+  value is a `Map` (Rust's `&mut BTreeMap<String, u32>`). The module's
+  `$maps` record, at address `rec`, holds the store as its `u32` field. -/
+  | mapToken (rec store : Nat)
+  /-- A well-formed string (Rust's `&str`). -/
+  | text
   deriving DecidableEq, Repr
 
 /-- The type a field of an object argument has. -/
@@ -197,6 +199,7 @@ def hasTy : Value → Ty → Prop
   | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
   | .num n, .wide => -17179869184 < n ∧ n < 17179869184
   | .big n, .u64 => 0 ≤ n ∧ n ≤ u64Max
+  | .str _, .text => True
   | _, _ => False
 
 /-- Field `k` of the object passed as argument `i`. -/
@@ -251,6 +254,7 @@ def equalValues (same : Bool) : Option Value → Option Value → Option Value
   | some (.bool x), some (.bool y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.big x), some (.big y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some .undef, some .undef => some (.bool same)
+  | some (.str x), some (.str y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | _, _ => none
 
 def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
