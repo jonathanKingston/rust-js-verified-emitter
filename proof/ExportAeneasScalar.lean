@@ -125,6 +125,8 @@ private structure ExportContext where
   closedInstances : Bool := false
   genericModule : Bool := false
   literalReplace : Bool := false
+  /-- `to_string` of a single `u32` or `i32` parameter: the only use of `i32` it reads. -/
+  decimalText : Bool := false
 private abbrev ExportM := ReaderT ExportContext (StateT ExportState MetaM)
 private def getRecords : ExportM (Array RecordInfo) := return (← get).records
 private def modifyRecords (f : Array RecordInfo → Array RecordInfo) : ExportM Unit :=
@@ -318,7 +320,7 @@ private partial def scalar (e : Expr) (fuel := 257) : ExportM Scalar := do
         (← getConstInfo aliasName).value? == some (mkConst ``Unit) then return .unit
   let policy ← read
   if policy.realReads && e == mkConst ``UInt64 then return .f64
-  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs || policy.genericModule) && e == mkConst ``Aeneas.Std.I32 then
+  if (policy.signedFields || policy.liveIndex || policy.liveUpdate || policy.signedRem || policy.signedCasts || policy.wordBits || policy.checkedWords || policy.optionValues || policy.signedStores || policy.resultInputs || policy.genericModule || policy.decimalText) && e == mkConst ``Aeneas.Std.I32 then
     return .i32
   -- Checked i32 operations bind the concrete IScalar instance result.
   if policy.wordBits && e == mkApp (mkConst ``Aeneas.Std.IScalar) (mkConst ``Aeneas.Std.IScalarTy.I32) then
@@ -4812,7 +4814,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
     (inlineRecordCalls := false) (wordPayloads := false) (payloadReads := false) (payloadMaps := false)
     (payloadPairs := false) (payloadRecords := false) (nestedPayloads := false) (copyProjections := false) (signedCopyRecords := false)
     (enumHelpers := false) (taggedResults := false) (boundScalarResults := false)
-    (closedInstances := false) (genericModule := false) (literalReplace := false) : IO UInt32 := do
+    (closedInstances := false) (genericModule := false) (literalReplace := false) (decimalText := false) : IO UInt32 := do
   let methodGroup := wordBits && checkedWords && signedRem
   if hostWireRecords && requestedHosts.isEmpty then
     throw (IO.userError "host wire record lowering requires authorized host declarations")
@@ -4984,7 +4986,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
           pending := pending ++ [dependency]
       index := index+1
     unless hosted.length == requestedHosts.length do throwError "unused functional host declaration"
-    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,scalarEnumMatch,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances,genericModule,literalReplace⟩ |>.run {}).toIO
+    return (entries, hosted) : ExportM (List ClosedDeclaration × List HostedSignature)).run ⟨nominals,sourceTarget,borrowedText,vectorAppend,privateOptionalU32,privateVectorLength,privateEnumResult,privateEnumMatch,(privateStrLiterals || staticText),privateOptionalRecord,privateOptionalU32Match,privateVectorIndex,privateNestedOptionalRecord,signedFields,liveIndex,liveUpdate,signedCasts,optionValues,(optionalTextHost || hostedValues),signedStores,optionResults,resultInputs,textResults,realReads,removeName,signedRem,wordBits || wrappingStores,checkedWords,enumResults,scalarResults,scalarEnumMatch,moduleText.toName,inlineRecordCalls,wordPayloads,payloadReads,payloadPairs,payloadRecords,nestedPayloads,taggedResults,closedInstances,genericModule,literalReplace,decimalText⟩ |>.run {}).toIO
       {fileName := "closed functional scalar export",fileMap := default} {env := env}
   let records := state.records
   let enums := state.enums
@@ -5361,6 +5363,15 @@ private def exportClosed (moduleText rootsText output certificate reference : St
       | .ret (.complement (.param 0)) =>
         unless entry.parameters == [ty] do throw refuse
       | _ => throw refuse
+  if decimalText then
+    let refuse := IO.userError "expected to_string of a single u32 or i32 parameter"
+    unless entries.length == roots.length && hosted.isEmpty && records.isEmpty && enums.isEmpty do throw refuse
+    for entry in entries do
+      unless entry.loopInfo.isNone do throw refuse
+      match entry.parameters, entry.result, entry.tree with
+      | [.i32], .string, .text (.decimal true) (.param 0)
+      | [.u32], .string, .text (.decimal false) (.param 0) => pure ()
+      | _, _, _ => throw refuse
   if signedCasts then
     let refuse := IO.userError "expected a direct cast between i32 and u32"
     unless entries.length == roots.length && hosted.isEmpty &&
@@ -6117,6 +6128,8 @@ private def exportOne (args : List String) (sourceEnv : Option Environment := no
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (wordBits := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-casts"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedCasts := true)
+  if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--decimal-text"] := args then
+    return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (decimalText := true)
   if let [moduleText, roots, output, certificate, reference, "--closed-calls", "--signed-fields"] := args then
     return ← exportClosed moduleText roots output certificate reference #[] sourceEnv (signedFields := true)
   let hostFile := match args.reverse with

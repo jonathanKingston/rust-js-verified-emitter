@@ -131,7 +131,7 @@ FIXTURES = [
      ["difference", "wider", "admitted", "grown", "borrowed"]),
     # `to_string` of a u32 or i32 through the standard Display, against JavaScript `"" + x`.
     ("IntegerToString", "tools/integer_to_string.rs", "integer_to_string", "IntegerToStringSource",
-     ["unsigned_decimal"]),
+     ["unsigned_decimal", "signed_decimal"], ["--decimal-text"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.

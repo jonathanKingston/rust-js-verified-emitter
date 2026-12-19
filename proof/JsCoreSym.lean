@@ -103,6 +103,11 @@ def guardTy? (fn : Function) : Option Ty :=
   | [v], [.branch (.or (.or (.bin .strictNe (.typeOf (.var v1)) (.lit (.str "bigint")))
       (.bin .lt (.var v2) (.lit (.big 0)))) (.bin .gt (.var v3) (.lit (.big 18446744073709551615)))) t none] =>
     if v1 = v ∧ v2 = v ∧ v3 = v ∧ isThrow t = true then some .u64 else none
+  -- `!Number.isInteger(v) || v < -0x80000000 || v > 0x7fffffff || Object.is(v, -0)`;
+  -- the parser reads `Object.is(v, -0)` as `v !== v`.
+  | [v], [.branch (.or (.or (.or (.not (.isInteger (.var v1))) (.bin .lt (.var v2) (.lit (.num (-2147483648)))))
+      (.bin .gt (.var v3) (.lit (.num 2147483647)))) (.bin .strictNe (.var v4) (.var v5))) t none] =>
+    if v1 = v ∧ v2 = v ∧ v3 = v ∧ v4 = v ∧ v5 = v ∧ isThrow t = true then some .i32 else none
   | _, _ => none
 
 /-- The `u8` guard the emitters print for a parameter, which returns its
