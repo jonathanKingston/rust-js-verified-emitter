@@ -55,6 +55,35 @@ The published `scalar.mjs` and `scalar-add.mjs` sidecars retain their paths
 and exact bytes. The scanner budget includes the add-only sidecar even though
 the frozen scanner has no imports. Host paths and aliases must still match.
 
+### Opt into the legacy scalar provider
+
+When an existing consumer depends on native ESM initialization or live
+scalar bindings, supply the original trusted `scalar.mjs` beside the entry.
+For a module such as `pub fn sum(x: u32, y: u32) -> u32 { x + y }`, run
+
+```sh
+printf '%s\n' '{}' > "$BUILD/plain.json"
+"$emit" sum.llbc "$DIST/sum.mjs" "$BUILD/plain.json" --legacy-scalar
+```
+
+The same final flag works with `llbc-emit-js --shared`. It explicitly
+authorizes loading and executing `./scalar.mjs`. The compiler never copies
+or validates this provider. All four names (`addU32`, `subU32`, `ltU32`,
+`gtU32`) must link before initialization, even for a sum. Calls read live
+bindings. Provider errors propagate. A substituted provider can change
+results and is outside the Rust arithmetic guarantee. Ship this public
+entry as native ESM. Rebundling can remove unused named imports.
+
+Use default bindings, one public unhosted function and no other flags.
+The profile accepts forward control flow over `u32` and `bool` with
+literals, copies, boolean negation, checked addition and subtraction,
+and strict unsigned comparisons (`<`, `>`). At least one operation must
+use the provider. Other operations, selections, renames, host tables,
+loops, and an output named `scalar.mjs` are refused. The declaration
+retains the shared CLI spelling. Ordinary commands keep embedded arithmetic.
+
+### Project and host authority
+
 Only the exact reviewed contents of the project-wide `bindings.json` at
 `3769bd9c` may span separate single-module invocations. This permits absent
 names on other inputs while preserving errors on present private symbols,

@@ -154,6 +154,7 @@ fn checked_owned_signature(unit: &CompilationUnit, capability: &HostCapability) 
 }
 
 pub(crate) enum PrimitiveImports<'a> {
+    LegacyScalar,
     Trusted(&'a [HostImport<'a>]),
     CheckText(&'a [HostImport<'a>]),
 }
@@ -168,6 +169,7 @@ pub(crate) fn bind(
     external: Option<&ExternalAbi>,
 ) -> Result<Targets, LoweringError> {
     let (imports, check_text) = match imports {
+        PrimitiveImports::LegacyScalar => (&[][..], true),
         PrimitiveImports::Trusted(imports) => (imports, false),
         PrimitiveImports::CheckText(imports) => (imports, true),
     };

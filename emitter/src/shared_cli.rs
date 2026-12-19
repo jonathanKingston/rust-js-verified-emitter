@@ -61,7 +61,7 @@ fn signatures<'de, D: Deserializer<'de>>(
     unique(d).map(Some)
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bindings {
     #[serde(deserialize_with = "unique")]
@@ -242,6 +242,19 @@ fn compile(
         .iter()
         .flatten()
         .any(|d| d.item_meta.is_extern);
+    if route == Route::LegacyScalar
+        && (hosted
+            || source
+                .translated
+                .fun_decls
+                .iter()
+                .flatten()
+                .filter(|d| d.item_meta.is_local && d.src == "Normal")
+                .count()
+                != 1)
+    {
+        return Err("legacy scalar imports require one unhosted function".into());
+    }
     let packaged = scope != Scope::Adapter;
     if mode == Mode::Reviewed && scope == Scope::Project && hosted {
         // Only this exact multi-command map can request the separately
@@ -272,9 +285,12 @@ fn compile(
     }
     // Keep hosted, special arithmetic profiles and the older adapter under
     // their original crate-level selection rules.
-    let evidence =
-        (packaged && !hosted && !bindings.checked_add_only && bindings.scalar_core_root.is_none())
-            .then_some(input);
+    let evidence = (packaged
+        && route != Route::LegacyScalar
+        && !hosted
+        && !bindings.checked_add_only
+        && bindings.scalar_core_root.is_none())
+    .then_some(input);
     if route == Route::Named {
         let policy = authority
             .take()
@@ -563,6 +579,12 @@ fn compile(
     }) {
         return Err("unsupported shared record layout".into());
     }
+    if route == Route::LegacyScalar {
+        let module =
+            backend_js::lower_unit_with_legacy_scalars(&unit).map_err(|e| e.to_string())?;
+        let types = llbc_emit_js::declarations::emit(&unit).map_err(|e| e.to_string())?;
+        return Ok((module.source().to_owned(), types));
+    }
     // The legacy loop recognizer only folds a byte index under both
     // local flags. Preserve the ordinary index check in every other
     // standalone unhosted profile, even when its bound is provable.
@@ -612,6 +634,7 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, mode: Mode) -> Resul
     };
     let mut jobs = vec![(input, output)];
     let (mut route, mut options) = match options {
+        [flag] if flag == "--legacy-scalar" => (Route::LegacyScalar, &options[1..]),
         _ if packaged.is_some() => (Route::Extended, options),
         [flag, rest @ ..] if flag == "--canonical-output" => (Route::Extended, rest),
         _ => (Route::Standard, options),
@@ -663,6 +686,14 @@ pub fn run_with(args: &[OsString], packaged: Option<&[u8]>, mode: Mode) -> Resul
         Some(bytes) => parse(bytes)?,
         None => parse(&read(Path::new(config))?)?,
     };
+    if route == Route::LegacyScalar
+        && (bindings != Bindings::default()
+            || Path::new(output)
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("scalar.mjs")))
+    {
+        return Err("legacy scalar imports require default bindings and a separate entry".into());
+    }
     if mode == Mode::Reviewed
         && let Some(bytes) = packaged
         && !project
