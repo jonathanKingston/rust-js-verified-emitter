@@ -1222,10 +1222,11 @@ theorem clone_u32_list : ∀ (l : List U32),
     simp [result_map_ok]
 
 @[simp] theorem from_elem_u32 (x : U32) (n : Usize) :
-    (do let v ← alloc.vec.from_elem_global core.clone.CloneU32 x n; pure (encodeVector .u32 Value.uint v)) =
+    Aeneas.Std.bind (alloc.vec.from_elem_global core.clone.CloneU32 x n)
+        (fun v => Aeneas.Std.Result.ok (encodeVector .u32 Value.uint v)) =
       (Aeneas.Std.Result.ok (Value.vector .u32 (List.replicate n.val (Value.uint x))) : Aeneas.Std.Result Value) := by
   simp [alloc.vec.from_elem_global, alloc.vec.from_elem, List.clone, clone_u32_list, encodeVector,
-    alloc.vec.Vec.val, result_map_ok, alloc.vec.Vec.from, Slice.from_val, List.map_replicate]
+    alloc.vec.Vec.val, alloc.vec.Vec.from, Slice.from_val, List.map_replicate]
 
 @[simp] theorem encodeVector_literal {α : Type} (element : VectorElement) (encode : α → Value)
     (n : Usize) (xs : List α) (h : xs.length = n.val) :

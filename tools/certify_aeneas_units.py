@@ -56,7 +56,7 @@ FIXTURES = [
      ["equal_u32", "different_u32", "equal_bool", "different_bool", "both", "either"]),
     ("GuardOrder", "tools/guard_order.rs", "guard_order", "GuardOrderSource",
      ["comparison_order", "false_only"]),
-    ("VecMacro", "tools/vec_macro.rs", "vec_macro", "VecMacroSource", ["list", "repeated", "empty"]),
+    ("VecMacro", "tools/vec_macro.rs", "vec_macro", "VecMacroSource", ["list", "repeated", "empty"], ["--vec-macro"]),
     ("CheckedAdd", "tools/checked_add.rs", "checked_add", "CheckedAddSource", ["checked_add"]),
     ("CompareNot", "tools/compare_not.rs", "compare_not", "CompareNotSource",
      ["le_u32", "ge_u32", "not", "outside", "clamp"]),
@@ -282,7 +282,9 @@ EQUIVALENT = {
 # Helper edits skip the module's own `function $u32_*` definitions and change call sites.
 DEFAULT_MUTATIONS = {
     "vector order": (r"(v\d+ = \[)(v\d+), (v\d+), (v\d+)\];", r"\1\3, \2, \4];"),
-    "repeat value": (r"Array\(n\).fill\(v\)", "Array(n).fill(0)"),
+    # Edit the call's value argument: the checked JavaScript reads only this
+    # exact arrow function, so its body stays as emitted.
+    "repeat value": (r"(Array\(n\)\.fill\(v\)\)\()v\d+, ", r"\g<1>0, "),
     "empty vector": (r"v0 = \[\];", "v0 = [0];"),
     "decimal limit excluded": (r"if \(value > limit\)", "if (value >= limit)"),
     "parse sign dropped": (r"return negative \? 0 - value : value;", "return value;"),
