@@ -249,17 +249,30 @@ def verify_revised_todo_browser(chrome, no_sandbox, fixture, frontend="llbc"):
 
 @timed("backend size and speed comparison")
 def benchmark_backends(chrome, no_sandbox, revised, retirement):
-    """Informational: compare the shipped default-emitter modules with the
-    shared backend's checked equivalents. See BENCHMARKS.md. No thresholds."""
+    """Keep the historical JS_BACKEND=default row independent of the installed backend."""
     dist = ROOT / "dist"
-    if (dist / "default").is_dir():
-        raise SystemExit("Benchmark the default JS_BACKEND build")
+    baseline = retirement / "benchmark-default"
+    selected = (baseline / "selected-backend").read_text().strip()
+    fallback = dist / "default"
+    if selected not in ("default", "counter", "shared") or fallback.exists() != (selected != "default"):
+        raise SystemExit("Unexpected benchmark backend layout")
+    legacy = {}
+    for name in ("todo-app.mjs", "scanner.mjs", "scalar-add.mjs", "counter.mjs", "scalar.mjs"):
+        source = baseline / name
+        saved = ((selected != "default" and name in ("counter.mjs", "scalar.mjs"))
+                 or (selected == "shared" and name == "todo-app.mjs"))
+        if source.read_bytes() != ((fallback if saved else dist) / name).read_bytes():
+            raise SystemExit(f"Changed JS_BACKEND=default benchmark input: {name}")
+        legacy[name] = source
+    if selected != "default":
+        for ext in ("mjs", "d.mts"):
+            if (dist / f"counter.{ext}").read_bytes() != (dist / f"counter-shared-llbc.{ext}").read_bytes():
+                raise SystemExit(f"Installed counter.{ext} differs from the shared counter")
+    print(f"Installed JS_BACKEND={selected}. Benchmark rows: default (legacy), shared (synthetic).")
     output = ROOT / "target/bench"
     shutil.rmtree(output, ignore_errors=True)
     variants = {
-        "default": {"todo-app.mjs": dist / "todo-app.mjs", "scanner.mjs": dist / "scanner.mjs",
-                    "scalar-add.mjs": dist / "scalar-add.mjs", "counter.mjs": dist / "counter.mjs",
-                    "scalar.mjs": dist / "scalar.mjs"},
+        "default": legacy,
         "shared": {"todo-app.mjs": revised / "dist/todo-app.mjs",
                    "scanner.mjs": retirement / "scanner-unit-llbc.mjs",
                    "counter.mjs": dist / "counter-shared-llbc.mjs"},
@@ -277,7 +290,7 @@ def benchmark_backends(chrome, no_sandbox, revised, retirement):
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as out:
-            out.write("## Default emitter vs shared backend\n\n" + (output / "report.md").read_text())
+            out.write("## Legacy (JS_BACKEND=default) vs synthetic shared backend\n\n" + (output / "report.md").read_text())
 
 
 def run_llbc_source_stage(bundle, native_env, script, directory, extra=(), inputs=()):
