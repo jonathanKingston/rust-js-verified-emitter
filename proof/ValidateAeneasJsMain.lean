@@ -679,7 +679,8 @@ def mapParam? (R W : Nat) (i : Nat) : Json → Option MapParam
 `(r, map)`), or `BTreeMap::new()`: the map checker's certificate on the
 instantiated program, whose `$maps` record is at `R` and `WeakMap` at `W`. -/
 def mapCertFor? (art entry exported callee : String) (index : Nat) (R W : Nat)
-    (ps : Array Json) (result : Json) : Option (String × List String) := do
+    (ps : Array Json) (result : Json) (direct : Bool) : Option (String × List String) := do
+  let decision := if direct then "decide_closed_kernel" else "decide +kernel"
   let e := reprStr entry
   let x := reprStr exported
   let id := ident index exported
@@ -687,8 +688,9 @@ def mapCertFor? (art entry exported callee : String) (index : Nat) (R W : Nat)
   let source := s!"{art}.source_eq{index}"
   if ps.isEmpty && result == .str "text_map" then
     let model := s!"_root_.{callee}"
-    return (s!"theorem {id}_shape : AeneasJsCoreMaps.newMapShape iprog {e} {x} {R} = true := by\n" ++
-      "  decide +kernel\n\n" ++
+    return (s!"/-- The export is `BTreeMap::new()`'s shape: a fresh token mapped to a fresh `Map`. -/\n" ++
+      s!"theorem {id}_checks : AeneasJsCoreMaps.newMapShape iprog\n    {e} {x} {R} = true := by\n" ++
+      s!"  {decision}\n\n" ++
       s!"/-- Calling `{x}` returns a fresh token whose `Map` holds the entries of the map `{callee}`\n" ++
       "returns, and keeps every other object. -/\n" ++
       s!"theorem {id}_agrees (h : Heap) (fs : List (Name × Value)) (es : List (Nat × Value))\n" ++
@@ -697,7 +699,7 @@ def mapCertFor? (art entry exported callee : String) (index : Nat) (R W : Nat)
       s!"    ∃ en, {model} = .ok en ∧ ∃ f t h', callExportWith f iprog {e} {x} [] h = .ok (.ref t, h') ∧\n" ++
       s!"      mapEntries ⟨[.ref t], h', 0⟩ {W} 0 = some (AeneasJsCoreMaps.encMap en) ∧\n" ++
       s!"      (∀ a o, a < h.length → a ≠ {W} → h[a]? = some o → h'[a]? = some o) :=\n" ++
-      s!"  AeneasJsCoreMaps.newMap_agrees {id}_shape {art}.calls rfl {source} h {W} fs es hR hW hWm\n\n" ++
+      s!"  AeneasJsCoreMaps.newMap_agrees {id}_checks {art}.calls rfl {source} h {W} fs es hR hW hWm\n\n" ++
       s!"/-- In particular on the heap the loaded program starts from. -/\n" ++
       s!"theorem {id}_loaded : ∃ en, {model} = .ok en ∧ ∃ f t h', callExportWith f iprog {e} {x} [] iheap = .ok (.ref t, h') ∧\n" ++
       s!"    mapEntries ⟨[.ref t], h', 0⟩ {W} 0 = some (AeneasJsCoreMaps.encMap en) := by\n" ++
@@ -726,10 +728,10 @@ def mapCertFor? (art entry exported callee : String) (index : Nat) (R W : Nat)
   return (s!"/-- The tree the symbolic executor reads from the export `{exported}` of the loaded program. -/\n" ++
     s!"def {id}_tree : Tree := ((symExport 1000 iprog {e} {x} [{tys}]).map Tree.canon).getD Tree.panic\n\n" ++
     s!"theorem {id}_computes :\n    (symExport 1000 iprog {e} {x} [{tys}]).map Tree.canon = some {id}_tree.canon := by\n" ++
-    "  decide +kernel\n\n" ++
+    s!"  {decision}\n\n" ++
     s!"/-- The map checker relates that tree to the tree Aeneas exported for `{callee}`. -/\n" ++
-    s!"theorem {id}_checks : AeneasJsCoreMaps.chk {W} {I} [{penv}] [] 0 {program} {id}_tree = true :=\n" ++
-    "  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n" ++
+    s!"theorem {id}_checks : AeneasJsCoreMaps.chk {W} {I}\n    [{penv}] [] 0 {program} {id}_tree = true :=" ++
+    (if direct then s!" by\n  {decision}\n\n" else "\n  AeneasJsCoreCheck.of_kernelOnly (by decide +kernel)\n\n") ++
     s!"/-- Calling `{exported}` with a token whose `Map` holds the entries of `p{I}` returns what\n" ++
     s!"`{callee}` returns and leaves the `Map` holding the map it returns; where Rust fails, it throws. -/\n" ++
     s!"theorem {id}_agrees {binders} (h0 : Heap)\n    {hyps}\n" ++
@@ -925,7 +927,7 @@ def main (args : List String) : IO UInt32 := do
       certified := certified ++ [exported]
       axioms := axioms ++ claims
     else if let some (mapProof, claims) := (if multi then store.bind fun (_, _, r, w) =>
-        (mapCertFor? art entry exported callee index r w ps result).map fun (pr, cl) =>
+        (mapCertFor? art entry exported callee index r w ps result direct).map fun (pr, cl) =>
           (if needsMaps then pr else
             "/-- The program after loading: module constants such as `$maps` are evaluated. -/\n" ++
             "def iprog : Program := ((instantiate 1000 program).toOption.map (·.1)).getD []\n\n" ++

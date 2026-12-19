@@ -132,11 +132,15 @@ FIXTURES = [
     # `to_string` of a u32 or i32 through the standard Display, against JavaScript `"" + x`.
     ("IntegerToString", "tools/integer_to_string.rs", "integer_to_string", "IntegerToStringSource",
      ["unsigned_decimal", "signed_decimal"], ["--decimal-text"]),
+    # `BTreeMap<String, u32>` behind a token: JavaScript holds a `Map` in `$maps.u32`.
+    ("TextMaps", "tools/text_maps.rs", "text_maps", "TextMapsSource",
+     ["definitions", "definition_slot", "replace"], ["--borrowed-text", "--text-maps"]),
 ]
 
 # Fixtures above emitted by the default emitter (llbc-emit-js) instead of the compact-control one.
 DEFAULT_EMITTER = {"DefaultLoops", "Branching", "GuardOrder", "CheckedAdd", "CompareNot", "ConstItems", "Closures", "Iterators",
-                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops", "U64Ops", "IntegerToString"}
+                   "BitOpsArith", "ClosureCalls", "DefaultGenerics", "U8Ops", "U64Ops", "IntegerToString",
+                   "TextMaps"}
 
 # Default-emitter fixtures that Aeneas translates only one export at a time (`const_items.rs`
 # has `f64` constants, which Aeneas refuses).
@@ -147,7 +151,8 @@ PER_EXPORT_AENEAS = {"ConstItems", "Iterators", "BitOpsArith", "ClosureCalls"}
 KERNEL_REJECTION = re.compile(
     r"^\s*\(kernel\) application type mismatch\s+id \(Eq\.refl true\)\s+"
     r"argument has type\s+true = true\s+but function has type\s+"
-    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTopK?)\b")
+    r"decide\s*\((Option\.map Tree\.canon(?: |\r?\n[ \t]+)\(symExport|AeneasJsCoreCheck\.chkTopK?"
+    r"|AeneasJsCoreMaps\.(?:chk|newMapShape))\b")
 
 # label: (pattern, replacement); applied once, to the first match, where the pattern matches.
 MUTATIONS = {
@@ -233,6 +238,13 @@ MUTATIONS = {
 
 # Edits that keep the module's meaning, so the kernel rightly accepts them.
 EQUIVALENT = {
+    # Every text-map module carries all of its map helpers; an export that does not call one
+    # is unchanged by editing it.
+    ("TextMaps", "definitions", "map insert keeps the old value"),
+    ("TextMaps", "definition_slot", "new map made weak"),
+    ("TextMaps", "definition_slot", "new map not stored"),
+    ("TextMaps", "replace", "new map made weak"),
+    ("TextMaps", "replace", "new map not stored"),
     # These return no record: the renamed `Size` result converter is never called.
     ("RecordParams", "difference", "boundary field renamed"),
     ("RecordParams", "wider", "boundary field renamed"),
@@ -306,6 +318,11 @@ DEFAULT_MUTATIONS = {
     "u64 sum made difference": (r"(?<!function )\$u64_add\(", "$u64_sub("),
     "u64 relation flipped": (r"= \((v\d+) <(=?) (v\d+)\);", r"= (\1 >\2 \3);"),
     "u64 literal changed": (r"(\$u64_\w+\(\w+, )(\d+)n\)", lambda m: f"{m.group(1)}{int(m.group(2)) + 1}n)"),
+    "map insert dropped": (r"(\bv\d+ = )\$mapInsert\([^;]*\);", r"\1null;"),
+    "map key and value swapped": (r"(?<!function )\$mapInsert\(([^,]+), (\w+), (\w+)\)", r"$mapInsert(\1, \3, \2)"),
+    "map insert keeps the old value": (r"map\.set\(key, value\);", "map.set(key, old);"),
+    "new map made weak": (r"store\.set\(token, new Map\(\)\);", "store.set(token, new WeakMap());"),
+    "new map not stored": (r"\n  store\.set\(token, new Map\(\)\);", ""),
 }
 
 
@@ -377,7 +394,9 @@ SECTION_READS = {(SECTION_SOURCE, fn) for fn in ("one", "difference")}
 STORES |= {(SECTION_SOURCE, fn) for fn in ("flip", "put")}
 SHARED_RECORDS = SECTION_READS | {(STORE_SOURCE, "copy_tag"), ("tools/aeneas_field_arithmetic.rs", "across")}
 RECORDS = FIELD_READS | SECTION_READS | STORES | RETURNS | PATHS
-TARGET64_SOURCES = BYTE_SOURCES | {source for source, _ in TEXT_MOVES | RECORDS}
+# Map functions borrow `&str` keys, whose bytes are bound to the 64-bit target.
+TEXT_MAP_SOURCES = {"tools/text_maps.rs"}
+TARGET64_SOURCES = BYTE_SOURCES | TEXT_MAP_SOURCES | {source for source, _ in TEXT_MOVES | RECORDS}
 
 
 def record_edits(source, fn):
@@ -754,9 +773,11 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
         move = (source, fn) in TEXT_MOVES
         bound = source in BYTE_SOURCES or move or (source, fn) in RECORDS
         unit, artifact = out / f"{fn}.json", out / f"{fn}Artifact.lean"
+        # The text-map mode reads the target header before its flags.
+        modes = ([*target_flags, *flags] if source in TEXT_MAP_SOURCES
+                 else [*flags, *(target_flags if bound else [])])
         run(["lean", "-DwarningAsError=true", "--run", root / "proof/RunAeneasScalar.lean", name,
-             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *flags,
-             *(target_flags if bound else [])], env)
+             f"{namespace}.{fn}", unit, artifact, unit.name, "--closed-calls", *modes], env)
         run(["lean", "-j1", "-M8192", "-DElab.async=false", "-DwarningAsError=true", f"--root={out}",
              "-o", out / f"{fn}Artifact.olean", artifact], env)
         manifest = {"roots": [f"{namespace}.{fn}"], "exports": [{"name": fn, "function": 0}],
