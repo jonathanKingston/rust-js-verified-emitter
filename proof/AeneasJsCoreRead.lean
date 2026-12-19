@@ -214,6 +214,10 @@ theorem cast_u32_u8_val (x : U8) : (UScalar.cast .U32 x).val = x.val := by
 theorem cast_u32_u32_val (x : U32) : (UScalar.cast .U32 x).val = x.val := by
   simp [UScalar.cast_val_eq]
 
+theorem cast_u32_usize_val (x : Usize) (h : (x.val : Int) ≤ u32Max) : (UScalar.cast .U32 x).val = x.val := by
+  simp only [UScalar.cast_val_eq]; unfold u32Max at h
+  apply Nat.mod_eq_of_lt; simp [UScalarTy.numBits]; omega
+
 theorem cast_u8_u32_val (x : U32) : ((UScalar.cast .U8 x).val : Int) = (x.val : Int) % 256 := by
   simp [UScalar.cast_val_eq]
 
@@ -340,8 +344,11 @@ theorem readE_sound (hP : ArgsRel ctx P) (hL : LocalsRel ctx JL env L) :
       | none => simp [hva] at hv
       | some va =>
         obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a s hs va hva
-        cases va <;> simp [hva, AeneasScalar.castValue] at hv <;> subst hv <;> simp [Enc] at ea <;> subst ea
-        all_goals exact ⟨_, ewa, by simp [Enc, cast_u32_u32_val, cast_u32_u8_val, cast_usize_val, u32_val_le]⟩
+        cases va <;> simp [hva, AeneasScalar.castValue] at hv <;> subst hv <;> simp [Enc] at ea <;>
+          (try obtain ⟨ea, hle⟩ := ea) <;> (try subst ea)
+        all_goals refine ⟨_, ewa, ?_⟩
+        all_goals simp [Enc, cast_u32_u32_val, cast_u32_u8_val, cast_usize_val, u32_val_le]
+        all_goals (simp only [u32Max] at hle; omega)
   | .byteSliceLength x, s, hs, v, hv => by
     cases x <;> try (simp [readE] at hs; done)
     rename_i i

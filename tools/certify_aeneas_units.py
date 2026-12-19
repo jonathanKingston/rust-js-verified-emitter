@@ -537,6 +537,82 @@ def bind_decimal(text):
     return text.replace(DECIMAL_AXIOM, DECIMAL_DEF).replace(header, header + "public import AeneasDecimal\n")
 
 
+# `BTreeMap<K, V>` and the operations a text-map fixture uses, which Aeneas
+# leaves opaque, bound to the model in proof/AeneasTextMap.lean. Each entry is
+# the exact generated declaration and its replacement; nothing else is edited.
+TEXT_MAP_BINDINGS = [
+    ("axiom alloc.collections.btree.map.BTreeMap (K : Type _) (V : Type _) (A :\n  Type _) : Type\n",
+     "def alloc.collections.btree.map.BTreeMap (K : Type) (V : Type) (A : Type) : Type :=\n"
+     "  AeneasTextMap.Map K V\n"),
+    ("axiom alloc.collections.btree.map.BTreeMapKVGlobal.new\n  (K : Type _) (V : Type _) :\n"
+     "  Result (alloc.collections.btree.map.BTreeMap K V alloc.alloc.Global)\n",
+     "def alloc.collections.btree.map.BTreeMapKVGlobal.new\n  (K : Type) (V : Type) :\n"
+     "  Result (alloc.collections.btree.map.BTreeMap K V alloc.alloc.Global) :=\n  AeneasTextMap.new K V\n"),
+    ("axiom alloc.collections.btree.map.BTreeMap.contains_key\n"
+     "  {K : Type _} {V : Type _} {A : Type _} {Q : Type _}\n"
+     "  (coreallocAllocatorCloneInst : core.alloc.AllocatorClone A)\n"
+     "  (coreborrowBorrowInst : core.borrow.Borrow K Q) (corecmpOrdInst :\n"
+     "  core.cmp.Ord K) (corecmpOrdInst1 : core.cmp.Ord Q) :\n"
+     "  alloc.collections.btree.map.BTreeMap K V A → Q → Result Bool\n",
+     "def alloc.collections.btree.map.BTreeMap.contains_key\n"
+     "  {K : Type} {V : Type} {A : Type} {Q : Type}\n"
+     "  (coreallocAllocatorCloneInst : core.alloc.AllocatorClone A)\n"
+     "  (coreborrowBorrowInst : core.borrow.Borrow K Q) (corecmpOrdInst :\n"
+     "  core.cmp.Ord K) (corecmpOrdInst1 : core.cmp.Ord Q) :\n"
+     "  alloc.collections.btree.map.BTreeMap K V A → Q → Result Bool :=\n"
+     "  AeneasTextMap.containsKey coreborrowBorrowInst.borrow corecmpOrdInst1.cmp\n"),
+    ("axiom alloc.collections.btree.map.BTreeMap.insert\n"
+     "  {K : Type _} {V : Type _} {A : Type _} (coreallocAllocatorCloneInst :\n"
+     "  core.alloc.AllocatorClone A) (corecmpOrdInst : core.cmp.Ord K) :\n"
+     "  alloc.collections.btree.map.BTreeMap K V A → K → V → Result ((Option V)\n"
+     "    × (alloc.collections.btree.map.BTreeMap K V A))\n",
+     "def alloc.collections.btree.map.BTreeMap.insert\n"
+     "  {K : Type} {V : Type} {A : Type} (coreallocAllocatorCloneInst :\n"
+     "  core.alloc.AllocatorClone A) (corecmpOrdInst : core.cmp.Ord K) :\n"
+     "  alloc.collections.btree.map.BTreeMap K V A → K → V → Result ((Option V)\n"
+     "    × (alloc.collections.btree.map.BTreeMap K V A)) :=\n"
+     "  AeneasTextMap.insert corecmpOrdInst.cmp\n"),
+    ("axiom alloc.collections.btree.map.BTreeMap.len\n"
+     "  {K : Type _} {V : Type _} {A : Type _} (coreallocAllocatorCloneInst :\n"
+     "  core.alloc.AllocatorClone A) :\n"
+     "  alloc.collections.btree.map.BTreeMap K V A → Result Std.Usize\n",
+     "def alloc.collections.btree.map.BTreeMap.len\n"
+     "  {K : Type} {V : Type} {A : Type} (coreallocAllocatorCloneInst :\n"
+     "  core.alloc.AllocatorClone A) :\n"
+     "  alloc.collections.btree.map.BTreeMap K V A → Result Std.Usize :=\n"
+     "  AeneasTextMap.len\n"),
+    ("axiom alloc.string.String.Insts.CoreBorrowBorrowStr.borrow\n  : String → Result Str\n",
+     "def alloc.string.String.Insts.CoreBorrowBorrowStr.borrow\n  : String → Result Str :=\n"
+     "  AeneasTextMap.borrowString\n"),
+    ("axiom Str.Insts.AllocBorrowToOwnedString.to_owned : Str → Result String\n",
+     "def Str.Insts.AllocBorrowToOwnedString.to_owned : Str → Result String :=\n"
+     "  AeneasBorrowedText.toOwned\n"),
+    ("axiom Str.Insts.CoreCmpOrd.cmp : Str → Str → Result Ordering\n",
+     "def Str.Insts.CoreCmpOrd.cmp : Str → Str → Result Ordering :=\n  AeneasTextMap.compareStr\n"),
+    ("axiom alloc.string.String.Insts.CoreCmpOrd.cmp\n  : String → String → Result Ordering\n",
+     "def alloc.string.String.Insts.CoreCmpOrd.cmp\n  : String → String → Result Ordering :=\n"
+     "  AeneasTextMap.compareString\n"),
+]
+
+
+def bind_text_maps(text):
+    """Bind a generated `BTreeMap` and its operations to `AeneasTextMap`, if it is used."""
+    if "alloc.collections.btree.map.BTreeMap" not in text:
+        return text
+    header = "\npublic import Aeneas\n"
+    if text.count(header) != 1:
+        raise AssertionError("unexpected generated module header")
+    text = text.replace(header, header + "public import AeneasBorrowedText\npublic import AeneasTextMap\n")
+    for axiom, definition in TEXT_MAP_BINDINGS:
+        if text.count(axiom) == 1:
+            text = text.replace(axiom, definition)
+        elif axiom.split("\n")[0] in text:
+            raise AssertionError(f"unexpected opaque declaration: {axiom.splitlines()[0]}")
+    if "axiom alloc.collections.btree" in text:
+        raise AssertionError("an opaque BTreeMap operation is left unbound")
+    return text
+
+
 def run(cmd, env=None, check=True):
     result = subprocess.run([str(c) for c in cmd], env=env, capture_output=True, text=True)
     if check and result.returncode != 0:
@@ -656,7 +732,7 @@ def prepare(root, bundle, rust_env, out, name, source, crate, namespace, exports
          "-C", "overflow-checks=on", root / source], rust_env)
     run([bundle / "aeneas", "-backend", "lean", llbc, "-dest", out, "-namespace", namespace], rust_env)
     generated = out / f"{name}.lean"
-    generated.write_text(bind_decimal(generated.read_text()))
+    generated.write_text(bind_text_maps(bind_decimal(generated.read_text())))
     run(["lean", "-DwarningAsError=true", f"--root={out}", "-o", out / f"{name}.olean", out / f"{name}.lean"], env)
     target_flags, bindings = target64(out, name, llbc) if source in TARGET64_SOURCES else ([], {})
     for fn in exports:

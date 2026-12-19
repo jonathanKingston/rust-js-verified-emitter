@@ -638,8 +638,11 @@ theorem readE_sound (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
       | none => simp [hva] at hv
       | some va =>
         obtain ⟨wa, ewa, ea⟩ := readE_sound hP hL a s hs va hva
-        cases va <;> simp [hva, AeneasScalar.castValue] at hv <;> subst hv <;> simp [Enc] at ea <;> subst ea
-        all_goals exact ⟨_, ewa, by simp [Enc, cast_u32_u32_val, cast_u32_u8_val, cast_usize_val, u32_val_le]⟩
+        cases va <;> simp [hva, AeneasScalar.castValue] at hv <;> subst hv <;> simp [Enc] at ea <;>
+          (try obtain ⟨ea, hle⟩ := ea) <;> (try subst ea)
+        all_goals refine ⟨_, ewa, ?_⟩
+        all_goals simp [Enc, cast_u32_u32_val, cast_u32_u8_val, cast_usize_val, u32_val_le]
+        all_goals (simp only [u32Max] at hle; omega)
   | .byteSliceLength x, s, hs, v, hv => by
     cases x <;> try (simp [readE] at hs; done)
     rename_i i
@@ -1683,6 +1686,7 @@ theorem evalT_let_at (f : Nat) (e : SExpr) (j : Tree) :
   rw [evalT.eq_10]; simp only [evalE_fuel]
   cases evalE ctx JL e <;> rfl
 
+set_option maxHeartbeats 800000 in
 /-- Checked arithmetic. -/
 theorem arith_out (calls : AeneasScalar.CallResolver) (hP : ParamsRel ctx JL penv P) (hL : LocalsRel ctx JL env L)
     (op : Op) (a b : AExpr) (sa sb : SExpr)
@@ -4748,6 +4752,10 @@ theorem evalWith_eq (P : List AValue) : ∀ (L : List AValue) (t : AeneasScalar.
   | L, .vectorRemoveFront _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .vectorAppend _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .text _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .mapContains _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .mapLen _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .mapInsert _ _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .mapNew => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .loop _ _ init body => by
     simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
     generalize AeneasScalar.evalArguments P L init = o
