@@ -5051,6 +5051,8 @@ theorem export_core_sim {k : Nat} {prog : Program} {path : String} {exported : N
           h[a]? = some (.record fs)
       | .obj rv => ∃ f h w, callExport f prog path exported inp = .ok (w, h) ∧
           RValAt h (.obj rv) w
+      | .dense fs => ∃ f h a, callExport f prog path exported inp = .ok (.ref a, h) ∧
+          h[a]? = some (.dense fs)
       | .panic => ∃ f, callExport f prog path exported inp = .error .thrown
       | _ => True := by
     intro f
