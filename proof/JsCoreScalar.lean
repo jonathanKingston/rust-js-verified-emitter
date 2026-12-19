@@ -1,4 +1,5 @@
 import JsCore
+import TextParse
 
 /-!
 # Scalar trees
@@ -40,6 +41,8 @@ inductive Ty where
   | pay (variants : List (Name × List (Name × FTy)))
   /-- A BigInt from 0 to `2^64 - 1` (Rust's `u64`). -/
   | u64
+  /-- A string (Rust's `String`). -/
+  | text
   deriving DecidableEq, Repr
 
 /-- The type a field of an object argument has. -/
@@ -127,6 +130,14 @@ inductive SExpr where
   | tagIs (param : Nat) (name : Name)
   /-- A BigInt literal (a `u64` constant). -/
   | big (value : Nat)
+  /-- JavaScript `left + right` where an operand is a string: concatenation,
+  converting an integral Number operand to its decimal text. -/
+  | concat (left right : SExpr)
+  /-- `$parsed_or($parse_decimal(text, signed), fallback)`: the integer Rust's
+  `str::parse` reads from the string `text` (`TextParse.parse` on its UTF-16
+  units), or `fallback` where it fails. Undefined for a text of `2^53` units or
+  more, where JavaScript's index arithmetic is no longer exact. -/
+  | parseOr (signed : Bool) (text fallback : SExpr)
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -183,6 +194,7 @@ def hasTy : Value → Ty → Prop
   | .num n, .i32 => -2147483648 ≤ n ∧ n < 2147483648
   | .num n, .wide => -17179869184 < n ∧ n < 17179869184
   | .big n, .u64 => 0 ≤ n ∧ n ≤ u64Max
+  | .str _, .text => True
   | _, _ => False
 
 /-- Field `k` of the object passed as argument `i`. -/
@@ -210,6 +222,7 @@ def equalValues (same : Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.bool x), some (.bool y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some (.big x), some (.big y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
+  | some (.str x), some (.str y) => some (.bool (if same then decide (x = y) else decide (x ≠ y)))
   | some .undef, some .undef => some (.bool same)
   | _, _ => none
 
@@ -264,6 +277,19 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.str s) => some (.bool (decide (s = n)))
     | _ => none
   | .big n => some (.big n)
+  | .concat a b => match evalE params locals a, evalE params locals b with
+    | some x, some y => match JsCore.binary .add x y with
+      | .ok (.str s) => some (.str s)
+      | _ => none
+    | _, _ => none
+  | .parseOr sg t f => match evalE params locals t with
+    | some (.str s) =>
+      if (utf16 s).length < 9007199254740992 then
+        match TextParse.parse sg (utf16 s) with
+        | some n => some (.num n)
+        | none => evalE params locals f
+      else none
+    | _ => none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
