@@ -12,11 +12,13 @@ use oxc::allocator;
 use oxc::{ast, span, syntax};
 
 mod builders;
+mod literal;
 mod record_guard;
 pub use builders::{
     ArrayLength, Binary, BuildError, Expr, GeneratedModule, Label, MAX_SAFE_INTEGER, ModuleBuilder,
     NumericIndex, SchemaField, Stmt, Symbol, Typeof, validate_export_name,
 };
+pub use literal::inline_private_records;
 use oxc::{
     allocator::Allocator,
     ast::ast::Program,

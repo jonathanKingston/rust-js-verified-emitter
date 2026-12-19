@@ -1119,6 +1119,7 @@ impl Module {
             return Err("scalar Core root must resolve uniquely".into());
         }
         let mut emission = Emission::default();
+        let mut private_records = BTreeSet::new();
         let mut outputs = Vec::new();
         let mut declarations = Vec::new();
         let mut exports = Vec::new();
@@ -1172,6 +1173,15 @@ impl Module {
             let (code, typing) = FunctionEmitter::new(self, &mut emission, decl)
                 .and_then(|mut emitter| emitter.emit(export, callback))
                 .map_err(|err| format!("{name}: {err}"))?;
+            if cfg!(feature = "experimental-inline-private-records")
+                && self.bindings.compact_locals
+                && !self.bindings.host_signatures.is_empty()
+                && export.is_none()
+                && !callback
+                && (decl.src == "Normal" || decl.src.get("InherentImpl").is_some())
+            {
+                private_records.insert(self.function_name(decl)?);
+            }
             outputs.push(code);
             if let Some(typing) = typing {
                 declarations.push(typing);
@@ -1198,6 +1208,11 @@ impl Module {
             .chain([format!("export {{ {} }};", exports.join(", "))])
             .collect::<Vec<_>>()
             .join("\n\n");
+        let code = if private_records.is_empty() {
+            code
+        } else {
+            js_tooling::inline_private_records(&code, &private_records).unwrap_or(code)
+        };
         Ok((
             format!("{BANNER}{code}\n"),
             format!("{BANNER}{}\n", declarations.join("\n")),
