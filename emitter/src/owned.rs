@@ -90,6 +90,16 @@ impl OwnedType {
         }
     }
 
+    pub(super) fn uses_list_helper(&self) -> bool {
+        match self {
+            Self::List(_) => true,
+            Self::Option(item) => item.uses_list_helper(),
+            Self::Result(ok, err) => ok.uses_list_helper() || err.uses_list_helper(),
+            Self::Record(_, fields) => fields.iter().any(|(_, field)| field.uses_list_helper()),
+            _ => false,
+        }
+    }
+
     pub(super) fn predicate(&self, value: &str, depth: usize) -> String {
         match self {
             Self::Byte => {
@@ -516,7 +526,7 @@ impl FunctionEmitter<'_> {
                             module.collection_item(dest, 8).is_ok_and(|ty| ty == item)
                         }) =>
             {
-                self.emission.helpers.insert(Helper::Text);
+                self.emission.helpers.insert(Helper::Remove);
                 format!("$remove({}, {})", args[0], args[1])
             }
             (Some("alloc"), Some("string"), "from", [text])
@@ -525,6 +535,15 @@ impl FunctionEmitter<'_> {
                 args[0].clone()
             }
             (Some("alloc"), Some("string"), "new", []) if module.is_string(dest) => "\"\"".into(),
+            // Both 32-bit ranges are exact JS numbers, below the threshold
+            // where decimal conversion can use exponential notation.
+            (Some("alloc"), Some("string"), "to_string", [value])
+                if matches!(value.ty(), Type::Ref(_, base, Mutability::Shared)
+                    if base.get().i32() || base.get().unsigned("U32"))
+                    && module.is_string(dest) =>
+            {
+                format!("(\"\" + {})", args[0])
+            }
             // JS strings are immutable values, so copying text is the identity.
             (Some("alloc"), Some("string"), "to_string", [text])
                 if borrowed_str(text.ty()) && module.is_string(dest) =>
@@ -614,7 +633,7 @@ impl FunctionEmitter<'_> {
             (Some("core"), Some("str"), "len", [text])
                 if borrowed_str(text.ty()) && dest.unsigned("Usize") =>
             {
-                self.emission.helpers.insert(Helper::Text);
+                self.emission.helpers.insert(Helper::Utf8);
                 format!("$utf8.encode({}).length", args[0])
             }
             // A `&str` pattern: both strings are well formed, so the UTF-16
