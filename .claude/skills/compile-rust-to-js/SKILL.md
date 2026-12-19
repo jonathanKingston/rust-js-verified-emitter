@@ -106,6 +106,9 @@ Don't derive `Debug` or other formatting traits. Charon extracts the derived
     outside the subset.
   - `public inputs must be u32, i32, f64 or bool`: an exported signature.
   - `foreign Rust call "NAME"`: a std or other-crate function.
+  - `const item initializer must be a local function`: if the expression uses
+    `u32::MAX`, try a local `const LIMIT: u32 = 0xffff_ffff;` and use `LIMIT`
+    instead. Recompile and compare the boundary cases with native Rust.
   - `unsupported LLBC shape: …`: a construct the decoder doesn't model, such as
     a promoted constant like `&A`.
 - At runtime, invalid `u32` inputs throw `RangeError` and invalid Booleans throw
