@@ -368,7 +368,7 @@ inductive Outcome where
   | record (fields : List (Name × Value))
   | obj (fields : RVals)
   /-- `result`, with the written map's entries now `entries`. -/
-  | wrote (entries : List (Value × Value)) (result : Outcome)
+  | wrote (store param : Nat) (entries : List (Value × Value)) (result : Outcome)
   deriving Repr
 
 /-- Iterate a loop body at most `fuel` times. -/
@@ -436,7 +436,7 @@ def evalT (params : Ctx) : List Value → Tree → Outcome
     | some v => .obj v
     | none => .stuck
   | locals, .wrote s i w body => match mapAfter params locals s i w with
-    | some en => .wrote en (evalT params locals body)
+    | some en => .wrote s i en (evalT params locals body)
     | none => .stuck
 
 end JsCore.Scalar

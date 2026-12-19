@@ -12,7 +12,7 @@ namespace JsCore.Scalar
 
 def Outcome.stuck? : Outcome → Bool
   | .stuck => true
-  | .wrote _ o => o.stuck?
+  | .wrote _ _ _ o => o.stuck?
   | _ => false
 
 theorem evalE_fuel (ps : Ctx) (g : Nat) (ls : List Value) (e : SExpr) :
@@ -54,7 +54,7 @@ theorem iterate_mono {s s' a a' : List Value → Outcome}
     | ok _ => simp [hv, Outcome.stuck?] at h
     | record _ => simp [hv, Outcome.stuck?] at h
     | obj _ => simp [hv, Outcome.stuck?] at h
-    | wrote _ _ => simp [hv, Outcome.stuck?] at h
+    | wrote _ _ _ _ => simp [hv, Outcome.stuck?] at h
     | panic => rw [hs vs (by simp [hv, Outcome.stuck?]), hv]
     | next vs' =>
       rw [hs vs (by simp [hv, Outcome.stuck?]), hv]

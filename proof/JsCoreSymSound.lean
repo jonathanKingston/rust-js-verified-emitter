@@ -5390,6 +5390,194 @@ theorem finishLeaf_cases {o : Out} {t : Tree} (h : finishLeaf o = some t) :
       · cases h; exact .inr ⟨_, _, _, _, rfl⟩
     · cases h
 
+theorem finishLeaf_log {v : SVal} {sh : SHeap} {n : Nat} {t : Tree} (h : finishLeaf (.ret v sh n) = some t) :
+    (sh.log = none ∧ finishRet (.ret v sh n) = some t) ∨
+    ∃ l t', sh.log = some l ∧ finishRet (.ret v sh n) = some t' ∧ t = .wrote l.store l.param l.writes t' := by
+  simp only [finishLeaf, bind, Option.bind] at h
+  cases hr : finishRet (.ret v sh n) with
+  | none => simp [hr] at h
+  | some t0 =>
+    simp only [hr] at h
+    cases hl : sh.log with
+    | none => simp only [hl, Option.some.injEq] at h; exact .inl ⟨rfl, by rw [h]⟩
+    | some l => simp only [hl, Option.some.injEq] at h; exact .inr ⟨l, t0, rfl, rfl, h.symm⟩
+
+/-- Call the function a module exports under `exported` with the values `vs`,
+on the heap `h` of an instantiated program. -/
+def callExportWith (fuel : Nat) (p : Program) (path : String) (exported : Name) (vs : List Value)
+    (h : Heap) : Except Fault (Value × Heap) := do
+  let some m := p.lookup path | .error .stuck
+  let some (localName, _) := m.exports.find? (·.2 == exported) | .error .stuck
+  callFunction fuel p path localName vs h
+
+/-- Every object of `h0` is still in `h`, except the `Map` at `m` if `w = some (m, en)`,
+which now holds `en`. -/
+def Keeps (h0 h : Heap) (w : Option (Nat × List (Value × Value))) : Prop :=
+  (∀ a o, a < h0.length → (∀ m en, w = some (m, en) → a ≠ m) → h0[a]? = some o → h[a]? = some o) ∧
+  (∀ m en, w = some (m, en) → h[m]? = some (.map en))
+
+/-- What an outcome of the tree says about a call `run` that starts on `ctx.heap`. -/
+def Lands (ctx : Ctx) (run : Nat → Except Fault (Value × Heap)) (w : Option (Nat × List (Value × Value))) :
+    Outcome → Prop
+  | .ok v => ∃ f h, run f = .ok (v, h) ∧ Keeps ctx.heap h w
+  | .record fs => ∃ f h a, run f = .ok (.ref a, h) ∧ h[a]? = some (.record fs) ∧ Keeps ctx.heap h w
+  | .obj rv => ∃ f h x, run f = .ok (x, h) ∧ RValAt h (.obj rv) x ∧ Keeps ctx.heap h w
+  | .panic => ∃ f, run f = .error .thrown
+  | .wrote s i en o => ∃ m, mapRef ctx s i = some m ∧ Lands ctx run (some (m, en)) o
+  | _ => True
+
+theorem keeps_none {ps : Ctx} {lv : List Value} {sh : SHeap} {h : Heap}
+    (hh : HeapDen ps ps.heap.length lv sh h) (hl : sh.log = none) : Keeps ps.heap h none := by
+  obtain ⟨H, hH, hk⟩ := hh.2.2
+  simp only [hl, callerHeap, Option.some.injEq] at hH; subst hH
+  exact ⟨fun a o ha _ hs => hk a o ha hs, fun m en h => by cases h⟩
+
+theorem keeps_some {ps : Ctx} {lv : List Value} {sh : SHeap} {h : Heap} {l : MapLog}
+    {en : List (Value × Value)} (hh : HeapDen ps ps.heap.length lv sh h) (hl : sh.log = some l)
+    (hen : mapAfter ps lv l.store l.param l.writes = some en) :
+    ∃ m, mapRef ps l.store l.param = some m ∧ Keeps ps.heap h (some (m, en)) := by
+  obtain ⟨H, hH, hk⟩ := hh.2.2
+  simp only [hl, callerHeap, bind, Option.bind] at hH
+  cases hm : mapRef ps l.store l.param with
+  | none => simp [hm] at hH
+  | some m =>
+  simp only [hm, hen, pure, Option.some.injEq] at hH; subst hH
+  have hlt : m < ps.heap.length := by
+    simp only [mapAfter, mapEntries, hm, bind, Option.bind] at hen
+    cases hx : ps.heap[m]? with
+    | none => simp [hx] at hen
+    | some o => exact (List.getElem?_eq_some_iff.mp hx).1
+  refine ⟨m, rfl, fun a o ha hne hs => ?_, fun m' en' he => ?_⟩
+  · apply hk a o ha
+    rw [List.getElem?_set_ne (hne m en rfl).symm]; exact hs
+  · simp only [Option.some.injEq, Prod.mk.injEq] at he; obtain ⟨rfl, rfl⟩ := he
+    apply hk m _ hlt
+    simp [List.getElem?_set_self hlt]
+
+/-- An export of an instantiated program, called with values `vs` on a heap
+`h0` that pass its guards: the tree's outcome is what the call returns, every
+object of `h0` stays, and a `Map` the tree says was written holds the written
+entries. -/
+theorem symExport_with_sound {k : Nat} {p : Program} {path : String} {exported : Name} {tys : List Ty}
+    {tree : Tree} (hs : symExport k p path exported tys = some tree) (vs : List Value) (h0 : Heap)
+    (hok : allOk h0 (pad tys.length vs) tys = true) (fuel : Nat) :
+    Lands ⟨vs, h0, fuel⟩ (fun f => callExportWith f p path exported vs h0) none
+      (evalT ⟨vs, h0, fuel⟩ [] tree) := by
+  simp only [symExport, bind, Option.bind] at hs
+  cases hm : p.lookup path with
+  | none => simp [hm] at hs
+  | some m =>
+  cases hx : m.exports.find? (·.2 == exported) with
+  | none => simp [hm, hx] at hs
+  | some ex =>
+  obtain ⟨localName, e⟩ := ex
+  cases hfn : m.function? localName with
+  | none => simp [hm, hx, hfn] at hs
+  | some fn =>
+  simp only [hm, hx, hfn] at hs
+  split at hs
+  · rename_i hc
+    obtain ⟨hlen, hd⟩ := hc
+    cases hg : checkGuards p path fn.params fn.params tys fn.body with
+    | none => simp [hg] at hs
+    | some rest =>
+    cases ht : symList k p path ⟨initialSlots 0 fn.params tys, ⟨[], none⟩, 0⟩ rest with
+    | none => simp [hg, ht] at hs
+    | some T =>
+    simp only [hg, ht] at hs
+    have hr := resolve_local hm hfn p.length
+    have hcall : ∀ f, callExportWith (f + 1) p path exported vs h0 =
+        execList f p path (bindParams fn.params vs) h0 fn.body >>= finish := by
+      intro f
+      rw [← callFunction_body hr]
+      simp [callExportWith, hm, hx]
+    have hlk := lookups_bindParams fn.params vs hd
+    rw [hlen] at hlk
+    obtain ⟨hgood, -⟩ := guards_run fn.params fn.params tys fn.body rest hg (bindParams fn.params vs) _ h0 hlk
+      (bindParams_names fn.params vs)
+    have hden := init_den vs h0 fuel fn.params tys 0 hlen (by simpa [hlen] using hok)
+    simp only [List.drop_zero] at hden
+    have hsim := good ⟨vs, h0, fuel⟩ h0.length p k |>.2.2.2.2 path _ rest T ht [] (bindParams fn.params vs) h0
+      ⟨hden, ⟨by simp, fun a r hr => by simp at hr, ⟨_, rfl, fun a cs _ h => h⟩⟩, rfl⟩
+    have htree := finishWith_run ⟨vs, h0, fuel⟩ finishLeaf T tree hs []
+    unfold Sim at hsim
+    revert hsim htree
+    cases T.run ⟨vs, h0, fuel⟩ [] with
+    | ok a lv' =>
+      intro hsim htree
+      obtain ⟨t, hl, he⟩ := htree
+      rw [he]
+      rcases a with _ | ⟨v, sh', n'⟩ | _ | _
+      · simp [finishLeaf, finishRet, bind, Option.bind] at hl
+      rotate_left
+      · simp [finishLeaf, finishRet, bind, Option.bind] at hl
+      · simp [finishLeaf, finishRet, bind, Option.bind] at hl
+      obtain ⟨f, ⟨fl, ls', h'⟩, hf, w, rfl, hw, hh', -⟩ := hsim
+      obtain ⟨F, hF⟩ := hgood hok f _ hf ok_ne_fuel
+      have key : ∀ t0 W, finishRet (.ret v sh' n') = some t0 → Keeps h0 h' W →
+          Lands ⟨vs, h0, fuel⟩ (fun f => callExportWith f p path exported vs h0) W
+            (evalT ⟨vs, h0, fuel⟩ lv' t0) := by
+        intro t0 W hl hk
+        cases v with
+        | scalar s ty =>
+          simp only [finishRet, Option.some.injEq] at hl; subst hl
+          simp only [evalT, hw.1, Lands]
+          exact ⟨F + 1, h', by rw [hcall, hF]; rfl, hk⟩
+        | ref a =>
+          simp only [SVal.Den] at hw; subst hw
+          simp only [finishRet] at hl
+          cases hsa : sh'.objs[a]? with
+          | none => simp [hsa] at hl
+          | some r =>
+            obtain ⟨kind, fs⟩ := r
+            cases kind with
+            | dense => simp [hsa] at hl
+            | record =>
+              cases hsf : scalarFields fs with
+              | none =>
+                simp only [hsa, hsf] at hl
+                cases hof : objFields sh' 1000 fs with
+                | none => simp [hof] at hl
+                | some rf =>
+                simp only [hof, Functor.map, Option.map_some, Option.some.injEq] at hl; subst hl
+                obtain ⟨fs', h1, h2⟩ := hh'.2.1 a _ hsa
+                obtain ⟨rv, e1, a1⟩ := objFields_eval hh' 1000 h2 hof
+                simp only [evalT, e1, Lands]
+                exact ⟨F + 1, h', _, by rw [hcall, hF]; rfl, ⟨_, fs', rfl, by simpa [ObjectKind.make] using h1, a1⟩,
+                  hk⟩
+              | some sfs =>
+                simp only [hsa, hsf, Option.some.injEq] at hl; subst hl
+                obtain ⟨fs', h1, h2⟩ := hh'.2.1 a _ hsa
+                simp only [evalT, scalarFields_eval h2 hsf, Lands]
+                exact ⟨F + 1, h', _, by rw [hcall, hF]; rfl, by simpa [ObjectKind.make] using h1, hk⟩
+        | null =>
+          simp only [SVal.Den] at hw; subst hw
+          simp only [finishRet, Option.some.injEq] at hl; subst hl
+          simp only [evalT, evalE, Lands]
+          exact ⟨F + 1, h', by rw [hcall, hF]; rfl, hk⟩
+        | undef =>
+          simp only [SVal.Den] at hw; subst hw
+          simp only [finishRet, Option.some.injEq] at hl; subst hl
+          simp only [evalT, evalE, Lands]
+          exact ⟨F + 1, h', by rw [hcall, hF]; rfl, hk⟩
+        | _ => simp [finishRet] at hl
+      rcases finishLeaf_log hl with ⟨hlog, hr⟩ | ⟨l, t', hlog, hr, rfl⟩
+      · exact key t none hr (keeps_none hh' hlog)
+      · simp only [evalT]
+        cases hma : mapAfter ⟨vs, h0, fuel⟩ lv' l.store l.param l.writes with
+        | none => simp [Lands]
+        | some en =>
+          obtain ⟨mr, hmr, hk⟩ := keeps_some hh' hlog hma
+          exact ⟨mr, hmr, key t' _ hr hk⟩
+    | panic =>
+      intro hsim htree
+      rw [htree]
+      obtain ⟨f, hf⟩ := hsim
+      obtain ⟨F, hF⟩ := hgood hok f _ hf thrown_ne_fuel
+      exact ⟨F + 1, show callExportWith (F + 1) p path exported vs h0 = _ by rw [hcall, hF]; rfl⟩
+    | stuck => intro _ htree; rw [htree]; simp [Lands]
+  · simp at hs
+
 theorem symExport_sound {k : Nat} {p : Program} {path : String} {exported : Name} {tys : List Ty}
     {tree : Tree} (hs : symExport k p path exported tys = some tree) (inputs : List Input) :
     (allOk (allocateAll [] inputs).2 (pad tys.length (allocateAll [] inputs).1) tys = true → ∀ fuel,
