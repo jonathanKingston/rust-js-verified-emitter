@@ -422,6 +422,7 @@ enum Helper {
     UnwrapOk,
     UnwrapOkOr,
     ParseDecimal,
+    ParsedOr,
     Checked,
     FloatCast,
     Text,
@@ -604,20 +605,33 @@ function $checked_i32_rem(left, right) {
             }
             // Each step starts within 32 bits, so even the first overflowing
             // multiply-add is exact in JS. Unlike parseInt, consume all input.
+            // A parse error is `undefined`: the opaque ParseIntError is never
+            // observed, only discarded by `unwrap_or` (`$parsed_or`). Digits,
+            // signs and the UTF-16 units of any other character never collide,
+            // so reading code units agrees with Rust reading UTF-8 bytes.
             Self::ParseDecimal => {
                 r#"function $parse_decimal(text, signed) {
-  const negative = signed && text[0] === "-";
-  const start = negative || text[0] === "+" ? 1 : 0;
+  const length = text.length;
+  if (length === 0) return undefined;
+  const first = text.charCodeAt(0);
+  const negative = signed && first === 45;
+  let i = negative || first === 43 ? 1 : 0;
+  if (i === length) return undefined;
   const limit = signed ? (negative ? 2147483648 : 2147483647) : 4294967295;
-  if (start === text.length) return { err: undefined };
   let value = 0;
-  for (let i = start; i < text.length; i++) {
+  while (i < length) {
     const digit = text.charCodeAt(i) - 48;
-    if (digit < 0 || digit > 9) return { err: undefined };
+    if (digit < 0 || digit > 9) return undefined;
     value = value * 10 + digit;
-    if (value > limit) return { err: undefined };
+    if (value > limit) return undefined;
+    i += 1;
   }
-  return { ok: negative && value !== 0 ? -value : value };
+  return negative ? 0 - value : value;
+}"#
+            }
+            Self::ParsedOr => {
+                r#"function $parsed_or(result, fallback) {
+  return result === undefined ? fallback : result;
 }"#
             }
             // `Range::next` and `RangeInclusive::next` for u32 and i32
@@ -2436,6 +2450,7 @@ impl<'a> FunctionEmitter<'a> {
             ("expect", [_, message], false) if message.ty().borrowed_str() => {
                 (Helper::UnwrapOk, "$unwrap_ok")
             }
+            ("unwrap_or", [_, _], _) if parsed => (Helper::ParsedOr, "$parsed_or"),
             ("unwrap_or", [_, _], true) => (Helper::UnwrapOr, "$unwrap_or"),
             ("unwrap_or", [_, _], false) => (Helper::UnwrapOkOr, "$unwrap_ok_or"),
             _ => return None,

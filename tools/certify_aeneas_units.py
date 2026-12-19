@@ -281,6 +281,7 @@ EQUIVALENT = {
 # Helper edits skip the module's own `function $u32_*` definitions and change call sites.
 DEFAULT_MUTATIONS = {
     "decimal limit excluded": (r"if \(value > limit\)", "if (value >= limit)"),
+    "parse sign dropped": (r"return negative \? 0 - value : value;", "return value;"),
     "decimal conversion dropped": (r'v0 = \("" \+ (v\d+)\);', r"v0 = \1;"),
     "decimal text prefixed": (r'\("" \+ (v\d+)\)', r'("+" + \1)'),
     "loop bound": (r"\$gt\((\w+), 0\)", r"$gt(\1, 1)"),
