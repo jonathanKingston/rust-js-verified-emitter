@@ -741,4 +741,230 @@ theorem chk_sound (calls : AeneasScalar.CallResolver) (penv : List MEnt) (P : Li
 
 end
 
+/-! ## Exports -/
+
+theorem agree_nil (ctx : Ctx) (S I : Nat) (lv : List Value) : Agree ctx S I lv [] [] :=
+  ⟨rfl, fun i m v h => by simp at h⟩
+
+theorem agree_cons {ctx : Ctx} {S I : Nat} {lv : List Value} {m : MEnt} {ms : List MEnt} {v : AValue}
+    {vs : List AValue} (hm : Rel ctx S I lv m v) (hs : Agree ctx S I lv ms vs) :
+    Agree ctx S I lv (m :: ms) (v :: vs) := by
+  refine ⟨by simp [hs.1], fun i m' v' h1 h2 => ?_⟩
+  cases i with
+  | zero => simp at h1 h2; subst h1; subst h2; exact hm
+  | succ i => simp at h1 h2; exact hs.2 i m' v' h1 h2
+
+/-- How JavaScript returned the Rust result `x`: a `u32` as a number, `None`
+as `null`, `Some(x)` as a fresh `{ value: x }`. -/
+def JsRes (x : AValue) (w : Value) (h : Heap) : Prop :=
+  match x with
+  | .uint x => w = .num x.val
+  | .optNone => w = .null
+  | .optSome (.uint x) => ∃ a, w = .ref a ∧ h[a]? = some (.record [("value", .num x.val)])
+  | _ => False
+
+/-- A call that returned `w` on heap `h`, from a caller's heap `h0` whose `Map`
+at `m` the function was given: the result is Rust's `x`, the `Map` holds `en`,
+and every other object of `h0` is unchanged. -/
+def Returned (h0 : Heap) (m : Nat) (x : AValue) (en : List (String × U32)) (w : Value) (h : Heap) : Prop :=
+  h[m]? = some (.map (encMap en)) ∧ (∀ a o, a < h0.length → a ≠ m → h0[a]? = some o → h[a]? = some o) ∧
+    JsRes x w h
+
+theorem resOut_lands {ctx : Ctx} {run : Nat → Except Fault (Value × Heap)} {w : Option (Nat × List (Value × Value))}
+    {x : AValue} {o : Outcome} (hr : ResOut x o) (hl : Lands ctx run w o) :
+    ∃ f v h, run f = .ok (v, h) ∧ Keeps ctx.heap h w ∧ JsRes x v h := by
+  unfold ResOut at hr
+  split at hr
+  · subst hr; obtain ⟨f, h, hf, hk⟩ := hl; exact ⟨f, _, h, hf, hk, rfl⟩
+  · subst hr; obtain ⟨f, h, hf, hk⟩ := hl; exact ⟨f, _, h, hf, hk, rfl⟩
+  · subst hr; obtain ⟨f, h, a, hf, ha, hk⟩ := hl; exact ⟨f, _, h, hf, hk, a, rfl, ha⟩
+  · cases hr
+
+theorem mapEntries_ref {ctx : Ctx} {S I : Nat} {en : List (Value × Value)} (h : mapEntries ctx S I = some en) :
+    ∃ m, mapRef ctx S I = some m ∧ ctx.heap[m]? = some (.map en) := by
+  unfold mapEntries at h
+  split at h
+  · rename_i m hm
+    split at h
+    · rename_i en' he; cases h; exact ⟨m, hm, he⟩
+    · cases h
+  · cases h
+
+/-- An export that takes a `BTreeMap<String, u32>` token: where the checker
+relates the Rust function's tree to the export's, calling it on arguments
+that pass its guards (and describe the Rust arguments, `hp`) returns what Rust
+returns and leaves the map holding Rust's map; where Rust fails (other than
+on an ill-typed step), the call throws. -/
+theorem map_export_agrees {k : Nat} {prog : Program} {path : String} {exported : Name} {tys : List Ty}
+    {target : Tree} (hc : (symExport k prog path exported tys).map Tree.canon = some target.canon)
+    (S I : Nat) (penv : List MEnt) {src : ATree} (hck : chk S I penv [] 0 src target = true)
+    (calls : AeneasScalar.CallResolver) (P : List AValue)
+    {β : Type} (enc : β → AValue) {model : Result β}
+    (source : AeneasScalar.evalCalls calls P [] src = (do return enc (← model)))
+    (vs : List Value) (h0 : Heap) (hok : allOk h0 (pad tys.length vs) tys = true)
+    (hp : Agree ⟨vs, h0, 0⟩ S I [] penv P) :
+    (∀ r, model = .ok r → ∃ pid x en, enc r = .record pid [x, .textMap en] ∧
+      ∃ m f w h, mapRef ⟨vs, h0, 0⟩ S I = some m ∧ callExportWith f prog path exported vs h0 = .ok (w, h) ∧
+        Returned h0 m x en w h) ∧
+    (∀ e, model = .fail e → e ≠ .undef → ∃ f, callExportWith f prog path exported vs h0 = .error .thrown) := by
+  obtain ⟨t, ht, same⟩ := AeneasJsCoreScalar.computes hc
+  let ctx : Ctx := ⟨vs, h0, 0⟩
+  have hl := symExport_with_sound ht vs h0 hok 0
+  rw [same] at hl
+  have hg := chk_sound ctx S I calls penv P src [] 0 target [] [] rfl hp (agree_nil ctx S I []) hck
+  rw [source] at hg
+  constructor
+  · intro r hr
+    subst hr
+    rcases hg with ⟨v, hv, hout⟩ | ⟨e, he, -⟩
+    · simp only [bind_tc_ok, pure_tc_eq, Result.ok.injEq] at hv
+      subst hv
+      unfold MapOut at hout
+      split at hout
+      · rename_i pid x en heq
+        refine ⟨pid, x, en, heq, ?_⟩
+        rcases hout with ⟨o, ho, hx⟩ | ⟨hm, hx⟩
+        · rw [ho] at hl
+          obtain ⟨m, hm, hl'⟩ := hl
+          obtain ⟨f, w, h, hf, hk, hj⟩ := resOut_lands hx hl'
+          exact ⟨m, f, w, h, hm, hf, hk.2 m _ rfl, fun a o ha hne hs => hk.1 a o ha
+            (fun m' en' hw => by simp only [Option.some.injEq, Prod.mk.injEq] at hw; rw [← hw.1]; exact hne) hs, hj⟩
+        · obtain ⟨m, hm', hh⟩ := mapEntries_ref hm
+          obtain ⟨f, w, h, hf, hk, hj⟩ := resOut_lands hx hl
+          have hlt : m < h0.length := (List.getElem?_eq_some_iff.mp hh).1
+          exact ⟨m, f, w, h, hm', hf, hk.1 m _ hlt (fun _ _ hw => by cases hw) hh,
+            fun a o ha _ hs => hk.1 a o ha (fun _ _ hw => by cases hw) hs, hj⟩
+      · exact hout.elim
+    · simp only [bind_tc_ok, pure_tc_eq] at he
+      exact absurd he ok_not_fail
+  · intro e hr hne
+    subst hr
+    rcases hg with ⟨v, hv, -⟩ | ⟨e', he, hpan⟩
+    · simp only [bind_tc_fail] at hv
+      exact absurd hv.symm ok_not_fail
+    · simp only [bind_tc_fail] at he
+      have he' : e = e' := Result.fail_injective he
+      subst he'
+      rcases hpan with h | h
+      · exact absurd h hne
+      · rw [h] at hl; exact hl
+
+/-! ## A new map
+
+`BTreeMap::new()` is `$newMap($maps.u32)`: a fresh token object, mapped in the
+`WeakMap` to a fresh empty `Map`. The executor does not read allocation, so the
+export's shape is checked and its behaviour proved on any heap. -/
+
+/-- The helper `$newMap` as the emitter prints it. -/
+def newMapHelper (g : JsCore.Function) : Bool :=
+  g.params == ["store"] &&
+  match g.body with
+  | [.decl true [("token", some (.object .record []))],
+     .eval (.mapCall .set (.var "store") [.var "token", .newMap false]),
+     .ret (some (.var "token"))] => true
+  | _ => false
+
+/-- The export is `let v0; v0 = $newMap($maps.u32); return v0;`, its module's
+`$maps` is the record at `R`. -/
+def newMapShape (p : Program) (path : String) (exported : Name) (R : Nat) : Bool :=
+  match p.lookup path with
+  | none => false
+  | some m => match m.exports.find? (·.2 == exported), m.globals.lookup "$maps" with
+    | some (ln, _), some (.ref R') => R' == R && match resolve p (p.length + 1) path ln with
+      | some (path1, fn) => path1 == path && fn.params == [] && match fn.body with
+        | [.decl false [("v0", none)], .assign (.var "v0") .set (.call helper [.field (.global "$maps") "u32"]),
+           .ret (some (.var "v0"))] => match resolve p (p.length + 1) path helper with
+          | some (_, g) => newMapHelper g
+          | none => false
+        | _ => false
+      | none => false
+    | _, _ => false
+
+theorem lookup_setEntry_self {α : Type} [BEq α] [LawfulBEq α] (k : α) (v : Value) :
+    ∀ es : List (α × Value), (setEntry es k v).lookup k = some v
+  | [] => by simp [setEntry, List.lookup]
+  | (k', v') :: rest => by
+    by_cases h : k' = k
+    · subst h; simp [setEntry, List.lookup]
+    · have h' : (k' == k) = false := by simp [h]
+      have h'' : (k == k') = false := by simp [Ne.symm h]
+      simp only [setEntry, h', Bool.false_eq_true, ite_false, List.lookup, h'']
+      exact lookup_setEntry_self k v rest
+
+theorem newMap_call {p : Program} {path : String} {exported : Name} {R : Nat}
+    (hs : newMapShape p path exported R = true) (h : Heap) (W : Nat) (fs : List (Name × Value))
+    (es : List (Nat × Value)) (hR : h[R]? = some (.record fs)) (hW : fs.lookup "u32" = some (.ref W))
+    (hWm : h[W]? = some (.weakMap es)) :
+    callExportWith 20 p path exported [] h =
+      .ok (.ref h.length, (h ++ [Obj.record [], Obj.map []]).set W (.weakMap (setEntry es h.length (.ref (h.length + 1))))) := by
+  unfold newMapShape at hs
+  split at hs
+  · cases hs
+  rename_i m hm
+  split at hs
+  · rename_i ln e R' hx hg
+    simp only [Bool.and_eq_true, beq_iff_eq] at hs
+    obtain ⟨hR', hs⟩ := hs
+    subst R'
+    split at hs
+    · rename_i path1 fn hres
+      simp only [Bool.and_eq_true, beq_iff_eq] at hs
+      obtain ⟨⟨hp1, hpar⟩, hs⟩ := hs
+      subst path1
+      split at hs
+      · rename_i helper hbody
+        split at hs
+        · rename_i path2 g hres2
+          unfold newMapHelper at hs
+          simp only [Bool.and_eq_true, beq_iff_eq] at hs
+          obtain ⟨hgp, hs⟩ := hs
+          split at hs
+          · rename_i hgb
+            have hRl : R < h.length := (List.getElem?_eq_some_iff.mp hR).1
+            have hWl : W < h.length := (List.getElem?_eq_some_iff.mp hWm).1
+            simp only [callExportWith, hm, hx, callFunction, hres, hres2, hpar, hbody, hgp, hgb, execList,
+              execStmt, execDecl, evalExpr, evalList, evalFields, bindParams, lookup, store, getField, hg,
+              List.lookup, mapCall, hR, hW, List.getElem?_append_left hRl, List.getElem?_append_left hWl, hWm,
+              ObjectKind.make, Obj.newMap]
+            have hW2 : (h ++ [Obj.record []] ++ [Obj.map []])[W]? = some (.weakMap es) := by
+              rw [List.getElem?_append_left (by simp; omega), List.getElem?_append_left hWl, hWm]
+            simp [Bind.bind, Except.bind, Pure.pure, Except.pure, hR, hW, hWm, List.getElem?_append_left hRl,
+              List.getElem?_append_left hWl, mapCall, bindParams, hW2, combine, store]
+          · cases hs
+        · cases hs
+      · cases hs
+    · cases hs
+  · cases hs
+
+/-- `BTreeMap::new()`'s export: called on any heap where the module's `$maps`
+record (at `R`) holds the `WeakMap` at `W`, it returns a fresh token whose
+`Map` holds the entries of the Rust map (none), and keeps every other object. -/
+theorem newMap_agrees {p : Program} {path : String} {exported : Name} {R : Nat}
+    (hs : newMapShape p path exported R = true) (calls : AeneasScalar.CallResolver) {src : ATree}
+    (hsrc : src = .mapNew) {model : Result (List (String × U32))}
+    (source : AeneasScalar.evalCalls calls [] [] src = (do return AeneasScalar.Value.textMap (← model)))
+    (h : Heap) (W : Nat) (fs : List (Name × Value)) (es : List (Nat × Value))
+    (hR : h[R]? = some (.record fs)) (hW : fs.lookup "u32" = some (.ref W)) (hWm : h[W]? = some (.weakMap es)) :
+    ∃ en, model = .ok en ∧ ∃ f t h', callExportWith f p path exported [] h = .ok (.ref t, h') ∧
+      mapEntries ⟨[.ref t], h', 0⟩ W 0 = some (encMap en) ∧
+      (∀ a o, a < h.length → a ≠ W → h[a]? = some o → h'[a]? = some o) := by
+  subst hsrc
+  have hm : AeneasScalar.evalCalls calls [] [] .mapNew = .ok (.textMap []) := by
+    rw [AeneasScalar.evalCalls]
+  rw [hm] at source
+  have hok : ∃ en, model = .ok en := by
+    obtain ⟨y, hx, -⟩ := AeneasJsCoreSound.bind_eq_ok model _ _ source.symm
+    exact ⟨y, hx⟩
+  obtain ⟨en, rfl⟩ := hok
+  simp only [bind_tc_ok, pure_tc_eq, Result.ok.injEq, AeneasScalar.Value.textMap.injEq] at source
+  subst source
+  have hWl : W < h.length := (List.getElem?_eq_some_iff.mp hWm).1
+  refine ⟨[], rfl, 20, h.length, _, newMap_call hs h W fs es hR hW hWm, ?_, ?_⟩
+  · simp [mapEntries, mapRef, List.getElem?_set_self (by simp; omega : W < (h ++ [Obj.record [], Obj.map []]).length),
+      lookup_setEntry_self, encMap]
+    rw [List.getElem_set_ne (by omega)]
+    simp
+  · intro a o ha hne hs
+    rw [List.getElem?_set_ne (Ne.symm hne), List.getElem?_append_left ha]; exact hs
+
 end AeneasJsCoreMaps
