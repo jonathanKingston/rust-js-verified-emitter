@@ -358,14 +358,24 @@ def FieldDen (lv : List Value) (a : Name × SVal) (b : Name × Value) : Prop :=
 
 def FieldsDen (lv : List Value) : SRecord → List (Name × Value) → Prop := L2 (FieldDen ps base lv)
 
+/-- The caller's heap after the writes `l` logs: the `Map` they went to holds
+the entries `mapAfter` computes. -/
+def callerHeap (lv : List Value) : Option MapLog → Option Heap
+  | none => some ps.heap
+  | some l => do
+    let m ← mapRef ps l.store l.param
+    let en ← mapAfter ps lv l.store l.param l.writes
+    return ps.heap.set m (.map en)
+
 /-- The concrete heap is `base` objects the code never sees, followed by
 objects matching the symbolic heap. -/
 def HeapDen (lv : List Value) (sh : SHeap) (h : Heap) : Prop :=
-  h.length = base + sh.length ∧
-  (∀ a r, sh[a]? = some r →
+  h.length = base + sh.objs.length ∧
+  (∀ a r, sh.objs[a]? = some r →
     ∃ fs, h[base + a]? = some (r.kind.make fs) ∧ FieldsDen ps base lv r.fields fs) ∧
-  -- The caller's objects (byte arrays and argument records) are still there.
-  ∀ a (o : Obj), a < base → ps.heap[a]? = some o → h[a]? = some o
+  -- The caller's objects (byte arrays and argument records) are still there,
+  -- and the `Map` the code wrote to holds what the writes put there.
+  ∃ H, callerHeap ps lv sh.log = some H ∧ ∀ a (o : Obj), a < base → H[a]? = some o → h[a]? = some o
 
 def Corr (lv : List Value) (st : St) (ls : Locals) (h : Heap) : Prop :=
   EnvDen ps base lv st.env ls ∧ HeapDen ps base lv st.heap h ∧ lv.length = st.n
@@ -1252,9 +1262,26 @@ theorem fieldsDen_append {lv : List Value} (more : List Value) {r : SRecord} {fs
     (h : FieldsDen ps base lv r fs) : FieldsDen ps base (lv ++ more) r fs :=
   L2.imp (fun _ _ ⟨h1, h2⟩ => ⟨h1, den_append more h2⟩) h
 
+theorem callerHeap_append {lv : List Value} (more : List Value) {l : Option MapLog} {H : Heap}
+    (h : callerHeap ps lv l = some H) : callerHeap ps (lv ++ more) l = some H := by
+  cases l with
+  | none => exact h
+  | some l =>
+    simp only [callerHeap, bind, Option.bind] at h ⊢
+    cases hm : mapRef ps l.store l.param with
+    | none => simp [hm] at h
+    | some m =>
+      cases ha : mapAfter ps lv l.store l.param l.writes with
+      | none => simp [hm, ha] at h
+      | some en =>
+        simp only [hm, ha] at h
+        simp only [mapAfter_append ps lv more _ _ _ en ha]
+        exact h
+
 theorem heapDen_append {lv : List Value} (more : List Value) {sh : SHeap} {h : Heap}
     (hh : HeapDen ps base lv sh h) : HeapDen ps base (lv ++ more) sh h :=
-  ⟨hh.1, fun a r hr => let ⟨fs, h1, h2⟩ := hh.2.1 a r hr; ⟨fs, h1, fieldsDen_append more h2⟩, hh.2.2⟩
+  ⟨hh.1, fun a r hr => let ⟨fs, h1, h2⟩ := hh.2.1 a r hr; ⟨fs, h1, fieldsDen_append more h2⟩,
+    let ⟨H, h1, h2⟩ := hh.2.2; ⟨H, callerHeap_append more h1, h2⟩⟩
 
 theorem applyWrites_below (L M : List Value) : ∀ (w : List (Nat × Nat)) (en : List (Value × Value)),
     (w.all fun (k, v) => decide (k < L.length) && decide (v < L.length)) = true →
@@ -1311,14 +1338,23 @@ theorem den_below {L M : List Value} {v : SVal} {w : Value} (hb : SVal.below L.l
     exact ⟨by rw [← evalE_below L M s hb]; exact h.1, h.2⟩
   | _ => exact h
 
+theorem callerHeap_below {L M : List Value} {l : Option MapLog} (hb : l.all (MapLog.below L.length) = true) :
+    callerHeap ps (L ++ M) l = callerHeap ps L l := by
+  cases l with
+  | none => rfl
+  | some l =>
+    simp only [Option.all_some, MapLog.below] at hb
+    simp only [callerHeap, mapAfter_below L M _ _ _ hb]
+
 theorem heapDen_below {L M : List Value} {sh : SHeap} {h : Heap} (hb : SHeap.below L.length sh = true)
     (hh : HeapDen ps base (L ++ M) sh h) : HeapDen ps base L sh h := by
-  refine ⟨hh.1, fun a r hr => ?_, hh.2.2⟩
+  simp only [SHeap.below, Bool.and_eq_true] at hb
+  refine ⟨hh.1, fun a r hr => ?_, by rw [← callerHeap_below hb.2]; exact hh.2.2⟩
   obtain ⟨fs, h1, h2⟩ := hh.2.1 a r hr
-  have hr' : r ∈ sh := List.mem_of_getElem? hr
+  have hr' : r ∈ sh.objs := List.mem_of_getElem? hr
   have hall : r.fields.all (fun (_, v) => SVal.below L.length v) = true := by
-    simp only [SHeap.below, List.all_eq_true] at hb
-    simpa [List.all_eq_true] using hb r hr'
+    simp only [List.all_eq_true] at hb
+    simpa [List.all_eq_true] using hb.1 r hr'
   refine ⟨fs, h1, ?_⟩
   clear h1 hr hr'
   generalize r.fields = rf at h2 hall
@@ -1471,19 +1507,47 @@ theorem fields_set {lv : List Value} {r : SRecord} {fs : List (Name × Value)} (
       simp only [setFieldS, setFieldIn, this, Bool.false_eq_true, ↓reduceIte]
       exact .cons ⟨rfl, h2⟩ ih
 
+/-- Caller objects other than `Map`s are as the caller left them. -/
+theorem heapDen_caller {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
+    {a : Nat} {o : Obj} (hab : a < base) (hpa : ps.heap[a]? = some o) (hno : ∀ en, o ≠ .map en) :
+    h[a]? = some o := by
+  obtain ⟨H, hH, hc⟩ := hh.2.2
+  apply hc a o hab
+  cases hl : sh.log with
+  | none => rw [hl] at hH; simp only [callerHeap, Option.some.injEq] at hH; subst hH; exact hpa
+  | some l =>
+    rw [hl] at hH
+    simp only [callerHeap, bind, Option.bind] at hH
+    cases hm : mapRef ps l.store l.param with
+    | none => simp [hm] at hH
+    | some m =>
+      cases ha : mapAfter ps lv l.store l.param l.writes with
+      | none => simp [hm, ha] at hH
+      | some en =>
+        simp only [hm, ha, pure, Option.some.injEq] at hH; subst hH
+        have hmap : ∃ en', ps.heap[m]? = some (.map en') := by
+          simp only [mapAfter, mapEntries, hm, bind, Option.bind] at ha
+          cases hpm : ps.heap[m]? with
+          | none => simp [hpm] at ha
+          | some o' => cases o' <;> simp [hpm] at ha ⊢
+        obtain ⟨en', hen'⟩ := hmap
+        have hne : m ≠ a := by
+          rintro rfl; rw [hpa] at hen'; cases hen'; exact hno _ rfl
+        rw [List.getElem?_set_ne hne]; exact hpa
+
 theorem getField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
-    {a : Nat} {r : SObject} (ha : sh[a]? = some r) {k : Name} {v : SVal} (hk : r.fields.lookup k = some v) :
+    {a : Nat} {r : SObject} (ha : sh.objs[a]? = some r) {k : Name} {v : SVal} (hk : r.fields.lookup k = some v) :
     ∃ w, getField h (.ref (base + a)) k = .ok w ∧ SVal.Den ps base lv v w := by
   obtain ⟨fs, h1, h2⟩ := hh.2.1 a r ha
   obtain ⟨w, h3, h4⟩ := fields_lookup h2 hk
   exact ⟨w, by cases hk : r.kind <;> simp [getField, h1, hk, ObjectKind.make, h3], h4⟩
 
 theorem setField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
-    {a : Nat} {r : SObject} (ha : sh[a]? = some r) (k : Name) {v : SVal} {w : Value}
+    {a : Nat} {r : SObject} (ha : sh.objs[a]? = some r) (k : Name) {v : SVal} {w : Value}
     (hv : SVal.Den ps base lv v w)
     (writable : r.kind = .record ∨ (r.fields.lookup k).isSome = true) :
     ∃ h', setField h (.ref (base + a)) k w = .ok h' ∧
-      HeapDen ps base lv (sh.set a { r with fields := setFieldS r.fields k v }) h' := by
+      HeapDen ps base lv { sh with objs := sh.objs.set a { r with fields := setFieldS r.fields k v } } h' := by
   obtain ⟨fs, h1, h2⟩ := hh.2.1 a r ha
   refine ⟨h.set (base + a) (r.kind.make (setFieldIn fs k w)), ?_, ?_, ?_, ?_⟩
   · cases hk : r.kind with
@@ -1497,8 +1561,8 @@ theorem setField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen p
   · intro b r' hb
     by_cases hab : b = a
     · subst hab
-      have hlt : b < sh.length := by
-        rcases Nat.lt_or_ge b sh.length with hl | hl
+      have hlt : b < sh.objs.length := by
+        rcases Nat.lt_or_ge b sh.objs.length with hl | hl
         · exact hl
         · rw [List.getElem?_eq_none hl] at ha; cases ha
       simp only [List.getElem?_set_self hlt, Option.some.injEq] at hb
@@ -1508,28 +1572,30 @@ theorem setField_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen p
     · rw [List.getElem?_set_ne (Ne.symm hab)] at hb
       rw [List.getElem?_set_ne (by omega)]
       exact hh.2.1 b r' hb
-  · intro a' cs ha' hc
+  · obtain ⟨H, hH, hc⟩ := hh.2.2
+    refine ⟨H, hH, fun a' cs ha' hc' => ?_⟩
     rw [List.getElem?_set_ne (by omega)]
-    exact hh.2.2 a' cs ha' hc
+    exact hc a' cs ha' hc'
 
 theorem alloc_sound {lv : List Value} {sh : SHeap} {h : Heap} (hh : HeapDen ps base lv sh h)
     (kind : ObjectKind) {r : SRecord} {fs : List (Name × Value)} (hr : FieldsDen ps base lv r fs) :
-    HeapDen ps base lv (sh ++ [⟨kind, r⟩]) (h ++ [kind.make fs]) ∧ h.length = base + sh.length := by
+    HeapDen ps base lv { sh with objs := sh.objs ++ [⟨kind, r⟩] } (h ++ [kind.make fs]) ∧ h.length = base + sh.objs.length := by
   refine ⟨⟨by simp [hh.1]; omega, ?_, ?_⟩, hh.1⟩
   rotate_left
-  · intro a' cs ha' hc
+  · obtain ⟨H, hH, hc⟩ := hh.2.2
+    refine ⟨H, hH, fun a' cs ha' hc' => ?_⟩
     have : a' < h.length := by rw [hh.1]; omega
     rw [List.getElem?_append_left this]
-    exact hh.2.2 a' cs ha' hc
+    exact hc a' cs ha' hc'
   intro a r' ha
-  rcases Nat.lt_or_ge a sh.length with hl | hl
+  rcases Nat.lt_or_ge a sh.objs.length with hl | hl
   · rw [List.getElem?_append_left hl] at ha
     obtain ⟨fs', h1, h2⟩ := hh.2.1 a r' ha
     have hl' : base + a < h.length := by rw [hh.1]; omega
     exact ⟨fs', by rw [List.getElem?_append_left hl']; exact h1, h2⟩
   · rw [List.getElem?_append_right hl] at ha
-    have : a - sh.length = 0 := by
-      rcases Nat.lt_or_ge (a - sh.length) 1 with h0 | h0
+    have : a - sh.objs.length = 0 := by
+      rcases Nat.lt_or_ge (a - sh.objs.length) 1 with h0 | h0
       · omega
       · rw [List.getElem?_eq_none (by simpa using h0)] at ha; cases ha
     simp only [this, List.getElem?_cons_zero, Option.some.injEq] at ha
@@ -1720,7 +1786,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
         simp only [↓reduceIte, Option.some.injEq] at hv; subst hv
         obtain ⟨w0, hw0, f, hf⟩ := pureE_sound he hh p path o _ ho
         obtain ⟨harg, a, cs, rfl, hab, hpa, hlen⟩ := hw0
-        have hha := hh.2.2 a (.bytes cs) hab hpa
+        have hha := heapDen_caller hh hab hpa (by intro _ h; cases h)
         refine ⟨.num cs.length, ⟨?_, ?_⟩, f + 1, ?_⟩
         · simp [evalE, bytesOf, harg, hpa, hlen]
         · simp only [hasTy]; exact ⟨by omega, hlen⟩
@@ -1733,7 +1799,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
       simp only [ht, Option.map_some, Option.some.injEq] at hv; subst hv
       obtain ⟨w0, hw0, f, hf⟩ := pureE_sound he hh p path o _ ho
       obtain ⟨harg, a, vs, rfl, hab, hpa, hfs⟩ := hw0
-      have hha := hh.2.2 a (.record vs) hab hpa
+      have hha := heapDen_caller hh hab hpa (by intro _ h; cases h)
       obtain ⟨w, hw, hty⟩ := hfs k t ht
       refine ⟨w, ⟨?_, hty⟩, f + 1, ?_⟩
       · simp [evalE, fieldOf, harg, hpa, hw]
@@ -2106,7 +2172,14 @@ theorem fieldsDen_fix {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) :
 
 theorem heapDen_fix {lv lv' : List Value} (ext : ∃ more, lv' = lv ++ more) {sh : SHeap} {h0 h1 : Heap}
     (hh0 : HeapDen ps base lv sh h0) (hh1 : HeapDen ps base lv' sh h1) : HeapDen ps base lv sh h1 := by
-  refine ⟨hh1.1, ?_, hh1.2.2⟩
+  refine ⟨hh1.1, ?_, ?_⟩
+  rotate_left
+  · obtain ⟨H0, e0, -⟩ := hh0.2.2
+    obtain ⟨H1, e1, c1⟩ := hh1.2.2
+    obtain ⟨more, rfl⟩ := ext
+    rw [callerHeap_append more e0] at e1
+    cases e1
+    exact ⟨H0, e0, c1⟩
   intro a r hr
   obtain ⟨fs0, -, d0⟩ := hh0.2.1 a r hr
   obtain ⟨fs1, e1, d1⟩ := hh1.2.1 a r hr
@@ -2489,7 +2562,7 @@ theorem tag_sim {k : Nat} {p : Program} {path : String} {st : St} {ls : Locals} 
   obtain ⟨he, hh, hn⟩ := hc
   obtain ⟨w, hw, hpa⟩ := lookupS_sound he hv
   obtain ⟨harg, a, vs, n, fs, rfl, hab, hpa', htag, hfs, hty⟩ := hpa
-  have hha := hh.2.2 a (.record vs) hab hpa'
+  have hha := heapDen_caller hh hab hpa' (by intro _ h; cases h)
   have hfc : evalExpr 3 p path ls h (.bin .strictEq (.field (.var q) "$tag") (.lit (.str name))) =
       .ok (.bool (decide (n = name)), h) := by
     simp [evalExpr, hw, getField, hha, htag, binary, Lit.value, bind, Except.bind, pure, Except.pure]
@@ -2969,7 +3042,7 @@ theorem rhs_good : ∀ path st e T, symRhs (k + 1) p path st e = some T → ∀ 
         simp only [Option.some.injEq] at hk; subst hk
         obtain ⟨hh'', hlen⟩ := alloc_sound hh' kind (fieldsDen_zip (fields.map (·.1)) hws)
         refine ⟨0, _, rfl, ?_, hh'', hn'⟩
-        show Value.ref h'.length = Value.ref (base + sh'.length)
+        show Value.ref h'.length = Value.ref (base + sh'.objs.length)
         rw [hlen]
       · intro a lv' cw t' f f' r _ _ _ hcw hd hne
         subst hd
@@ -2982,7 +3055,7 @@ theorem rhs_good : ∀ path st e T, symRhs (k + 1) p path st e = some T → ∀ 
       obtain ⟨hh', hlen⟩ := alloc_sound hh kind hfs
       refine ⟨f1 + 1, (.ref h.length, h ++ [kind.make fs]), ?_, ?_, hh', hn⟩
       · simp [evalExpr.eq_9, hf1, bind, Except.bind, pure, Except.pure]
-      · show Value.ref h.length = Value.ref (base + st.heap.length)
+      · show Value.ref h.length = Value.ref (base + st.heap.objs.length)
         rw [hlen]
   · rename_i o i
     simp only [bind, Option.bind] at hs
@@ -3001,7 +3074,7 @@ theorem rhs_good : ∀ path st e T, symRhs (k + 1) p path st e = some T → ∀ 
           obtain ⟨wi, hwi, f2, hf2⟩ := pureE_sound he hh p path i _ hi
           obtain ⟨x, rfl, hx, hx0, -⟩ := den_u32 hwi
           have hbo : bytesOf ps j = some cs := by simp [bytesOf, harg, hpa]
-          have hha := hh.2.2 a (.bytes cs) hab hpa
+          have hha := heapDen_caller hh hab hpa (by intro _ h; cases h)
           unfold Sim
           simp only [STree.run, evalE, hbo, hx]
           cases hc : cs[x.toNat]? with
@@ -3189,7 +3262,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
         cases v0 with
         | scalar _ _ | undef | bytes _ | havoc | null | str _ | pobj _ _ | ppay _ _ => simp [ho] at hs
         | ref a =>
-        cases hr : st.heap[a]? with
+        cases hr : st.heap.objs[a]? with
         | none => simp [ho, hr] at hs
         | some r =>
           cases hv : pureE st.env st.heap e with
@@ -4740,7 +4813,7 @@ theorem objFields_eval {ps : Ctx} {base : Nat} {lv : List Value} {sh : SHeap} {h
     | ref b =>
       simp only [SVal.Den] at hv; subst hv
       simp only [objFields] at hr
-      cases hb : sh[b]? with
+      cases hb : sh.objs[b]? with
       | none => simp [hb] at hr
       | some o =>
         obtain ⟨kind, ofs⟩ := o
@@ -4818,7 +4891,7 @@ theorem symExport_sound {k : Nat} {p : Program} {path : String} {exported : Name
     cases hg : checkGuards p path fn.params fn.params tys fn.body with
     | none => simp [hg] at hs
     | some rest =>
-    cases ht : symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest with
+    cases ht : symList k p path ⟨initialSlots 0 fn.params tys, ⟨[], none⟩, 0⟩ rest with
     | none => simp [hg, ht] at hs
     | some T =>
     simp only [hg, ht] at hs
@@ -4840,7 +4913,7 @@ theorem symExport_sound {k : Nat} {p : Program} {path : String} {exported : Name
       have hden := init_den vs h0 fuel fn.params tys 0 hlen (by simpa [hlen] using hok)
       simp only [List.drop_zero] at hden
       have hsim := good ⟨vs, h0, fuel⟩ h0.length p k |>.2.2.2.2 path _ rest T ht [] (bindParams fn.params vs) h0
-        ⟨hden, ⟨by simp, fun a r hr => by simp at hr, fun a cs _ h => h⟩, rfl⟩
+        ⟨hden, ⟨by simp, fun a r hr => by simp at hr, ⟨_, rfl, fun a cs _ h => h⟩⟩, rfl⟩
       have htree := finishWith_run ⟨vs, h0, fuel⟩ finishLeaf T tree hs []
       unfold Sim at hsim
       revert hsim htree
@@ -4859,7 +4932,7 @@ theorem symExport_sound {k : Nat} {p : Program} {path : String} {exported : Name
           exact ⟨F + 1, h', by rw [hcall, hF]; rfl⟩
         | ref a =>
           simp only [SVal.Den] at hw; subst hw
-          cases hsa : sh'[a]? with
+          cases hsa : sh'.objs[a]? with
           | none => simp [hsa] at hl
           | some r =>
             obtain ⟨kind, fs⟩ := r

@@ -175,8 +175,20 @@ structure SObject where
   fields : SRecord
   deriving DecidableEq, Repr
 
-/-- The objects allocated since the call began, in order. -/
-abbrev SHeap := List SObject
+/-- Writes to the `Map` that argument `param`'s token names in the `WeakMap`
+store at address `store`: (key, value) locals, in order. -/
+structure MapLog where
+  store : Nat
+  param : Nat
+  writes : List (Nat × Nat)
+  deriving DecidableEq, Repr
+
+/-- The objects allocated since the call began, in order, and the writes to
+a caller's `Map`. -/
+structure SHeap where
+  objs : List SObject
+  log : Option MapLog
+  deriving DecidableEq, Repr
 
 structure St where
   env : SEnv
@@ -278,7 +290,7 @@ def pureE (env : SEnv) (sh : SHeap) : Expr → Option SVal
   | .null => some .null
   | .lit (.str s) => some (.str s)
   | .field o k => match pureE env sh o with
-    | some (.ref a) => match sh[a]? with
+    | some (.ref a) => match sh.objs[a]? with
       | some r => r.fields.lookup k
       | none => none
     | some (.bytes i) => if k = "length" then some (.scalar (.byteLen i) .u32) else none
@@ -490,8 +502,11 @@ def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
   | _ => true
 
+def MapLog.below (b : Nat) (l : MapLog) : Bool :=
+  l.writes.all fun (k, v) => decide (k < b) && decide (v < b)
+
 def SHeap.below (b : Nat) (sh : SHeap) : Bool :=
-  sh.all fun o => o.fields.all fun (_, v) => SVal.below b v
+  (sh.objs.all fun o => o.fields.all fun (_, v) => SVal.below b v) && (sh.log.all (MapLog.below b))
 
 /-- The first `return` a symbolic tree reaches, if any. -/
 def firstRet : STree Out → Option (SVal × SHeap)
@@ -618,12 +633,12 @@ def symRhs : Nat → Program → String → St → Expr → Option (STree VOut)
         t.graft fun (vs, sh, n) => symCall k p path sh n g vs
     | .object kind fields =>
       match pureFields st.env st.heap fields with
-      | some r => some (.leaf (.ref st.heap.length, st.heap ++ [⟨kind, r⟩], st.n))
+      | some r => some (.leaf (.ref st.heap.objs.length, { st.heap with objs := st.heap.objs ++ [⟨kind, r⟩] }, st.n))
       | none => do
         -- Fields that call functions (a nested record's conversion), left to right.
         let t ← symArgs (symRhs k p path) st.env st.heap st.n (fields.map (·.2))
         t.graft fun (vs, sh, n) =>
-          some (.leaf (.ref sh.length, sh ++ [⟨kind, (fields.map (·.1)).zip vs⟩], n))
+          some (.leaf (.ref sh.objs.length, { sh with objs := sh.objs ++ [⟨kind, (fields.map (·.1)).zip vs⟩] }, n))
     | .index o i => do
       let .bytes j ← pureE st.env st.heap o | none
       let .scalar s .u32 ← pureE st.env st.heap i | none
@@ -661,11 +676,11 @@ def symStmt : Nat → Program → String → St → Stmt → Option (STree Out)
       return .let_ (.plus a b) (.leaf (.next ⟨env, st.heap, st.n + 1⟩))
     | .assign (.field o key) .set e => do
       let .ref a ← pureE st.env st.heap o | none
-      let r ← st.heap[a]?
+      let r ← st.heap.objs[a]?
       let v ← pureE st.env st.heap e
       if r.kind = .record ∨ (r.fields.lookup key).isSome = true then
         let updated := { r with fields := setFieldS r.fields key v }
-        return .leaf (.next { st with heap := st.heap.set a updated })
+        return .leaf (.next { st with heap := { st.heap with objs := st.heap.objs.set a updated } })
       else none
     | .eval e => do
       let t ← symRhs k p path st e
@@ -812,7 +827,7 @@ def objFields (sh : SHeap) : Nat → SRecord → Option RFields
   -- `None` in a returned record (Core's packed `Result` slots) is `null`.
   | d + 1, (k, .null) :: rest => do return .cons k (.val .null) (← objFields sh d rest)
   | d + 1, (k, .str t) :: rest => do return .cons k (.val (.str t)) (← objFields sh d rest)
-  | d + 1, (k, .ref b) :: rest => match sh[b]? with
+  | d + 1, (k, .ref b) :: rest => match sh.objs[b]? with
     | some ⟨.record, fs⟩ => do return .cons k (.obj (← objFields sh d fs)) (← objFields sh d rest)
     | _ => none
   | _, _ => none
@@ -823,7 +838,7 @@ def finishLeaf : Out → Option Tree
   | .ret (.scalar s _) _ _ => some (.ret s)
   | .ret .null _ _ => some (.ret .null)
   | .ret .undef _ _ => some (.ret .undef)
-  | .ret (.ref a) sh _ => match sh[a]? with
+  | .ret (.ref a) sh _ => match sh.objs[a]? with
     | some ⟨.record, fs⟩ => match scalarFields fs with
       | some sf => some (.record sf)
       | none => .obj <$> objFields sh 1000 fs
@@ -840,7 +855,7 @@ def symExport (k : Nat) (p : Program) (path : String) (exported : Name) (tys : L
   let fn ← m.function? localName
   if fn.params.length = tys.length ∧ distinct fn.params = true then
     let rest ← checkGuards p path fn.params fn.params tys fn.body
-    let t ← symList k p path ⟨initialSlots 0 fn.params tys, [], 0⟩ rest
+    let t ← symList k p path ⟨initialSlots 0 fn.params tys, ⟨[], none⟩, 0⟩ rest
     finishTree t
   else none
 

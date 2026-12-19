@@ -17,7 +17,7 @@ def Outcome.stuck? : Outcome → Bool
 
 theorem evalE_fuel (ps : Ctx) (g : Nat) (ls : List Value) (e : SExpr) :
     evalE { ps with fuel := g } ls e = evalE ps ls e := by
-  induction e <;> simp_all [evalE, bytesOf, fieldOf, mapAfter, mapEntries]
+  induction e <;> simp_all [evalE, bytesOf, fieldOf, mapAfter, mapEntries, mapRef]
 
 theorem evalAll_fuel (ps : Ctx) (g : Nat) (ls : List Value) :
     ∀ es, evalAll { ps with fuel := g } ls es = evalAll ps ls es
@@ -102,7 +102,7 @@ theorem evalT_fuel (ps : Ctx) (g : Nat) (le : ps.fuel ≤ g) :
   | wrote s i w body ih =>
     intro ls h
     have hm : mapAfter { ps with fuel := g } ls s i w = mapAfter ps ls s i w := by
-      simp [mapAfter, mapEntries]
+      simp [mapAfter, mapEntries, mapRef]
     simp only [evalT, hm] at h ⊢
     split at h
     · simp only [Outcome.stuck?] at h; rw [ih ls h]

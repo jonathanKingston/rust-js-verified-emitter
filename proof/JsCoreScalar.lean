@@ -215,15 +215,21 @@ def bytesOf (c : Ctx) (i : Nat) : Option (List Nat) :=
     | _ => none
   | _ => none
 
-/-- The entries of the `Map` that the `WeakMap` at `store` holds for argument `i`. -/
-def mapEntries (c : Ctx) (store i : Nat) : Option (List (Value × Value)) :=
+/-- The address of the `Map` that the `WeakMap` at `store` holds for argument `i`. -/
+def mapRef (c : Ctx) (store i : Nat) : Option Nat :=
   match c.args[i]?, c.heap[store]? with
   | some (.ref t), some (.weakMap es) => match es.lookup t with
-    | some (.ref m) => match c.heap[m]? with
-      | some (.map en) => some en
-      | _ => none
+    | some (.ref m) => some m
     | _ => none
   | _, _ => none
+
+/-- The entries of the `Map` that the `WeakMap` at `store` holds for argument `i`. -/
+def mapEntries (c : Ctx) (store i : Nat) : Option (List (Value × Value)) :=
+  match mapRef c store i with
+  | some m => match c.heap[m]? with
+    | some (.map en) => some en
+    | _ => none
+  | none => none
 
 /-- Entries after `Map.prototype.set` with each (key, value) pair of locals, in order. -/
 def applyWrites (locals : List Value) (en : List (Value × Value)) : List (Nat × Nat) → Option (List (Value × Value))
