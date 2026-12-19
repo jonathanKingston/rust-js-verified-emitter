@@ -19,6 +19,9 @@ mod callbacks;
 #[path = "numeric_enum.rs"]
 mod numeric_enum;
 
+#[path = "format_macro.rs"]
+mod format_macro;
+
 #[path = "owned.rs"]
 mod owned;
 
@@ -137,8 +140,10 @@ impl Type {
     }
 
     fn public_type(&self) -> Option<&'static str> {
-        if self.unsigned("U32") || self.i32() || self.f64() {
+        if self.unsigned("U32") || self.unsigned("U8") || self.i32() || self.f64() {
             Some("number")
+        } else if self.unsigned("U64") {
+            Some("bigint")
         } else if self.boolean() {
             Some("boolean")
         } else if self.unit() {
@@ -161,6 +166,12 @@ fn constant(value: &Constant) -> Result<String> {
                 return Err(format!("integer outside u8 range: {value}"));
             }
             Ok(number.to_string())
+        }
+        ConstantKind::Integer(IntegerConstant::Unsigned(width, value)) if width == "U64" => {
+            let number = value
+                .parse::<u64>()
+                .map_err(|_| format!("integer outside u64 range: {value}"))?;
+            Ok(format!("{number}n"))
         }
         ConstantKind::Integer(IntegerConstant::Signed(width, value)) if width == "I32" => {
             let number = value
@@ -276,8 +287,11 @@ fn const_literal(decl: &Declaration) -> Result<Option<String>> {
 /// truncation to `u8`, and Rust's saturating float-to-integer conversion
 /// (`NaN` becomes 0).
 fn converting_cast(target: &Type, source: &Type, value: &str) -> Option<(String, Option<Helper>)> {
-    if target.unsigned("U8") && (source.word() || source.i32() || source.char_()) {
-        // `&` reads the 32-bit pattern, so this keeps the low byte of either.
+    if target.unsigned("U8") && (source.word() || source.char_()) {
+        // A non-negative value: `% 256` keeps its low byte.
+        Some((format!("({value} % 256)"), None))
+    } else if target.unsigned("U8") && source.i32() {
+        // `&` reads the 32-bit pattern, so this keeps the low byte of a negative value too.
         Some((format!("({value} & 255)"), None))
     } else if target.word() && source.i32() {
         Some((format!("({value} >>> 0)"), None))
@@ -389,6 +403,12 @@ enum Helper {
     I32Ops,
     U32Ops,
     Shift,
+    U8,
+    U8Add,
+    U8Mul,
+    U64,
+    U64Add,
+    U64Sub,
     Range,
     RangeInclusive,
     RangeBack,
@@ -405,6 +425,9 @@ enum Helper {
     Checked,
     FloatCast,
     Text,
+    TextList,
+    Utf8,
+    Remove,
     Push,
     Patterns,
 }
@@ -438,6 +461,57 @@ impl Helper {
   if (!Number.isInteger(value) || value < 0 || value > 0xffffffff) {
     throw new RangeError("Expected a Rust u32");
   }
+}"#
+            }
+            // Returns its argument, in the shape `proof/JsCoreSym.lean`'s `u8Guard?` reads.
+            Self::U8 => {
+                r#"function $u8(value) {
+  if (Number.isInteger(value)) {
+    if (value < 0) throw new RangeError("Expected a Rust u8");
+    if (value > 255) throw new RangeError("Expected a Rust u8");
+  } else {
+    throw new RangeError("Expected a Rust u8");
+  }
+  return value;
+}"#
+            }
+            // `+=` and a range test, the forms `proof/JsCoreSym.lean` reads.
+            Self::U8Add => {
+                r#"function $u8_add(left, right) {
+  let value = left;
+  value += right;
+  if (value > 255) throw new Error("Rust panic");
+  return value;
+}"#
+            }
+            // The checked `u32` product (never out of range on bytes) and a range test.
+            Self::U8Mul => {
+                r#"function $u8_mul(left, right) {
+  const product = $u32_mul(left, right);
+  if (product > 255) throw new Error("Rust panic");
+  return product;
+}"#
+            }
+            // A `u64` is a BigInt, as wasm-bindgen passes it. The guard has the
+            // shape `proof/JsCoreSym.lean`'s `guardTy?` reads as `Ty.u64`.
+            Self::U64 => {
+                r#"function $u64(value) {
+  if (typeof value !== "bigint" || value < 0n || value > 18446744073709551615n) throw new RangeError("Expected a Rust u64");
+}"#
+            }
+            // Checked `u64` `+` and `-`, in the shape `helper64?` reads.
+            Self::U64Add => {
+                r#"function $u64_add(left, right) {
+  const sum = left + right;
+  if (sum > 18446744073709551615n) throw new Error("Rust panic");
+  return sum;
+}"#
+            }
+            Self::U64Sub => {
+                r#"function $u64_sub(left, right) {
+  const difference = left - right;
+  if (difference < 0n) throw new Error("Rust panic");
+  return difference;
 }"#
             }
             Self::I32 => {
@@ -652,16 +726,20 @@ function $splitOnce(text, pattern) {
 }"#
             }
             Self::Text => {
-                r#"const $utf8 = new TextEncoder();
-function $text(value) {
+                r#"function $text(value) {
   return typeof value === "string" && value.isWellFormed();
-}
-function $list(value, accepts) {
+}"#
+            }
+            Self::TextList => {
+                r#"function $list(value, accepts) {
   if (!Array.isArray(value)) return false;
   for (let i = 0; i < value.length; i++) if (!accepts(value[i])) return false;
   return true;
-}
-function $remove(value, index) {
+}"#
+            }
+            Self::Utf8 => "const $utf8 = new TextEncoder();",
+            Self::Remove => {
+                r#"function $remove(value, index) {
   if (index >= value.length) throw new Error("Rust panic");
   return value.splice(index, 1)[0];
 }"#
@@ -685,10 +763,48 @@ struct Module {
 struct Emission {
     helpers: BTreeSet<Helper>,
     imports: Vec<(Id, String)>,
+    stable_imports: BTreeMap<String, String>,
     owned_guards: BTreeMap<Id, String>,
 }
 
-pub fn emit(source: Source, bindings: Bindings) -> Result<(String, String)> {
+impl Emission {
+    fn import_host(
+        &mut self,
+        id: Id,
+        stable: bool,
+        symbol: &str,
+        module: &str,
+        imported: &str,
+    ) -> Result<String> {
+        let imported = identifier(imported)?;
+        let line = |alias: &str| {
+            format!(
+                "import {{ {imported} as {alias} }} from {};",
+                js_string(module)
+            )
+        };
+        if stable {
+            let alias = format!("$host_{}", identifier(symbol)?);
+            self.stable_imports
+                .entry(alias.clone())
+                .or_insert_with(|| line(&alias));
+            return Ok(alias);
+        }
+        let alias = format!("$host{id}");
+        if !self.imports.iter().any(|(old, _)| *old == id) {
+            self.imports.push((id, line(&alias)));
+        }
+        Ok(alias)
+    }
+}
+
+pub struct EmittedModule {
+    pub js: String,
+    pub declarations: String,
+    pub export_arities: BTreeMap<String, usize>,
+}
+
+pub fn emit(source: Source, bindings: Bindings) -> Result<EmittedModule> {
     if source.charon_version != "0.1.336" || source.translated.preset != "Aeneas" {
         return Err("expected Charon 0.1.336 with the Aeneas LLBC preset".into());
     }
@@ -1053,7 +1169,7 @@ impl Module {
             .collect()
     }
 
-    fn emit(&self) -> Result<(String, String)> {
+    fn emit(&self) -> Result<EmittedModule> {
         if let Some(root) = &self.bindings.scalar_core_root
             && self
                 .functions
@@ -1073,7 +1189,7 @@ impl Module {
         let mut outputs = Vec::new();
         let mut declarations = Vec::new();
         let mut exports = Vec::new();
-        let mut export_names = BTreeSet::new();
+        let mut export_arities = BTreeMap::new();
         for decl in self
             .functions
             .values()
@@ -1107,7 +1223,8 @@ impl Module {
             {
                 let export =
                     identifier(self.bindings.exports.get(name).map_or(name, String::as_str))?;
-                if !export_names.insert(export) {
+                let arity = decode::<Signature>(&decl.signature)?.inputs.len();
+                if export_arities.insert(export.to_owned(), arity).is_some() {
                     return Err(format!("duplicate JS export {export:?}"));
                 }
                 exports.push(format!("{} as {export}", self.function_name(decl)?));
@@ -1138,6 +1255,7 @@ impl Module {
             .imports
             .into_iter()
             .map(|(_, value)| value)
+            .chain(emission.stable_imports.into_values())
             .chain(
                 emission
                     .helpers
@@ -1149,10 +1267,11 @@ impl Module {
             .chain([format!("export {{ {} }};", exports.join(", "))])
             .collect::<Vec<_>>()
             .join("\n\n");
-        Ok((
-            format!("{BANNER}{code}\n"),
-            format!("{BANNER}{}\n", declarations.join("\n")),
-        ))
+        Ok(EmittedModule {
+            js: format!("{BANNER}{code}\n"),
+            declarations: format!("{BANNER}{}\n", declarations.join("\n")),
+            export_arities,
+        })
     }
 }
 
@@ -1537,6 +1656,7 @@ impl<'a> FunctionEmitter<'a> {
                 if !(ty.unsigned("U32")
                     || ty.unsigned("Usize")
                     || ty.unsigned("U8")
+                    || ty.unsigned("U64")
                     || ty.i32()
                     || ty.f64()
                     || ty.boolean()
@@ -1578,15 +1698,22 @@ impl<'a> FunctionEmitter<'a> {
             Rvalue::BinaryOp(op @ (BinaryOp::Eq | BinaryOp::Ne), left, right) => {
                 let both_u32 = left.ty().word() && right.ty().word();
                 let both_u8 = left.ty().unsigned("U8") && right.ty().unsigned("U8");
+                let both_u64 = left.ty().unsigned("U64") && right.ty().unsigned("U64");
                 let both_bool = left.ty().boolean() && right.ty().boolean();
                 let both_i32 = left.ty().i32() && right.ty().i32();
                 let both_f64 = left.ty().f64() && right.ty().f64();
                 let both_char = left.ty().char_() && right.ty().char_();
                 if !target.boolean()
-                    || !(both_u32 || both_u8 || both_bool || both_i32 || both_f64 || both_char)
+                    || !(both_u32
+                        || both_u8
+                        || both_u64
+                        || both_bool
+                        || both_i32
+                        || both_f64
+                        || both_char)
                 {
                     return Err(
-                        "equality requires matching u8, u32, i32, f64 or bool operands and a bool result"
+                        "equality requires matching u8, u32, u64, i32, f64 or bool operands and a bool result"
                             .into(),
                     );
                 }
@@ -1618,7 +1745,7 @@ impl<'a> FunctionEmitter<'a> {
                 left,
                 right,
             ) if target.boolean()
-                && (["U8", "U32", "Usize"]
+                && (["U8", "U32", "U64", "Usize"]
                     .into_iter()
                     .any(|width| left.ty().unsigned(width) && right.ty().unsigned(width))
                     || left.ty().char_() && right.ty().char_())
@@ -1667,6 +1794,69 @@ impl<'a> FunctionEmitter<'a> {
                 let right = self.operand(right)?;
                 self.emission.helpers.insert(Helper::U32Ops);
                 Ok(format!("{helper}({left}, {right})"))
+            }
+            // Checked `u8` `+ - * / %`. On bytes, `u32` subtraction, division and
+            // remainder panic exactly when the `u8` ones do, so they reuse the
+            // checked `u32` helpers.
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Add(Overflow::Panic)
+                | BinaryOp::Sub(Overflow::Panic)
+                | BinaryOp::Mul(Overflow::Panic)
+                | BinaryOp::Div(Overflow::Panic)
+                | BinaryOp::Rem(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U8") && left.ty().unsigned("U8") && right.ty().unsigned("U8") => {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                Ok(match op {
+                    BinaryOp::Add(_) => {
+                        self.emission.helpers.insert(Helper::U8Add);
+                        format!("$u8_add({left}, {right})")
+                    }
+                    BinaryOp::Sub(_) => {
+                        self.emission.helpers.insert(Helper::Scalar);
+                        format!("$sub({left}, {right})")
+                    }
+                    BinaryOp::Mul(_) => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        self.emission.helpers.insert(Helper::U8Mul);
+                        format!("$u8_mul({left}, {right})")
+                    }
+                    BinaryOp::Div(_) => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        format!("$u32_div({left}, {right})")
+                    }
+                    _ => {
+                        self.emission.helpers.insert(Helper::U32Ops);
+                        format!("$u32_rem({left}, {right})")
+                    }
+                })
+            }
+            // Checked `u64` `+` and `-` on BigInts.
+            Rvalue::BinaryOp(
+                op @ (BinaryOp::Add(Overflow::Panic) | BinaryOp::Sub(Overflow::Panic)),
+                left,
+                right,
+            ) if target.unsigned("U64")
+                && left.ty().unsigned("U64")
+                && right.ty().unsigned("U64") =>
+            {
+                if self.module.bindings.checked_add_only {
+                    return Err("add-only runtime requested for a non-add scalar operation".into());
+                }
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                Ok(if matches!(op, BinaryOp::Add(_)) {
+                    self.emission.helpers.insert(Helper::U64Add);
+                    format!("$u64_add({left}, {right})")
+                } else {
+                    self.emission.helpers.insert(Helper::U64Sub);
+                    format!("$u64_sub({left}, {right})")
+                })
             }
             Rvalue::BinaryOp(op, left, right)
                 if (left.ty().i32() && right.ty().i32())
@@ -2441,6 +2631,15 @@ impl<'a> FunctionEmitter<'a> {
         let decl = lookup(&self.module.functions, id, "callee")?;
         let meta = &decl.item_meta;
         let name = short_name(meta)?;
+        if !meta.is_local
+            && self.module.is_string(destination)
+            && matches!(meta.name.as_slice(), [root, owner, _] if root.ident() == Some("core") && owner.ident() == Some("hint"))
+            && name == "must_use"
+            && let [input] = call.args.as_slice()
+            && self.module.is_string(input.ty())
+        {
+            return self.operand(input);
+        }
         if let Some(code) = self.text_mut_call(meta, name, call)? {
             return Ok(code);
         }
@@ -2489,22 +2688,13 @@ impl<'a> FunctionEmitter<'a> {
                     "checked host import must preserve its symbol for {name:?}"
                 ));
             }
-            let alias = format!("$host{}", decl.def_id);
-            if !self
-                .emission
-                .imports
-                .iter()
-                .any(|(id, _)| *id == decl.def_id)
-            {
-                self.emission.imports.push((
-                    decl.def_id,
-                    format!(
-                        "import {{ {} as {alias} }} from {};",
-                        identifier(imported)?,
-                        js_string(module)
-                    ),
-                ));
-            }
+            let alias = self.emission.import_host(
+                decl.def_id,
+                self.module.bindings.stable_host_imports,
+                &external.symbol,
+                module,
+                imported,
+            )?;
             return Ok(format!("{alias}({joined})"));
         }
         if meta.is_local {
@@ -3196,6 +3386,18 @@ impl<'a> FunctionEmitter<'a> {
                     let rhs = self.value(value, dest.ty.get())?;
                     lines.push(format!("{indent}{}.set({rhs});", self.place(base, false)?));
                 }
+                StatementKind::Assign(
+                    dest,
+                    Rvalue::Aggregate(Aggregate::Adt(adt, None, None), fields),
+                ) if adt.builtin.as_deref() == Some("Tuple")
+                    && !fields.is_empty()
+                    && let Some((out, used, rhs)) = self.format_macro(dest, fields, rest) =>
+                {
+                    resume = position
+                        + 1
+                        + used
+                        + self.assignment(out, &rhs?, &rest[used..], &indent, lines)?;
+                }
                 StatementKind::Assign(dest, value) => {
                     let rhs = self.value(value, dest.ty.get())?;
                     if self.module.bindings.readable_locals
@@ -3222,6 +3424,16 @@ impl<'a> FunctionEmitter<'a> {
                         resume =
                             position + 1 + self.assignment(dest, &rhs, rest, &indent, lines)?;
                     }
+                }
+                StatementKind::Call(step)
+                    if matches!(step.dest.ty.get(), Type::Adt(adt) if self.module.std_type(adt,"core","fmt","Arguments"))
+                        && let Some((out, used, rhs)) =
+                            self.literal_format(&statement.kind, rest) =>
+                {
+                    resume = position
+                        + 1
+                        + used
+                        + self.assignment(out, &rhs?, &rest[used..], &indent, lines)?;
                 }
                 StatementKind::Call(statement) => {
                     if statement
@@ -3389,6 +3601,9 @@ impl<'a> FunctionEmitter<'a> {
                     if ty.uses_validation_helpers() {
                         self.emission.helpers.insert(Helper::Text);
                     }
+                    if ty.uses_list_helper() {
+                        self.emission.helpers.insert(Helper::TextList);
+                    }
                     let predicate = if self.module.bindings.compact_locals
                         && let owned::OwnedType::Record(id, _) = &ty
                     {
@@ -3424,6 +3639,25 @@ impl<'a> FunctionEmitter<'a> {
                     continue;
                 }
                 let ty = local.ty.get();
+                if ty.unsigned("U64") {
+                    self.emission.helpers.insert(Helper::U64);
+                    lines.push(format!("  $u64({arg});"));
+                    params.push(format!(
+                        "{}: bigint",
+                        identifier(local.name.as_deref().unwrap_or(arg))?
+                    ));
+                    continue;
+                }
+                if ty.unsigned("U8") {
+                    // The guard returns the byte; reads keep using the parameter.
+                    self.emission.helpers.insert(Helper::U8);
+                    lines.push(format!("  const {arg}_u8 = $u8({arg});"));
+                    params.push(format!(
+                        "{}: number",
+                        identifier(local.name.as_deref().unwrap_or(arg))?
+                    ));
+                    continue;
+                }
                 let (ty, validator, helper) = match (ty.public_type(), ty.scalar_guard()) {
                     (Some(public), Some((validator, helper))) => (public, validator, helper),
                     _ if ty.borrowed_bytes() => ("Uint8Array", "$bytes", Helper::Bytes),
@@ -3493,5 +3727,33 @@ impl<'a> FunctionEmitter<'a> {
         }
         lines.push("}".into());
         Ok((lines.join("\n"), typing))
+    }
+}
+
+#[cfg(test)]
+mod host_import_names {
+    use super::Emission;
+
+    #[test]
+    fn stable_imports_ignore_declaration_ids_and_discovery_order() {
+        let mut a = Emission::default();
+        let mut b = Emission::default();
+        let add = |e: &mut Emission, id, symbol| {
+            e.import_host(id, true, symbol, "./host.mjs", symbol)
+                .unwrap()
+        };
+        assert_eq!(add(&mut a, 19, "read"), "$host_read");
+        assert_eq!(add(&mut a, 92, "load"), "$host_load");
+        add(&mut b, 3, "load");
+        add(&mut b, 8, "read");
+        add(&mut b, 9, "read");
+        assert_eq!(a.stable_imports, b.stable_imports);
+        let names: Vec<_> = a.stable_imports.keys().map(String::as_str).collect();
+        assert_eq!(names, ["$host_load", "$host_read"]);
+        assert_eq!(
+            a.import_host(19, false, "read", "./host.mjs", "read")
+                .unwrap(),
+            "$host19"
+        );
     }
 }
