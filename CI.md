@@ -34,7 +34,7 @@ included), every push to `main` and manual dispatch.
 | `Pinned Linux certificates` | Runs beside the full gate on a second runner: the build's prerequisites, then the certificate mutation tests and the fixture certificates (`certify_aeneas_units.py`), which `Pinned Linux verification` skips (`VETCH_BUILD_SHARD`) |
 
 - The full gate waits for quick checks, so a broken lint or unit test reports in
-  minutes and does not hold a runner for 85. If quick checks or classification
+  minutes without tying up a runner for the full suite. If quick checks or classification
   fail, the full gate job still starts and fails at once, so it can never show
   as passed (GitHub counts a *skipped* job as passing a required check).
 - **Docs-only changes** skip both tiers. A change counts as docs-only when every
@@ -50,9 +50,20 @@ included), every push to `main` and manual dispatch.
   read and skips the other source-certificate checks and everything after the
   build; `all` (the default, for local runs) runs both. The merge verdict
   requires both jobs to pass.
-- The TodoMVC demo app's Aeneas proof and browser run (`verify.py --aeneas-todo`,
-  ~18 min) run on pushes to `main` and manual runs only, not on pull requests.
-  It checks a demo, not the compiler, so a break surfaces one merge later.
+- Pushes to `main` and manual runs include the Aeneas TodoMVC proof and
+  browser replay (`verify.py --aeneas-todo`, about 18 minutes). To include
+  them in a full PR check too, add `<!-- verify-aeneas-todo -->` to the PR
+  description before opening it or pushing the next commit. Editing the
+  description alone does not start a run. The marker leaves the change
+  classifier and all required checks intact. A successful full PR run
+  with the marker covers the demo without a second manual workflow.
+
+The full Linux jobs independently generate the `fresh`, `ignore` and `identity`
+Stores modules and declarations. Each hashes the same ordered list of export
+names, byte lengths and SHA-256 values. The merge gate requires both receipts
+from that workflow to match. An unsharded run compares the files directly.
+For a local split run, give each job a fresh `VETCH_STORE_RECEIPT` path and
+compare the receipts before accepting the combined run.
 
 ## Proof areas
 
