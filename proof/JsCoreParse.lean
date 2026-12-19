@@ -432,6 +432,10 @@ def suffixes : Nat → Expr → Tokens → Option (Expr × Tokens)
       match punct "." ts, punct "[" ts with
       | some (⟨.ident "isWellFormed", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.punct ")", _⟩ :: rest), _ =>
           suffixes f (.isWellFormed e) rest
+      | some (⟨.ident "charCodeAt", _⟩ :: ⟨.punct "(", _⟩ :: rest), _ => do
+          let (i, ts) ← expr f rest
+          let ts ← punct ")" ts
+          suffixes f (.charCodeAt e i) ts
       | some ts, _ => do let (k, ts) ← name ts; suffixes f (.field e k) ts
       | _, some ts => do
           let (i, ts) ← expr f ts
