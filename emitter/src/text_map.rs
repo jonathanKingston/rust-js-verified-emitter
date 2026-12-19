@@ -10,7 +10,7 @@ function $newMap(store) {
   return token;
 }
 function $mapOption(value) {
-  return value === undefined ? null : { value };
+  return value === undefined ? null : { value: value };
 }
 function $mapInsert(map, key, value) {
   const old = map.get(key);
