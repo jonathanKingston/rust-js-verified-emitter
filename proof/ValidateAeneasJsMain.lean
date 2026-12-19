@@ -116,6 +116,7 @@ partial def treeOk : Json → Bool
   | .arr #[.str "u8_add", a, b] | .arr #[.str "u8_sub", a, b] | .arr #[.str "u8_mul", a, b]
   | .arr #[.str "u8_div", a, b] | .arr #[.str "u8_rem", a, b] => exprOk a && exprOk b
   | .arr #[.str "u64_add", a, b] | .arr #[.str "u64_sub", a, b] => exprOk a && exprOk b
+  | .arr #[.str "u32_to_string", a] => exprOk a
   | .arr #[.str "branch", c, y, n] => exprOk c && treeOk y && treeOk n
   | .arr #[.str "bind", _, v, body] => boundOk v && treeOk body
   | .arr #[.str "panic"] | .arr #[.str "assert_fail"] => true
@@ -195,6 +196,7 @@ def encoder? (art : String) (multi : Bool) : Json → Option String
   | .str "u8" => some "AeneasScalar.Value.byte"
   | .str "u64" => some "AeneasScalar.Value.long"
   | .str "unit" => some "AeneasScalar.Value.unit"
+  | .str "string" => some "AeneasScalar.Value.string"
   | j => match j.getObjValAs? (Array String) "result" with
     | .ok #[ok, err] => match scalarEnc? ok, scalarEnc? err with
       | some a, some b => some s!"(AeneasScalar.encodeResult {a} {b})"

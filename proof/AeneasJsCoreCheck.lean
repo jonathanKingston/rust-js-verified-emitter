@@ -863,7 +863,7 @@ def below (b : Nat) : SExpr → Bool
   | .lit _ => true
   | .boolean _ => true
   | .less x y | .greater x y | .lessEq x y | .greaterEq x y | .equal x y | .different x y | .plus x y
-  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y =>
+  | .rem x y | .bit _ x y | .sum _ x y | .shl x y | .shr x y | .concat x y =>
     below b x && below b y
   | .not x | .toU32 x => below b x
   | .byteLen _ => true
@@ -892,7 +892,7 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | boolean b => intro _; rfl
   | less a b iha ihb | greater a b iha ihb | lessEq a b iha ihb | greaterEq a b iha ihb
   | equal a b iha ihb | different a b iha ihb | plus a b iha ihb | rem a b iha ihb
-  | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb =>
+  | bit _ a b iha ihb | sum _ a b iha ihb | shl a b iha ihb | shr a b iha ihb | concat a b iha ihb =>
     intro h
     simp only [below, Bool.and_eq_true] at h
     simp only [evalE, iha h.1, ihb h.2]
@@ -1434,6 +1434,8 @@ def chkT (tab : Tab) (cal : Callee) (penv : List Ent) (fs : List SExpr) :
   | env, n, .matchEnum _ subj arms, j => match readE penv env subj with
     | some s => chkArms tab cal penv fs env n s arms j
     | none => false
+  -- `x.to_string()` of a `u32` is JavaScript `"" + x`.
+  | env, _, .text (.decimal false) a, .ret s => eqc ((readE penv env a).map (SExpr.concat (.str ""))) s
   | _, _, _, _ => false
 
 /-- Enum match arms against `if (s === t0) A0 else if ... else An`: the last arm
@@ -3948,7 +3950,37 @@ theorem chkT_sound : ∀ (t : AeneasScalar.Tree) (penv : List Ent) (env : List E
   | .negate .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorRemoveFront .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
   | .vectorAppend .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
-  | .text .., _, _, _, _, _, j, _, h, _, _, _ => by simp [chkT] at h
+  | .text op a, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
+    cases op <;> try (simp [chkT] at h; done)
+    rename_i signed
+    cases signed <;> try (simp [chkT] at h; done)
+    cases j <;> try (simp [chkT] at h; done)
+    rename_i s
+    simp only [chkT] at h
+    obtain ⟨s0, h0, hs⟩ := eqc_spec h
+    cases ha : readE penv env a with
+    | none => simp [ha] at h0
+    | some sa =>
+      simp only [ha, Option.map_some, Option.some.injEq] at h0
+      subst h0
+      simp only [AeneasScalar.evalCalls]
+      cases hv : AeneasScalar.evalExpr P L a with
+      | none => simp only [AeneasScalar.evalText]; exact sim_undef _ _ _
+      | some v =>
+        obtain ⟨w, hw, he⟩ := readE_sound ctx P JL penv env L hP hL a sa ha v hv
+        cases v <;> try (simp only [AeneasScalar.evalText]; exact sim_undef _ _ _)
+        rename_i x
+        simp only [Enc] at he; subst he
+        have hx : (x.val : Int).natAbs < 10 ^ 21 := by have := x.hmax; simp [U32.max] at this ⊢; omega
+        refine ⟨fun y hy => ?_, fun e he' => by
+          simp only [AeneasScalar.evalText] at he'
+          first | (simp [pure] at he'; done) | (simp [Pure.pure] at he'; done) | (simp [AeneasScalar.pure_tc_eq] at he'; done)⟩
+        simp only [AeneasScalar.evalText, pure, Except.pure, Result.ok.injEq] at hy; subst hy
+        refine ⟨.ok (.str (AeneasDecimal.text x.val)), by simp [VRel, Enc], 0, fun f _ => ?_⟩
+        show evalT _ _ _ = _
+        rw [evalT.eq_1, ← hs]
+        simp only [evalE, evalE_fuel, hw, binary, hx, ite_true, JsCore.intDecimal, AeneasDecimal.text]
+        simp
   | .matchOption subj no yes, penv, env, JL, P, L, j, fs, h, hP, hL, hF => by
     cases subj <;> try (simp [chkT] at h; done)
     rename_i i

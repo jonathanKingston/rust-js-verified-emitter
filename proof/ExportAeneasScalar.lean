@@ -590,6 +590,17 @@ private def replacesText (callee : Name) : MetaM Bool := do
   if callee == builtin then return true
   return (← getConstInfo callee).value?.map Expr.consumeMData == some (mkConst builtin)
 
+/-- The blanket `ToString::to_string`, linked to `AeneasDecimal.toString` in the
+generated source. Its applications are read only after the exact link is checked. -/
+private def decimalLink (callee : Name) : MetaM Bool := do
+  unless callee.toString.endsWith "alloc.string.ToString.Blanket.to_string" do return false
+  let .defnInfo _ ← getConstInfo callee | return false
+  return true
+
+/-- Rules the source proof unfolds for a linked `to_string`. -/
+private def decimalRules : List Name :=
+  [``AeneasDecimal.toString, ``AeneasDecimal.renderU32, ``AeneasDecimal.renderI32]
+
 private def borrowedTextCall (callee : Name) : MetaM (Option TextOp) := do
   let value := (← getConstInfo callee).value?.map Expr.consumeMData
   let pointsTo (builtin : Name) := callee == builtin || value == some (mkConst builtin)
@@ -2161,6 +2172,19 @@ private partial def reify (ctx : List (Option (ScalarExpr × Scalar))) (locals f
         let .strLiteral needle n ← textLiteral a[1]! (some .str) | throwError "expected a literal pattern"
         let .strLiteral value v ← textLiteral a[2]! (some .str) | throwError "expected a literal replacement"
         return .text (.replace needle n value v) operand
+  -- `x.to_string()` of a `u32` or `i32`, once the linked blanket definition is
+  -- unfolded: the decimal model at its pinned `Render` instance.
+  if head e ``AeneasDecimal.toString 4 then
+    let (signed, inst) ←
+      if a[0]! == mkConst ``Aeneas.Std.U32 then pure (false, ``AeneasDecimal.renderU32)
+      else if a[0]! == mkConst ``Aeneas.Std.I32 then pure (true, ``AeneasDecimal.renderI32)
+      else throwError "to_string is modelled for u32 and i32 only"
+    unless a[1]!.consumeMData == mkConst inst do throwError "unexpected to_string Render instance"
+    let op := TextOp.decimal signed
+    let operand ← expression ctx fuel a[3]! (some op.input)
+    unless (← operandType ctx operand) == op.input && expected == some .string do
+      throwError "to_string operand or result type mismatch"
+    return .text op operand
   if (← read).borrowedText && a.size == 1 then
     if let .const callee [] := e.getAppFn then
       if let some op ← borrowedTextCall callee then
@@ -2286,6 +2310,7 @@ private def textOpTerm : TextOp → String
   | .toOwned => ".toOwned"
   | .asStr => ".asStr"
   | .trim => ".trim"
+  | .decimal signed => s!"(.decimal {signed})"
 
 private def termCondition : Condition → String
   | .atom a => s!"(.atom {termExpr a})"
@@ -2829,6 +2854,7 @@ private def reifyLoopHeader (moduleName : Name) (parameters : List Scalar)
       textCalls := textCalls ++ [used]
     if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
     if ordNames.contains used then textCalls := textCalls ++ [used]
+    if ← decimalLink used then textCalls := textCalls ++ [used] ++ decimalRules
   let step ← reifyLoopStep shape result ctx count 64 (mkAppN body normalized).headBeta
   let initial ← flattenLoopValue shape outer 64 args[3]!
   return (.loop result shape.types initial step,
@@ -4935,6 +4961,7 @@ private def exportClosed (moduleText rootsText output certificate reference : St
         -- Unfolded by the source proof like a text alias.
         if (← literalConst? used).isSome && validName used.toString then textCalls := textCalls ++ [used]
         if ordNames.contains used then textCalls := textCalls ++ [used]
+        if ← decimalLink used then textCalls := textCalls ++ [used] ++ decimalRules
       if choice.isSome && !matchers.isEmpty then
         throwError "expected a direct scalar Copy choice"
       let key := if instanceSlot.isSome then slotKey else callee.toString
