@@ -7,6 +7,7 @@ import {join, resolve} from 'node:path';
 import {artifacts, Contracts, hash, load, matchPair, moduleAt, pair, read, refusal, root, run,
   save, success} from '../../cli_parity/checks.mjs';
 import {cases, checkBoundary, checkRows, names} from '../../llbc_u8_switch_assertions.mjs';
+import {supplementPaths} from './supplement_paths.mjs';
 import {checkMutations} from '../../llbc_u8_switch_mutations.mjs';
 
 assert.equal(process.argv.length, 6, 'expected PACKAGE CLI_WORK AUDIT_BUILD NEW_DIRECTORY');
@@ -39,10 +40,8 @@ const control = (await WebAssembly.instantiate(readFileSync(wasm), {})).instance
 report.wasm = hash(wasm);
 for (const id of ['keywords', 'switch-host', 'switch-wasm32']) {
   const keyword = id === 'keywords', wasm32 = id === 'switch-wasm32';
-  const row = prior.cases[id], [a,, b, ...extra] = row.reference.argv;
-  assert.deepEqual(extra, []);
-  for (const p of [a, b]) assert(p.startsWith('run/'));
-  const src = join(work, a.slice(4)), cfg = join(work, b.slice(4));
+  const row = prior.cases[id];
+  const {src, cfg} = supplementPaths(root, work, id, row.reference.argv);
   const expected = [row.input, row.bindings];
   assert.deepEqual([hash(src), hash(cfg)], expected);
   const dir = join(out, 'controls', id);
