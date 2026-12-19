@@ -59,7 +59,7 @@ def hexValue (c : Char) : Option Nat :=
 def maxLiteral : Nat := 9007199254740992
 
 def puncts3 : List String := ["===", "!==", ">>>"]
-def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<"]
+def puncts2 : List String := ["<=", ">=", "&&", "||", "+=", "-=", "<<", "=>"]
 def puncts1 : List Char := ['(', ')', '{', '}', '[', ']', ',', ';', '.', ':', '=', '<', '>', '+', '-', '!', '%', '&', '|', '^', '?', '*']
 
 def takeWhile' (p : Char → Bool) : List Char → List Char × List Char
@@ -453,6 +453,17 @@ def primary : Nat → Tokens → Option (Expr × Tokens)
     | ⟨.num n, _⟩ :: rest => some (.lit (.num n), rest)
     | ⟨.str s, _⟩ :: rest => some (.lit (.str s), rest)
     | ⟨.big n, _⟩ :: rest => some (.lit (.big n), rest)
+    -- `((v, n) => Array(n).fill(v))(a, b)`: the only arrow function read.
+    | ⟨.punct "(", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident v, _⟩ :: ⟨.punct ",", _⟩ :: ⟨.ident n, _⟩ ::
+        ⟨.punct ")", _⟩ :: ⟨.punct "=>", _⟩ :: ⟨.ident "Array", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident n', _⟩ ::
+        ⟨.punct ")", _⟩ :: ⟨.punct ".", _⟩ :: ⟨.ident "fill", _⟩ :: ⟨.punct "(", _⟩ :: ⟨.ident v', _⟩ ::
+        ⟨.punct ")", _⟩ :: ⟨.punct ")", _⟩ :: ⟨.punct "(", _⟩ :: rest => do
+        if v = n ∨ v' ≠ v ∨ n' ≠ n ∨ reserved.contains v ∨ reserved.contains n then none else
+        let (a, rest) ← expr f rest
+        let rest ← punct "," rest
+        let (b, rest) ← expr f rest
+        let rest ← punct ")" rest
+        return (.arrayFill a b, rest)
     | ⟨.punct "(", _⟩ :: rest => do
         let (e, rest) ← expr f rest
         let rest ← punct ")" rest
