@@ -483,6 +483,8 @@ def SExpr.below (b : Nat) : SExpr → Bool
   | .byteLen _ => true
   | .byteAt _ x => SExpr.below b x
   | .null | .undef | .str _ | .pfield _ _ | .tagIs _ _ | .big _ => true
+  | .mapHas _ _ w x | .mapGet _ _ w x => w.all (fun (k, v) => decide (k < b) && decide (v < b)) && SExpr.below b x
+  | .mapSize _ _ w => w.all fun (k, v) => decide (k < b) && decide (v < b)
 
 def SVal.below (b : Nat) : SVal → Bool
   | .scalar s _ => SExpr.below b s
@@ -879,10 +881,21 @@ def _root_.JsCore.Scalar.Tree.canonAt : Nat → Tree → Tree
   | n, .let_ e body => .let_ e.canon (canonAt (n + 1) body)
   | _, t => t
 
+/-- Local `k` once local `n` is read as local `i` and the locals above `n` move down one. -/
+def _root_.JsCore.Scalar.SExpr.unbindIdx (n i k : Nat) : Nat :=
+  if k = n then i else if n < k then k - 1 else k
+
+/-- A map write log with local `n` unbound. -/
+def _root_.JsCore.Scalar.SExpr.unbindWrites (n i : Nat) (w : List (Nat × Nat)) : List (Nat × Nat) :=
+  w.map fun (k, v) => (JsCore.Scalar.SExpr.unbindIdx n i k, JsCore.Scalar.SExpr.unbindIdx n i v)
+
 /-- `e` with local `n` read as local `i` (an earlier local holding the same value)
 and the locals above `n` moved down one: local `n` is no longer bound. -/
 def _root_.JsCore.Scalar.SExpr.unbind (n i : Nat) : SExpr → SExpr
   | .local k => if k = n then .local i else if n < k then .local (k - 1) else .local k
+  | .mapHas s q w a => .mapHas s q (JsCore.Scalar.SExpr.unbindWrites n i w) (a.unbind n i)
+  | .mapGet s q w a => .mapGet s q (JsCore.Scalar.SExpr.unbindWrites n i w) (a.unbind n i)
+  | .mapSize s q w => .mapSize s q (JsCore.Scalar.SExpr.unbindWrites n i w)
   | .less a b => .less (a.unbind n i) (b.unbind n i)
   | .greater a b => .greater (a.unbind n i) (b.unbind n i)
   | .lessEq a b => .lessEq (a.unbind n i) (b.unbind n i)

@@ -40,6 +40,10 @@ inductive Ty where
   | pay (variants : List (Name × List (Name × FTy)))
   /-- A BigInt from 0 to `2^64 - 1` (Rust's `u64`). -/
   | u64
+  /-- A token object: a key of the `WeakMap` at heap address `store`, whose
+  value is a `Map` from distinct strings to `u32` numbers (Rust's
+  `&mut BTreeMap<String, u32>`). -/
+  | mapToken (store : Nat)
   deriving DecidableEq, Repr
 
 /-- The type a field of an object argument has. -/
@@ -127,6 +131,13 @@ inductive SExpr where
   | tagIs (param : Nat) (name : Name)
   /-- A BigInt literal (a `u64` constant). -/
   | big (value : Nat)
+  /-- Whether the `Map` of the token argument `param` (in the `WeakMap` at
+  `store`), after the writes `writes` (pairs of locals: key, value), has `key`. -/
+  | mapHas (store param : Nat) (writes : List (Nat × Nat)) (key : SExpr)
+  /-- That map's value for `key`, or `undefined`. -/
+  | mapGet (store param : Nat) (writes : List (Nat × Nat)) (key : SExpr)
+  /-- That map's `size`, when it is at most `u32::MAX`. -/
+  | mapSize (store param : Nat) (writes : List (Nat × Nat))
   deriving DecidableEq, Repr
 
 inductive Cond where
@@ -172,6 +183,9 @@ inductive Tree where
   | let_ (e : SExpr) (body : Tree)
   /-- Return a fresh record whose fields may be fresh records. -/
   | obj (fields : RFields)
+  /-- `body`'s result, where the map of token argument `param` (in the
+  `WeakMap` at `store`) has had the writes `writes`. -/
+  | wrote (store param : Nat) (writes : List (Nat × Nat)) (body : Tree)
   deriving DecidableEq, Repr
 
 /-! ## Tree semantics -/
@@ -200,6 +214,26 @@ def bytesOf (c : Ctx) (i : Nat) : Option (List Nat) :=
     | some (.bytes cs) => some cs
     | _ => none
   | _ => none
+
+/-- The entries of the `Map` that the `WeakMap` at `store` holds for argument `i`. -/
+def mapEntries (c : Ctx) (store i : Nat) : Option (List (Value × Value)) :=
+  match c.args[i]?, c.heap[store]? with
+  | some (.ref t), some (.weakMap es) => match es.lookup t with
+    | some (.ref m) => match c.heap[m]? with
+      | some (.map en) => some en
+      | _ => none
+    | _ => none
+  | _, _ => none
+
+/-- Entries after `Map.prototype.set` with each (key, value) pair of locals, in order. -/
+def applyWrites (locals : List Value) (en : List (Value × Value)) : List (Nat × Nat) → Option (List (Value × Value))
+  | [] => some en
+  | (k, v) :: rest => do applyWrites locals (setEntry en (← locals[k]?) (← locals[v]?)) rest
+
+/-- The map of argument `i` after `w`. -/
+def mapAfter (c : Ctx) (locals : List Value) (store i : Nat) (w : List (Nat × Nat)) :
+    Option (List (Value × Value)) := do
+  applyWrites locals (← mapEntries c store i) w
 
 def compareNum (op : Int → Int → Bool) : Option Value → Option Value → Option Value
   | some (.num x), some (.num y) => some (.bool (op x y))
@@ -264,6 +298,17 @@ def evalE (params : Ctx) (locals : List Value) : SExpr → Option Value
     | some (.str s) => some (.bool (decide (s = n)))
     | _ => none
   | .big n => some (.big n)
+  | .mapHas s i w k => do
+    let en ← mapAfter params locals s i w
+    let kv ← evalE params locals k
+    some (.bool (en.lookup kv).isSome)
+  | .mapGet s i w k => do
+    let en ← mapAfter params locals s i w
+    let kv ← evalE params locals k
+    some ((en.lookup kv).getD .undef)
+  | .mapSize s i w => do
+    let en ← mapAfter params locals s i w
+    if (en.length : Int) ≤ u32Max then some (.num en.length) else none
 
 def evalAll (params : Ctx) (locals : List Value) : List SExpr → Option (List Value)
   | [] => some []
@@ -301,6 +346,8 @@ inductive Outcome where
   | exit (state : List Value)
   | record (fields : List (Name × Value))
   | obj (fields : RVals)
+  /-- `result`, with the written map's entries now `entries`. -/
+  | wrote (entries : List (Value × Value)) (result : Outcome)
   deriving Repr
 
 /-- Iterate a loop body at most `fuel` times. -/
@@ -366,6 +413,9 @@ def evalT (params : Ctx) : List Value → Tree → Outcome
     | none => .stuck
   | locals, .obj fs => match evalRF params locals fs with
     | some v => .obj v
+    | none => .stuck
+  | locals, .wrote s i w body => match mapAfter params locals s i w with
+    | some en => .wrote en (evalT params locals body)
     | none => .stuck
 
 end JsCore.Scalar

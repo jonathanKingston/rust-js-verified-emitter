@@ -869,6 +869,7 @@ def below (b : Nat) : SExpr → Bool
   | .byteLen _ => true
   | .byteAt _ x => below b x
   | .null | .undef | .str _ | .pfield _ _ | .tagIs _ _ | .big _ => true
+  | e@(.mapHas ..) | e@(.mapGet ..) | e@(.mapSize ..) => JsCore.Sym.SExpr.below b e
 
 def Ent.below (b : Nat) : Ent → Bool
   | .scalar s => AeneasJsCoreCheck.below b s
@@ -905,6 +906,8 @@ theorem evalE_prefix (ctx : Ctx) (X Y : List Value) :
   | tagIs _ _ => intro _; rfl
   | big _ => intro _; rfl
   | byteAt i e ih => intro h; simp only [below] at h; simp only [evalE, ih h]
+  | mapHas _ _ _ _ _ | mapGet _ _ _ _ _ | mapSize _ _ _ =>
+    intro h; simp only [below] at h; exact JsCore.Sym.evalE_below X Y _ h
 
 section
 variable {ctx : Ctx} {JL : List Value}

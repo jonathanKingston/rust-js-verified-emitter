@@ -23,6 +23,42 @@ open JsCore
 theorem eq_some_getD {α : Type} {o : Option α} {d : α} (h : o.isSome = true) : o = some (o.getD d) := by
   cases o <;> simp_all
 
+theorem getElem?_append_of_some {α : Type} {l : List α} (more : List α) {i : Nat} {a : α}
+    (h : l[i]? = some a) : (l ++ more)[i]? = some a := by
+  have hi : i < l.length := by
+    rcases Nat.lt_or_ge i l.length with hi | hi
+    · exact hi
+    · rw [List.getElem?_eq_none hi] at h; cases h
+  rw [List.getElem?_append_left hi]; exact h
+
+theorem applyWrites_append (locals more : List Value) :
+    ∀ (w : List (Nat × Nat)) (en r : List (Value × Value)),
+      applyWrites locals en w = some r → applyWrites (locals ++ more) en w = some r := by
+  intro w
+  induction w with
+  | nil => intro en r h; simpa [applyWrites] using h
+  | cons kv rest ih =>
+    obtain ⟨k, v⟩ := kv
+    intro en r h
+    simp only [applyWrites, bind, Option.bind] at h ⊢
+    cases hk : locals[k]? with
+    | none => simp [hk] at h
+    | some a =>
+      cases hv : locals[v]? with
+      | none => simp [hk, hv] at h
+      | some b =>
+        simp only [hk, hv] at h
+        simp only [getElem?_append_of_some more hk, getElem?_append_of_some more hv]
+        exact ih _ _ h
+
+theorem mapAfter_append (params : Ctx) (locals more : List Value) (s i : Nat) (w : List (Nat × Nat))
+    (r : List (Value × Value)) (h : mapAfter params locals s i w = some r) :
+    mapAfter params (locals ++ more) s i w = some r := by
+  simp only [mapAfter, bind, Option.bind] at h ⊢
+  cases he : mapEntries params s i with
+  | none => simp [he] at h
+  | some en => simp only [he] at h; exact applyWrites_append locals more w en r h
+
 theorem evalE_append (params : Ctx) (locals more : List Value) :
     ∀ (s : SExpr) (v : Value), evalE params locals s = some v → evalE params (locals ++ more) s = some v := by
   intro s
@@ -91,6 +127,25 @@ theorem evalE_append (params : Ctx) (locals more : List Value) :
     cases ha : evalE params locals a with
     | none => simp [ha] at h
     | some va => rw [iha va ha]; rw [ha] at h; exact h
+  | mapHas s i w a iha | mapGet s i w a iha =>
+    intro v h
+    simp only [evalE, bind, Option.bind] at h ⊢
+    cases hm : mapAfter params locals s i w with
+    | none => simp [hm] at h
+    | some en =>
+      cases ha : evalE params locals a with
+      | none => simp [hm, ha] at h
+      | some va =>
+        rw [mapAfter_append params locals more s i w en hm, iha va ha]
+        simpa [hm, ha] using h
+  | mapSize s i w =>
+    intro v h
+    simp only [evalE, bind, Option.bind] at h ⊢
+    cases hm : mapAfter params locals s i w with
+    | none => simp [hm] at h
+    | some en =>
+      rw [mapAfter_append params locals more s i w en hm]
+      simpa [hm] using h
 
 theorem hasTy_u32 {v : Value} (h : hasTy v .u32) : ∃ n, v = .num n ∧ 0 ≤ n ∧ n ≤ u32Max := by
   cases v <;> simp_all [hasTy]
@@ -1201,6 +1256,21 @@ theorem heapDen_append {lv : List Value} (more : List Value) {sh : SHeap} {h : H
     (hh : HeapDen ps base lv sh h) : HeapDen ps base (lv ++ more) sh h :=
   ⟨hh.1, fun a r hr => let ⟨fs, h1, h2⟩ := hh.2.1 a r hr; ⟨fs, h1, fieldsDen_append more h2⟩, hh.2.2⟩
 
+theorem applyWrites_below (L M : List Value) : ∀ (w : List (Nat × Nat)) (en : List (Value × Value)),
+    (w.all fun (k, v) => decide (k < L.length) && decide (v < L.length)) = true →
+    applyWrites (L ++ M) en w = applyWrites L en w
+  | [], _, _ => rfl
+  | (k, v) :: rest, en, h => by
+    simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at h
+    simp only [applyWrites, List.getElem?_append_left h.1.1, List.getElem?_append_left h.1.2]
+    cases L[k]? <;> cases L[v]? <;> simp [bind, Option.bind, applyWrites_below L M rest _ h.2]
+
+theorem mapAfter_below (L M : List Value) (s i : Nat) (w : List (Nat × Nat))
+    (h : (w.all fun (k, v) => decide (k < L.length) && decide (v < L.length)) = true) :
+    mapAfter ps (L ++ M) s i w = mapAfter ps L s i w := by
+  simp only [mapAfter, bind, Option.bind]
+  cases mapEntries ps s i <;> simp [applyWrites_below L M w _ h]
+
 theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s = true →
     evalE ps (L ++ M) s = evalE ps L s
   | .param _, _ => rfl
@@ -1226,6 +1296,12 @@ theorem evalE_below (L M : List Value) : ∀ s : SExpr, SExpr.below L.length s =
   | .byteAt _ a, h => by
     simp only [SExpr.below] at h
     simp only [evalE, evalE_below L M a h]
+  | .mapHas _ _ w a, h | .mapGet _ _ w a, h => by
+    simp only [SExpr.below, Bool.and_eq_true] at h
+    simp only [evalE, evalE_below L M a h.2, mapAfter_below L M _ _ w h.1]
+  | .mapSize _ _ w, h => by
+    simp only [SExpr.below] at h
+    simp only [evalE, mapAfter_below L M _ _ w h]
 
 theorem den_below {L M : List Value} {v : SVal} {w : Value} (hb : SVal.below L.length v = true)
     (h : SVal.Den ps base (L ++ M) v w) : SVal.Den ps base L v w := by
@@ -1783,6 +1859,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx, -⟩ := den_u64 hwa
             obtain ⟨y, rfl, hy, -⟩ := den_u64 hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
         · cases hv
       · -- ne
         dsimp only at hv
@@ -1811,6 +1888,7 @@ theorem pureE_sound {lv : List Value} {env : SEnv} {sh : SHeap} {ls : Locals} {h
           · obtain ⟨x, rfl, hx, -⟩ := den_u64 hwa
             obtain ⟨y, rfl, hy, -⟩ := den_u64 hwb
             refine ⟨_, ?_, _, run _ rfl⟩; exact ⟨by simp [evalE, hx, hy, equalValues], by simp [hasTy]⟩
+          · exact absurd hwa.2 (by cases wa <;> simp [hasTy])
         · cases hv
       · -- rem, by a positive literal
         dsimp only at hv
@@ -2796,6 +2874,7 @@ theorem call_good : ∀ path sh n g vs T, symCall (k + 1) p path sh n g vs = som
             | obj _ => exact absurd ht' (by cases w <;> simp [hasTy])
             | pay _ => exact absurd ht' (by cases w <;> simp [hasTy])
             | u64 => exact (okTy_iff _ _ (by decide)).2 ht'
+            | mapToken _ => exact absurd ht' (by cases w <;> simp [hasTy])
           have hok := hok' hw.2
           simp only [hok, ↓reduceIte] at hc
           exact ⟨30, _, hc, rfl, hh, hn⟩
@@ -3579,7 +3658,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
                 have hK := ihK vs2 ls' h' hl2 e1 e2 e3
                 revert hK
                 generalize iterate _ _ K vs2 = o
-                rcases o with _ | _ | _ | _ | vs' | _ | _
+                rcases o with _ | _ | _ | _ | vs' | _ | _ | _
                 · intro _; trivial
                 · intro ⟨f2, hx⟩; exact loop_again hfc hres hfl hx thrown_ne_fuel
                 · intro _; trivial
@@ -3587,6 +3666,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
                 · intro ⟨f2, ls'', h'', hx, hcr⟩
                   obtain ⟨F, hF⟩ := loop_again hfc hres hfl hx ok_ne_fuel
                   exact ⟨F, ls'', h'', hF, hcr⟩
+                · intro _; trivial
                 · intro _; trivial
                 · intro _; trivial
               cases o with
@@ -3647,12 +3727,13 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       simp only [STree.run, hvs0]
       revert hm
       generalize iterate _ _ ps.fuel vs0 = o
-      rcases o with _ | _ | _ | _ | vs' | _ | _
+      rcases o with _ | _ | _ | _ | vs' | _ | _ | _
       · intro _; trivial
       · intro hm; exact hm
       · intro _; trivial
       · intro _; trivial
       · intro ⟨f, ls', h', hx, hcr⟩; exact ⟨f, _, hx, rfl, hcr⟩
+      · intro _; trivial
       · intro _; trivial
       · intro _; trivial
     | some vsh =>
@@ -3741,7 +3822,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
               have hK := ihK vs2 ls' h' hl2 e1 e2 e3
               revert hK
               generalize iterate _ _ K vs2 = o
-              rcases o with _ | _ | _ | _ | vs' | _ | _
+              rcases o with _ | _ | _ | _ | vs' | _ | _ | _
               · intro _; trivial
               · intro ⟨f2, hx⟩; exact loop_again hfc hres hfl hx thrown_ne_fuel
               · intro _; trivial
@@ -3749,6 +3830,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
               · intro ⟨f2, ls'', h'', w, hx, hcr⟩
                 obtain ⟨F, hF⟩ := loop_again hfc hres hfl hx ok_ne_fuel
                 exact ⟨F, ls'', h'', w, hF, hcr⟩
+              · intro _; trivial
               · intro _; trivial
               · intro _; trivial
             cases o with
@@ -3806,7 +3888,7 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       simp only [STree.run, hvs0]
       revert hm
       generalize iterate _ _ ps.fuel vs0 = o
-      rcases o with _ | _ | _ | _ | vs' | _ | _
+      rcases o with _ | _ | _ | _ | vs' | _ | _ | _
       · intro _; trivial
       · intro hm; exact hm
       · intro _; trivial
@@ -3814,8 +3896,9 @@ theorem stmt_good : ∀ path st s T, symStmt (k + 1) p path st s = some T → �
       · intro ⟨f, ls', h', w, hx, hw, hhw, hl'⟩
         exact ⟨f, _, hx, w, rfl, hw, hhw, by simp [hn, hl']⟩
       · intro _; trivial
-
       · intro _; trivial
+      · intro _; trivial
+
 theorem list_good : ∀ path st ss T, symList (k + 1) p path st ss = some T → ∀ lv ls h,
     Corr ps base lv st ls h → Sim ps lv T (GO ps base) (fun f => execList f p path ls h ss) := by
   intro path st ss T hs lv ls h hc
@@ -3904,7 +3987,8 @@ theorem canon_eval (ps : Ctx) (lv : List Value) : ∀ s : SExpr, evalE ps lv s.c
   | shl a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | shr a b iha ihb => simp only [SExpr.canon, evalE, iha, ihb]
   | byteAt i a iha => simp only [SExpr.canon, evalE, iha]
-  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ | tagIs _ _ | big _ => rfl
+  | param _ | «local» _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ | tagIs _ _ | big _
+  | mapHas _ _ _ _ | mapGet _ _ _ _ | mapSize _ _ _ => rfl
 
 theorem checked_cases (op : Op) (x y : Option Value) :
     (∃ v, checked op x y = .ok v) ∨ checked op x y = .panic ∨ checked op x y = .stuck := by
@@ -3960,11 +4044,37 @@ theorem canonAt_eval (ps : Ctx) : ∀ (t : Tree) (lv : List Value),
     cases evalE ps lv e with
     | some v => have := ih (lv ++ [v]); simp only [List.length_append, List.length_cons, List.length_nil] at this; exact this
     | none => rfl
-  | loop _ _ _ | next _ | exit _ | record _ | obj _ => intro lv; rfl
+  | loop _ _ _ | next _ | exit _ | record _ | obj _ | wrote _ _ _ _ => intro lv; rfl
 
 theorem unbind_eval (ps : Ctx) (L R : List Value) (x : Value) (n i : Nat) (hn : L.length = n)
     (hx : L[i]? = some x) : ∀ s : SExpr, evalE ps (L ++ x :: R) s = evalE ps (L ++ R) (s.unbind n i) := by
   have hi : i < L.length := (List.getElem?_eq_some_iff.mp hx).1
+  have unbind_idx : ∀ k, (L ++ x :: R)[k]? = (L ++ R)[SExpr.unbindIdx n i k]? := by
+    intro k
+    simp only [SExpr.unbindIdx]
+    by_cases hk : k = n
+    · subst hk; subst hn
+      simp only [↓reduceIte, List.getElem?_append_left hi, hx]
+      simp
+    · by_cases hlt : n < k
+      · simp only [hk, hlt, ↓reduceIte]
+        rw [List.getElem?_append_right (by omega), List.getElem?_append_right (by omega)]
+        obtain ⟨m, hm⟩ : ∃ m, k - L.length = m + 1 := ⟨k - L.length - 1, by omega⟩
+        rw [hm, List.getElem?_cons_succ]
+        congr 1; omega
+      · simp only [hk, hlt, ↓reduceIte]
+        rw [List.getElem?_append_left (by omega), List.getElem?_append_left (by omega)]
+  have unbind_writes : ∀ (w : List (Nat × Nat)) en, applyWrites (L ++ x :: R) en w =
+      applyWrites (L ++ R) en (SExpr.unbindWrites n i w) := by
+    intro w
+    induction w with
+    | nil => intro en; rfl
+    | cons kv rest ih =>
+      intro en; obtain ⟨k, v⟩ := kv
+      simp only [applyWrites, SExpr.unbindWrites, List.map, unbind_idx, ih]
+  have unbind_mapAfter : ∀ s j w, mapAfter ps (L ++ x :: R) s j w =
+      mapAfter ps (L ++ R) s j (SExpr.unbindWrites n i w) := by
+    intro s j w; simp only [mapAfter, unbind_writes]
   intro s
   induction s with
   | «local» k =>
@@ -3988,6 +4098,9 @@ theorem unbind_eval (ps : Ctx) (L R : List Value) (x : Value) (n i : Nat) (hn : 
   | «not» a iha => simp only [SExpr.unbind, evalE, iha]
   | toU32 a iha => simp only [SExpr.unbind, evalE, iha]
   | byteAt p a iha => simp only [SExpr.unbind, evalE, iha]
+  | mapHas _ _ w a iha | mapGet _ _ w a iha =>
+    simp only [SExpr.unbind, evalE, iha, unbind_mapAfter]
+  | mapSize _ _ w => simp only [SExpr.unbind, evalE, unbind_mapAfter]
   | param _ | lit _ | boolean _ | byteLen _ | null | undef | str _ | pfield _ _ | tagIs _ _ | big _ => rfl
 
 theorem unbind_evalT (ps : Ctx) (L : List Value) (x : Value) (n i : Nat) (hn : L.length = n)
@@ -4023,7 +4136,7 @@ theorem unbind_evalT (ps : Ctx) (L : List Value) (x : Value) (n i : Nat) (hn : L
     | some v => have := ih body' (R ++ [v]) hb; simpa using this
     | none => rfl
   | panic => intro t' R h; simp only [Tree.unbind, Option.some.injEq] at h; subst h; rfl
-  | loop _ _ _ | next _ | exit _ | record _ | obj _ => intro t' R h; simp [Tree.unbind] at h
+  | loop _ _ _ | next _ | exit _ | record _ | obj _ | wrote _ _ _ _ => intro t' R h; simp [Tree.unbind] at h
 
 /-- The operations in `av` ran to these locals. -/
 def AvOk (ps : Ctx) (lv : List Value) (av : List (Op × SExpr × SExpr × Nat)) : Prop :=
@@ -4103,7 +4216,7 @@ theorem cseAt_eval (ps : Ctx) : ∀ (f : Nat) (t : Tree) (lv : List Value) (av :
         simp only [List.length_append, List.length_cons, List.length_nil] at this
         exact this
       | none => rfl
-    | ret _ | arith _ _ _ | panic | loop _ _ _ | next _ | exit _ | record _ | obj _ => rfl
+    | ret _ | arith _ _ _ | panic | loop _ _ _ | next _ | exit _ | record _ | obj _ | wrote _ _ _ _ => rfl
 
 theorem canon_evalT (ps : Ctx) (t : Tree) : evalT ps [] t.canon = evalT ps [] t :=
   canonAt_eval ps t []
@@ -4566,6 +4679,7 @@ theorem init_den (vs : List Value) (h0 : Heap) (fuel : Nat) : ∀ (qs : List Nam
       | i32 => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
       | wide => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
       | u64 => exact .cons ⟨rfl, id, by simpa [evalE] using hv, (okTy_iff v _ (by decide)).1 hok.1⟩ ih
+      | mapToken _ => have hk := hok.1; cases v <;> simp [okTy] at hk
   | [], _ :: _, _, hl, _ => by simp at hl
   | _ :: _, [], _, hl, _ => by simp at hl
 

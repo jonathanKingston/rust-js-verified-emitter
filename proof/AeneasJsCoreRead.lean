@@ -432,6 +432,8 @@ theorem evalE_append (ctx : Ctx) (JL X : List Value) :
     cases he : evalE ctx JL e <;> rw [he] at h
     · cases hb : bytesOf ctx i <;> rw [hb] at h <;> simp at h
     · rw [ih _ he]; exact h
+  | mapHas _ _ _ _ _ | mapGet _ _ _ _ _ | mapSize _ _ _ =>
+    intro w h; exact JsCore.Scalar.evalE_append ctx JL X _ w h
 
 theorem localsRel_pure {ctx : Ctx} {JL : List Value} {env : List SExpr} {L : List AValue}
     (h : LocalsRel ctx JL env L) {s : SExpr} {v : AValue} {w : Value}
