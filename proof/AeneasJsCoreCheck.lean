@@ -5123,6 +5123,7 @@ theorem evalWith_eq (P : List AValue) : ∀ (L : List AValue) (t : AeneasScalar.
   | L, .vectorAppend _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .text _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .format _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
+  | L, .parseOr _ _ _ => by simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
   | L, .loop _ _ init body => by
     simp only [AeneasScalar.evalWith, AeneasScalar.evalCalls]
     generalize AeneasScalar.evalArguments P L init = o

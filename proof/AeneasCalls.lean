@@ -85,6 +85,7 @@ noncomputable def evalCalls (calls : CallResolver) (params locals : List Value) 
   | .longArith op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.long x), some (.long y) => do return .long (← op.apply x y) | _, _ => .fail .undef
   | .format template args => evalFormat template (args.map (evalExpr params locals))
+  | .parseOr sg text fb => evalParseOr sg (evalExpr params locals text) (evalExpr params locals fb)
 noncomputable def evalStepCalls (calls : CallResolver) (params locals : List Value) :
     LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with

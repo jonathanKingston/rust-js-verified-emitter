@@ -2,6 +2,7 @@ import Aeneas
 import AeneasBorrowedText
 import AeneasDecimal
 import AeneasFormat
+import AeneasParse
 import AeneasSourceTarget
 set_option Aeneas.customDoElab false
 namespace AeneasScalar
@@ -312,6 +313,8 @@ inductive Tree where
   /-- `format!` with plain `{}` placeholders: the template (rustc's byte
   encoding) applied to the texts of the arguments (`AeneasFormat.interp`). -/
   | format (template : List Nat) (args : List ScalarExpr)
+  /-- `text.parse::<u32>().unwrap_or(fallback)` (or `i32` when `signed`). -/
+  | parseOr (signed : Bool) (text fallback : ScalarExpr)
   deriving Repr
 inductive LoopStep where
   | cont (values : List ScalarExpr)
@@ -630,6 +633,17 @@ def evalFormat (template : List Nat) (args : List (Option Value)) : Result Value
   | some texts => do return .string (← AeneasFormat.run template texts)
   | none => .fail .undef
 
+/-- `text.parse().unwrap_or(fallback)`: `str::parse` is `FromStr::from_str`,
+linked to the `AeneasParse` model. -/
+def evalParseOr : Bool → Option Value → Option Value → Result Value
+  | false, some (.str view), some (.uint f) => do
+    let r ← AeneasParse.fromStrU32 view
+    return .uint (core.result.Result.unwrap_or r f)
+  | true, some (.str view), some (.signed f) => do
+    let r ← AeneasParse.fromStrI32 view
+    return .signed (core.result.Result.unwrap_or r f)
+  | _, _, _ => .fail .undef
+
 -- A malformed nominal value or unobserved tag is distinct from Rust Err ().
 def decodeEnumResult (id : Nat) (tags : List Nat) : Option Value → Option (Option Value)
   | some (.enumResult actual payload) =>
@@ -841,6 +855,7 @@ noncomputable def evalWith (params locals : List Value) : Tree → Result Value
   | .longArith op a b => match evalExpr params locals a, evalExpr params locals b with
       | some (.long x), some (.long y) => do return .long (← op.apply x y) | _, _ => .fail .undef
   | .format template args => evalFormat template (args.map (evalExpr params locals))
+  | .parseOr sg text fb => evalParseOr sg (evalExpr params locals text) (evalExpr params locals fb)
 noncomputable def evalStepWith (params locals : List Value) : LoopStep → Result (ControlFlow (List Value) Value)
   | .cont values => match evalArguments params locals values with
       | some values => .ok (.cont values) | none => .fail .undef
@@ -1076,6 +1091,8 @@ def encode : Tree → String
   | .longArith op a b => "[\"" ++ op.tag ++ "\"," ++ encodeExpr a ++ "," ++ encodeExpr b ++ "]"
   | .format template args => "[\"format\",[" ++ String.intercalate "," (template.map toString) ++ "],[" ++
       String.intercalate "," (args.map encodeExpr) ++ "]]"
+  | .parseOr sg text fb => "[\"parse_or\"," ++ (if sg then "true" else "false") ++ "," ++
+      encodeExpr text ++ "," ++ encodeExpr fb ++ "]"
 def encodeStep : LoopStep → String
   | .cont values => "[\"continue\",[" ++ String.intercalate "," (values.map encodeExpr) ++ "]]"
   | .done value => "[\"done\"," ++ encodeExpr value ++ "]"
